@@ -853,6 +853,25 @@ fn prepare_gitgraph_family<'parsed>(
 }
 
 #[inline(never)]
+#[cfg(feature = "diagram-json")]
+fn prepare_json_family<'parsed>(
+    model: &'parsed diagrams::json::JsonDiagramModel,
+    meta: &PresentationMetadata,
+    execution: &LayoutExecution<'_>,
+) -> Result<BuiltinFamilyArtifact<'parsed>> {
+    let layout = crate::json::prepare_json_diagram(
+        model,
+        &meta.effective_config,
+        meta.title.as_deref(),
+        &execution.work_meter(),
+        execution.text_measurer(),
+    )?;
+    Ok(BuiltinFamilyArtifact::Json(Box::new(FamilyPair::new(
+        model, layout,
+    ))))
+}
+
+#[inline(never)]
 #[cfg(feature = "diagram-tree-view")]
 fn prepare_tree_view_family<'parsed>(
     model: &'parsed diagrams::tree_view::TreeViewDiagramModel,
@@ -1258,6 +1277,8 @@ pub(super) fn prepare_non_class_render<'parsed>(
         RenderSemanticModel::GitGraph(model) => prepare_gitgraph_family(model, meta, &execution)?,
         #[cfg(feature = "diagram-tree-view")]
         RenderSemanticModel::TreeView(model) => prepare_tree_view_family(model, meta, &execution)?,
+        #[cfg(feature = "diagram-json")]
+        RenderSemanticModel::Json(model) => prepare_json_family(model, meta, &execution)?,
         #[cfg(feature = "diagram-ishikawa")]
         RenderSemanticModel::Ishikawa(model) => prepare_ishikawa_family(model, meta, &execution)?,
         #[cfg(feature = "diagram-event-modeling")]

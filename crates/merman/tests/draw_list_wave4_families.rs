@@ -21,6 +21,7 @@
         ),
         feature = "diagram-swimlane",
         feature = "diagram-block",
+        feature = "diagram-json",
     )
 ))]
 
@@ -380,4 +381,30 @@ A[\"App\"] B[\"DB\"]
 A --> B
 ";
     assert_family_compact_contract(source, hand_drawn, "block", &["App", "DB"]);
+}
+
+#[cfg(feature = "diagram-json")]
+#[test]
+fn json_compact_and_draw_list_contract() {
+    let source = "\
+---
+config:
+  theme: default
+  look: classic
+  htmlLabels: false
+---
+json
+{\"service\": \"merman\", \"accent\": \"#2563eb\", \"items\": [1, true]}
+";
+    let hand_drawn = "\
+---
+config:
+  theme: default
+  look: handDrawn
+  htmlLabels: false
+---
+json
+{\"service\": \"merman\"}
+";
+    assert_family_compact_contract(source, hand_drawn, "json", &["service", "merman"]);
 }

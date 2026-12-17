@@ -50,6 +50,10 @@ impl PreprocessMarkers {
     pub const fn contains(self, markers: Self) -> bool {
         self.0 & markers.0 == markers.0
     }
+
+    pub const fn without(self, markers: Self) -> Self {
+        Self(self.0 & !markers.0)
+    }
 }
 
 /// Removes a leading BOM and applies the marked line-ending and HTML rewrites.

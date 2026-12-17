@@ -158,6 +158,8 @@ pub mod state;
 pub mod svg;
 #[cfg(feature = "parity-svg")]
 pub use merman_render_core::svg_security;
+#[cfg(feature = "diagram-json")]
+pub mod json;
 #[cfg(any(
     feature = "diagram-er",
     feature = "diagram-flowchart",

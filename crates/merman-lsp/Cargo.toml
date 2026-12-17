@@ -47,6 +47,7 @@ all-diagrams = [
     "diagram-info",
     "diagram-ishikawa",
     "diagram-journey",
+    "diagram-json",
     "diagram-kanban",
     "diagram-mindmap",
     "diagram-packet",
@@ -142,6 +143,11 @@ diagram-journey = [
     "merman-analysis/diagram-journey",
     "merman-core/diagram-journey",
     "merman-editor-core/diagram-journey",
+]
+diagram-json = [
+    "merman-analysis/diagram-json",
+    "merman-core/diagram-json",
+    "merman-editor-core/diagram-json",
 ]
 diagram-kanban = [
     "merman-analysis/diagram-kanban",

@@ -37,6 +37,7 @@ diagram-gantt = ["dep:merman-model", "dep:merman-render-core", "dep:merman-theme
 diagram-info = ["dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:serde", "merman-render-core/root-svg", "merman-render-core/theme-svg"]
 diagram-ishikawa = ["dep:cssparser", "dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:roughr", "dep:serde", "dep:serde_json", "merman-model/diagram-ishikawa", "merman-render-core/root-svg", "merman-render-core/rough-svg"]
 diagram-journey = ["dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:serde", "dep:serde_json", "merman-model/diagram-journey", "merman-render-core/root-svg", "merman-render-core/text-layout", "merman-render-core/theme-svg"]
+diagram-json = ["dep:kurbo", "dep:merman-markup", "dep:merman-model", "dep:merman-render-core", "dep:serde", "dep:serde_json", "merman-model/diagram-json", "merman-render-core/root-svg", "merman-render-core/text-layout"]
 diagram-kanban = [
     "dep:kurbo", "dep:merman-markup", "dep:merman-model", "dep:merman-render-core",
     "dep:merman-theme-contract", "dep:serde", "dep:serde_json", "merman-model/diagram-kanban",

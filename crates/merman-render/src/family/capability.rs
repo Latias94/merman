@@ -280,6 +280,7 @@ pub fn supports_diagram_type(diagram_type: &str) -> bool {
         Some("block") => cfg!(feature = "diagram-block"),
         Some("eventmodeling") => cfg!(feature = "diagram-event-modeling"),
         Some("treeView") => cfg!(feature = "diagram-tree-view"),
+        Some("json") => cfg!(feature = "diagram-json"),
         Some("radar") => cfg!(feature = "diagram-radar"),
         Some("ishikawa") => cfg!(feature = "diagram-ishikawa"),
         Some("treemap") => cfg!(feature = "diagram-treemap"),

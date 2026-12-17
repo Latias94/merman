@@ -86,6 +86,199 @@ pub fn parse_mermaid_inline_yaml_with_collection_text_controlled(
         .map(|value| (value, captured.collection_text)))
 }
 
+/// Parsed single-document YAML node retaining source key order, repeated keys,
+/// exact authored numeric text, and literal-block multiline flags for `yaml` diagrams.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum YamlTreeNode {
+    Null,
+    Bool(bool),
+    Number(String),
+    String { value: String, multiline: bool },
+    Object(Vec<(String, YamlTreeNode)>),
+    Array(Vec<YamlTreeNode>),
+}
+
+/// Parses a single YAML document into [`YamlTreeNode`] using bounded iterative construction,
+/// enforcing `YAML_PARSER_MAX_INPUT_BYTES`, `max_nesting_depth`, `budget`, and cancellation.
+pub fn parse_yaml_tree_controlled(
+    input: &str,
+    max_nesting_depth: usize,
+    budget: &mut YamlInlineBudget,
+    control: &OperationControl,
+) -> OperationControlResult<Result<Option<YamlTreeNode>, String>> {
+    control.checkpoint()?;
+    if input.len() > YAML_PARSER_MAX_INPUT_BYTES {
+        return Ok(Err(format!(
+            "YAML input exceeds maximum size of {YAML_PARSER_MAX_INPUT_BYTES} bytes"
+        )));
+    }
+    enum Frame {
+        Seq(Vec<YamlTreeNode>),
+        Map {
+            entries: Vec<(String, YamlTreeNode)>,
+            pending_key: Option<String>,
+        },
+    }
+    fn node_as_key(node: YamlTreeNode) -> String {
+        match node {
+            YamlTreeNode::Null => "null".to_owned(),
+            YamlTreeNode::Bool(v) => v.to_string(),
+            YamlTreeNode::Number(t) => t,
+            YamlTreeNode::String { value, .. } => value,
+            YamlTreeNode::Object(_) => "[object]".to_owned(),
+            YamlTreeNode::Array(_) => "[array]".to_owned(),
+        }
+    }
+    let options = granit_parser::options! {
+        emit_comments: false,
+    };
+    let mut parser = Parser::new_from_str_with_options(input, options);
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut root: Option<YamlTreeNode> = None;
+    let mut doc_count = 0usize;
+    let mut remaining = budget.remaining_bytes;
+    let mut index = 0usize;
+    let push_value = |stack: &mut Vec<Frame>,
+                      root: &mut Option<YamlTreeNode>,
+                      node: YamlTreeNode|
+     -> Result<(), String> {
+        match stack.last_mut() {
+            None => {
+                *root = Some(node);
+            }
+            Some(Frame::Seq(items)) => items.push(node),
+            Some(Frame::Map {
+                entries,
+                pending_key,
+            }) => {
+                if let Some(key) = pending_key.take() {
+                    entries.push((key, node));
+                } else {
+                    *pending_key = Some(node_as_key(node));
+                }
+            }
+        }
+        Ok(())
+    };
+
+    while let Some(next) = parser.next_event() {
+        if index.is_multiple_of(64) {
+            control.checkpoint()?;
+        }
+        index += 1;
+        let (event, _span) = match next {
+            Ok(pair) => pair,
+            Err(err) => return Ok(Err(err.to_string())),
+        };
+        let step: Result<(), String> = (|| match event {
+            Event::DocumentStart(_, _) => {
+                doc_count += 1;
+                if doc_count > 1 {
+                    return Err("YAML diagrams support a single document only".to_owned());
+                }
+                Ok(())
+            }
+            Event::StreamStart | Event::StreamEnd | Event::DocumentEnd => Ok(()),
+            Event::Alias(_) => {
+                if budget.reject_anchors {
+                    Err("YAML aliases are not supported in this context".to_owned())
+                } else {
+                    Err("YAML aliases are not supported in YAML diagrams".to_owned())
+                }
+            }
+            Event::SequenceStart(_, anchor_id, _) => {
+                if anchor_id != 0 && budget.reject_anchors {
+                    return Err("YAML anchors are not supported in this context".to_owned());
+                }
+                if stack.len() >= max_nesting_depth {
+                    return Err(format!(
+                        "YAML nesting depth exceeds maximum of {max_nesting_depth}"
+                    ));
+                }
+                charge_yaml_arena(&mut remaining, size_of::<Frame>() + JSON_VALUE_CHARGE_BYTES)?;
+                stack.push(Frame::Seq(Vec::new()));
+                Ok(())
+            }
+            Event::MappingStart(_, anchor_id, _) => {
+                if anchor_id != 0 && budget.reject_anchors {
+                    return Err("YAML anchors are not supported in this context".to_owned());
+                }
+                if stack.len() >= max_nesting_depth {
+                    return Err(format!(
+                        "YAML nesting depth exceeds maximum of {max_nesting_depth}"
+                    ));
+                }
+                charge_yaml_arena(&mut remaining, size_of::<Frame>() + JSON_VALUE_CHARGE_BYTES)?;
+                stack.push(Frame::Map {
+                    entries: Vec::new(),
+                    pending_key: None,
+                });
+                Ok(())
+            }
+            Event::SequenceEnd => match stack.pop() {
+                Some(Frame::Seq(items)) => {
+                    push_value(&mut stack, &mut root, YamlTreeNode::Array(items))
+                }
+                _ => Err("unexpected YAML sequence end".to_owned()),
+            },
+            Event::MappingEnd => match stack.pop() {
+                Some(Frame::Map {
+                    mut entries,
+                    pending_key,
+                }) => {
+                    if let Some(key) = pending_key {
+                        entries.push((key, YamlTreeNode::Null));
+                    }
+                    push_value(&mut stack, &mut root, YamlTreeNode::Object(entries))
+                }
+                _ => Err("unexpected YAML mapping end".to_owned()),
+            },
+            Event::Scalar(raw, style, anchor_id, tag) => {
+                if anchor_id != 0 && budget.reject_anchors {
+                    return Err("YAML anchors are not supported in this context".to_owned());
+                }
+                charge_yaml_arena(&mut remaining, JSON_VALUE_CHARGE_BYTES)?;
+                let multiline = matches!(style, ScalarStyle::Literal);
+                let mut probe_remaining = remaining;
+                let value = scalar_to_value(&raw, style, tag.as_deref(), &mut probe_remaining)?;
+                remaining = probe_remaining;
+                let node = match value {
+                    Value::Null => YamlTreeNode::Null,
+                    Value::Bool(v) => YamlTreeNode::Bool(v),
+                    Value::Number(num) => {
+                        let text = if style == ScalarStyle::Plain
+                            && yaml_nonfinite_number(&raw).is_none()
+                        {
+                            raw.into_owned()
+                        } else {
+                            num.to_string()
+                        };
+                        charge_yaml_arena(&mut remaining, text.len())?;
+                        YamlTreeNode::Number(text)
+                    }
+                    Value::String(s) => YamlTreeNode::String {
+                        value: s,
+                        multiline,
+                    },
+                    Value::Array(_) | Value::Object(_) => unreachable!(),
+                };
+                push_value(&mut stack, &mut root, node)
+            }
+            _ => Ok(()),
+        })();
+        if let Err(err) = step {
+            budget.remaining_bytes = remaining;
+            return Ok(Err(err));
+        }
+    }
+    budget.remaining_bytes = remaining;
+    if !stack.is_empty() {
+        return Ok(Err("unterminated YAML collection".to_owned()));
+    }
+    control.checkpoint()?;
+    Ok(Ok(root))
+}
+
 #[cfg(test)]
 fn parse_yaml_value(input: &str, max_nesting_depth: usize) -> Result<Value, String> {
     let control = OperationControl::new();

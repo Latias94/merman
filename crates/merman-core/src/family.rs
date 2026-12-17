@@ -1441,6 +1441,15 @@ fn bind_variant(identity: &FamilyVariantIdentity) -> FamilyVariantDefinition {
             combined: Some(ordered(43, crate::diagrams::agentflow::parse_agentflow_json_and_editor_facts)),
             typed: Some(ordered(43, render_agentflow)),
         },
+        DiagramTypeId::Json => variant! {
+            feature: "diagram-json",
+            identity: *identity,
+            detector: Some(ordered(44, crate::detect::detector_json)),
+            canonical_with_policy: semantic::canonical_json,
+            semantic: Some(ordered(44, BuiltInDiagramSemanticParser::Json(crate::diagrams::json::parse_json))),
+            combined: Some(ordered(44, crate::diagrams::json::parse_json_and_editor_facts)),
+            typed: Some(ordered(44, render_json)),
+        },
     }
 }
 
@@ -1536,6 +1545,7 @@ mod catalog_tests {
         (DiagramFamilyId::CYNEFIN, "cynefin"),
         (DiagramFamilyId::USECASE, "usecase"),
         (DiagramFamilyId::AGENTFLOW, "agentflow"),
+        (DiagramFamilyId::JSON, "json"),
     ];
 
     #[test]
@@ -1553,7 +1563,7 @@ mod catalog_tests {
             );
         }
 
-        assert_eq!(unique.len(), 35);
+        assert_eq!(unique.len(), 36);
         assert_eq!(DiagramFamilyId::from_id("future-family"), None);
     }
 
@@ -1676,7 +1686,7 @@ mod catalog_tests {
     #[test]
     fn selectors_cover_logical_families_once_without_infrastructure_or_aliases() {
         let selectors = merman_model::family::diagram_family_selectors();
-        assert_eq!(selectors.len(), 34);
+        assert_eq!(selectors.len(), 35);
         let mut features = BTreeSet::new();
         let mut families = BTreeSet::new();
         for selector in selectors {

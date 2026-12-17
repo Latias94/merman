@@ -38,6 +38,7 @@ all-diagrams = [
     "diagram-info",
     "diagram-ishikawa",
     "diagram-journey",
+    "diagram-json",
     "diagram-kanban",
     "diagram-mindmap",
     "diagram-packet",
@@ -74,6 +75,7 @@ diagram-git-graph = ["parity-svg", "merman-model/diagram-git-graph", "dep:merman
 diagram-info = ["parity-svg", "merman-model/diagram-info", "dep:merman-render-structured", "merman-render-structured/diagram-info"]
 diagram-ishikawa = ["parity-svg", "merman-model/diagram-ishikawa", "dep:merman-render-structured", "merman-render-structured/diagram-ishikawa"]
 diagram-journey = ["parity-svg", "merman-model/diagram-journey", "dep:merman-render-structured", "merman-render-structured/diagram-journey"]
+diagram-json = ["parity-svg", "merman-model/diagram-json", "dep:merman-render-structured", "merman-render-structured/diagram-json"]
 diagram-kanban = ["parity-svg", "merman-model/diagram-kanban", "dep:merman-render-structured", "merman-render-structured/diagram-kanban", "markdown-labels"]
 diagram-mindmap = ["parity-svg", "merman-model/diagram-mindmap", "dep:merman-render-graph", "merman-render-graph/diagram-mindmap", "merman-render-core/resources-mindmap", "markdown-labels", "merman-render-core/native-typography"]
 diagram-packet = ["parity-svg", "merman-model/diagram-packet", "dep:merman-render-structured", "merman-render-structured/diagram-packet"]

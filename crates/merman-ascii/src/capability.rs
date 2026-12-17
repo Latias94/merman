@@ -35,6 +35,7 @@ pub(crate) fn local_handler_available(diagram_type: &str) -> bool {
         "gantt" => cfg!(feature = "diagram-gantt"),
         "gitGraph" => cfg!(feature = "diagram-git-graph"),
         "journey" => cfg!(feature = "diagram-journey"),
+        "json" => cfg!(feature = "diagram-json"),
         "kanban" => cfg!(feature = "diagram-kanban"),
         "mindmap" => cfg!(feature = "diagram-mindmap"),
         "packet" => cfg!(feature = "diagram-packet"),
@@ -203,7 +204,7 @@ mod tests {
             })
             .collect::<BTreeSet<_>>();
 
-        assert_eq!(capabilities.len(), 34);
+        assert_eq!(capabilities.len(), 35);
         assert_eq!(capability_types.len(), capabilities.len());
         assert_eq!(capability_types, model_types);
         assert!(!capability_types.contains("error"));
@@ -225,6 +226,7 @@ mod tests {
                 "gantt",
                 "gitgraph",
                 "journey",
+                "json",
                 "kanban",
                 "mindmap",
                 "packet",
@@ -380,7 +382,9 @@ mod tests {
             AsciiPrimaryProjection::Diagrammatic
         );
 
-        for diagram_type in ["journey", "kanban", "mindmap", "timeline", "treeView"] {
+        for diagram_type in [
+            "journey", "json", "kanban", "mindmap", "timeline", "treeView",
+        ] {
             let capability = find(diagram_type);
             assert_eq!(
                 capability.primary_projection,

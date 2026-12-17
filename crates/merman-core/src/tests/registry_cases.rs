@@ -167,6 +167,7 @@ pub(super) const FAMILY_CHARACTERIZATION_MATRIX: &[FamilyCharacterization] = &[
     ),
     combined_family!("cynefin", "cynefin", "cynefin-beta\n  complex\n"),
     combined_family!("agentflow", "agentflow", "agentflow-beta\nA --> B\n"),
+    combined_family!("json", "json", "json\n{\"a\": 1}\n"),
     combined_family!(
         "usecase",
         "usecase",

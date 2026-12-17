@@ -600,6 +600,8 @@ pub(crate) fn sanitize_common_db_fields(model: &mut RenderSemanticModel, config:
         RenderSemanticModel::TreeView(v) => {
             crate::diagrams::tree_view::sanitize_common_db_fields(v, config)
         }
+        #[cfg(feature = "diagram-json")]
+        RenderSemanticModel::Json(v) => crate::diagrams::json::sanitize_common_db_fields(v, config),
         #[cfg(feature = "diagram-ishikawa")]
         RenderSemanticModel::Ishikawa(v) => {
             crate::diagrams::ishikawa::sanitize_common_db_fields(v, config)

@@ -34,6 +34,7 @@ all-diagrams = [
     "diagram-info",
     "diagram-ishikawa",
     "diagram-journey",
+    "diagram-json",
     "diagram-kanban",
     "diagram-mindmap",
     "diagram-packet",
@@ -66,6 +67,7 @@ ascii-diagrams = [
     "diagram-gantt",
     "diagram-git-graph",
     "diagram-journey",
+    "diagram-json",
     "diagram-kanban",
     "diagram-mindmap",
     "diagram-packet",
@@ -98,6 +100,7 @@ diagram-git-graph = ["merman-analysis?/diagram-git-graph", "merman/diagram-git-g
 diagram-info = ["merman-analysis?/diagram-info", "merman/diagram-info"]
 diagram-ishikawa = ["merman-analysis?/diagram-ishikawa", "merman/diagram-ishikawa"]
 diagram-journey = ["merman-analysis?/diagram-journey", "merman/diagram-journey"]
+diagram-json = ["merman-analysis?/diagram-json", "merman/diagram-json"]
 diagram-kanban = ["merman-analysis?/diagram-kanban", "merman/diagram-kanban"]
 diagram-mindmap = ["merman-analysis?/diagram-mindmap", "merman/diagram-mindmap"]
 diagram-packet = ["merman-analysis?/diagram-packet", "merman/diagram-packet"]

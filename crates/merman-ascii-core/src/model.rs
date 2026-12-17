@@ -56,6 +56,8 @@ pub enum AsciiDiagram<'a> {
     GitGraph(&'a merman_model::families::git_graph::GitGraphDiagramModel),
     #[cfg(feature = "diagram-journey")]
     Journey(&'a merman_model::families::journey::JourneyDiagramModel),
+    #[cfg(feature = "diagram-json")]
+    Json(&'a merman_model::families::json::JsonDiagramModel),
     #[cfg(feature = "diagram-kanban")]
     Kanban(merman_model::families::kanban::KanbanTerminalView<'a>),
     #[cfg(feature = "diagram-mindmap")]
@@ -110,6 +112,8 @@ impl<'a> AsciiDiagram<'a> {
             Self::GitGraph(_) => "gitGraph",
             #[cfg(feature = "diagram-journey")]
             Self::Journey(_) => "journey",
+            #[cfg(feature = "diagram-json")]
+            Self::Json(_) => "json",
             #[cfg(feature = "diagram-kanban")]
             Self::Kanban(_) => "kanban",
             #[cfg(feature = "diagram-mindmap")]
@@ -186,6 +190,8 @@ impl Serialize for AsciiDiagram<'_> {
             Self::GitGraph(model) => model.serialize(serializer),
             #[cfg(feature = "diagram-journey")]
             Self::Journey(model) => model.serialize(serializer),
+            #[cfg(feature = "diagram-json")]
+            Self::Json(model) => model.serialize(serializer),
             #[cfg(feature = "diagram-kanban")]
             Self::Kanban(model) => model.serialize(serializer),
             #[cfg(feature = "diagram-mindmap")]

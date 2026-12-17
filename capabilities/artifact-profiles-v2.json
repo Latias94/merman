@@ -32,7 +32,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "outputs": ["ascii", "draw-list-json", "svg"]
@@ -66,7 +66,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "outputs": ["ascii", "draw-list-json", "svg"]
@@ -91,7 +91,7 @@
         "build_target": { "kind": "host" }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone"],
         "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone"],
         "outputs": ["ascii", "draw-list-json", "jpeg", "pdf", "png", "svg"]
@@ -122,7 +122,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis"],
         "runtime_ids": ["analysis"],
         "outputs": []
@@ -178,7 +178,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "ascii", "draw-list", "fixes", "icons", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "markdown", "math", "native-fonts", "network-icons", "outlined-svg", "parallel-markdown", "pdf", "png", "rustdoc", "shell-completions", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
         "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "icons", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "markdown", "math", "native-fonts", "network-icons", "outlined-svg", "parallel-markdown", "pdf", "png", "rustdoc", "shell-completions", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
         "outputs": ["ascii", "draw-list-json", "jpeg", "pdf", "png", "svg"]
@@ -210,7 +210,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "outputs": ["ascii", "draw-list-json", "svg"]
@@ -244,7 +244,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "outputs": ["ascii", "draw-list-json", "svg"]
@@ -276,7 +276,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "outputs": ["ascii", "draw-list-json", "svg"]
@@ -301,7 +301,7 @@
         "build_target": { "kind": "host" }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "editor", "fixes"],
         "runtime_ids": ["analysis", "editor", "fixes"],
         "outputs": []
@@ -332,7 +332,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "editor", "fixes"],
         "runtime_ids": ["analysis", "editor", "fixes"],
         "outputs": []
@@ -366,7 +366,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "outputs": ["ascii", "draw-list-json", "svg"]
@@ -391,7 +391,7 @@
         "build_target": { "kind": "host" }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "ascii", "editor", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
         "runtime_ids": ["analysis", "ascii", "editor", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
         "outputs": ["ascii", "jpeg", "pdf", "png", "svg"]
@@ -416,7 +416,7 @@
         "build_target": { "kind": "host" }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis"],
         "runtime_ids": ["analysis"],
         "outputs": []
@@ -466,7 +466,7 @@
         "build_target": { "kind": "host" }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone"],
         "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone"],
         "outputs": ["ascii", "draw-list-json", "jpeg", "pdf", "png", "svg"]
@@ -491,7 +491,7 @@
         "build_target": { "kind": "host" }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": [],
         "runtime_ids": [],
         "outputs": []
@@ -516,7 +516,7 @@
         "build_target": { "kind": "host" }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "editor", "fixes"],
         "runtime_ids": ["analysis", "editor", "fixes"],
         "outputs": []
@@ -541,7 +541,7 @@
         "build_target": { "kind": "host" }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "editor", "fixes"],
         "runtime_ids": ["analysis", "editor", "fixes"],
         "outputs": []
@@ -923,7 +923,7 @@
         "build_target": { "kind": "host" }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "ascii", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone"],
         "runtime_ids": ["analysis", "ascii", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone"],
         "outputs": ["ascii", "jpeg", "pdf", "png", "svg"]
@@ -948,7 +948,7 @@
         "build_target": { "kind": "host" }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": [
           "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg", "system-clock", "system-random",
           "system-timezone", "system-timing"
@@ -1010,7 +1010,7 @@
         "build_target": { "kind": "host" }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg"],
         "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg"],
         "outputs": ["svg"]
@@ -1035,7 +1035,7 @@
         "build_target": { "kind": "host" }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["svg"],
         "runtime_ids": ["svg"],
         "outputs": ["svg"]
@@ -1060,7 +1060,7 @@
         "build_target": { "kind": "host" }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg"],
         "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg"],
         "outputs": ["svg"]
@@ -1088,7 +1088,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg"],
         "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg"],
         "outputs": ["ascii", "draw-list-json", "jpeg", "pdf", "png", "svg"]
@@ -1116,7 +1116,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg"],
         "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg"],
         "outputs": ["ascii", "draw-list-json", "jpeg", "pdf", "png", "svg"]
@@ -1144,7 +1144,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "outlined-svg", "pdf", "png", "svg"],
         "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "outlined-svg", "pdf", "png", "svg"],
         "outputs": ["ascii", "draw-list-json", "jpeg", "pdf", "png", "svg"]
@@ -1172,7 +1172,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "png", "svg"],
         "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "png", "svg"],
         "outputs": ["png", "svg"]
@@ -1200,7 +1200,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "png", "svg"],
         "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "png", "svg"],
         "outputs": ["png", "svg"]
@@ -1228,7 +1228,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "png", "svg"],
         "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "png", "svg"],
         "outputs": ["png", "svg"]
@@ -1256,7 +1256,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "layout-cytoscape", "layout-dagre", "layout-shoal", "svg"],
         "runtime_ids": [
           "analysis", "layout-cytoscape", "layout-dagre", "layout-shoal", "svg"
@@ -1286,7 +1286,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis"],
         "runtime_ids": ["analysis"],
         "outputs": []
@@ -1314,7 +1314,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "er", "flowchart", "gantt", "gitGraph", "journey", "kanban", "mindmap", "packet", "pie", "requirement", "sequence", "state", "swimlane", "timeline", "treeView", "usecase", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "er", "flowchart", "gantt", "gitGraph", "journey", "json", "kanban", "mindmap", "packet", "pie", "requirement", "sequence", "state", "swimlane", "timeline", "treeView", "usecase", "xychart", "zenuml"],
         "capabilities": ["ascii"],
         "runtime_ids": ["ascii"],
         "outputs": ["ascii"]
@@ -1342,7 +1342,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "editor", "fixes"],
         "runtime_ids": ["analysis", "editor", "fixes"],
         "outputs": []
@@ -1370,7 +1370,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "runtime_ids": ["analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "outputs": ["ascii", "draw-list-json", "svg"]
@@ -1398,7 +1398,7 @@
         }
       },
       "expected": {
-        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
+        "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
         "capabilities": ["draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "runtime_ids": ["draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "outputs": ["draw-list-json", "svg"]

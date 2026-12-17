@@ -276,6 +276,12 @@ render_parser_controlled!(
     crate::diagrams::git_graph::parse_git_graph_model_for_render_controlled,
     RenderSemanticModel::GitGraph
 );
+#[cfg(feature = "diagram-json")]
+render_parser_controlled!(
+    render_json,
+    crate::diagrams::json::parse_json_model_for_render_controlled,
+    RenderSemanticModel::Json
+);
 #[cfg(feature = "diagram-tree-view")]
 render_parser_controlled!(
     render_tree_view,

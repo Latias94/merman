@@ -18,6 +18,8 @@ mod gantt;
 mod git_graph;
 #[cfg(feature = "diagram-journey")]
 mod journey;
+#[cfg(feature = "diagram-json")]
+mod json;
 #[cfg(feature = "diagram-kanban")]
 mod kanban;
 #[cfg(feature = "diagram-mindmap")]
@@ -42,12 +44,17 @@ pub use git_graph::{
     commit_kind as git_graph_commit_kind, complexity as git_graph_complexity,
     render_git_graph_overview, validate_commit_types as validate_git_graph_commit_types,
 };
+#[cfg(feature = "diagram-json")]
+#[doc(hidden)]
+pub use json::complexity as json_complexity;
 #[cfg(feature = "diagram-pie")]
 #[doc(hidden)]
 pub use pie::{ExactValue as ExactPieValue, render_pie_overview};
 
 #[cfg(feature = "diagram-journey")]
 use merman_model::families::journey::JourneyDiagramModel;
+#[cfg(feature = "diagram-json")]
+use merman_model::families::json::JsonDiagramModel;
 #[cfg(feature = "diagram-kanban")]
 use merman_model::families::kanban::KanbanTerminalView;
 #[cfg(feature = "diagram-mindmap")]
@@ -72,6 +79,18 @@ pub fn render_journey_model(
 ) -> Result<String> {
     execution.checkpoint(merman_model::OperationPhase::Layout)?;
     journey::render_journey_diagram(model, options, *execution)
+}
+
+#[cfg(feature = "diagram-json")]
+#[doc(hidden)]
+pub fn render_json_model(
+    model: &JsonDiagramModel,
+    collapse_depth: Option<usize>,
+    options: &AsciiRenderOptions,
+    execution: &operation::AsciiExecution<'_>,
+) -> Result<String> {
+    execution.checkpoint(merman_model::OperationPhase::Layout)?;
+    json::render_json_diagram(model, collapse_depth, options, *execution)
 }
 
 #[cfg(feature = "diagram-kanban")]

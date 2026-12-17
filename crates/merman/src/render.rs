@@ -2998,6 +2998,8 @@ fn ascii_diagram_from_full(model: &RenderSemanticModel) -> merman_ascii::AsciiDi
         RenderSemanticModel::GitGraph(model) => AsciiDiagram::GitGraph(model),
         #[cfg(feature = "diagram-journey")]
         RenderSemanticModel::Journey(model) => AsciiDiagram::Journey(model),
+        #[cfg(feature = "diagram-json")]
+        RenderSemanticModel::Json(model) => AsciiDiagram::Json(model),
         #[cfg(feature = "diagram-kanban")]
         RenderSemanticModel::Kanban(model) => AsciiDiagram::Kanban(
             merman_model::families::kanban::KanbanTerminalView::from_render(model),

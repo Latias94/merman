@@ -385,6 +385,37 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ]
   },
   {
+    "diagram_type": "json",
+    "display_name": "JSON / YAML",
+    "semantic_coverage": "partial",
+    "primary_projection": "structured_text",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "summary",
+    "limits": [
+      "outline output does not draw Mermaid 13 two-dimensional box-and-edge JSON geometry"
+    ]
+  },
+  {
     "diagram_type": "kanban",
     "display_name": "Kanban",
     "semantic_coverage": "partial",

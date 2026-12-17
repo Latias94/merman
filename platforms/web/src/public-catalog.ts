@@ -50,6 +50,7 @@ export const SUPPORTED_ASCII_DIAGRAMS = [
   "gantt",
   "gitgraph",
   "journey",
+  "json",
   "kanban",
   "mindmap",
   "packet",

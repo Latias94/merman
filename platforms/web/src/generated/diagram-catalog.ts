@@ -39,6 +39,7 @@ export const SUPPORTED_DIAGRAMS = [
   "zenuml",
   "agentflow",
   "usecase",
+  "json",
 ] as const;
 
 export const SUPPORTED_THEMES = [

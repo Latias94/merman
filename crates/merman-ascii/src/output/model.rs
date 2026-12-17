@@ -73,6 +73,8 @@ pub(crate) fn prepare_model<'a>(
         SemanticDiagramModel::GitGraph(model) => AsciiDiagram::GitGraph(model),
         #[cfg(feature = "diagram-journey")]
         SemanticDiagramModel::Journey(model) => AsciiDiagram::Journey(model),
+        #[cfg(feature = "diagram-json")]
+        SemanticDiagramModel::Json(model) => AsciiDiagram::Json(model),
         #[cfg(feature = "diagram-kanban")]
         SemanticDiagramModel::Kanban(model) => AsciiDiagram::Kanban(
             merman_model::families::kanban::KanbanTerminalView::from_model(model),
@@ -204,6 +206,10 @@ pub(super) fn complexity(
         #[cfg(feature = "diagram-journey")]
         AsciiDiagram::Journey(model) => {
             ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-json")]
+        AsciiDiagram::Json(model) => {
+            return merman_ascii_structured::json_complexity(model, resources);
         }
         #[cfg(feature = "diagram-kanban")]
         AsciiDiagram::Kanban(model) => model.complexity(),

@@ -57,6 +57,7 @@ ASCII_DIAGRAMMATIC_FAMILIES = {
 }
 ASCII_SUMMARY_FAMILIES = {
     "journey",
+    "json",
     "kanban",
     "mindmap",
     "timeline",
@@ -78,6 +79,7 @@ ASCII_FAMILIES = (
     "info",
     "ishikawa",
     "journey",
+    "json",
     "kanban",
     "mindmap",
     "packet",
@@ -115,6 +117,7 @@ ASCII_DETECTED_TYPE_MAPPINGS = (
     ("info", "info"),
     ("ishikawa", "ishikawa"),
     ("journey", "journey"),
+    ("json", "json"),
     ("kanban", "kanban"),
     ("mindmap", "mindmap"),
     ("packet", "packet"),

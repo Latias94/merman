@@ -190,6 +190,25 @@ pub(super) fn canonical_c4(
     .map_model(crate::SemanticDiagramModel::C4))
 }
 
+#[cfg(feature = "diagram-json")]
+pub(super) fn canonical_json(
+    code: &str,
+    metadata: &crate::SemanticMetadata,
+    compatibility_policy: crate::CompatibilityPolicy,
+    #[cfg(feature = "editor-facts")] editor_demand: super::EditorFactsDemand,
+    control: &crate::OperationControl,
+) -> crate::OperationControlResult<super::SemanticConstruction<crate::SemanticDiagramModel>> {
+    Ok(crate::diagrams::json::parse_json_semantic_model_controlled(
+        code,
+        metadata,
+        compatibility_policy,
+        #[cfg(feature = "editor-facts")]
+        editor_demand,
+        control,
+    )?
+    .map_model(crate::SemanticDiagramModel::Json))
+}
+
 #[cfg(feature = "diagram-tree-view")]
 pub(super) fn canonical_tree_view(
     code: &str,

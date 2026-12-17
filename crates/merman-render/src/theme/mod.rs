@@ -326,6 +326,10 @@ pub fn family_capabilities(family: crate::DiagramFamilyId) -> ThemeCapabilityFla
         crate::DiagramFamilyId::TREE_VIEW => {
             caps!(CANVAS | NODE_SURFACE | EMPHASIS | CONNECTOR | TYPOGRAPHY)
         }
+        #[cfg(feature = "diagram-json")]
+        crate::DiagramFamilyId::JSON => {
+            caps!(CANVAS | NODE_SURFACE | CONNECTOR | TYPOGRAPHY)
+        }
         #[cfg(feature = "diagram-usecase")]
         crate::DiagramFamilyId::USECASE => caps!(
             CANVAS

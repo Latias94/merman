@@ -93,6 +93,20 @@ pub(crate) fn render_primary(
             merman_ascii_structured::render_journey_model(model, options, &execution)
                 .map(_static_primary)
         }
+        #[cfg(feature = "diagram-json")]
+        AsciiDiagram::Json(model) => {
+            let collapse_depth = _source
+                .semantic_config
+                .get_path(&["json", "collapseDepth"])
+                .and_then(|value| {
+                    value
+                        .as_u64()
+                        .or_else(|| value.as_i64().filter(|n| *n >= 0).map(|n| n as u64))
+                })
+                .map(|depth| usize::try_from(depth).unwrap_or(usize::MAX));
+            merman_ascii_structured::render_json_model(model, collapse_depth, options, &execution)
+                .map(_static_primary)
+        }
         #[cfg(feature = "diagram-kanban")]
         AsciiDiagram::Kanban(model) => {
             merman_ascii_structured::render_kanban_model(*model, options, &execution)

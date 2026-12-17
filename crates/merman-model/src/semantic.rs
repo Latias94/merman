@@ -47,6 +47,8 @@ pub enum SemanticDiagramModel {
     Packet(crate::families::packet::PacketDiagramModel),
     #[cfg(feature = "diagram-tree-view")]
     TreeView(crate::families::tree_view::TreeViewDiagramModel),
+    #[cfg(feature = "diagram-json")]
+    Json(crate::families::json::JsonDiagramModel),
     #[cfg(feature = "diagram-quadrant-chart")]
     QuadrantChart(crate::families::quadrant_chart::QuadrantChartDiagramModel),
     #[cfg(feature = "diagram-radar")]

@@ -43,6 +43,7 @@ all-diagrams = [
     "diagram-info",
     "diagram-ishikawa",
     "diagram-journey",
+    "diagram-json",
     "diagram-kanban",
     "diagram-mindmap",
     "diagram-packet",
@@ -75,6 +76,7 @@ ascii-diagrams = [
     "diagram-gantt",
     "diagram-git-graph",
     "diagram-journey",
+    "diagram-json",
     "diagram-kanban",
     "diagram-mindmap",
     "diagram-packet",
@@ -105,6 +107,7 @@ diagram-git-graph = ["merman-model/diagram-git-graph", "dep:merman-core-graph", 
 diagram-info = ["merman-model/diagram-info", "dep:merman-core-structured", "merman-core-structured/diagram-info", "rich-html", "links", "css-styles", "source-config"]
 diagram-ishikawa = ["merman-model/diagram-ishikawa", "dep:merman-core-structured", "merman-core-structured/diagram-ishikawa", "rich-html", "links", "css-styles", "source-config"]
 diagram-journey = ["merman-model/diagram-journey", "dep:merman-core-structured", "merman-core-structured/diagram-journey", "rich-html", "links", "css-styles", "source-config"]
+diagram-json = ["merman-model/diagram-json", "dep:merman-core-structured", "merman-core-structured/diagram-json", "rich-html", "links", "css-styles", "source-config"]
 diagram-kanban = ["merman-model/diagram-kanban", "dep:merman-core-structured", "merman-core-structured/diagram-kanban", "rich-html", "links", "css-styles", "source-config"]
 diagram-mindmap = ["merman-model/diagram-mindmap", "dep:merman-core-graph", "merman-core-graph/diagram-mindmap", "rich-html", "links", "css-styles", "source-config"]
 diagram-packet = ["merman-model/diagram-packet", "dep:merman-core-structured", "merman-core-structured/diagram-packet", "dep:ryu-js", "rich-html", "links", "css-styles", "source-config"]

@@ -687,6 +687,37 @@ const ASCII_CAPABILITY_DEFINITIONS: &[AsciiCapabilityDefinition] = &[
         ],
     },
     AsciiCapabilityDefinition {
+        diagram_type: "json",
+        display_name: "JSON / YAML",
+        semantic_coverage: Some(AsciiSemanticCoverage::Partial),
+        primary_projection: AsciiPrimaryProjection::StructuredText,
+        structured_text_fallback: true,
+        supported_semantics: &[
+            "hierarchical object and array outlines for json, json-beta, yaml, and yaml-beta",
+            "source key order and repeated object keys",
+            "exact authored numeric text and multiline string annotations",
+            "collapseDepth and per-path folded or expanded view state",
+            "ASCII and Unicode tree connectors",
+            "quoted, terminal-safe keys and values",
+        ],
+        limits: &[
+            "outline output does not draw Mermaid 13 two-dimensional box-and-edge JSON geometry",
+            "classDef, style, and color-swatch presentation metadata are omitted from terminal output",
+        ],
+        evidence: &[
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::LocalSemanticProbe,
+                source: "crates/merman-ascii-structured/src/json.rs",
+                note: "unit tests cover ASCII/Unicode outlines, duplicate keys, exact numbers, folding, depth limits, and terminal-text escaping",
+            },
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::SupportMatrix,
+                source: "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
+                note: "support matrix classifies JSON / YAML as structured outline output",
+            },
+        ],
+    },
+    AsciiCapabilityDefinition {
         diagram_type: "kanban",
         display_name: "Kanban",
         semantic_coverage: Some(AsciiSemanticCoverage::Partial),

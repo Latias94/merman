@@ -246,6 +246,11 @@ pub(crate) fn select_family_parser_source_controlled<'source>(
     control: &OperationControl,
 ) -> OperationControlResult<PreprocessedSource<'source>> {
     control.checkpoint()?;
+    if diagram_type == "json"
+        && let Some(with_comments) = with_comments
+    {
+        return Ok(with_comments);
+    }
     if matches!(diagram_type, "agentflow" | "eventmodeling")
         && let Some(mut with_comments) = with_comments
     {
@@ -357,7 +362,16 @@ fn preprocess_source_capture_controlled<'source>(
     // The cleanup passes add only newlines and single quotes. Later config and comment
     // removal passes delete text, so the original marker set covers all of their inputs.
     let markers = PreprocessMarkers::scan(input, control)?;
-    if cleanup_text_controlled(source.mapped_mut(), markers, control)? {
+    let raw_json_source = diagram_type == Some("json")
+        || (diagram_type.is_none()
+            && policy.compatibility.is_mermaid_13()
+            && looks_like_json_diagram(source.text()));
+    let cleanup_markers = if raw_json_source {
+        markers.without(PreprocessMarkers::TAG_OPEN)
+    } else {
+        markers
+    };
+    if cleanup_text_controlled(source.mapped_mut(), cleanup_markers, control)? {
         source.set_first_line_column_offset(1);
     }
     let frontmatter = process_frontmatter_controlled(
@@ -480,8 +494,17 @@ fn finish_source_capture_controlled<'source>(
     }
 
     control.checkpoint()?;
+    let is_json_after_fm = diagram_type == Some("json")
+        || (diagram_type.is_none()
+            && policy.compatibility.is_mermaid_13()
+            && first_diagram_header_is_json(source.text()));
     let directive_blocks = if markers.contains(PreprocessMarkers::PERCENT) {
-        directive_blocks_controlled(source.text(), policy.directive_recovery, control)?
+        let scan_text = if is_json_after_fm {
+            &source.text()[..json_preamble_limit(source.text())]
+        } else {
+            source.text()
+        };
+        directive_blocks_controlled(scan_text, policy.directive_recovery, control)?
     } else {
         Vec::new()
     };
@@ -613,7 +636,7 @@ fn finish_source_capture_controlled<'source>(
     // These families opt into Mermaid's comment-preserving parser input. Keep the existing
     // edit map with that buffer so editor byte spans and domain lexer positions remain distinct.
     let preserve_comments = match diagram_type {
-        Some(diagram_type) => matches!(diagram_type, "agentflow" | "eventmodeling"),
+        Some(diagram_type) => matches!(diagram_type, "agentflow" | "eventmodeling" | "json"),
         None => {
             let header = source
                 .text()
@@ -623,6 +646,7 @@ fn finish_source_capture_controlled<'source>(
                 .unwrap_or("");
             crate::detect::detector_agentflow(header)
                 || crate::detect::detector_eventmodeling(header)
+                || (policy.compatibility.is_mermaid_13() && crate::detect::detector_json(header))
         }
     };
     let with_comments = preserve_comments.then(|| source.clone());
@@ -660,6 +684,58 @@ fn finish_source_capture_controlled<'source>(
         #[cfg(feature = "editor-facts")]
         source_config,
     })
+}
+
+fn looks_like_json_diagram(input: &str) -> bool {
+    let text = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let mut in_frontmatter = false;
+    let mut saw_frontmatter = false;
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if in_frontmatter {
+            if trimmed == "---" {
+                in_frontmatter = false;
+            }
+            continue;
+        }
+        if trimmed.is_empty() || trimmed.starts_with("%%") {
+            continue;
+        }
+        if !saw_frontmatter && trimmed == "---" {
+            in_frontmatter = true;
+            saw_frontmatter = true;
+            continue;
+        }
+        return crate::detect::detector_json(trimmed);
+    }
+    false
+}
+
+fn first_diagram_header_is_json(text: &str) -> bool {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with("%%"))
+        .is_some_and(crate::detect::detector_json)
+}
+
+fn json_preamble_limit(text: &str) -> usize {
+    #[cfg(feature = "diagram-json")]
+    {
+        merman_core_structured::json::json_preamble_end_byte(text)
+    }
+    #[cfg(not(feature = "diagram-json"))]
+    {
+        let mut offset = 0usize;
+        for raw_line in text.split_inclusive('\n') {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with("%%") {
+                offset += raw_line.len();
+                continue;
+            }
+            return offset + raw_line.len();
+        }
+        text.len()
+    }
 }
 
 pub fn diagram_config_key_for_type(diagram_type: &str) -> &str {

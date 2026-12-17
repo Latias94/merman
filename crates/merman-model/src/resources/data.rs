@@ -85,6 +85,8 @@ pub fn model_complexity_from_semantic_model(
         crate::SemanticDiagramModel::TreeView(ref model) => {
             ModelComplexity::from_serializable(model)
         }
+        #[cfg(feature = "diagram-json")]
+        crate::SemanticDiagramModel::Json(ref model) => model.model_complexity(),
         #[cfg(feature = "diagram-quadrant-chart")]
         crate::SemanticDiagramModel::QuadrantChart(ref model) => {
             ModelComplexity::from_serializable(model)

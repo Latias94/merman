@@ -55,6 +55,7 @@ const FAMILIES: &[(&str, &str)] = &[
         "journey",
         "journey\n  title Rollout\n  section Plan\n  Ship: 5: Team",
     ),
+    ("json", "json\n{\"name\": \"merman\", \"version\": 13.0}"),
     ("kanban", "kanban\n  Todo[To do]\n    task[Ship]"),
     ("mindmap", MINDMAP),
     ("packet", "packet-beta\n0-7: \"Version\"\n8-15: \"Length\""),
@@ -110,7 +111,7 @@ const FAMILIES: &[(&str, &str)] = &[
 #[test]
 fn default_svg_entry_points_render_every_family() {
     let covered: BTreeSet<_> = FAMILIES.iter().map(|(family, _)| *family).collect();
-    assert_eq!(covered.len(), 34);
+    assert_eq!(covered.len(), 35);
     assert_eq!(
         covered,
         diagram_family_selectors()
@@ -435,5 +436,98 @@ fn native_compact_remains_well_formed_with_readable_and_resvg_safe() {
             !svg.descendants()
                 .any(|node| node.has_tag_name("foreignObject"))
         );
+    }
+}
+
+#[test]
+fn json_and_yaml_family_semantics_and_compat_policy() {
+    let renderer = Renderer::new();
+    for (header, body) in [
+        ("json", "{\"name\": \"merman\", \"accent\": \"#2563eb\"}"),
+        (
+            "json-beta",
+            "{\"name\": \"merman\", \"accent\": \"#2563eb\"}",
+        ),
+        ("yaml", "name: merman\naccent: \"#2563eb\""),
+        ("yaml-beta", "name: merman\naccent: \"#2563eb\""),
+    ] {
+        let source = format!("{header}\n{body}\n");
+        let svg = renderer
+            .render_svg(&source)
+            .unwrap_or_else(|err| panic!("{header}: {err}"));
+        assert_eq!(svg.evidence().family_id().as_str(), "json");
+        assert!(svg.svg().contains("merman"), "{header}");
+        assert!(svg.svg().contains("#2563eb"), "{header}");
+
+        let compact = renderer
+            .render_svg_with(
+                &source,
+                SvgRequest::default().with_output_profile(SvgOutputProfile::NativeCompact),
+                OperationControl::new(),
+            )
+            .unwrap_or_else(|err| panic!("{header} compact: {err}"));
+        assert_eq!(compact.output_profile(), SvgOutputProfile::NativeCompact);
+        assert!(compact.svg().contains("merman"), "{header} compact");
+
+        // Mermaid12 compatibility policy must NOT detect the new v13 json/yaml family.
+        let v12_err = Renderer::parity_v12().render_svg(&source).unwrap_err();
+        assert!(
+            matches!(v12_err, RenderError::NoDiagram),
+            "{header} under Mermaid12 should return NoDiagram, got {v12_err}"
+        );
+    }
+
+    // Raw-body fidelity: comments, directive-like strings, HTML tags, entities, duplicate keys.
+    let raw_json = "json\n{\n  \"comment\": \"A %% B\",\n  \"fake_dir\": \"%%{init: {'theme': 'dark'}}%%\",\n  \"html\": \"<div id=1>\",\n  \"entity\": \"#35;\",\n  \"num\": 1.0,\n  \"num\": 1e3\n}\n";
+    let raw_svg = renderer.render_svg(raw_json).unwrap();
+    assert!(raw_svg.svg().contains("A %% B"), "{}", raw_svg.svg());
+    assert!(
+        raw_svg.svg().contains("%%{init:"),
+        "fake directive must stay literal: {}",
+        raw_svg.svg()
+    );
+    assert!(
+        raw_svg.svg().contains("&lt;div id=1&gt;"),
+        "HTML must remain escaped literal: {}",
+        raw_svg.svg()
+    );
+    assert!(
+        raw_svg.svg().contains("#35;"),
+        "entity text must not decode: {}",
+        raw_svg.svg()
+    );
+    assert!(raw_svg.svg().contains("1.0"), "{}", raw_svg.svg());
+    assert!(raw_svg.svg().contains("1e3"), "{}", raw_svg.svg());
+
+    // YAML literal block with %% and key named `style:` (not a style statement).
+    let raw_yaml = "yaml\nnote: |\n  keep %% literal\nstyle: modern\n";
+    let yaml_svg = renderer.render_svg(raw_yaml).unwrap();
+    assert!(
+        yaml_svg.svg().contains("keep %% literal"),
+        "{}",
+        yaml_svg.svg()
+    );
+    assert!(yaml_svg.svg().contains("modern"), "{}", yaml_svg.svg());
+
+    // YAML anchors/aliases must be rejected by default.
+    let anchor_yaml = "yaml\nbase: &b\n  k: 1\nref: *b\n";
+    assert!(
+        renderer.render_svg(anchor_yaml).is_err(),
+        "YAML anchors must be rejected"
+    );
+
+    // collapseDepth & @{ view: expanded } override.
+    let folded_src = "---\nconfig:\n  json:\n    collapseDepth: 1\n---\njson\nopen@{ view: expanded }\n{\"closed\": {\"secret\": 1}, \"open\": {\"visible\": 2}}\n";
+    let folded_svg = renderer.render_svg(folded_src).unwrap();
+    assert!(!folded_svg.svg().contains("secret"), "{}", folded_svg.svg());
+    assert!(folded_svg.svg().contains("visible"), "{}", folded_svg.svg());
+
+    #[cfg(feature = "ascii")]
+    {
+        let ascii = renderer
+            .render_ascii("json\n{\"name\": \"merman\", \"n\": 1.0}\n")
+            .unwrap();
+        assert!(ascii.text().contains("merman"), "{}", ascii.text());
+        assert!(ascii.text().contains("1.0"), "{}", ascii.text());
     }
 }

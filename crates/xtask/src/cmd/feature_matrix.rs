@@ -79,6 +79,7 @@ const ASCII_DIAGRAMS_MEMBERS: &[&str] = &[
     "diagram-gantt",
     "diagram-git-graph",
     "diagram-journey",
+    "diagram-json",
     "diagram-kanban",
     "diagram-mindmap",
     "diagram-packet",

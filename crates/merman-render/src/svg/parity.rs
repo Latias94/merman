@@ -951,6 +951,17 @@ fn render_builtin_family_artifact_raw(
                 &context,
             )
         }
+        #[cfg(feature = "diagram-json")]
+        BuiltinFamilyArtifact::Json(pair) => {
+            let diagram_id = options.diagram_id_or("json");
+            crate::json::render_json_svg(
+                pair.layout(),
+                pair.semantic(),
+                diagram_id,
+                &options.root_viewport(crate::DiagramFamilyId::JSON, diagram_id),
+                options.work_meter(),
+            )
+        }
         #[cfg(feature = "diagram-tree-view")]
         BuiltinFamilyArtifact::TreeView(artifact) => {
             use crate::tree_view::{TreeViewSvgContext, render_tree_view_diagram_svg_model};

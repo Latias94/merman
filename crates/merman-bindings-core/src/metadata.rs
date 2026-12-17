@@ -1677,6 +1677,7 @@ mod tests {
                     "gantt",
                     "gitgraph",
                     "journey",
+                    "json",
                     "kanban",
                     "mindmap",
                     "packet",
@@ -1856,7 +1857,7 @@ mod tests {
                     == "docs/rendering/ascii/ASCII_REFERENCE_COMPARISON.md#family-comparison"
         }));
 
-        assert_eq!(capabilities.len(), 34);
+        assert_eq!(capabilities.len(), 35);
 
         let json: Value = serde_json::from_slice(&ascii_capabilities_json().unwrap()).unwrap();
         let first = &json.as_array().unwrap()[0];

@@ -330,6 +330,10 @@ pub use merman_render_graph::gitgraph::{
     GitGraphArrowLayout, GitGraphBranchLayout, GitGraphCommitLayout, GitGraphDiagramLayout,
 };
 
+#[cfg(feature = "diagram-json")]
+pub use merman_render_structured::json::{
+    JsonBoxLayout, JsonDiagramLayout, JsonEdgeLayout, JsonPalette, JsonRowKind, JsonRowLayout,
+};
 #[cfg(feature = "diagram-tree-view")]
 pub use merman_render_structured::tree_view::{
     TreeViewDiagramLayout, TreeViewLineLayout, TreeViewNodeLayout,

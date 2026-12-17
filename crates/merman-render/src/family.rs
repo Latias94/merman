@@ -99,6 +99,7 @@ pub fn validate_svg_output_profile(
     let requirement =
         cfg!(feature = "diagram-requirement") && family == Some(DiagramFamilyId::REQUIREMENT);
     let usecase = cfg!(feature = "diagram-usecase") && family == Some(DiagramFamilyId::USECASE);
+    let json = cfg!(feature = "diagram-json") && family == Some(DiagramFamilyId::JSON);
     if cfg!(feature = "native-compact")
         && (sequence
             || flowchart
@@ -111,6 +112,7 @@ pub fn validate_svg_output_profile(
             || architecture
             || requirement
             || usecase
+            || json
             || kanban
             || packet
             || quadrant
@@ -228,6 +230,7 @@ pub enum RenderFamilyKind {
     XyChart,
     GitGraph,
     TreeView,
+    Json,
     Ishikawa,
     EventModeling,
     Venn,
@@ -267,6 +270,7 @@ impl RenderFamilyKind {
             DiagramFamilyId::XY_CHART => RenderFamilyKind::XyChart,
             DiagramFamilyId::GIT_GRAPH => RenderFamilyKind::GitGraph,
             DiagramFamilyId::TREE_VIEW => RenderFamilyKind::TreeView,
+            DiagramFamilyId::JSON => RenderFamilyKind::Json,
             DiagramFamilyId::ISHIKAWA => RenderFamilyKind::Ishikawa,
             DiagramFamilyId::EVENT_MODELING => RenderFamilyKind::EventModeling,
             DiagramFamilyId::VENN => RenderFamilyKind::Venn,
@@ -309,6 +313,7 @@ impl RenderFamilyKind {
             Self::XyChart => "xychart",
             Self::GitGraph => "gitGraph",
             Self::TreeView => "treeView",
+            Self::Json => "json",
             Self::Ishikawa => "ishikawa",
             Self::EventModeling => "eventmodeling",
             Self::Venn => "venn",
@@ -1320,6 +1325,8 @@ pub(crate) enum BuiltinFamilyArtifact<'parsed> {
     GitGraph(Box<GitGraphFamilyArtifact<'parsed>>),
     #[cfg(feature = "diagram-tree-view")]
     TreeView(Box<TreeViewFamilyArtifact<'parsed>>),
+    #[cfg(feature = "diagram-json")]
+    Json(Box<FamilyPair<&'parsed diagrams::json::JsonDiagramModel, JsonDiagramLayout>>),
     #[cfg(feature = "diagram-ishikawa")]
     Ishikawa(Box<IshikawaFamilyArtifact<'parsed>>),
     #[cfg(feature = "diagram-event-modeling")]
@@ -1459,6 +1466,8 @@ enum LayoutProjection<'a> {
     GitGraphDiagram(&'a GitGraphDiagramLayout),
     #[cfg(feature = "diagram-tree-view")]
     TreeViewDiagram(&'a TreeViewDiagramLayout),
+    #[cfg(feature = "diagram-json")]
+    JsonDiagram(&'a JsonDiagramLayout),
     #[cfg(feature = "diagram-ishikawa")]
     IshikawaDiagram(&'a IshikawaDiagramLayout),
     #[cfg(feature = "diagram-event-modeling")]
@@ -1544,6 +1553,8 @@ impl BuiltinFamilyArtifact<'_> {
             Self::GitGraph(_) => DiagramFamilyId::GIT_GRAPH,
             #[cfg(feature = "diagram-tree-view")]
             Self::TreeView(_) => DiagramFamilyId::TREE_VIEW,
+            #[cfg(feature = "diagram-json")]
+            Self::Json(_) => DiagramFamilyId::JSON,
             #[cfg(feature = "diagram-ishikawa")]
             Self::Ishikawa(_) => DiagramFamilyId::ISHIKAWA,
             #[cfg(feature = "diagram-event-modeling")]
@@ -1774,6 +1785,8 @@ impl BuiltinFamilyArtifact<'_> {
                     .pair
                     .compatibility_json(metadata, output_context, &control)
             }
+            #[cfg(feature = "diagram-json")]
+            Self::Json(pair) => pair.compatibility_json(metadata, output_context, &control),
             #[cfg(feature = "diagram-ishikawa")]
             Self::Ishikawa(artifact) => {
                 artifact
@@ -1878,6 +1891,8 @@ impl BuiltinFamilyArtifact<'_> {
             Self::GitGraph(artifact) => LayoutProjection::GitGraphDiagram(artifact.pair.layout()),
             #[cfg(feature = "diagram-tree-view")]
             Self::TreeView(artifact) => LayoutProjection::TreeViewDiagram(artifact.pair.layout()),
+            #[cfg(feature = "diagram-json")]
+            Self::Json(pair) => LayoutProjection::JsonDiagram(pair.layout()),
             #[cfg(feature = "diagram-ishikawa")]
             Self::Ishikawa(artifact) => LayoutProjection::IshikawaDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-event-modeling")]

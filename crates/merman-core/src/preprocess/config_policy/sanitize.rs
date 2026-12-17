@@ -133,6 +133,14 @@ fn sanitize_source_shape(
                                 crate::config::compatibility::admits_root_overlay(key, value)
                         {
                             admits
+                        } else if policy.is_mermaid_13()
+                            && let SourceConfigLocation::Section(section) = location
+                            && let Some(admits) =
+                                crate::config::compatibility::admits_section_overlay(
+                                    section, key, value,
+                                )
+                        {
+                            admits
                         } else {
                             admits_config_key(syntax, location, schema, key)
                         }

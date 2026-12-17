@@ -22,6 +22,10 @@ pub(crate) fn semantic_site_defaults(policy: CompatibilityPolicy) -> MermaidConf
             .get_or_init(|| {
                 let mut config = crate::generated::default_site_config();
                 config.set_value("maxEdges", max_edges_default(policy));
+                config.set_value(
+                    "json",
+                    serde_json::json!({ "maxValueWidth": 300, "useMaxWidth": true }),
+                );
                 config
             })
             .clone();
@@ -37,6 +41,10 @@ pub(crate) fn presentation_site_defaults(
         crate::generated::default_presentation_config().with_compatibility_policy(policy);
     if policy.is_mermaid_13() {
         config.set_computed_value("maxEdges", max_edges_default(policy));
+        config.set_computed_value(
+            "json",
+            serde_json::json!({ "maxValueWidth": 300, "useMaxWidth": true }),
+        );
     }
     config
 }
@@ -85,8 +93,21 @@ pub(crate) fn admits_root_overlay(key: &str, value: &Value) -> Option<bool> {
         "curve" => value.is_string(),
         "lineHops" => value.is_boolean() || value.is_string(),
         "markdownAlwaysOn" => value.is_boolean(),
+        "json" => value.is_object(),
         _ => return None,
     })
+}
+
+pub(crate) fn admits_section_overlay(section: &str, key: &str, value: &Value) -> Option<bool> {
+    if section == "json" {
+        return Some(match key {
+            "maxValueWidth" => value.is_number(),
+            "collapseDepth" => value.is_u64() || value.is_i64(),
+            "useMaxWidth" => value.is_boolean(),
+            _ => false,
+        });
+    }
+    None
 }
 
 pub(crate) const ROOT_FALLBACKS: [(&str, &str); 3] = [

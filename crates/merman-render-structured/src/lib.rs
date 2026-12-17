@@ -40,6 +40,9 @@ pub mod journey;
 #[cfg(all(feature = "diagram-journey", feature = "native-compact"))]
 #[doc(hidden)]
 pub use journey::with_journey_compact_scene;
+#[cfg(feature = "diagram-json")]
+#[doc(hidden)]
+pub mod json;
 #[cfg(feature = "diagram-kanban")]
 #[doc(hidden)]
 pub mod kanban;

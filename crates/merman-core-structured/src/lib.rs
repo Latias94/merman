@@ -30,6 +30,10 @@ pub mod ishikawa;
 #[doc(hidden)]
 pub mod journey;
 
+#[cfg(feature = "diagram-json")]
+#[doc(hidden)]
+pub mod json;
+
 #[cfg(feature = "diagram-kanban")]
 #[doc(hidden)]
 pub mod kanban;

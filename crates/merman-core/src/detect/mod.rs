@@ -196,6 +196,9 @@ fn matches_builtin(fact: DetectorFact, text: &str, policy: CompatibilityPolicy) 
     if fact.id == "c4" {
         return detector_c4(text, policy);
     }
+    if fact.id == "json" {
+        return policy.is_mermaid_13() && detector_json(text);
+    }
     (fact.detector)(text)
 }
 
@@ -365,6 +368,21 @@ pub(crate) fn detector_block(txt: &str) -> bool {
 
 pub(crate) fn detector_tree_view(txt: &str) -> bool {
     txt.trim_start().starts_with("treeView-beta")
+}
+
+pub(crate) fn detector_json(txt: &str) -> bool {
+    let trimmed = txt.trim_start();
+    for kw in ["json-beta", "yaml-beta", "json", "yaml"] {
+        if let Some(rest) = trimmed.strip_prefix(kw)
+            && rest
+                .chars()
+                .next()
+                .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-')
+        {
+            return true;
+        }
+    }
+    false
 }
 
 pub(crate) fn detector_ishikawa(txt: &str) -> bool {

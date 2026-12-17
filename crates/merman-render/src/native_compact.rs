@@ -489,6 +489,22 @@ pub(crate) fn with_native_compact_family_scene<T>(
                 visit,
             )
         }
+        #[cfg(feature = "diagram-json")]
+        crate::family::BuiltinFamilyArtifact::Json(pair) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("json");
+            merman_render_structured::json::with_json_compact_scene(
+                pair.layout(),
+                pair.semantic(),
+                &metadata.effective_config,
+                execution.family.session().allows_trusted_theme_css(),
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
         _ => Err(crate::family::compact_family_unavailable()),
     };
     execution.finish_diagram_id_projection()?;
@@ -511,6 +527,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         feature = "diagram-timeline",
         feature = "diagram-git-graph",
         feature = "diagram-journey",
+        feature = "diagram-json",
         feature = "diagram-c4"
     )
 ))]
