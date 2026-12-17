@@ -40,7 +40,7 @@ The Typst wrapper `@preview/merman` follows its own release track. See the
 | Diagnostics, linting, Markdown/MDX scanning, and editor facts | `merman-analysis` | crates.io |
 | Complete Rust rendering facade | `merman` | crates.io |
 | Bounded, cancellable font discovery and on-demand face loading | [`fonttide`](../../crates/fonttide/README.md) | Independent crates.io release |
-| Experimental layout of measured directed graphs with cycles and groups | `merman-layout-shoal` | Publishable workspace source crate. Bundled in default/release `merman-cli`, `@mermanjs/web`, `@mermanjs/web-render`, `@mermanjs/node`, `@mermanjs/node-wasm`, and Typst; Rust library `merman` opts in with `layout-shoal`. |
+| Layout of measured directed graphs with cycles and groups | `merman-layout-shoal` | Default for 11 families in `merman` 0.13.0. Also bundled in CLI, browser, Node, native and WASI SVG packages and Typst. |
 | A command-line renderer, linter, and exporter | `merman-cli` | GitHub Release archive or crates.io |
 | A ready-to-run language server | `merman-lsp` | GitHub Release archive or crates.io |
 | Raw Mermaid CST, incremental parsing, and syntax queries | `tree-sitter-mermaid` on crates.io or `@mermanjs/tree-sitter-mermaid` on npm | Independent grammar release |
@@ -148,8 +148,9 @@ library for Markdown recognition and HTML embedding, and the renderer owns SVG s
 isolation. The shared library does not depend on either product or select rendering features; it
 is published in the workspace dependency order before both consumers.
 
-In `0.13.0` the macro defaults to `all-diagrams`, `svg`, and `layout-shoal`. The facade also
-enables `native-compact` by default. Both default builds have zero EPL-2.0 dependencies.
+In `0.13.0` the macro and facade default to `all-diagrams`, `svg`, `layout-shoal` and
+`native-compact`. Both omit ELK, Parity and Rough. The macro adds `svg-inline-contract` for
+strict inline validation and ID relocation. Add `parity-svg` for readable output or HTML labels.
 Select `layout-cytoscape`, `layout-dagre`, `layout-elk`, and `math` individually as needed.
 The `rustdoc-static-svg` recipe explicitly selects all four layout engines and carries ELK's
 EPL-2.0 notice and source obligations. Keep the macro dependency optional to avoid compiling
@@ -361,8 +362,8 @@ differ:
 
 | Surface | Compiled capabilities | Product rationale |
 | --- | --- | --- |
-| Android, Python, Flutter | analysis, ASCII, DrawList, SVG, math, Dagre, ELK, Cytoscape | Main-line complete SVG products; published maintenance packages retain their own capabilities. |
-| Apple on main | analysis, ASCII, DrawList, SVG, math, Dagre, ELK, Cytoscape | Complete local SwiftPM package and thin remote delivery handoff; published v0.9.x remains math-free. |
+| Android, Python, Flutter | analysis, ASCII, DrawList, SVG, math, Shoal, Dagre, ELK, Cytoscape | Complete SVG products. Published maintenance packages retain their own capabilities. |
+| Apple on main | analysis, ASCII, DrawList, SVG, math, Shoal, Dagre, ELK, Cytoscape | Complete local SwiftPM package and thin remote delivery handoff. Published v0.9.x remains math-free. |
 | Typst | analysis, SVG, Dagre, Cytoscape, Shoal | Exposes `theme-catalog`, `export-theme-preset`, and `resolve-theme` through the seven-function Typst ABI. |
 | Node alpha package group | DrawList, SVG, math, Dagre, ELK, Cytoscape, Shoal | Matches the complete deterministic static-SVG interface; codecs and ambient services remain out of the prebuilt download. |
 | Browser packages | package-specific | `web-full` and `web-render` include DrawList, math, and Shoal; dedicated packages own analysis, editor, and ASCII workflows. |
@@ -373,9 +374,9 @@ Layered with `layout-grid` or `layout-layered` and a supported diagram feature. 
 reports each engine selected by the loaded artifact. Source and site `layout` settings use the
 same operation planning and admission as other backends. See [layout families](../FEATURES.md#svg-without-general-purpose-layout-engines).
 
-The C, UniFFI, Android JNI, and WASI crates also expose the experimental `layout-shoal` leaf,
-which implies `svg`. The native language packages and native C/WASI SDK archive recipes do not
-select it. Use the [artifact profile descriptor](../../capabilities/artifact-profiles-v2.json)
+The C, UniFFI, Android JNI and WASI crates expose `layout-shoal`, which implies `svg`.
+Native and WASI SVG packages include Shoal in 0.13.0. The standard and math C/WASI tiers
+omit ELK. Use the [artifact profile descriptor](../../capabilities/artifact-profiles-v2.json)
 for the exact prebuilt feature sets.
 
 Do not add another prebuilt matrix solely because another source closure compiles. A proposed SKU

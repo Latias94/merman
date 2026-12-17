@@ -46,7 +46,7 @@ than silently downgrading to partial output.
 | `cynefin` | Four domains plus central confusion/disorder region, borders, items, transitions and labels, titles, Theme v2 solid palettes. | Native Cynefin layout. | Non-classic looks, authored CSS, non-finite geometry or unresolved CSS paints/font sizes. |
 | `eventmodeling` | Swimlane bands, slices, timeline/arrows (straight in default native layout; obstacle-avoiding orthogonal polylines with `layout: shoal`), typed cards (commands, events, views, wireframes, processors, actors), titles, Theme v2 solid palettes. | Native EventModeling layout and opt-in Shoal orthogonal routing (`layout: shoal`). | Non-classic looks, unsupported HTML entities/markup, authored CSS, unresolved CSS paints. |
 | `ishikawa` | Spine, head box/shape, ribs, bones, cause labels, titles, Theme v2 solid palettes. | Native Ishikawa layout. | Non-classic looks, custom SVG head paths, authored CSS, unresolved CSS paints/font sizes. |
-| `sankey` | Flow nodes, solid-colored link ribbons (`linkColor: source`, `target`, or `#hex`), node labels, Theme v2 solid palettes. Solid default-theme links approximate Parity SVG's CSS `mix-blend-mode: multiply` using `source-over` alpha because `PaintScene` has no blend-mode primitive. | Native Sankey layout. | Default `linkColor: "gradient"` linear-gradient ribbons (use `Auto` to fall back to Parity SVG), non-classic looks, authored CSS, unresolved CSS paints. |
+| `sankey` | Flow nodes, solid-colored link ribbons (`linkColor: source`, `target`, or `#hex`), node labels, Theme v2 solid palettes. Solid default-theme links approximate Parity SVG's CSS `mix-blend-mode: multiply` using `source-over` alpha because `PaintScene` has no blend-mode primitive. | Native Sankey layout. | Explicit `linkColor: "gradient"` ribbons (Auto requires `parity-svg` for these and projects inherited defaults to solid links), non-classic looks, authored CSS, unresolved CSS paints. |
 | `wardley` | Evolution/value-chain axes, stage dividers, components, anchors, inertia bars, pipelines, evolution arrows, links, notes, annotations, titles, Theme v2 solid palettes. | Native Wardley layout. | Non-classic looks, authored CSS, unresolved CSS paints/font sizes. |
 | `venn` | Proportional circles/areas, intersection labels, text nodes, titles, Theme v2 solid palettes (requires `look: classic` explicitly because Mermaid defaults `venn.look` to `neo`; `Auto` projects `default`/`classic` when unowned). | Native Venn layout. | Non-classic looks (including default `venn.look: "neo"` in strict `NativeCompact`), raw HTML text, `!important` CSS overrides, unsupported SVG path commands, authored CSS. |
 | `zenuml` | Frame/header, participant groups, participants (including starter/actor/boundary/control/entity vector icons and emoji), lifelines, activation bars, sync/async/self/create/return messages, arrowheads, sequence numbers, all 8 fragment kinds with native vector icons, dividers, plain/multi-line Markdown comments, blur-free hard shadows. | Native ZenUML layout. | Non-classic looks, complex embedded participant SVG icons (`database`, `ec2`, `lambda`, `sqs`, `sns`, `iam`, `azurefunction`), colon-separated participant labels using `textLength`, rich Markdown comments (`Strong`/`Emphasis`/`CodeBlock`/`Html`), blurred/glow elevations, authored `text-decoration` or unresolved CSS variables/paints. |
@@ -63,8 +63,8 @@ how unavailable formulas are handled before layout.
 
 ## Feature flags and availability
 
-- **Rust (`merman` / `merman-render`):** opt in with the `draw-list` feature on `merman` (implies
-  `native-compact` and `svg`) or `native-compact` on `merman-render`, plus the desired `diagram-*`
+- **Rust (`merman` / `merman-render`):** use `merman` defaults, its `draw-list` alias for
+  `native-compact`, or `native-compact` on `merman-render`, plus the desired `diagram-*`
   and `layout-*` features. Neither feature implicitly selects diagram families or layout engines.
 - **CLI (`merman-cli`):** enabled by default (`draw-list` feature in both `default` and
   `cli-release`). Select `--format draw-list-json` (alias `draw-list`) on single-diagram `render`.
@@ -81,8 +81,8 @@ narrow custom builds.
 ## Lean Rust builds
 
 ```toml
-merman = { version = "0.12", default-features = false, features = [
-    "lean-flowchart", "layout-shoal-flat", "lean-compact-svg",
+merman = { version = "0.13.0", default-features = false, features = [
+    "lean-flowchart", "layout-shoal", "lean-compact-svg",
 ] }
 ```
 
@@ -115,8 +115,7 @@ let svg = Renderer::new().render_svg_with(
 ```
 
 `NativeCompact` SVG is an independent output profile, not a sealed `ResvgCompatibleSvg` or browser
-DOM-admission receipt. Ordinary SVG requests continue to use `MermaidV12Parity`, including with
-Theme v2.
+DOM-admission receipt. Rust and CLI default to Auto. Explicit v12 markup requires `parity-svg`.
 
 ## DrawList v1 in Rust and CLI
 

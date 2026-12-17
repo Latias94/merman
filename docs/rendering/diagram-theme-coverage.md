@@ -1,6 +1,6 @@
 # Native Theme Coverage
 
-Run `merman-cli theme list --json` and read `families[].capabilities` for the installed build. SDKs expose the same data through the `theme-catalog` metadata operation. An SVG-enabled full build has 34 logical families and 37 syntax entry points, including the Railroad dialects. [Renderer registry](../../crates/merman-render/src/theme/mod.rs) · [Capability flags](../../crates/merman-theme-contract/src/v2/mod.rs)
+Run `merman-cli theme list --json` and read `families[].capabilities` for the installed build. SDKs expose the same data through the `theme-catalog` metadata operation. A full build covers 35 logical families, including one shared family for JSON and YAML. For sketch strokes in SVG, enable `parity-svg` and `rough-svg`. [Renderer registry](../../crates/merman-render/src/theme/mod.rs) · [Capability flags](../../crates/merman-theme-contract/src/v2/mod.rs)
 
 Each renderer family maps semantic settings to visible objects. A connector color applies to Flowchart arrows, Sequence messages, and XY Chart axes. Categorical slots supply the colors of series, slices, or branches where a family consumes them. The root canvas is shared. Families apply typography during layout when it affects geometry.
 

@@ -4,14 +4,16 @@
 
 ### Added
 
-- Support `json` / `yaml` diagrams (`35` families total) and `c4-beta` block syntax under default `"mermaid-13"` compatibility.
-- Expand `NativeCompact` / `DrawList v1` / `DirectPaint` (`20/34 -> 35/35`, including Shoal-routed C4) and ASCII / Unicode (`23/34 -> 35/35`) coverage.
-- Add calibrated Arimo text metrics, `theme: "auto"` -> `"default"` alias, and opt-in `layout: "shoal"` for `eventmodeling` and `mindmap`.
+- Render JSON and YAML trees and `c4-beta` blocks under Mermaid 13. Compact SVG, DrawList v1, ASCII and Unicode cover all 35 families.
+- Select Shoal for Mindmap and EventModeling. Calibrated Arimo metrics improve label sizing, and `theme: auto` selects the default palette.
 
 ### Changed
 
-- Prebuilt native assets now prefer Shoal by default across the 11 graph families (still bundling Dagre, ELK, and Cytoscape). Set `layout.prefer_shoal: false` or `compatibility: "mermaid-12"` in Options JSON to restore Mermaid `12.4.1` behavior.
-- Adopt Mermaid 13 semantic alignment (keeping the `12.4.1` SVG DOM baseline intentionally frozen), `SecurityLevel::Stricter`, YAML anchor rejection, and fail-closed explicit layout requests. Native C / Flutter ABI `4` and Options JSON schema `4` are unchanged.
+- Flutter native assets prefer Shoal for 11 families. Competing labels use less vertical space and captions follow curved edges more closely.
+- Omitting `svg.profile` keeps Mermaid 12.4.1 Parity. Try Auto with `renderSvg(source, optionsJson: '{"svg":{"profile":"auto"}}')`.
+- Auto selects Compact for plain diagrams and Parity for explicit HTML labels, Sankey gradients and hand-drawn looks. Compact draws sharper Class borders.
+- Use `"compatibility":"mermaid-12"` for legacy input and layouts or `"layout":{"prefer_shoal":false}` to disable implicit Shoal alone. Options JSON v4 and C ABI 4 carry forward.
+- Mermaid 13 rejects YAML anchors and unavailable explicit layouts. The `stricter` security level limits links to relative targets.
 
 ## [0.12.5] - 2026-12-16
 

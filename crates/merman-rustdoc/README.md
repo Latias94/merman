@@ -6,7 +6,7 @@ Render Mermaid diagrams as inline SVG while `cargo doc` runs. Generated rustdoc 
 
 `merman-rustdoc` rewrites Mermaid fences and `include_mmd!` lines in item documentation. Diagram failures can fail CI before documentation is published, and the resulting SVG remains part of the generated HTML.
 
-> This guide and its dependency examples cover `merman-rustdoc 0.12.5`. See the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
+> These examples target the upcoming `merman-rustdoc 0.13.0`. For a sibling checkout, replace `version = "0.13.0"` with `path = "../merman/crates/merman-rustdoc"`. [Published versions](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md)
 
 ## Quick Start
 
@@ -14,7 +14,7 @@ Keep the renderer out of ordinary builds by making it an optional documentation 
 
 ```toml
 [dependencies]
-merman-rustdoc = { version = "0.12.5", optional = true }
+merman-rustdoc = { version = "0.13.0", optional = true }
 
 [features]
 doc-diagrams = ["dep:merman-rustdoc"]
@@ -134,35 +134,24 @@ inclusion, Git rollback, and migration from this attribute form.
 
 ## Choose The Renderer Closure
 
-In `0.13.0` the macro defaults to `all-diagrams`, `svg`, and `layout-shoal`, with zero EPL-2.0
-dependencies. Add `math` for mathematical labels. For diagrams that request other layouts,
-enable `layout-dagre`, `layout-cytoscape`, or `layout-elk` explicitly. Distributing ELK requires
-the corresponding EPL-2.0 notices and source provenance.
-See the repository's
-[third-party notices](https://github.com/Latias94/merman/blob/main/THIRD_PARTY_NOTICES.md) for the
-source provenance and artifact obligations.
-
-The published `0.11.0` crate includes Dagre in this minimal Flowchart recipe:
+The 0.13.0 defaults are `all-diagrams`, `svg`, `layout-shoal` and `native-compact`. Compact
+uses `svg-inline-contract` for `sanitize = "strict"` and per-diagram ID relocation. This build
+omits ELK, Parity and Rough. For a single-family macro use the following dependency.
 
 ```toml
 [dependencies]
-merman-rustdoc = { version = "0.11.0", default-features = false, features = ["diagram-flowchart", "svg"], optional = true }
+merman-rustdoc = { version = "0.13.0", default-features = false, features = ["diagram-flowchart", "native-compact", "layout-shoal"], optional = true }
 ```
 
 | Feature | Adds |
 | --- | --- |
-| `svg` | Base deterministic SVG renderer |
-| `layout-shoal` | Default graph layout engine, implies `svg` |
-| `layout-cytoscape` | Architecture and other Cytoscape-backed layouts; implies `svg` |
-| `layout-dagre` | Explicit Dagre layout, implies `svg` |
-| `layout-elk` | ELK-backed layouts; implies `svg` |
-| `math` | RaTeX math rendering; implies `svg` |
-
-In the current checkout, select Dagre with `layout-dagre`:
-
-```toml
-merman-rustdoc = { path = "../merman/crates/merman-rustdoc", default-features = false, features = ["svg", "diagram-flowchart", "layout-dagre"], optional = true }
-```
+| `svg` | Shared SVG runtime |
+| `native-compact` | Compact producer and inline contract |
+| `parity-svg` | Parity emitter for `pipeline = "readable"` or HTML labels |
+| `rough-svg` | Hand-drawn and sketch paths alongside Parity |
+| `layout-shoal` | Default graph engine |
+| `layout-dagre`, `layout-cytoscape`, `layout-elk` | Individual legacy engines. ELK adds [EPL-2.0 obligations](https://github.com/Latias94/merman/blob/main/THIRD_PARTY_NOTICES.md). |
+| `math` | Formula rendering |
 
 Use `all-diagrams` to retain the complete parser surface. Output and layout leaves do not
 enable a diagram family when defaults are disabled. See the
@@ -276,7 +265,7 @@ assign distinct prefixes to those invocations, for example `id_prefix = "request
 adds to the automatic namespace; it does not set an exact SVG ID or remove the per-diagram and
 per-theme suffixes. Reusing one prefix on a tree still preserves instance isolation.
 
-`parity` is the default browser-oriented preset. It still runs inside the macro's embedding pipeline: deterministic
+`parity` names the default pipeline. The default producer is Compact. It still runs inside the macro's embedding pipeline: deterministic
 rendering, a transparent canvas, strict SVG admission, and isolated IDs remain the defaults.
 Changing Cargo features selects available rendering capabilities; it does not select a different
 SVG pipeline.

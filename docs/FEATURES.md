@@ -1,117 +1,132 @@
 # Choosing Merman capabilities
 
-This guide describes the current `main` source, aligning with Mermaid `13.0.0` semantics (while
-keeping the Mermaid `12.4.1` SVG DOM baseline intentionally frozen, with `elkjs 0.12.1`,
-Cytoscape `3.34.4`, and reference CLI `12.2.0`), [Theme v2](rendering/custom-diagram-themes.md),
-[Shoal layout](rendering/SHOAL_LAYOUT.md), [Outlined SVG](rendering/SVG_OUTPUT_PIPELINE.md#outlined-svg),
-and [DrawList v1](rendering/DRAW_LIST.md). Use the [host guide](release/PREBUILT_PRODUCTS.md) for
-published channel versions, the [upgrade index](release/README.md) for migration steps,
-[Choosing modes and best practices](integrations/CHOOSING_MODES.md) to pick between parity, compact
-SVG, and direct native export, and the [Rust embedding guide](rendering/RUST_EMBEDDING.md) for
-runnable Rust recipes.
+## Recommended Feature Combinations (Copy-Paste Recipes)
 
-There are four independent decisions:
+Copy one line under `[dependencies]` for 0.13.0. For development, use a sibling checkout as in
+[Embedding Merman](rendering/RUST_EMBEDDING.md).
 
-1. **Diagram families (`diagram-*` / `all-diagrams` / `core-diagrams`):** select which languages
-   have compiled data models, parsers, or renderers at the owning package.
-2. **Compiled capabilities:** choose outputs (`svg`, `outlined-svg`, `native-compact`, `png`,
-   `jpeg`, `pdf`, `ascii`), layouts (`layout-dagre`, `layout-elk`, `layout-cytoscape`,
-   `layout-shoal`, `layout-grid`, `layout-layered`), `math`, `analysis`, `fixes`, `editor`, and
-   native font or runtime adapters.
-3. **Runtime policy:** choose deterministic defaults vs. explicitly enabled native clock, time
-   zone, randomness, or font discovery.
-4. **Resource policy:** bound source size, model complexity, layout work, and output bytes.
+| Goal | Dependency |
+| --- | --- |
+| All 35 families, Auto SVG and DrawList v1 | `merman = "0.13.0"` |
+| HTML labels, CSS and Parity fallback | `merman = { version = "0.13.0", features = ["parity-svg"] }` |
+| Hand-drawn SVG | `merman = { version = "0.13.0", features = ["parity-svg", "rough-svg"] }` |
+| Mermaid 12.4.1 replay | `merman = { version = "0.13.0", features = ["parity-svg", "layout-mermaid-legacy"] }` |
+| Flowchart-only preview | `merman = { version = "0.13.0", default-features = false, features = ["lean-flowchart", "layout-shoal", "lean-compact-svg"] }` |
+| Sequence-only canvas | `merman = { version = "0.13.0", default-features = false, features = ["lean-sequence", "lean-draw-list"] }` |
+| Headless PNG and PDF | `merman = { version = "0.13.0", features = ["png", "pdf", "bundled-fonts"] }` |
+| Rustdoc inline diagrams | `merman-rustdoc = "0.13.0"` |
+| Terminal | `merman = { version = "0.13.0", default-features = false, features = ["ascii-diagrams", "ascii"] }` |
+| Editor with fixes | `merman = { version = "0.13.0", default-features = false, features = ["all-diagrams", "editor", "fixes"] }` |
 
-The canonical capability vocabulary is [`capabilities/feature-surface-v1.json`](../capabilities/feature-surface-v1.json).
-Reproducible release build recipes live in [`capabilities/artifact-profiles-v2.json`](../capabilities/artifact-profiles-v2.json).
+Features add capabilities. `Renderer::new()` and `SvgRequest::default()` select Auto even with
+both optional SVG features. Use `Renderer::parity_v12()` for v12 parsing, layout policy and SVG.
+[Choosing modes](integrations/CHOOSING_MODES.md) · [Upgrade guide](release/V012X_TO_V0130_UPGRADE_GUIDE.md) · [Runtime capabilities](../capabilities/generated/feature-surface-v1.md)
 
-## The short version
+## Rust facade and renderer
 
-| Capability | Meaning | Global semantic implication |
-| --- | --- | --- |
-| `svg` | Mermaid-parity SVG and layout JSON | None (facade forwards `presentation`) |
-| `draw-list` / `native-compact` | Compact native SVG (`SvgOutputProfile::NativeCompact`) and `DrawList v1` (all `35/35` logical families) | Implies `svg` (`draw-list` implies `native-compact`) |
-| `lean-draw-list` / `lean-compact-svg` | Independent `DrawList v1` and typed Compact SVG outputs for `lean-flowchart` and `lean-sequence` | None |
-| `outlined-svg` | Glyph-to-path standalone SVG export (`--svg-outlines`) | Implies `svg` and `native-fonts` |
-| `png`, `jpeg`, `pdf` | Independent native image and vector PDF exports | Facade forwards `svg`; independent of `system-fonts` |
-| `analysis` | Diagnostics, validation, Markdown/MDX scanning, and semantic analysis | None |
-| `fixes` | Requested replacement edits for analysis projections (`FixGeneration::Generate`) | Implies `analysis` |
-| `editor` | Parser-backed editor intelligence (facade forwards `analysis`) | None |
-| `ascii` | Terminal ASCII / Unicode output | None |
-| `layout-dagre`, `layout-elk`, `layout-cytoscape` | Mermaid-compatible graph/mindmap/architecture layout engines | Each implies `svg` |
-| `layout-shoal` | Pure-Rust layered, swimlane, grid, card-grid, and Block orthogonal layout engine | Implies `svg` |
-| `layout-shoal-flat` | Flat-graph Shoal placement for classic Flowchart | None |
-| `layout-grid`, `layout-layered` | Mermaid 12.4 Grid and Layered engines (opt-in for source builds) | Each implies `svg` |
-| `math` | RaTeX mathematical-label rendering (opt-in on Rust facade/macro) | Implies `svg` |
-| `native-fonts`, `bundled-fonts`, `system-fonts` | Explicit font contexts, optional Cousine fallback bytes, and host font discovery | Facade/CLI forward `svg` |
-| `system-clock`, `system-timezone`, `system-random`, `system-timing` | Optional ambient OS adapters (compiled separately, opted in at runtime) | None |
-| `icons`, `markdown`, `network-icons`, `parallel-markdown`, `rustdoc`, `shell-completions`, `platform-system-font-default` | CLI workflow commands and font-query policy | Owned by `crates/merman-cli/Cargo.toml` |
+`merman` defaults to `all-diagrams`, `svg`, `layout-shoal` and `native-compact`. With defaults
+disabled, choose a family, a producer and any required layout. Cargo unifies features across
+dependencies. Inspect the final application's `cargo tree -e features`.
 
-Owner-local Rust projection features on `merman` and `merman-core` (`presentation`, `compat-json`,
-`editor-facts`) control canonical vs. full presentation data; defaults-off family selections and
-ASCII use canonical semantics without visual theme evaluation. Native binding crates
-(`merman-bindings-core`, `merman-ffi`, `merman-uniffi`, `merman-android-jni`) also expose an atomic
-`native-runtime` feature covering `system-clock` + `system-timezone` + `system-random`.
+| Feature | Owner and effect |
+| --- | --- |
+| `svg` | `merman` enables presentation, `merman-render/svg-runtime` and native theme presets. Select a producer for SVG text. |
+| `svg-runtime` | Sole default of `merman-render`. Supplies shared config, icons, label styles, bounds, safety and theme support. |
+| `native-compact` | Both crates enable native scenes and Compact SVG. The facade exposes DrawList and DirectPaint for enabled codecs. |
+| `draw-list` | Facade alias for `native-compact`. Low-level `merman-render` uses `native-compact` directly. |
+| `svg-inline-contract` | Both crates support strict inline validation and SVG ID relocation independently of the Parity emitter. |
+| `parity-svg` | Both crates add the v12 XML emitter, inline contract, CSS processing and SVG fallback. Required for HTML labels, trusted `themeCSS`, explicit Sankey gradients, retained documents and `SealedSvg` export. |
+| `rough-svg` | Both crates add `roughr-merman` for `handDrawn` and `sketch`. Include `parity-svg` for hand-drawn SVG. Neither feature enables the other. |
+| `math` | Both crates opt into formula rendering. Resource policy controls admission. |
+| `presets`, `markdown-labels` | `merman-render` switches for built-in themes and Markdown labels. |
 
-### Facade defaults and convenience groups
+Auto projects inherited HTML and Sankey settings to SVG text and solid links. Explicit settings
+that require an absent or denied capability return `MissingCapability`. The default facade resolves
+125 normal packages on Windows x64, with no ELK, `parity-svg` or `roughr-merman`.
 
-- **`merman` default features (`0.13.0`):** `all-diagrams`, `svg`, `layout-shoal`,
-  `native-compact` (zero EPL-2.0 dependencies; omits `layout-mermaid-legacy`, `math`,
-  `outlined-svg`, `png`/`jpeg`/`pdf`). On `0.12.x`, default was `all-diagrams`, `svg`,
-  `layout-cytoscape`, `layout-dagre`, `layout-elk`.
-- **`merman-rustdoc`** defaults to `all-diagrams`, `svg`, and `layout-shoal`. Select other
-  layout engines and `math` explicitly.
-- **`ascii-diagrams`** aliases `all-diagrams` now that ASCII covers all 35 families.
-  Select `ascii` separately on `merman` to enable terminal output.
-- **`core-diagrams`** (`merman`): Flowchart, Sequence, Class, State, ER, Gantt, Mindmap,
-  Architecture, Block, C4, Pie, and XY Chart. Pair with an output and layout feature.
-- **`layout-mermaid-legacy`** (`merman`): `layout-dagre + layout-elk + layout-cytoscape`.
+## Select diagram families
 
-There is no global `preset-*` feature lattice because Cargo features are additive. Use
-`cargo tree -e features` in the final consumer workspace to verify the resolved closure and notices.
+`all-diagrams` selects 35 logical families. `ascii-diagrams` aliases it on `merman`. Add
+`ascii` for terminal text. `core-diagrams` selects Architecture, Block, C4, Class, ER,
+Flowchart, Gantt, Mindmap, Pie, Sequence, State and XYChart. Use the `diagram-*` names in the
+[manifest](../crates/merman/Cargo.toml) for a smaller allowlist. `diagram-json` accepts JSON
+and YAML headers under Mermaid 13. A parser-only build can select families alone.
+
+```toml
+merman = { version = "0.13.0", default-features = false, features = ["diagram-flowchart", "diagram-gantt", "layout-shoal", "native-compact"] }
+```
 
 ### Lean Flowchart and Sequence
 
-On `merman`, disable default features and select `lean-flowchart,layout-shoal-flat` or
-`lean-sequence`. Then select `lean-draw-list` for `Renderer::render_draw_list` or
-`lean-compact-svg` for `Renderer::render_compact_svg`. The lean input path accepts plain labels
-and uses classic appearance defaults. Rich HTML, links, authored CSS, and source configuration
-produce structured capability errors. The flat Shoal closure supports classic Flowchart nodes
-and linear routes. Compound subgraphs and `FitWidth` require the full layout capability.
-See [DrawList and Compact SVG recipes](rendering/DRAW_LIST.md#lean-rust-builds).
+`merman` and `merman-render` expose `lean-flowchart` and `lean-sequence`. Pair either with
+`lean-compact-svg` (`render_compact_svg`) or `lean-draw-list` (`render_draw_list`). Add
+`layout-shoal` or `layout-shoal-flat` for Flowchart. Sequence has built-in layout. Both
+Flowchart layouts resolve 41 normal packages per output. Lean input uses plain labels and
+classic defaults. Use regular families for rich source configuration. [Lean recipes](rendering/DRAW_LIST.md#lean-rust-builds)
 
-## Pick a workflow
+### SVG without general-purpose layout engines
 
-### Try the experimental Shoal layout
-
-Starting in `0.13.0`, default Rust builds of `merman`, `merman-cli`, `@mermanjs/web`,
-`@mermanjs/web-render`, `@mermanjs/node`, `@mermanjs/node-wasm`, native SDK packages, Typst
-(`0.7.0`), and the Playground bundle `layout-shoal` and prefer Shoal by default (with zero EPL-2.0
-dependencies in default Rust builds).
-
-Select Shoal in diagram frontmatter, CLI `--layout shoal`, or Rust
-`Renderer::builder().with_default_layout(LayoutBackend::Shoal)`:
-
-```mermaid
----
-config:
-  layout: shoal
----
-flowchart LR
-    A[Review] -->|approved| B[Publish]
+```toml
+merman = { version = "0.13.0", default-features = false, features = ["diagram-sequence", "diagram-pie", "native-compact"] }
 ```
 
-Shoal is the default for **11 families** (Flowchart, Agentflow, Swimlane, Class, State, ER,
-Requirement, Usecase, Architecture, C4, and Block) and is also available opt-in via `layout: shoal`
-for **EventModeling** (orthogonal relation routing) and **Mindmap** (layered hierarchy, keeping
-`tidy-tree` as default) — **13 families** total. It supports `--fit-width` width adaptation and
-wide-fan folding, `swimlane.lineHops`, and interactive `ShoalLayoutFrame` edit-replay hints.
+<a id="try-the-experimental-shoal-layout"></a>
 
-See the [Shoal layout guide](rendering/SHOAL_LAYOUT.md),
-[width adaptation and preview frames](rendering/HEADLESS_LAYOUT.md#shoal-width-adaptation-and-preview-frames),
-[Playground guide](../platforms/web/README.md#try-shoal-in-playground),
-[standalone crate](../crates/merman-layout-shoal/README.md), and
-[2026-12-04 layout benchmark](performance/2026-12-04-shoal.md).
+### Layout engines
+
+| Feature | What it enables |
+| --- | --- |
+| `layout-shoal-flat` | Natural-width flat graphs and the lean bridge. |
+| `layout-shoal` | Flat support plus full Shoal including compound graphs and supported `FitWidth` adaptation. Both Shoal leaves are independent of `svg` and `parity-svg` on the facade and renderer. |
+| `layout-dagre` | Dagre via `dugong`. |
+| `layout-cytoscape` | Cytoscape layouts via `manatee`, including CoSE-Bilkent. |
+| `layout-elk` | Layered ELK, including EPL-2.0 `merman-elk-layered`. |
+| `layout-mermaid-legacy` | Facade bundle of Dagre, ELK and Cytoscape. Select individual leaves on other crates. |
+| `layout-grid`, `layout-layered` | Explicit Grid and Layered adapters for supported families. |
+
+Shoal is the implicit choice for Flowchart, Agentflow, Swimlane, Class, State, ER, Requirement,
+Usecase, Architecture, C4 and Block. Set `layout: shoal` to opt in for EventModeling or Mindmap.
+Their respective defaults are native routing and `tidy-tree`. Explicit unavailable backends
+fail under Mermaid 13. [Layout guide](rendering/SHOAL_LAYOUT.md) · [Distribution notices](../THIRD_PARTY_NOTICES.md)
+
+### Parsing, analysis and runtime
+
+- `lean-presentation` adds lightweight presentation data. `directive-config` adds source config.
+  `presentation` combines both with full presentation and `compat-json` adds Mermaid JSON.
+- `editor-facts` captures parser evidence. `analysis` adds diagnostics, `fixes` adds replacements
+  and `editor` adds editor sessions. Both `fixes` and `editor` imply `analysis`.
+- `system-clock`, `system-timezone`, `system-random` and `system-timing` expose host services
+  on the facade and renderer. `benchmark-stages` enables stage measurements and `dhat-heap`
+  is a facade profiling switch.
+
+## Export and fonts
+
+`merman-export` has empty defaults. Select `png`, `jpeg`, `pdf` or `outlined-svg` individually.
+Each includes `resource-metadata`. The corresponding `merman` feature enables `svg` and forwards
+the codec. Keep facade defaults for DirectPaint, or add `native-compact` explicitly.
+
+- `native-fonts` enables font contexts. `bundled-fonts` adds Cousine bytes.
+- `system-fonts` enables discovery. On the facade it also enables `native-fonts`.
+- `platform-font-query` enables native fonts, system discovery and platform lookups on both crates.
+
+## CLI and Rustdoc
+
+`merman-rustdoc` shares the four facade defaults. Its `native-compact` also selects
+`merman/svg-inline-contract`, so `sanitize = "strict"` and per-diagram ID relocation work in
+132 normal packages. Select `parity-svg` for `pipeline = "readable"` or `foreignObject`,
+`rough-svg` for sketch paths and `math` for formulas. It forwards `svg`, family selectors,
+`layout-shoal`, `layout-dagre`, `layout-cytoscape` and `layout-elk` separately.
+
+`merman-cli` defaults and `dist` include both SVG options, `draw-list`, all families, Shoal,
+Dagre, Cytoscape and ELK. `render` defaults to `auto`. Use `--svg-profile parity` for markup or
+`--compat mermaid12` for v12 replay. The CLI's `rustdoc` feature selects `parity-svg`,
+`markdown` and `layout-cytoscape` for static publishing with DOM rewriting.
+
+- Defaults also include `analysis`, `fixes`, `ascii`, `icons`, `markdown`, `parallel-markdown`,
+  `shell-completions`, all four export formats and all four system adapters. The distribution
+  adds `math` and `network-icons`. Optional `layout-grid` and `layout-layered` enable explicit layouts.
+- For a small source build use `--no-default-features --features diagram-flowchart,layout-shoal,draw-list`.
+  CLI layout and codec features enable `svg`. Select `draw-list` for Compact or `parity-svg` for Parity.
 
 ### Optional CLI Fonts
 
@@ -141,137 +156,24 @@ For exact CLI flags (`--font-measurement`, `--font-system`, `--font-max-bytes`,
 see [CLI Explicit Fonts](../crates/merman-cli/README.md#explicit-fonts) and
 [Matching standalone SVG labels to resvg fonts](rendering/RUST_EMBEDDING.md#match-standalone-svg-labels-to-resvg-fonts).
 
-### Workflow summary table
+## Bindings
 
-| Workflow | Recommended package | Typical selection |
-| --- | --- | --- |
-| Deterministic SVG in Rust | `merman` | Defaults (`all-diagrams + svg + layout-shoal + native-compact`), or `default-features = false, features = ["diagram-sequence", "diagram-pie", "svg"]` |
-| Lean graph SVG in Rust (no ELK) | `merman` | `default-features = false, features = ["core-diagrams", "svg", "layout-dagre"]` or `layout-shoal` |
-| SVG + DrawList v1 / NativeCompact | `merman` | Included in defaults (`native-compact`), covering all `35/35` logical families |
-| Outlined SVG, PNG, JPEG, PDF in Rust | `merman` | Add `outlined-svg`, `png`, `jpeg`, and/or `pdf` plus `system-fonts` or explicit `NativeFontContext` |
-| Lint and diagnostics | `merman-analysis` | `all-diagrams` (or `diagram-*`); add `fixes` for edits |
-| Editor library | `merman-editor-core` or `merman` | `default-features = false, features = ["all-diagrams", "editor"]` |
-| Terminal output in Rust | `merman` or `merman-ascii` | Select `ascii-diagrams` or individual `diagram-*` features with defaults disabled. Add `ascii` on `merman`. |
-| Standalone LSP server | `merman-lsp` | `--no-default-features --features all-diagrams,fixes,stdio` |
-| Complete diagram CLI | `merman-cli` | Default includes all families, Dagre/ELK/Cytoscape/Shoal, DrawList, Outlined SVG, PNG/JPEG/PDF, ASCII, analysis/fixes, Markdown, `rustdoc`, and `platform-system-font-default`; `cli-release` adds `math` and `network-icons` |
-| Checked Rustdoc fragments | `merman-cli rustdoc` | Zero renderer/proc-macro dependency in the documented crate |
-| One-step Rustdoc attribute macro | `merman-rustdoc` | Default `all-diagrams + svg + layout-shoal`, optional `math` |
-| Browser rendering / full SDK | `@mermanjs/web-render` / `@mermanjs/web` | Bundled SVG, DrawList v1, math, Dagre/ELK/Cytoscape/Shoal (full adds analysis, editor, fixes, ASCII) |
-| Node.js / SSG rendering | `@mermanjs/node` / `@mermanjs/node-wasm` | Bundled SVG, Layout JSON, Edge Geometry, DrawList v1, math, Dagre/ELK/Cytoscape/Shoal, Theme v2 |
-| Typst rendering | `@preview/merman` | Wrapper `0.7.0` bundles SVG, analysis, Dagre/ELK/Cytoscape/Shoal, and Theme v2 |
-| Native C / WASI embedding | `sdk-native-full` / `sdk-wasi-full` | Native C ABI 4 includes SVG, Outlined SVG, DrawList v1, PNG/JPEG/PDF, ASCII, analysis, fixes, math, ELK, caller fonts; WASI ABI 1 includes SVG, PNG, math, ELK, caller fonts |
-| Flutter / Python / Apple / Android | Registry / release package | Current source bundles SVG, DrawList v1, ASCII, analysis, fixes, math, Shoal (default), Dagre/ELK/Cytoscape (Flutter uses ABI 4; Python/Apple use UniFFI API 8; Android uses JNI API 2) |
+`merman-bindings-core` has empty defaults. Each transport selects its supported subset in the
+[artifact manifest](../capabilities/artifact-profiles-v2.json). Check the shipped capability catalog.
 
-## Select diagram families
-
-Positive `diagram-*` features gate data models, parsers, and family renderers across all crates.
-`merman_model::family::diagram_family_selectors()` lists all 35 selectors (`all-diagrams` is their
-union). Aliases (`graph`, `flowchart-v2`, `agentflow-beta`, `xychart-beta`) belong to their owning
-family; `diagram-flowchart` and `diagram-swimlane` are selected independently.
-
-```toml
-[dependencies]
-merman = { path = "../merman/crates/merman", default-features = false, features = ["svg", "diagram-flowchart", "diagram-gantt", "layout-dagre"] }
-```
-
-- `supported_diagrams()` reports compiled parsers; `diagram_family_capabilities()` reports all known
-  families with exact parser/editor/typed-model flags.
-- Strict parsing of a compiled-out family returns `UnsupportedDiagram` (`merman.parse.unsupported_diagram`);
-  SVG and ASCII outputs validate their own local handlers before layout.
-- See [ADR-0091](adr/0091-selectable-diagram-families.md) and
-  [handling unavailable languages and backends](rendering/RUST_EMBEDDING.md#handle-unavailable-languages-and-backends).
-
-## Rust examples
-
-### Complete SVG
-
-```toml
-[dependencies]
-merman = { path = "crates/merman", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape", "layout-dagre", "math"] }
-```
-
-```rust
-use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let output = Renderer::new().render(RenderRequest::svg(
-        "flowchart TD\n  A[Start] --> B[Done]",
-        OperationControl::new(),
-        SvgRequest::default(),
-    ))?;
-    let RenderOutput::Svg(Some(svg)) = output else {
-        return Err("no Mermaid diagram detected".into());
-    };
-    std::fs::write("diagram.svg", svg.svg())?;
-    Ok(())
-}
-```
-
-### SVG without general-purpose layout engines
-
-```toml
-[dependencies]
-merman = { path = "crates/merman", default-features = false, features = ["svg", "diagram-sequence", "diagram-pie"] }
-```
-
-Sequence and Pie own their layouts. Graph families (Flowchart, Class, State, ER, Requirement,
-Usecase, Agentflow, Swimlane) require at least one compiled graph layout engine:
-
-| Graph Cargo feature in addition to `svg` + `diagram-*` | Layout selection |
+| Selection | Binding behavior |
 | --- | --- |
-| `layout-dagre` | `layout: dagre`, or fallback when ELK is absent |
-| `layout-elk` | Mermaid 12 default (`layout: elk` / ELK algorithms; EPL-2.0) |
-| `layout-shoal` | Pure-Rust `layout: shoal` (default across 11 families; opt-in for EventModeling and Mindmap) |
-| `layout-shoal-flat` | Lean flat-graph-only `layout: shoal` subset for size-constrained Flowchart builds |
-| `layout-grid` | Mermaid 12.4 `layout: grid` (9 graph/mindmap families) |
-| `layout-layered` | Mermaid 12.4 `layout: layered` (9 graph/mindmap families) |
-| No graph engine | Default request reports missing `layout-shoal` (or `layout-elk` with `prefer_shoal: false`); explicit `layout: dagre` reports missing `layout-dagre` |
+| `svg-slim`, `svg`, `compat-json` | Slim enables the facade SVG runtime. Full `svg` adds compatibility JSON. |
+| `native-compact`, `draw-list` | Compact uses `svg-slim`. DrawList adds `svg` and the facade replay API. |
+| `parity-svg`, `rough-svg` | Each independently forwards its facade feature through `svg`. Of 53 profiles, 25 select both, 27 omit both and `rust-svg-basic` selects Parity alone. |
+| `lean-flowchart`, `lean-sequence`, `lean-compact-svg` | Narrow input and output for Web Slim. Flowchart also selects `layout-shoal-flat`. |
+| `layout-shoal`, `layout-dagre`, `layout-cytoscape`, `layout-elk`, `layout-grid`, `layout-layered` | Individual adapters with `svg`. The flat Shoal leaf is independent. |
+| `analysis`, `fixes`, `ascii`, `math` | Diagnostics, replacements, terminal output and formulas for selected families. |
+| `native-runtime`, `operation-deadlines` | Native clock, time zone and randomness, or deadline support. |
+| `export-resource-metadata`, `native-fonts`, `system-fonts`, `png`, `jpeg`, `pdf`, `outlined-svg` | Export metadata, font services and individual codecs for supporting artifacts. |
 
-With `default-features = false`, always include `layout-dagre` (or `layout-shoal` / `layout-elk`)
-when rendering graph diagrams, and allow the corresponding `RenderCapability::Layout*` when using a
-custom `RenderCapabilityPolicy`. See
-[setting an application layout default](rendering/RUST_EMBEDDING.md#set-an-application-layout-default).
-
-### Explicit system adapters and exports
-
-```toml
-[dependencies]
-merman = {
-    path = "crates/merman",
-    default-features = false,
-    features = [
-        "all-diagrams",
-        "svg",
-        "layout-dagre",
-        "layout-cytoscape",
-        "outlined-svg",
-        "png",
-        "pdf",
-        "system-fonts",
-        "system-clock",
-        "system-timezone",
-        "system-random",
-    ],
-}
-```
-
-Compiling `system-*` adapters makes them available without changing deterministic defaults; opt in
-per operation with `RenderEnvironment::try_native()` or `{"runtime_policy":"native"}`. Binding
-crates bundle those three adapters under the atomic `native-runtime` feature.
-
-## CLI and Rustdoc
-
-- **`merman-cli`:** default source builds include all families, SVG, DrawList (`draw-list`),
-  Outlined SVG (`outlined-svg`), PNG/JPEG/PDF, ASCII, analysis/fixes, Dagre/ELK/Cytoscape/Shoal,
-  local icons, Markdown/parallel Markdown, `rustdoc`, shell completions, native adapters, and
-  `platform-system-font-default`. `cli-release` additionally enables `math` and `network-icons`.
-  Build lean executables with `--no-default-features --features all-diagrams,analysis` (lint-only) or
-  `all-diagrams,markdown,layout-dagre`.
-- **Rustdoc:** choose between checked static fragments (`merman-cli rustdoc build/check`, zero
-  Merman dependencies in the documented crate) and the one-step attribute macro (`merman-rustdoc`,
-  defaults to `all-diagrams + svg + layout-shoal`, opt-in `math`).
-  See the [`merman-cli` Rustdoc guide](../crates/merman-cli/README.md#rustdoc-fragments) and
-  [`merman-rustdoc` README](../crates/merman-rustdoc/README.md).
+Omitting `svg.profile` selects Parity on Parity-capable artifacts and Auto on Compact-only builds.
+Explicit `"parity"` requires `parity-svg`. [Options JSON v4](bindings/OPTIONS_JSON.md)
 
 ## Runtime and resource policy
 
@@ -281,15 +183,3 @@ crates bundle those three adapters under the atomic `native-runtime` feature.
   rejects math even when compiled), `trusted-native` (local CLI/batch), and
   `unbounded-for-trusted-input` (trusted input with outer isolation). See
   [Resource policy](integrations/RESOURCE_POLICY.md).
-
-## Removed feature names
-
-| Removed name | Replacement |
-| --- | --- |
-| `full`, `core-full`, `tiny`, registry profiles | Disable defaults and select `diagram-*` / `all-diagrams` plus capability leaves |
-| `render` | `svg` |
-| `raster` | One or more of `png`, `jpeg`, `pdf` |
-| `cytoscape-layout`, `elk-layout` | `layout-cytoscape`, `layout-elk` |
-| `ratex-math` | `math` |
-| `host-*`, `core-host` | `system-clock`, `system-timezone`, `system-random`, `system-timing` |
-| `preset-*`, `*-no-elk` | Direct positive leaf features; use `artifact-profiles-v2.json` for release recipes |

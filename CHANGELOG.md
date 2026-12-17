@@ -6,46 +6,56 @@ The format is based on *Keep a Changelog*, and this project adheres to *Semantic
 
 ## [Unreleased]
 
-`0.13.0` aligns with Mermaid `13.0.0` semantics, makes **Shoal** the default layout (zero EPL-2.0 in default Rust builds), adds `json` / `yaml` and `c4-beta`, and reaches `35/35` coverage across both `NativeCompact` / `DrawList v1` and ASCII / Unicode. All wire, schema, and ABI version numbers remain unchanged. See [ADR-0107](docs/adr/0107-mermaid-13-alignment-and-shoal-default.md), the [upgrade guide](docs/release/V012X_TO_V0130_UPGRADE_GUIDE.md), and the [Mermaid 13 migration guide](docs/migrations/mermaid-13-0.md).
+Merman 0.13.0 adopts Mermaid 13.0.0 input semantics and keeps Mermaid 12.4.1 as the SVG Parity reference. Wire, schema and ABI versions carry forward from 0.12.x.
 
-> **Compatibility stance:** Starting in `0.13.0`, Merman tracks **Mermaid 13 semantics** (headers, syntax, config, security) rather than chasing `13.x` browser SVG/DOM parity. The Mermaid `12.4.1` SVG baseline stays intentionally frozen behind `MermaidV12Parity`, while layout and rendering advance on **Shoal** and **`PaintScene`** (`parity-svg` and `roughr` are planned to become opt-in in `0.14`).
-
-### Breaking & default changes
-
-- `merman-rustdoc` now defaults to `all-diagrams`, `svg`, and `layout-shoal`, and both `merman` and `merman-rustdoc` replace `complete-svg` and `complete-svg-elk` with explicit SVG and layout features.
-- `merman` and `merman-export` rename `experimental-system-font-query` to `platform-font-query`, and the CLI replaces its `experimental-system-font-query` and `windows-platform-font-default` aliases with `platform-system-font-default`.
-- **Zero-EPL-2.0 Rust defaults:** `merman` default features are now `["all-diagrams", "svg", "layout-shoal", "native-compact"]`, dropping `layout-elk`, `layout-dagre`, and `layout-cytoscape`. Enable `layout-mermaid-legacy` to restore them.
-- **Shoal layout by default:** `Renderer::new()` and prebuilt bindings now select Shoal across 11 graph families (`flowchart`, `agentflow`, `swimlane`, `class`, `state`, `er`, `requirement`, `usecase`, `architecture`, `c4`, `block`), keeping `MermaidV12Parity` as the default SVG profile. Set `layout.prefer_shoal: false` or `compatibility: "mermaid-12"` (`Renderer::parity_v12()`) to keep `12.4.1` behavior.
-- **Fail-closed layout requests:** Under default `Mermaid13`, requesting an uncompiled or unsupported layout (`elk`, `elk.layered`, `dagre`, `cose-bilkent`, `grid`, `layered`, `tala`) returns a typed error instead of falling back silently.
-
-### Added
-
-- **`json` / `yaml` diagram family (`34 -> 35`):** Adds `json`, `json-beta`, `yaml`, and `yaml-beta` under `Mermaid13` with iterative bounded parsing, layered SVG, `NativeCompact` / `DrawList v1`, ASCII / Unicode, `tree-sitter-mermaid`, and `merman-lsp` support.
-- **`c4-beta` block syntax:** Adds an iterative `c4-beta` parser covering `context`, `container`, `component`, `dynamic`, and `deployment` views, nested boundaries, relations, `:::tag`, `direction`, `legend`, `style`, and `editor-facts`.
-- **Opt-in Shoal for EventModeling & Mindmap (`13` total):** Explicit `layout: shoal` adds obstacle-avoiding orthogonal routing for EventModeling and layered layout (with `FitWidth`) for Mindmap, keeping `Native` and `tidy-tree` as defaults.
-- **Full `35/35` `NativeCompact` & `DrawList v1` (`20/34 -> 35/35`):** Completes native `PaintScene` / `DirectPaint` coverage for the remaining families plus Shoal-routed C4 (`Sankey` gradient links and non-classic `Venn` looks fail closed so `Auto` falls back to Parity).
-- **Full `35/35` ASCII / Unicode (`23/34 -> 35/35`):** Adds terminal renderers for the remaining 11 families alongside `json` / `yaml`, updating `ascii-diagrams` and `web-ascii`.
-- **Compatibility & CLI controls:** Adds `compatibility` (`"mermaid-13"` / `"mermaid-12"`) and `layout.prefer_shoal` to Options JSON v4, plus `--layout` and `--compat` to `merman-cli render` / `batch`.
-- **Arimo text metrics & theme aliases:** Adds calibrated Mermaid 13 Arimo glyph advance metrics (no bundled fonts) and `auto` / `classic` -> `default`, `classic-dark` -> `dark` theme aliases.
+[Choose a setup](docs/integrations/CHOOSING_MODES.md) · [Upgrade checklist](docs/release/V012X_TO_V0130_UPGRADE_GUIDE.md) · [ADR-0107](docs/adr/0107-mermaid-13-alignment-and-shoal-default.md)
 
 ### Changed
 
-- **Mermaid 13 syntax & config:** Accepts leading blank lines/comments and empty or EOF-terminated frontmatter, drops malformed directives, admits root `curve`, `lineHops`, and `markdownAlwaysOn`, assigns deterministic `subGraph<n>` IDs, handles `\\,` and unquoted `font-family` style separators, word-boundary anchors legacy C4 headers, and parses `A@{ x, y }` pins with a warning.
-- **Prebuilt artifact profiles:** 19 native SDK, binding, WASI, and Rust SVG profiles in `capabilities/artifact-profiles-v2.json` now bundle full `layout-shoal` alongside their existing tier layouts (`sdk-{native,wasi}-{standard,math}` remain EPL-2.0-free).
-- **Crisper Class `NativeCompact` borders:** Emits straight box borders and dividers instead of collinear RoughJS cubic Béziers (Parity SVG unchanged).
+- **Rust and CLI default to Auto.** `Renderer::new()`, `SvgRequest::default()` and `merman-cli render` produce `NativeCompact` for bare diagrams in all 35 families.
+- **Smaller Rust defaults.** `merman` enables `all-diagrams`, `svg`, `layout-shoal` and `native-compact`. Its 125 normal packages on Windows x64 omit EPL-2.0 ELK, `roughr-merman` and the Parity emitter.
+- Auto uses SVG text and solid Sankey links for inherited settings. Explicit HTML labels, trusted `themeCSS` and `sankey.linkColor: gradient` require `parity-svg` or return `MissingCapability`.
+- Enable `rough-svg` for `handDrawn` and `sketch` paths alongside `parity-svg` for SVG output. Adding either feature preserves Auto on plain diagrams.
+- **Rustdoc** defaults to Compact and Shoal in 132 normal packages on Windows x64. `svg-inline-contract` keeps strict inline validation and isolates diagram IDs, while readable output and HTML labels require `parity-svg`.
+- Shoal now handles 11 families by default, including C4. Mindmap defaults to `tidy-tree`, and explicit unavailable layouts raise typed errors under Mermaid 13.
+- **CLI** default and distribution builds include Parity and Rough. Use `--layout` to select an engine, `--svg-profile parity` for v12 markup or `--compat mermaid12` for v12 replay.
+- **Bindings** retain Parity when `svg.profile` is omitted on capable artifacts. Compact-only builds use Auto and reject explicit `"parity"`.
+- Set `compatibility` and `layout.prefer_shoal` in Options JSON v4 to control input and layout separately. Standard and math native/WASI SDKs include Shoal without ELK.
+- Lean Flowchart with full Shoal and either Compact SVG or DrawList now resolves 41 normal packages on Windows x64, down from 107. Both Shoal variants build independently of SVG.
+- `ascii-diagrams` now aliases `all-diagrams`. Add `ascii` for terminal rendering.
+
+### Added
+
+- **JSON and YAML** share one diagram family with collapsible trees, exact numeric text and terminal outlines. The language server and Tree-sitter recognize all four headers.
+- **`c4-beta`** supports five views, nested boundaries, relationships, tags and styling. Legacy C4 headers match at word boundaries.
+- Compact SVG, DrawList v1, DirectPaint and ASCII/Unicode now cover 35/35 families. DirectPaint exports admitted scenes without Parity, while `SealedSvg` fallback requires `parity-svg`.
+- Select `layout: shoal` for obstacle-aware EventModeling routing or layered Mindmaps with width adaptation. Class diagrams gain sharper Compact borders and dividers.
+- Calibrated Arimo metrics improve deterministic text sizing. Theme aliases `auto` and `classic` select `default`, and `classic-dark` selects `dark`.
+- Frontmatter accepts leading comments, empty blocks and closing fences at EOF. Malformed directives drop individually, and root configuration accepts `curve`, `lineHops` and `markdownAlwaysOn`.
+- Flowcharts assign stable anonymous subgraph IDs, accept escaped commas and font lists, and warn about ignored position pins. [Syntax changes](docs/migrations/mermaid-13-0.md)
+
+### Removed
+
+- `merman` and `merman-rustdoc` drop `complete-svg` and `complete-svg-elk`. For v12 replay, enable `parity-svg` and `layout-mermaid-legacy` on `merman` and call `Renderer::parity_v12()`.
+- `platform-font-query` replaces `experimental-system-font-query` on `merman` and `merman-export`. CLI builds replace the old query alias and `windows-platform-font-default` with `platform-system-font-query` and `platform-system-font-default` respectively.
 
 ### Security
 
-- **`SecurityLevel::Stricter` & legacy normalization:** Adds `stricter` (relative-only links, no YAML anchors) and normalizes deprecated `antiscript` and `sandbox` to `strict`.
-- **YAML & graph bounds:** Rejects YAML anchors/aliases under `Mermaid13`, `stricter`, or `Constrained`, shares a bounded `YamlInlineBudget` across inline metadata parsers, and sets default `maxEdges` to `5000` (`Interactive`) and `500` (`Constrained` / `Mermaid12`).
+- `stricter` allows only relative links. Deprecated `antiscript` and `sandbox` normalize to `strict`.
+- Mermaid 13, `stricter` and constrained workloads reject YAML anchors and aliases. Inline metadata shares a bounded YAML budget.
+- Interactive Mermaid 13 raises `maxEdges` to 5,000. Constrained workloads and Mermaid 12 retain 500.
 
-### Performance
+### Performance and layout quality
 
-Measured on Windows 11 `x86_64` (Intel i9-13900KF, Rust `1.100.0`, Node `v26.13.0`; [benchmark report](docs/performance/2026-12-17-mermaid-v13-ga-and-shoal-default.md)):
+Windows x64 release measurements on an Intel Core i9-13900KF. [Renderer benchmarks](docs/performance/2026-12-17-mermaid-v13-ga-and-shoal-default.md)
 
-- **Default Shoal Parity:** `1.09x–1.30x` faster than ELK Parity across all 6 graph workloads (`compare-flowchart-500`: `7.286 ms` vs. `8.155 ms`).
-- **Compact SVG size:** Shoal `NativeCompact` cuts SVG payload by `57.2%–96.4%` vs. Parity (`37.8%–52.4%` smaller than `mermaid@13.0.0`); `compare-class` Compact drops `48.1%–48.7%` (`10,809 -> 5,611 B`).
-- **Node N-API (`@mermanjs/node`):** Starts in `12.4–13.6 ms` (`4.5x–9.2x` faster than `mermaid@13.0.0`), uses `73.1–78.3 MiB` peak RSS on `compare-flowchart-500` (`-54.1%` vs. Mermaid 13), and beats `mermaid@13.0.0` on all 5 official fixtures.
+- Shoal's clearance index cut query work 86.85% across 128 compound groups (104,361 to 13,728 units), or 85.62% including construction. Clearance stayed bit-for-bit identical.
+- Reusing track storage cut median allocation time 36.61% on a dense 200-piece bipartite gap, from 735.47 µs to 466.23 µs.
+- Curved labels reuse arc-length samples per leg. Detached compound captions reuse segment buffers within the layout work budget.
+- Shoal places up to four competing labels jointly per gap, reducing extra ranks and edge-order sensitivity. Bounded sifting cut crossings 11.1% on the plateau fixture while preserving editor stability.
+- Only overloaded clusters lose curved shelves beyond 400 pieces. Curve-aware anchors cut caption drift 99.99% on the curved compound fixture.
+- Shoal Parity ran 1.09–1.30× faster than ELK Parity across six graph workloads. Compact reduced SVG bytes by 57.2–96.4% against Parity.
+- Node N-API started in 12.4–13.6 ms and used 73.1–78.3 MiB peak RSS on the 500-node Flowchart workload.
 
 ## [0.12.5] - 2026-12-16
 

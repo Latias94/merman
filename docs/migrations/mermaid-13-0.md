@@ -1,20 +1,19 @@
 # Mermaid 13.0 alignment migration
 
-Merman `0.13.0` uses a **dual-track** compatibility model anchored by
-[ADR-0107](../adr/0107-mermaid-13-alignment-and-shoal-default.md):
+Merman 0.13.0 follows [Mermaid 13.0.0](../../tools/upstreams/mermaid-v13-oracle/) for input,
+configuration and security. The [Mermaid 12.4.1 reference](../../tools/upstreams/MERMAID_REFERENCE_BUNDLE.json)
+anchors SVG Parity. [ADR-0107](../adr/0107-mermaid-13-alignment-and-shoal-default.md)
 
-- **Standing SVG parity baseline (intentionally frozen):** Mermaid `12.4.1`
-  (`9667c1be1b0735890aa3d2663b4bc3a9cd5be613`) in
-  [MERMAID_REFERENCE_BUNDLE.json](../../tools/upstreams/MERMAID_REFERENCE_BUNDLE.json) and frozen
-  `crates/merman-core/src/generated/default_config*.json` remain intentionally frozen as the stable
-  `MermaidV12Parity` anchor for drop-in DOM compatibility and snapshot tests. Merman does **not**
-  chase byte-for-byte or DOM/pixel parity with `mermaid@13.x`'s evolving browser SVG output; layout
-  and rendering quality advance on Merman's own **Shoal** engine and **`PaintScene`** pipeline
-  (`NativeCompact`, `DrawList v1`, `DirectPaint`).
-- **Mermaid 13.0.0 GA oracle:** Live behavior of `mermaid@13.0.0` GA
-  (`4a8460282dc6802e8c818d04d4be116b79d7d48a`) is tracked in the 30-case
-  [mermaid-v13-oracle](../../tools/upstreams/mermaid-v13-oracle/) suite (live GA: `detectType 28/30`,
-  `parse 25/30`, `prepare 25/30`, `render 25/30`).
+## Migrating from 0.12.x
+
+1. Replace removed SVG aggregates and font aliases using the [Cargo migration table](../release/V012X_TO_V0130_UPGRADE_GUIDE.md#upgrade-checklist).
+2. Check plain diagrams with Auto. Add `parity-svg` for v12 markup and `rough-svg` for sketch paths.
+   For legacy parsing and layouts, add `layout-mermaid-legacy` and use `Renderer::parity_v12()`.
+3. Use `--svg-profile parity` for markup or `--compat mermaid12` for full CLI replay.
+4. Add `parity-svg` to `merman-rustdoc` for readable output or HTML labels. Default Compact and
+   Shoal use `svg-inline-contract` for strict validation and per-diagram IDs.
+5. Check the deployed binding. Omitted `svg.profile` selects Parity where available and Auto on
+   Compact-only artifacts. Explicit `"parity"` requires `parity-svg`.
 
 ## Adopted in 0.13.0
 
@@ -50,8 +49,8 @@ Merman `0.13.0` uses a **dual-track** compatibility model anchored by
 
 ### Layout and output defaults (L1–L3)
 
-- **L1 (Mindmap):** Implicit `tidy-tree` layout under `Mermaid13`.
-- **L2 (Graph layout):** Implicit **Shoal** preference across the 11 default Shoal families
+- **L1 (Cargo):** `merman` defaults to `all-diagrams`, `svg`, `layout-shoal` and `native-compact`. Both Shoal leaves are independent of the SVG runtime.
+- **L2 (Graph layout):** Mindmap defaults to `tidy-tree`. Implicit **Shoal** preference across the 11 default Shoal families
   (`flowchart`, `agentflow`, `swimlane`, `class`, `state`, `er`, `requirement`, `usecase`,
   `architecture`, `c4`, `block`), plus opt-in explicit `layout: shoal` for `eventmodeling`
   (orthogonal obstacle-avoiding relation routing) and `mindmap` (layered hierarchy with `FitWidth`
@@ -61,15 +60,12 @@ Merman `0.13.0` uses a **dual-track** compatibility model anchored by
   (including `elk.layered`), `flowchart-elk`, `dagre`, `cose-bilkent`, `grid`, `layered`, and
   `tala` return typed errors when unavailable instead of silently falling back. Under `Mermaid12`,
   legacy fallback behavior (including ignoring `elk.layered`) is preserved.
-- **L3 (SVG profile):** Default stays `MermaidV12Parity`; `NativeCompact` / `DrawList v1` /
-  `DirectPaint` coverage expands from `20/34` to **`35/35`** logical families (adding `swimlane`,
-  `block`, `mindmap`, `architecture`, `requirement`, `usecase`, `json`, `info`, `cynefin`,
-  `eventmodeling`, `ishikawa`, `sankey`, `wardley`, `venn`, and `zenuml`). Sankey defaults to
-  `linkColor: "gradient"` and fails closed on gradient links so `Auto` falls back to Parity SVG
-  (solid link colors render natively); Venn defaults to `look: "neo"` and `theme: "redux-color"`
-  and requires explicit `look: "classic"` in strict `NativeCompact` while `Auto` projects
-  `default`/`classic` when unowned; ZenUML fails closed on complex embedded SVG icons and rich
-  Markdown comments.
+- **L3 (SVG profile).** `Renderer::new()`, `SvgRequest::default()` and CLI rendering select Auto.
+  All 35 bare families use Compact, including Sankey with inherited link color and Venn with
+  inherited appearance. Auto can project inherited HTML labels to SVG text. Explicit gradients,
+  HTML labels and trusted `themeCSS` require Parity. Missing capabilities fail with
+  `MissingCapability`. Adding Parity and Rough preserves Auto. Native scenes also support
+  DrawList v1 and DirectPaint across all 35 families for admitted inputs.
 
 ### New `json` / `yaml` diagram family (Fork 5B)
 
@@ -105,12 +101,6 @@ under `CompatibilityPolicy::Mermaid13` (not detected under `Mermaid12`), raising
 - `layout: tala` engine.
 - Dual `@media (prefers-color-scheme:dark)` stylesheet emission for `theme: "auto"` (normalized to
   `"default"` under `Mermaid13`).
-- `<a>`, `data-ast`, `--mermaid-*` CSS variables, and linear gradient fills (such as default
+- `<a>`, `data-ast`, `--mermaid-*` CSS variables, and linear gradient fills (such as explicit
   `sankey` gradient links) inside `NativeCompact` / `PaintScene`.
 - Unbackticked `a@{ label: "**x**" }` plain-text flip.
-- `v0.14` decoupling of `parity-svg` and `roughr` from default Rust builds (50 render `.rs` files
-  reference `roughr-merman`, an in-workspace MIT/Apache-2.0 crate, for `handDrawn` and Parity
-  paths; deferred together with `parity-svg` to keep `MermaidV12Parity` default intact in `0.13.0`).
-- **Not planned:** replacing the frozen `12.4.1` `MERMAID_REFERENCE_BUNDLE.json` with a `13.x`
-  browser DOM/pixel baseline (Merman aligns with `13.x` **semantics** and evolves rendering on Shoal
-  + `PaintScene` rather than coupling to upstream `13.x` DOM/CSS churn).

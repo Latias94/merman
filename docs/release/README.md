@@ -4,13 +4,13 @@ Use this index to choose an upgrade path by the version you have installed. Stab
 
 ## Merman 0.13.0 (unreleased)
 
-The upcoming `0.13.0` release keeps all `0.12.x` wire, schema, and ABI version numbers intact while
-adding `mermaid@13.0.0` GA dual-track alignment (`CompatibilityPolicy::Mermaid13` default,
-`Mermaid12` opt-in), switching default graph layout to **Shoal** (with zero EPL-2.0 crates in `merman`
-default Rust features and `layout-shoal` added to 19 native/WASI/Rust SVG profiles), shipping the
-single logical **`json` / `yaml`** diagram family (`35` families total), adding **`c4-beta`**,
-Arimo calibrated text metrics, and `theme: "auto"` -> `"default"`, and completing
-`NativeCompact` / `DrawList v1` / `DirectPaint` (**`35/35`**) and ASCII (**`35/35`**) coverage.
+Merman 0.13.0 adopts Mermaid 13 input semantics and preserves the 0.12.x wire, schema and ABI
+versions. Rust and CLI use Auto for SVG. Plain diagrams in all 35 families use Compact, with
+Shoal as the default layout for 11 families. The Rust library and Rustdoc macro omit ELK,
+Parity and Rough by default. [Choose a setup](../integrations/CHOOSING_MODES.md)
+
+JSON and YAML share one new family. The release adds `c4-beta`, calibrated Arimo metrics and
+theme aliases. DrawList v1, DirectPaint and terminal output cover all 35 families.
 
 - [0.12.x to 0.13.0 upgrade guide](V012X_TO_V0130_UPGRADE_GUIDE.md): Rust, CLI, and binding rollback
   recipes, feature changes, and security defaults.

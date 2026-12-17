@@ -114,7 +114,8 @@ reference cycle.
 ## Build Profiles
 
 `merman-uniffi` has no default features. The Apple and Python prebuilt recipes select analysis,
-ASCII, SVG, Dagre, ELK, Cytoscape, and math. Both omit Shoal, PNG, JPEG, PDF, and the binding-owned
+ASCII, DrawList, SVG, Shoal, Dagre, ELK, Cytoscape and math. In 0.13.0 both include `parity-svg`
+and `rough-svg`. Both omit PNG, JPEG, PDF, and the binding-owned
 `native-runtime` aggregate. `binding-generation` is only for host-side source generation and does
 not belong in a distributed runtime artifact.
 
@@ -123,7 +124,8 @@ Exact features, diagram selectors, Cargo profiles, and target sets belong to the
 [artifact recipes](../../capabilities/artifact-profiles-v2.json). Use the platform builders below
 rather than maintaining a second recipe here.
 
-Custom artifacts can select `analysis`, `ascii`, `svg`, `png`, `jpeg`, `pdf`,
+Custom artifacts can select `analysis`, `ascii`, `svg`, `native-compact`, `draw-list`,
+`parity-svg`, `rough-svg`, `png`, `jpeg`, `pdf`,
 `layout-dagre`, `layout-elk`, `layout-cytoscape`, `layout-shoal`, and `math` independently. Add `native-runtime`
 when native clock, time-zone, and random behavior is required. UniFFI exposes those adapters as
 one feature. `png`, `jpeg`, `pdf`, the layout features, and `math` all imply `svg`.

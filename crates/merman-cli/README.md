@@ -10,10 +10,11 @@ The commands in this guide target the current source checkout. Use `merman-cli -
 
 | Use case | Command |
 | --- | --- |
-| Browser SVG with Mermaid HTML labels | `merman-cli render diagram.mmd` |
+| Auto SVG for plain diagrams | `merman-cli render diagram.mmd` |
+| Browser SVG with Mermaid HTML labels | `merman-cli render diagram.mmd --svg-profile parity` |
 | SVG for viewers without the original fonts | `merman-cli render diagram.mmd --svg-outlines` |
 | SVG for resvg/usvg or fixed markup | `merman-cli render diagram.mmd --svg-pipeline resvg-safe` (defaults to `Static` generation). Use `--svg-pipeline static` for fixed browser markup. |
-| Renderer-neutral DrawList v1 JSON (`flowchart`, `sequence`, `class`, `state`, `er`) | `merman-cli render diagram.mmd --format draw-list-json` (add `--draw-list-expand-markers` to bake endpoint markers into paths) |
+| Renderer-neutral DrawList v1 JSON for admitted scenes across all 35 families | `merman-cli render diagram.mmd --format draw-list-json` (add `--draw-list-expand-markers` to bake endpoint markers into paths) |
 | PNG, JPEG, or vector PDF | `merman-cli render diagram.mmd --format png`. Use `--format jpg` or `--format pdf` for the other formats. |
 | Mermaid fences in Markdown | `merman-cli batch README.md` or `merman-cli mmdc -i README.md -o rendered.md` for mmdc compatibility |
 | Terminal ASCII, Unicode, or ANSI color | `merman-cli render diagram.mmd --format ascii -o -`. Use `--format unicode --ascii-color ansi16` for colored Unicode. |
@@ -678,6 +679,8 @@ Use repeatable `--rule RULE_ID` or `--fix STABLE_FIX_ID` selectors when automati
 
 ## Choose A Build
 
+In 0.13.0, source defaults and distribution builds compile `parity-svg` and `rough-svg`. Rendering starts in Auto. Use `--svg-profile parity` for v12 markup or `--compat mermaid12` for v12 input and layout behavior too. The `rustdoc` feature enables Parity for DOM rewriting.
+
 The source defaults to the standard diagram CLI with `all-diagrams` and the Rustdoc authoring command. For a slim binary, disable defaults and select the required `diagram-*` families plus operation leaves. Use `all-diagrams` to retain the full language surface. The recipes below select families explicitly:
 
 | Build | Capabilities |
@@ -685,14 +688,14 @@ The source defaults to the standard diagram CLI with `all-diagrams` and the Rust
 | `--no-default-features --features all-diagrams` | `detect`, `parse`, and `capabilities` |
 | `--no-default-features --features all-diagrams,analysis` | Lint and rule metadata without render dependencies or replacement generation |
 | `--no-default-features --features all-diagrams,fixes` | Lint, the fix command, and rule metadata without render dependencies |
-| `--no-default-features --features diagram-sequence,diagram-pie,svg` | Deterministic SVG using the diagram families’ own layouts |
-| `--no-default-features --features all-diagrams,native-fonts,layout-dagre` | SVG with explicit-font measurement and the Dagre adapter |
+| `--no-default-features --features diagram-sequence,diagram-pie,draw-list` | Deterministic SVG using the diagram families’ own layouts |
+| `--no-default-features --features all-diagrams,native-fonts,parity-svg,layout-dagre` | SVG with explicit-font measurement and the Dagre adapter |
 | `--no-default-features --features all-diagrams,ascii` | ASCII/Unicode without SVG |
-| `--no-default-features --features all-diagrams,markdown,layout-dagre` | Sequential native Markdown batch and SVG with Dagre |
+| `--no-default-features --features all-diagrams,markdown,parity-svg,layout-dagre` | Sequential native Markdown batch and SVG with Dagre |
 | `--no-default-features --features all-diagrams,rustdoc,layout-dagre` | Static Rustdoc fragment build/check with Dagre and Cytoscape. Add `math` for mathematical labels |
-| `--no-default-features --features all-diagrams,icons,layout-dagre` | SVG plus bounded local Iconify packs |
-| `--no-default-features --features all-diagrams,png,layout-dagre` | SVG and PNG with Dagre |
-| `--no-default-features --features all-diagrams,pdf,layout-dagre` | SVG and vector PDF with Dagre |
+| `--no-default-features --features all-diagrams,icons,parity-svg,layout-dagre` | SVG plus bounded local Iconify packs |
+| `--no-default-features --features all-diagrams,png,parity-svg,layout-dagre` | SVG and PNG with Dagre |
+| `--no-default-features --features all-diagrams,pdf,parity-svg,layout-dagre` | SVG and vector PDF with Dagre |
 
 Install a lint-only binary:
 
@@ -711,7 +714,7 @@ to allow a retry after a recoverable Layered error.
 
 The current source build requires an explicit layout leaf for defaults-off recipes that render
 ordinary graph diagrams. Default and release CLI builds include Dagre, ELK, Cytoscape, and Shoal
-(selected explicitly with `layout: shoal`). Defaults-off builds can omit `layout-shoal` or select it
+(preferred for 11 families). Defaults-off builds can omit `layout-shoal` or select it
 explicitly. [Graph layout feature recipes](https://github.com/Latias94/merman/blob/main/docs/FEATURES.md#svg-without-general-purpose-layout-engines)
 
 Use `merman-cli capabilities --json` as the machine-readable authority for the installed artifact. The document reports `schema_version: 2` and `cli_contract_version: 9`, package and pinned compatibility versions, descriptor digest, compiled commands, `diagram_families`, capabilities, and outputs. `diagram_families` lists the compiled parser families. Use the corresponding output capabilities to determine SVG or ASCII availability. SVG-enabled artifacts expose `theme list --json` for the shared theme catalog.

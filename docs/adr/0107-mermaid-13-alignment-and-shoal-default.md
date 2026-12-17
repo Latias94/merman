@@ -1,6 +1,6 @@
 # ADR 0107: Mermaid 13 alignment and Shoal by default
 
-- Status: Accepted for the v0.13 development line on 2026-12-17
+- Status: Accepted 2026-12-17, implemented in v0.13.0
 - Extends: [ADR-0104](0104-paint-scene-ir-and-dual-output-profiles.md), [ADR-0105](0105-ergonomic-feature-tiers-and-safe-facade-api.md) and [ADR-0106](0106-shoal-aesthetic-core.md)
 - Amends: [ADR-0019](0019-generated-default-config.md) for the hardened key count and versioned admission overlay
 - GA reference: [`mermaid@13.0.0`](../../tools/upstreams/mermaid-v13-oracle/ORACLE_LOCK.json), commit `4a8460282dc6802e8c818d04d4be116b79d7d48a`
@@ -32,7 +32,7 @@ Merman v0.13.0 selects four independent defaults. Each has one owner.
 | L0 — Input semantics | Source preparation | `CompatibilityPolicy::Mermaid13` |
 | L1 — Compiled features | Cargo and artifact recipes | Shoal and native Compact support in Rust, Shoal added to SDK tiers |
 | L2 — Layout | Shared graphical preparation | `prefer_shoal` for eligible families, built-in TidyTree for Mindmap |
-| L3 — SVG output | SVG profile selection | `MermaidV12Parity` |
+| L3 — SVG output | SVG profile selection | Auto in Rust and CLI, Parity on Parity-capable v4 bindings |
 
 ### L0 — Input semantic compatibility policy
 
@@ -57,7 +57,7 @@ and security policy.
   rich CSS style support, including the `rgb(...)` case that GA rejects.
 - Admit root `curve`, `lineHops` and `markdownAlwaysOn` through a versioned overlay on the
   generated config shape. Keep the 12.4.1 value and key projections reproducible.
-- Normalize `classic` to `default` and `classic-dark` to `dark` before theme-ID validation.
+- Normalize `auto` and `classic` to `default` and `classic-dark` to `dark` before theme-ID validation.
   Keep `theme: "default"` and the nine family-specific `redux-color` / `neo` defaults.
   Theme v2 remains the native authoring contract.
 
@@ -78,31 +78,28 @@ of seven. Typed host policy applies after loading the generated upstream values.
   Its ceilings include 4 MiB of parser input, 256 nesting levels and a materialization
   budget of `max(64 KiB, 16 × input bytes)`. Apply tighter operation budgets first.
   Preserve cancellation checkpoints and propagate resource failures through directive
-  recovery. Only malformed syntax qualifies for local recovery. *(Implementation note:
-  `YamlInlineBudget` and anchor rejection are wired into frontmatter, Flowchart, Agentflow, and
-  JSON/YAML in `v0.13.0`; Kanban and Sequence inline `@{ ... }` blocks are tracked as follow-up.)*
+  recovery. Only malformed syntax qualifies for local recovery.
+  The shared budget covers frontmatter, Flowchart, Agentflow, Kanban, Sequence and JSON/YAML.
 
 ### L1 — Compiled feature closure
 
-Change the `merman` Cargo default from
-`["all-diagrams", "svg", "layout-cytoscape", "layout-dagre", "layout-elk"]` to
-`["all-diagrams", "svg", "layout-shoal", "native-compact"]`.
+Both `merman` and `merman-rustdoc` default to `all-diagrams`, `svg`, `layout-shoal` and
+`native-compact`. The default builds resolve 125 and 132 unique normal packages respectively
+on Windows x64. Both omit EPL-2.0 ELK, `roughr-merman` and the Parity emitter.
 
-This removes EPL-2.0 `merman-layout-elk` and `merman-elk-layered`, plus `dugong`,
-`dugong-graphlib` and `manatee`, from the default runtime closure. Opt into legacy engines
-with `layout-mermaid-legacy` or individual leaves. `layout-layered` and `layout-grid` remain
-opt-in. Audit the actual feature combination because `ascii` can pull in `dugong` through
-`merman-ascii-graph`.
-
-Update [artifact profiles](../../capabilities/artifact-profiles-v2.json) independently.
-
-- Add `layout-shoal` to the 14 native SDK/WASI and four Rust SVG/rustdoc profiles that
-  lack it. Preserve the existing legacy layouts in each `standard`, `math` and `full` tier.
-  Keep `sdk-native-{math,standard}` and `sdk-wasi-{math,standard}` EPL-2.0-free.
-- Keep `typst-wasm` on all diagrams, analysis, SVG, Shoal, Dagre and Cytoscape, within
-  [its size budget](../release/WASM_SIZE_BUDGETS.json). Typst excludes ELK.
-- Test the `merman-rustdoc` crate's own default features independently of the explicit
-  artifact recipe and the `merman` facade default.
+- `svg` selects shared `merman-render/svg-runtime` services. `native-compact` provides the
+  native producer. The macro also enables `svg-inline-contract` for `sanitize = "strict"`,
+  browser-inline validation and ID relocation across diagrams.
+- `parity-svg` adds Mermaid 12.4.1 XML, CSS processing, HTML labels and sealed SVG fallback.
+  Enable it for readable rustdoc output. `rough-svg` independently enables RoughJS-compatible
+  hand-drawn and sketch paths. CLI defaults and distribution builds include both. The CLI's
+  `rustdoc` workflow requires Parity for static DOM rewriting.
+- `layout-shoal` and `layout-shoal-flat` are independent of SVG on the facade and renderer.
+  Lean Flowchart with either layout and either lean output resolves 41 normal packages, down
+  from 107 for full Shoal. `layout-mermaid-legacy` bundles Dagre, ELK and Cytoscape on `merman`.
+- [Artifact profiles](../../capabilities/artifact-profiles-v2.json) select both SVG options
+  in 25 recipes and neither in 27. `rust-svg-basic` selects only Parity. Standard and math
+  native/WASI SDK tiers and Typst omit ELK. Full SDKs retain their legacy engines.
 
 ### L2 — Shared layout policy
 
@@ -130,13 +127,34 @@ same decision. Changing the output target or falling back from Compact to parity
 
 ### L3 — Default SVG output profile
 
-`Renderer::new()`, the CLI and bindings emit `MermaidV12Parity` by default. This preserves
-the DOM and CSS contract while layout can change coordinates. `Renderer::fast()`, `--fast`
-and `svg.profile: "auto"` explicitly request `Auto` with Compact admission and parity
-fallback. Compiling `native-compact` makes that path available.
+`SvgRequest::default()`, `Renderer::new()` and the CLI select Auto. For all 35 bare families,
+Auto admits `NativeCompact`, projecting inherited HTML labels to SVG text and unowned Sankey
+link colors to solid paint. Adding capabilities preserves that decision. Explicit HTML labels,
+trusted `themeCSS` or `sankey.linkColor: gradient` require Parity. `handDrawn` and `sketch`
+also require Rough. Missing or denied capabilities return `MissingCapability`. Encoded export
+uses DirectPaint for admitted scenes and requires Parity for `SealedSvg` fallback.
 
-`Renderer::parity_v12()` selects `Mermaid12`, `prefer_shoal=false` and
-`MermaidV12Parity` together. Callers choose the required legacy engines at build time.
+`Renderer::parity_v12()` selects `Mermaid12`, `prefer_shoal=false` and `MermaidV12Parity`.
+Compile `parity-svg` and the required engines. CLI `--svg-profile parity` selects markup alone,
+while `--compat mermaid12` also selects legacy input and layout policy. Options JSON v4 keeps
+Parity when `svg.profile` is omitted on capable builds and selects Auto on Compact-only builds.
+Explicit `"parity"` requires the emitter.
+
+### Shoal performance and quality
+
+Both phases informed by Pele 1.13.0 shipped in 0.13.0. The measurements below use Windows x64
+release builds on an Intel Core i9-13900KF.
+
+- **Phase 1.** A bounding volume hierarchy reduced clearance query work on 128 compound groups
+  from 104,361 to 13,728 units (86.85%, or 85.62% including index construction). Clearance
+  stayed bit-for-bit identical. Reusable CSR storage in `TrackScratch` cut median track allocation
+  for a dense 200-piece bipartite gap from 735.47 µs to 466.23 µs (36.61%). Shoal caches arc-length
+  samples once per leg and reuses work-metered segment buffers for detached captions.
+- **Phase 2.** Joint placement considers up to four competing labels per gap, reducing extra ranks
+  and edge-order sensitivity. Bounded sifting after transpose reduced crossings by 11.1% on the
+  plateau fixture while preserving editor stability. The 400-piece cap applies locally so independent
+  clusters retain curved shelves. Optical anchoring reduced detached caption drift by 99.99% on the
+  curved compound fixture. S13-07 and S13-08 remain layout research.
 
 ### Family scope and compatibility disposition
 
@@ -145,15 +163,15 @@ Add one logical `json` family with `json`, `json-beta`, `yaml` and `yaml-beta` h
 entity stripping. Preserve `%%` in JSON strings and YAML block scalars. Cover nested
 objects, array fan-out, direction, class and style paths, and `collapseDepth`.
 
-Ship full SVG, `PaintScene`, `NativeCompact`, DrawList and ASCII for this family.
-Expand Compact from 20 to 26 existing families with Mindmap, Architecture, Requirement,
-Usecase, Swimlane and Block. JSON brings the target to **27/35** Compact families.
+All 35 families support Compact, DrawList v1, DirectPaint and terminal output for admitted
+inputs. The release also adds `c4-beta` blocks, calibrated Arimo advances and explicit Shoal
+for EventModeling and Mindmap. Their defaults are native routing and TidyTree respectively.
 
 | Disposition | v0.13.0 contract |
 | --- | --- |
 | Adopt | L0 additions and bounds, Shoal preference, TidyTree, theme aliases and JSON/YAML |
 | Compatibility mode | Exact 12.4.1 input semantics and historical layout fallback via the v12 policy |
-| Frozen | v12 parity reference, default SVG profile, family appearance defaults and Theme v2 |
+| Frozen | v12 parity reference, family appearance defaults and Theme v2 |
 | Defer | Breaking label interpretation, additional plugins and DOM features listed under non-goals |
 
 ### Dual-track reference contract
@@ -172,7 +190,7 @@ Usecase, Swimlane and Block. JSON brings the target to **27/35** Compact familie
 
 | Choice | Decision and trade-off |
 | --- | --- |
-| **1B** parity default vs **1A** Auto | Parity protects CSS and pan/zoom selectors. Default Auto could switch nine family appearances and repeat uncached theme materialization. Explicit fast mode gives hosts control. |
+| Auto for Rust and CLI | Bare inputs use Compact. Binding callers retain their v4 default and DOM-dependent hosts can request Parity. |
 | **2A** typed errors vs **2B** / **2C** fallback | Substitution with a warning or silent substitution can produce valid output on the wrong backend. Typed errors let callers retry deliberately. Historical fallback belongs to v12 mode. |
 | **3A** Shoal-first Rust closure vs **3B** bundled legacy engines | A smaller default dependency and license surface warrants explicit legacy features. SDK tiers preserve existing engine choices. |
 | **4A** aliases vs **4B** changing defaults | Aliases accept GA names while preserving the appearance of existing documents. A palette migration needs separate visual review. |
@@ -191,7 +209,7 @@ Usecase, Swimlane and Block. JSON brings the target to **27/35** Compact familie
   implicit and unavailable layouts with feature-reduced builds and v12 fallback fixtures.
 - Check the default Cargo dependency graph, SDK license closures, runtime capability reports,
   rustdoc defaults and Typst size budget against each actual artifact.
-- Run the frozen v12 gates with the v12 preset and required engines. Verify default DOM
+- Run the frozen v12 gates with the v12 preset and required engines. Verify Parity DOM
   selectors separately from geometry. Test all four data headers, raw scalar fidelity,
   Compact admission, DrawList replay and ASCII output against family fixtures.
 
@@ -223,17 +241,12 @@ The distinguishing property here is direct projection from layout.
 ### Migration impact
 
 Review geometry snapshots and explicit layout requests when upgrading. For v12 replay,
-enable `layout-mermaid-legacy` or the required leaves and use `Renderer::parity_v12()`.
-For faster native delivery, opt into Auto and verify the host's selector requirements.
+enable `parity-svg` and the required legacy layouts and use `Renderer::parity_v12()`.
+[Upgrade checklist](../release/V012X_TO_V0130_UPGRADE_GUIDE.md)
 
 ### Non-goals
 
 - Defer GA's plain-text flip for unbackticked `a@{ label: "**x**" }`. Preserve existing
   label behavior and keep explicit backticked Markdown in the differential corpus.
-- Defer `c4-beta`, `theme: "auto"` and `layout: tala` pending upstream publication and
-  license review for Tala. Keep [ADR-0086](0086-deterministic-text-measurement-without-vendored-font-tables.md)
-  in force for measurement and defer vendored Arimo metric tables.
-- Defer Compact `<a>`, `data-ast` and `--mermaid-*` CSS variables, plus the remaining
-  11 ASCII families from the 23/34 baseline. JSON adds its own ASCII support.
-- v0.13.0 changes layout dependencies and runtime selection. Decoupling `parity-svg`
-  and `roughr` belongs to v0.14.
+- Defer Tala, automatic dual color-scheme stylesheets, Compact hyperlinks, `data-ast`,
+  `--mermaid-*` CSS variables and gradient fills. Calibrated text advances ship without fonts.

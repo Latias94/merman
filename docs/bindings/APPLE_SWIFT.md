@@ -127,8 +127,9 @@ the shared control, but an opaque callback or encoder call may return before the
 Use worker or process isolation when the host requires hard preemption.
 
 The prebuilt XCFramework recipe supports SVG with math, `DrawList v1` JSON (`draw-list`), Dagre, ELK, and Cytoscape, plus ASCII,
-semantic/layout operations, analysis, fixes, validation, and document analysis. Shoal is available
-only in custom source builds. The default artifact
+semantic/layout operations, analysis, fixes, validation, and document analysis. In 0.13.0,
+Shoal is preferred for 11 families. Pass `{"svg":{"profile":"auto"}}` in `optionsJson` to
+prefer Compact over the binding's default Parity output. The default artifact
 still omits the PNG, JPEG, and PDF exporters. The generated export helpers remain valid for custom
 current-contract libraries; the default artifact returns `.missingCapability` with the required
 descriptor ID for those formats. Math does not add native font discovery or the C/WASI memory-font
