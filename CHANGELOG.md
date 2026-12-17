@@ -55,7 +55,7 @@ Windows x64 release measurements on an Intel Core i9-13900KF. [Renderer benchmar
 - Shoal places up to four competing labels jointly per gap, reducing extra ranks and edge-order sensitivity. Bounded sifting cut crossings 11.1% on the plateau fixture while preserving editor stability.
 - Only overloaded clusters lose curved shelves beyond 400 pieces. Curve-aware anchors cut caption drift 99.99% on the curved compound fixture.
 - Shoal Parity ran 1.09–1.30× faster than ELK Parity across six graph workloads. Compact reduced SVG bytes by 57.2–96.4% against Parity.
-- Node N-API started in 12.4–13.6 ms and used 73.1–78.3 MiB peak RSS on the 500-node Flowchart workload.
+- Node N-API initialized in 12.4–13.6 ms (Parity) and used 73.1–78.3 MiB Compact (89.7 MiB Parity) peak RSS on the 500-node Flowchart workload.
 
 ## [0.12.5] - 2026-12-16
 

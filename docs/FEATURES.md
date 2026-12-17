@@ -166,7 +166,7 @@ see [CLI Explicit Fonts](../crates/merman-cli/README.md#explicit-fonts) and
 | `svg-slim`, `svg`, `compat-json` | Slim enables the facade SVG runtime. Full `svg` adds compatibility JSON. |
 | `native-compact`, `draw-list` | Compact uses `svg-slim`. DrawList adds `svg` and the facade replay API. |
 | `parity-svg`, `rough-svg` | Each independently forwards its facade feature through `svg`. Of 53 profiles, 25 select both, 27 omit both and `rust-svg-basic` selects Parity alone. |
-| `lean-flowchart`, `lean-sequence`, `lean-compact-svg` | Narrow input and output for Web Slim. Flowchart also selects `layout-shoal-flat`. |
+| `lean-flowchart`, `lean-sequence`, `lean-compact-svg` | Narrow input and output for Web Slim. Pair `lean-flowchart` with `layout-shoal-flat` (or `layout-shoal`) separately. |
 | `layout-shoal`, `layout-dagre`, `layout-cytoscape`, `layout-elk`, `layout-grid`, `layout-layered` | Individual adapters with `svg`. The flat Shoal leaf is independent. |
 | `analysis`, `fixes`, `ascii`, `math` | Diagnostics, replacements, terminal output and formulas for selected families. |
 | `native-runtime`, `operation-deadlines` | Native clock, time zone and randomness, or deadline support. |
