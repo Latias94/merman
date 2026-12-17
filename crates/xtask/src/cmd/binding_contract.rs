@@ -66,6 +66,7 @@ const DEFAULT_NATIVE_PREBUILT_SUPPLEMENTAL_CAPABILITIES: &[CapabilityKey] = &[
     CapabilityKey::LayoutCytoscape,
     CapabilityKey::LayoutDagre,
     CapabilityKey::LayoutElk,
+    CapabilityKey::LayoutShoal,
     CapabilityKey::Math,
 ];
 const DEFAULT_NATIVE_PREBUILT_CONSTRUCTOR_SERVICES: &[ConstructorServiceKey] = &[
