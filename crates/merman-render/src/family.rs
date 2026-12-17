@@ -192,7 +192,10 @@ pub(crate) fn compact_family_unavailable() -> Error {
     }
 }
 
-#[cfg(feature = "diagram-packet")]
+#[cfg(any(
+    feature = "diagram-packet",
+    all(feature = "diagram-mindmap", feature = "layout-shoal")
+))]
 fn native_canvas_padding(session: &RenderSession) -> f64 {
     session
         .native_theme()
@@ -2500,6 +2503,22 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                     )
                 })
             }
+            #[cfg(all(feature = "diagram-mindmap", feature = "layout-shoal"))]
+            BuiltinFamilyArtifact::Mindmap(pair) => self.context.fit_width.map(|requested_width| {
+                let content_width = pair
+                    .layout()
+                    .layout()
+                    .bounds
+                    .as_ref()
+                    .map_or(0.0, |bounds| (bounds.max_x - bounds.min_x).max(0.0));
+                crate::LayoutAdaptationObservation::fit_width(
+                    requested_width,
+                    content_width
+                        + 2.0
+                            * (pair.layout().viewport_padding()
+                                + native_canvas_padding(self.context.session())),
+                )
+            }),
             _ => self.graph_placement().and_then(|layout| layout.adaptation),
         }
     }

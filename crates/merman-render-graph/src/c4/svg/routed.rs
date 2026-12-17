@@ -27,7 +27,7 @@ pub(super) struct ShaftPaint<'a> {
     pub(super) centerline: Option<&'a str>,
 }
 
-pub(super) enum ShaftGeometry<'a> {
+pub(in crate::c4) enum ShaftGeometry<'a> {
     Recorded(&'a C4PaintedShaft),
     Parsed(BezPath),
 }
@@ -42,7 +42,7 @@ impl ShaftGeometry<'_> {
             })
     }
 
-    pub(super) fn segments(&self) -> impl Iterator<Item = PathSeg> + '_ {
+    pub(in crate::c4) fn segments(&self) -> impl Iterator<Item = PathSeg> + '_ {
         let (recorded, elements) = match self {
             Self::Recorded(shaft) => (shaft.segments.as_slice(), &[][..]),
             Self::Parsed(path) => (&[][..], path.elements()),
@@ -67,7 +67,7 @@ impl ShaftGeometry<'_> {
         }
     }
 
-    pub(super) fn terminals(&self) -> [Option<PathSeg>; 2] {
+    pub(in crate::c4) fn terminals(&self) -> [Option<PathSeg>; 2] {
         match self {
             Self::Recorded(shaft) => [shaft.segments.first(), shaft.segments.last()]
                 .map(|segment| segment.map(|s| s.path)),
@@ -187,14 +187,14 @@ fn write_shaft_clip(out: &mut impl SvgOutput, diagram_id: SvgId<'_>, id: Option<
     }
 }
 
-struct LabelBacking {
-    bounds: Rect,
-    fill: Color,
+pub(in crate::c4) struct LabelBacking {
+    pub(in crate::c4) bounds: Rect,
+    pub(in crate::c4) fill: Color,
     plate: TransparentCanvasCaption,
-    outline_text: bool,
+    pub(in crate::c4) outline_text: bool,
 }
 
-fn label_backing(
+pub(in crate::c4) fn label_backing(
     relation: &C4RelLayout,
     route: &C4RoutedRelation,
     background: Option<Color>,
@@ -216,7 +216,7 @@ fn label_backing(
     })
 }
 
-pub(super) fn caption_box(
+pub(in crate::c4) fn caption_box(
     relation: &C4RelLayout,
     route: &C4RoutedRelation,
     has_backing: bool,

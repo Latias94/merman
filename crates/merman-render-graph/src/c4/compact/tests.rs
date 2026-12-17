@@ -926,31 +926,579 @@ fn images_navigation_nonfinite_coordinates_and_unprojected_elevation_fail_closed
 }
 
 #[cfg(feature = "layout-shoal")]
-#[test]
-fn shoal_context_is_rejected_before_visit() {
-    let fixture = Fixture::new(model("C4Context"), json!({}), None);
-    let routes = crate::c4::C4RoutedGeometry {
-        boundary_titles: vec![],
-        relations: vec![],
-    };
+fn shoal_model() -> C4DiagramModel {
+    serde_json::from_value(json!({
+        "c4Type": "C4Context",
+        "title": " Shoal C4 #amp; Architecture ",
+        "boundaries": [
+            {"alias": "global"},
+            {"alias": "zone", "parentBoundary": "global", "label": "Core Zone", "type": "System"}
+        ],
+        "shapes": [
+            {"alias": "user", "typeC4Shape": "person", "parentBoundary": "global", "label": "User"},
+            {"alias": "api", "typeC4Shape": "external_system", "parentBoundary": "zone", "label": "API"},
+            {"alias": "db", "typeC4Shape": "system_db", "parentBoundary": "zone", "label": "DB"}
+        ],
+        "rels": [
+            {
+                "from": "user", "to": "api", "type": "rel",
+                "label": "Uses<br/>API", "techn": "HTTPS<br/>JSON",
+                "lineColor": "#984332", "textColor": "navy",
+                "descr": "Calls #quot;API#quot;"
+            },
+            {"from": "api", "to": "db", "type": "birel", "label": "Reads #amp; writes"},
+            {"from": "db", "to": "user", "type": "rel_b", "label": "Notifies"}
+        ]
+    }))
+    .unwrap()
+}
+
+#[cfg(feature = "layout-shoal")]
+fn shoal_fixture(
+    model: C4DiagramModel,
+    config: Value,
+    native: Option<&FamilyTheme>,
+    adjust: impl FnOnce(&mut crate::c4::C4DiagramLayout),
+) -> Fixture {
+    let config = test_config(config);
+    let measurer = DeterministicTextMeasurer::default();
+    let grid_work = meter();
+    let mut base = C4Preparation {
+        model: &model,
+        config: &config,
+        native_theme: native,
+        measurer: &measurer,
+        container: Size2D::new(770.0, 600.0),
+        screen_available_width: None,
+        work_meter: &grid_work,
+    }
+    .prepare_grid()
+    .unwrap()
+    .layout()
+    .clone();
+    adjust(&mut base);
+    let (artifact, ()) = C4Preparation {
+        model: &model,
+        config: &config,
+        native_theme: native,
+        measurer: &measurer,
+        container: Size2D::new(770.0, 600.0),
+        screen_available_width: None,
+        work_meter: &meter(),
+    }
+    .prepare_canonical(|_, _, _| Ok((base, ())))
+    .unwrap();
+    Fixture {
+        model,
+        config,
+        artifact,
+        measurer,
+        operation: RuntimePolicy::deterministic().begin_operation().unwrap(),
+        canvas: None,
+        title: None,
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+fn shoal_context<'a>(
+    fixture: &'a Fixture,
+    work: &'a OperationWorkMeter,
+    routes: &'a crate::c4::C4RoutedGeometry,
+    shafts: Option<&'a [crate::c4::C4PaintedShaft]>,
+    viewport_padding: Option<[f64; 2]>,
+) -> C4SvgContext<'a> {
+    let routed = match shafts {
+        Some(shafts) => crate::c4::C4ShoalSvgRoutes::new(routes, shafts),
+        None => crate::c4::C4ShoalSvgRoutes::from(routes),
+    }
+    .with_viewport_padding(viewport_padding);
+    fixture.context(work).with_shoal(routed, &fixture.measurer)
+}
+
+#[cfg(feature = "layout-shoal")]
+fn shoal_outputs(
+    fixture: &Fixture,
+    routes: &crate::c4::C4RoutedGeometry,
+    shafts: Option<&[crate::c4::C4PaintedShaft]>,
+    viewport_padding: Option<[f64; 2]>,
+) -> (String, DrawList, String) {
+    let parity_work = meter();
+    let parity = render_c4_diagram_svg_typed(
+        &fixture.artifact,
+        &fixture.model,
+        fixture.config.as_value(),
+        fixture.title,
+        shoal_context(fixture, &parity_work, routes, shafts, viewport_padding),
+    )
+    .unwrap()
+    .into_string_for(DiagramFamilyId::C4)
+    .unwrap();
     let work = meter();
-    let context = fixture
-        .context(&work)
-        .with_shoal(&routes, &fixture.measurer);
-    assert!(matches!(
-        with_c4_compact_scene::<()>(
-            &fixture.artifact,
-            &fixture.model,
-            fixture.config.as_value(),
+    let context = shoal_context(fixture, &work, routes, shafts, viewport_padding);
+    let (draw, compact) = with_c4_compact_scene(
+        &fixture.artifact,
+        &fixture.model,
+        fixture.config.as_value(),
+        fixture.title,
+        &context,
+        |scene| {
+            let list = DrawList::from_paint_scene("c4", scene, Default::default(), &work)?;
+            let svg = write_svg(scene, id(), &work)?;
+            Ok((list, svg))
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        DrawList::from_json(&serde_json::to_string(&draw).unwrap()).unwrap(),
+        draw
+    );
+    (parity, draw, compact)
+}
+
+#[cfg(feature = "layout-shoal")]
+fn routed_relation(
+    id: &str,
+    path: &str,
+    label_origin: Option<[f64; 2]>,
+    label_reference: Option<C4TextBlockLayout>,
+    shaft_cutout: Option<Rect>,
+) -> crate::c4::C4RoutedRelation {
+    crate::c4::C4RoutedRelation {
+        id: id.to_owned(),
+        path: path.to_owned(),
+        points: Vec::new(),
+        label_origin: label_origin.map(|[x, y]| merman_render_core::LayoutPoint { x, y }),
+        label_reference: label_reference.map(Box::new),
+        shaft_cutout,
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+fn shoal_clear_routes() -> crate::c4::C4RoutedGeometry {
+    crate::c4::C4RoutedGeometry {
+        boundary_titles: vec![
             None,
-            &context,
-            |_| panic!("Shoal is not compact"),
-        ),
-        Err(Error::UnsupportedSvgOutputProfile {
-            reason: "C4 Shoal routing and caption cutouts",
-            ..
+            Some(crate::c4::C4RoutedBoundaryTitle {
+                bounds: Rect::new(160.0, 12.0, 260.0, 36.0),
+                struck: false,
+            }),
+        ],
+        relations: vec![
+            routed_relation(
+                "c4-rel-0",
+                "M20 80 L120 80 L120 140",
+                Some([70.0, 50.0]),
+                Some(C4TextBlockLayout {
+                    text: "Ref 1".to_owned(),
+                    y: -22.0,
+                    width: 40.0,
+                    height: 12.0,
+                    line_count: 1,
+                    render_plan: None,
+                }),
+                Some(Rect::new(40.0, 20.0, 100.0, 72.0)),
+            ),
+            routed_relation(
+                "c4-rel-1",
+                "M200 100 Q260 40 320 100 C360 140 400 140 440 100",
+                Some([320.0, 20.0]),
+                None,
+                Some(Rect::new(270.0, 8.0, 370.0, 32.0)),
+            ),
+            routed_relation("c4-rel-2", "M440 200 L200 200", None, None, None),
+        ],
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+fn adjust_shoal_layout(layout: &mut crate::c4::C4DiagramLayout) {
+    layout.bounds = Some(merman_render_core::Bounds {
+        min_x: -20.0,
+        min_y: -15.0,
+        max_x: 520.0,
+        max_y: 360.0,
+    });
+    layout.rels[0].label.y = -6.0;
+    layout.rels[0].techn.as_mut().unwrap().y = 14.0;
+    layout.rels[1].label.y = 0.0;
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn classic_shoal_routes_labels_titles_and_dark_theme_match_parity() {
+    use kurbo::Shape as _;
+
+    let routes = shoal_clear_routes();
+    let shafts: Vec<_> = routes
+        .relations
+        .iter()
+        .map(|route| {
+            let bez = BezPath::from_svg(&route.path).unwrap();
+            crate::c4::C4PaintedShaft {
+                bounds: bez.bounding_box(),
+                segments: bez.segments().map(crate::c4::C4ShaftSegment::new).collect(),
+                markers: [None; 2],
+            }
         })
+        .collect();
+    for config in [
+        json!({"c4": {"wrap": false}}),
+        json!({
+            "theme": "dark",
+            "themeVariables": {"lineColor": "#94a3b8", "textColor": "#e2e8f0"},
+            "c4": {"wrap": false}
+        }),
+    ] {
+        let mut fixture = shoal_fixture(shoal_model(), config, None, adjust_shoal_layout);
+        fixture.title = Some(" Shoal C4 #amp; Architecture ");
+        let (parity, draw, compact) = shoal_outputs(&fixture, &routes, None, Some([18.0, 22.0]));
+        assert!(draw.viewport().canvas.is_none());
+        let a = Document::parse(&parity).unwrap();
+        let b = Document::parse(&compact).unwrap();
+        compare_viewport(&a, &b);
+        compare_geometry(&a, &b, 2.0);
+        compare_markers(&a, &b);
+        compare_text(&a, &draw);
+        let api = draw
+            .groups()
+            .iter()
+            .find(|group| group.id.as_deref() == Some("api"))
+            .unwrap();
+        assert!(matches!(
+            &api.items[0],
+            DrawItem::Rect { paint, .. } if paint.stroke.is_some_and(|s| s.dash == Some([4.0, 3.0]))
+        ));
+        let rel0 = draw
+            .groups()
+            .iter()
+            .find(|group| group.id.as_deref() == Some("c4-rel-0"))
+            .unwrap();
+        assert_eq!(
+            rel0.interaction
+                .as_ref()
+                .and_then(|info| info.tooltip.as_deref()),
+            Some("Calls \"API\"")
+        );
+        let (_, recorded_draw, recorded_compact) =
+            shoal_outputs(&fixture, &routes, Some(&shafts), Some([18.0, 22.0]));
+        assert_eq!(recorded_draw, draw);
+        assert_eq!(recorded_compact, compact);
+    }
+
+    let mut rounded = shoal_clear_routes();
+    rounded.relations[2].path = "M440 200 L300 200 A10 10 0 0 1 290 210 L290 260".to_owned();
+    let fixture = shoal_fixture(
+        shoal_model(),
+        json!({"c4": {"wrap": false}}),
+        None,
+        adjust_shoal_layout,
+    );
+    let (_, draw, compact) = shoal_outputs(&fixture, &rounded, None, None);
+    assert!(Document::parse(&compact).is_ok());
+    let rel2 = draw
+        .groups()
+        .iter()
+        .find(|group| group.id.as_deref() == Some("c4-rel-2"))
+        .unwrap();
+    assert!(matches!(
+        &rel2.items[0],
+        DrawItem::Path(path) if path.commands.iter().any(|cmd| matches!(cmd, DrawPathCommand::CubicTo { .. }))
     ));
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_caption_and_struck_title_cutouts_project_to_windowed_paths() {
+    use kurbo::Shape as _;
+
+    let fixture = shoal_fixture(
+        shoal_model(),
+        json!({"c4": {"wrap": false}}),
+        None,
+        adjust_shoal_layout,
+    );
+    let routes = crate::c4::C4RoutedGeometry {
+        boundary_titles: vec![
+            None,
+            Some(crate::c4::C4RoutedBoundaryTitle {
+                bounds: Rect::new(92.0, 190.0, 120.0, 210.0),
+                struck: true,
+            }),
+        ],
+        relations: vec![
+            routed_relation(
+                "c4-rel-0",
+                "M0 100 L200 100",
+                Some([100.0, 100.0]),
+                None,
+                Some(Rect::new(70.0, 90.0, 130.0, 110.0)),
+            ),
+            routed_relation("c4-rel-1", "M0 200 L100 200", None, None, None),
+            routed_relation("c4-rel-2", "M0 300 L200 300", None, None, None),
+        ],
+    };
+    let (parity, draw, compact) = shoal_outputs(&fixture, &routes, None, Some([16.0, 16.0]));
+    let a = Document::parse(&parity).unwrap();
+    let b = Document::parse(&compact).unwrap();
+    compare_viewport(&a, &b);
+    compare_text(&a, &draw);
+    let group = |name| {
+        draw.groups()
+            .iter()
+            .find(|group| group.id.as_deref() == Some(name))
+            .unwrap()
+    };
+    let DrawItem::WindowedPath { window: w0, .. } = &group("c4-rel-0").items[0] else {
+        panic!("expected windowed shaft for c4-rel-0");
+    };
+    assert_eq!(w0.cutouts.len(), 1);
+    assert!(!w0.separate_markers);
+    let DrawItem::WindowedPath { window: w1, .. } = &group("c4-rel-1").items[0] else {
+        panic!("expected windowed shaft for c4-rel-1");
+    };
+    assert_eq!(w1.cutouts.len(), 1);
+    assert!(w1.separate_markers);
+    assert!(matches!(group("c4-rel-2").items[0], DrawItem::Path(_)));
+    let clip_path = b
+        .descendants()
+        .find(|node| {
+            node.has_tag_name("clipPath")
+                && node
+                    .first_element_child()
+                    .and_then(|child| child.attribute("d"))
+                    .is_some_and(|d| {
+                        let region = BezPath::from_svg(d).unwrap();
+                        region.winding((100.0, 100.0).into()) % 2 == 0
+                            && region.winding((20.0, 100.0).into()) % 2 != 0
+                    })
+        })
+        .expect("expected evenodd cutout clipPath for c4-rel-0");
+    assert_eq!(
+        clip_path
+            .first_element_child()
+            .unwrap()
+            .attribute("clip-rule"),
+        Some("evenodd")
+    );
+    assert!(b.descendants().any(|node| {
+        node.has_tag_name("path")
+            && node.attribute("aria-hidden") == Some("true")
+            && node.attribute("marker-end").is_some()
+    }));
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn native_shoal_markers_and_transparent_canvas_outlines_match_parity() {
+    let routes = shoal_clear_routes();
+    for style in [
+        MarkerStyle::Classic,
+        MarkerStyle::Open,
+        MarkerStyle::Stealth,
+    ] {
+        let mut theme = flat_theme();
+        theme.form.marker_style = style;
+        let fixture = shoal_fixture(
+            shoal_model(),
+            json!({"c4": {"wrap": false}}),
+            Some(&theme),
+            adjust_shoal_layout,
+        );
+        let (parity, draw, compact) = shoal_outputs(&fixture, &routes, None, Some([16.0, 16.0]));
+        let a = Document::parse(&parity).unwrap();
+        let b = Document::parse(&compact).unwrap();
+        compare_viewport(&a, &b);
+        compare_geometry(&a, &b, theme.form.stroke_width);
+        compare_markers(&a, &b);
+        compare_text(&a, &draw);
+        if style == MarkerStyle::Classic {
+            let markers: Vec<_> = b
+                .descendants()
+                .filter(|node| node.has_tag_name("marker"))
+                .collect();
+            assert!(!markers.is_empty());
+            for node in markers {
+                assert_eq!(node.attribute("overflow"), Some("visible"));
+                let child = node.first_element_child().unwrap();
+                assert_eq!(child.attribute("stroke-linejoin"), Some("round"));
+                assert_eq!(child.attribute("stroke-linecap"), None);
+            }
+        }
+    }
+
+    for style in [MarkerStyle::Classic, MarkerStyle::Stealth] {
+        let mut theme = flat_theme();
+        theme.form.marker_style = style;
+        theme.form.edge_label_bg = EdgeLabelBackground::Transparent;
+        let mut fixture = shoal_fixture(
+            shoal_model(),
+            json!({"c4": {"wrap": false}}),
+            Some(&theme),
+            adjust_shoal_layout,
+        );
+        fixture.canvas = Some(Color::TRANSPARENT);
+        let (parity, draw, compact) = shoal_outputs(&fixture, &routes, None, Some([16.0, 16.0]));
+        let a = Document::parse(&parity).unwrap();
+        let b = Document::parse(&compact).unwrap();
+        compare_viewport(&a, &b);
+        compare_geometry(&a, &b, theme.form.stroke_width);
+        compare_text(&a, &draw);
+        if style == MarkerStyle::Classic {
+            compare_markers(&a, &b);
+        } else {
+            let cased = b
+                .descendants()
+                .filter(|node| {
+                    node.has_tag_name("marker")
+                        && node.attribute("overflow") == Some("visible")
+                        && node
+                            .children()
+                            .filter(|child| child.has_tag_name("path"))
+                            .count()
+                            == 2
+                })
+                .count();
+            assert!(cased > 0, "expected cased canonical markers");
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn shoal_unsupported_and_malformed_inputs_fail_before_visit() {
+    let assert_rejected =
+        |fixture: &Fixture, context: &C4SvgContext<'_>, expected: &'static str| {
+            let result = with_c4_compact_scene::<()>(
+                &fixture.artifact,
+                &fixture.model,
+                fixture.config.as_value(),
+                fixture.title,
+                context,
+                |_| panic!("unsupported Shoal scene visited"),
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(Error::UnsupportedSvgOutputProfile {
+                        profile: SvgOutputProfile::NativeCompact,
+                        reason,
+                    }) if reason == expected
+                ),
+                "expected {expected:?}, got {result:?}"
+            );
+        };
+
+    let fixture = shoal_fixture(
+        shoal_model(),
+        json!({"c4": {"wrap": false}}),
+        None,
+        adjust_shoal_layout,
+    );
+    let work = meter();
+    assert_rejected(&fixture, &fixture.context(&work), "C4 missing Shoal routes");
+
+    let empty = crate::c4::C4RoutedGeometry {
+        boundary_titles: Vec::new(),
+        relations: Vec::new(),
+    };
+    assert_rejected(
+        &fixture,
+        &shoal_context(&fixture, &work, &empty, None, None),
+        "C4 Shoal route count disagrees with layout",
+    );
+
+    let routes = shoal_clear_routes();
+    assert_rejected(
+        &fixture,
+        &shoal_context(&fixture, &work, &routes, Some(&[]), None),
+        "C4 Shoal route count disagrees with layout",
+    );
+
+    let rough = [Some("M0 0 L10 10".to_owned()), None, None];
+    let rough_ctx =
+        shoal_context(&fixture, &work, &routes, None, None).with_rough_centerlines(&rough);
+    assert_rejected(&fixture, &rough_ctx, "C4 hand-drawn Shoal route");
+
+    assert_rejected(
+        &fixture,
+        &shoal_context(&fixture, &work, &routes, None, Some([f64::NAN, 10.0])),
+        "C4 non-finite geometry",
+    );
+
+    let mut bad_path = shoal_clear_routes();
+    bad_path.relations[0].path = "M10".to_owned();
+    assert_rejected(
+        &fixture,
+        &shoal_context(&fixture, &work, &bad_path, None, None),
+        "C4 invalid Shoal relation path",
+    );
+
+    let hand_drawn = shoal_fixture(
+        shoal_model(),
+        json!({"look": "handDrawn", "c4": {"wrap": false}}),
+        None,
+        adjust_shoal_layout,
+    );
+    assert_rejected(
+        &hand_drawn,
+        &shoal_context(&hand_drawn, &work, &routes, None, None),
+        "C4 non-classic look",
+    );
+
+    let mut glow = flat_theme();
+    glow.elevation = merman_theme_contract::v2::Elevation::Glow {
+        color: Color::rgb(10, 20, 30),
+        blur: 4.0,
+        opacity: 0.5,
+    };
+    let elevated = shoal_fixture(
+        shoal_model(),
+        json!({"c4": {"wrap": false}}),
+        Some(&glow),
+        adjust_shoal_layout,
+    );
+    assert_rejected(
+        &elevated,
+        &shoal_context(&elevated, &work, &routes, None, None),
+        "C4 Theme v2 elevation",
+    );
+
+    let mut auto_theme = flat_theme();
+    auto_theme.form.edge_label_bg = EdgeLabelBackground::Auto;
+    let mut transparent = shoal_fixture(
+        shoal_model(),
+        json!({"c4": {"wrap": false}}),
+        Some(&auto_theme),
+        |layout| {
+            adjust_shoal_layout(layout);
+            layout.rels[0].label.render_plan = Some(C4TextRenderPlan::RelationInk(Rect::new(
+                -20.0, -6.0, 20.0, 6.0,
+            )));
+        },
+    );
+    transparent.canvas = Some(Color::TRANSPARENT);
+    assert_rejected(
+        &transparent,
+        &shoal_context(&transparent, &work, &routes, None, None),
+        "C4 Shoal stroked relation label",
+    );
+
+    let mut unlabeled = shoal_clear_routes();
+    for relation in &mut unlabeled.relations {
+        relation.label_origin = None;
+        relation.label_reference = None;
+        relation.shaft_cutout = None;
+    }
+    let ctx = shoal_context(&transparent, &work, &unlabeled, None, None);
+    with_c4_compact_scene(
+        &transparent.artifact,
+        &transparent.model,
+        transparent.config.as_value(),
+        None,
+        &ctx,
+        |_| Ok(()),
+    )
+    .unwrap();
 }
 
 #[test]

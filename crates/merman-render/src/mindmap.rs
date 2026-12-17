@@ -11,6 +11,8 @@ use merman_render_graph::mindmap::{
 
 use crate::{LayoutExecution, Result, layout_backend::GraphLayoutBackend};
 
+#[cfg(feature = "layout-shoal-flat")]
+mod shoal;
 #[cfg(test)]
 mod tests;
 
@@ -21,8 +23,17 @@ pub(crate) fn prepare(
 ) -> Result<MindmapPreparedArtifact> {
     let selected = execution.layout_backend();
     let unavailable = || selected.unavailable_for("mindmap");
+    #[cfg(feature = "layout-shoal-flat")]
+    let run_shoal =
+        |nodes: &mut [merman_render_core::LayoutNode],
+         edge_indices: &[(usize, usize)],
+         work: &mut merman_render_core::layout_work::OperationLayoutWorkControl| {
+            shoal::layout(model, config, execution, nodes, edge_indices, work)
+        };
     let backend = match selected {
         GraphLayoutBackend::TidyTree => MindmapLayoutBackend::TidyTree,
+        #[cfg(feature = "layout-shoal-flat")]
+        GraphLayoutBackend::Shoal => MindmapLayoutBackend::Shoal(&run_shoal),
         #[cfg(feature = "layout-grid")]
         GraphLayoutBackend::Grid => MindmapLayoutBackend::Grid,
         #[cfg(feature = "layout-layered")]

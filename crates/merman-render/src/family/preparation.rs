@@ -1060,13 +1060,22 @@ fn prepare_eventmodeling_family<'parsed>(
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
-    let (layout, prepared) = crate::eventmodeling::prepare_eventmodeling_diagram(
+    #[cfg_attr(not(feature = "layout-shoal-flat"), allow(unused_mut))]
+    let (mut layout, prepared) = crate::eventmodeling::prepare_eventmodeling_diagram(
         model,
         &meta.effective_config,
         execution.native_family_theme(),
         execution.text_measurer(),
         &execution.work_meter(),
     )?;
+    #[cfg(feature = "layout-shoal-flat")]
+    if execution.layout_backend() == GraphLayoutBackend::Shoal {
+        crate::eventmodeling::route_eventmodeling_relations(
+            &mut layout,
+            &prepared,
+            &execution.work_meter(),
+        )?;
+    }
     Ok(BuiltinFamilyArtifact::EventModeling(Box::new(
         EventModelingFamilyArtifact {
             pair: FamilyPair::new(model, layout),

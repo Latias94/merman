@@ -2,6 +2,8 @@
 
 use merman_model::{OperationControl, OperationControlResult};
 use merman_model::{family::DiagramFamilyId, presentation::PresentationConfig};
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::LayoutPoint;
 use merman_render_core::config::{ConfigLookup, config_f64_css_px};
 use merman_render_core::{
     Bounds, Error, LayoutCluster, LayoutEdge, LayoutNode, RenderCapability, Result, config, html,
@@ -99,9 +101,19 @@ pub struct MindmapDiagramLayout {
     pub swimlane_lanes: Vec<LayoutCluster>,
 }
 
+/// Callback invoked when preparing a Mindmap with the optional Shoal layout backend.
+#[cfg(feature = "layout-shoal")]
+pub type MindmapShoalLayoutRunner<'a> = &'a dyn Fn(
+    &mut [LayoutNode],
+    &[(usize, usize)],
+    &mut OperationLayoutWorkControl,
+) -> Result<(Vec<Vec<LayoutPoint>>, bool)>;
+
 /// The facade selects a Mermaid loader before preparing the family.
 pub enum MindmapLayoutBackend<'a> {
     TidyTree,
+    #[cfg(feature = "layout-shoal")]
+    Shoal(MindmapShoalLayoutRunner<'a>),
     #[cfg(feature = "layout-grid")]
     Grid,
     #[cfg(feature = "layout-layered")]
@@ -132,6 +144,10 @@ pub struct MindmapLayoutContext<'a> {
 #[derive(Debug)]
 enum MindmapEdgeRouting {
     TidyTree,
+    #[cfg(feature = "layout-shoal")]
+    Shoal {
+        vertical: bool,
+    },
     #[cfg(feature = "layout-grid")]
     Grid(merman_render_core::graph_layout::mermaid_grid::GridPaint),
     #[cfg(feature = "layout-layered")]
@@ -175,11 +191,16 @@ pub struct MindmapPreparedArtifact {
     prepared_labels: MindmapPreparedLabels,
     math_evidence: PreparedMathEvidenceLease,
     routing: MindmapEdgeRouting,
+    viewport_padding: f64,
 }
 
 impl MindmapPreparedArtifact {
     pub const fn layout(&self) -> &MindmapDiagramLayout {
         &self.layout
+    }
+
+    pub const fn viewport_padding(&self) -> f64 {
+        self.viewport_padding
     }
 
     #[doc(hidden)]
@@ -908,253 +929,299 @@ fn prepare_mindmap_attempt(
     };
     let text_style = appearance.text_style();
     let backend = &context.backend;
-    let (layout, routing, prepared_labels) = OperationLayoutWorkControl::try_scope(
-        Arc::clone(context.work_meter),
-        |work| -> std::result::Result<_, MindmapAttemptError> {
-            let adapter_work = mindmap_layout_adapter_work(
-                model,
-                matches!(backend, MindmapLayoutBackend::TidyTree),
-                work,
-            )?;
-            work.charge_adapter(adapter_work)?;
+    let (layout, routing, prepared_labels, viewport_padding) =
+        OperationLayoutWorkControl::try_scope(
+            Arc::clone(context.work_meter),
+            |work| -> std::result::Result<_, MindmapAttemptError> {
+                let adapter_work = mindmap_layout_adapter_work(
+                    model,
+                    matches!(backend, MindmapLayoutBackend::TidyTree),
+                    work,
+                )?;
+                work.charge_adapter(adapter_work)?;
 
-            let viewport_padding = match config::value_at(config, &["mindmap", "padding"]) {
-                None | Some(Value::Null) => 10.0,
-                Some(value) => config::json_f64(value)
-                    .filter(|&padding| padding >= 0.0 && (2.0 * padding).is_finite())
-                    .ok_or_else(|| Error::InvalidModel {
-                        message: "Mindmap padding must be nonnegative and finite when doubled"
-                            .into(),
-                    })?,
-            };
-            let text_measurer = context.text_measurer;
-            let math_renderer = context.math_renderer;
+                let viewport_padding = match config::value_at(config, &["mindmap", "padding"]) {
+                    None | Some(Value::Null) => 10.0,
+                    Some(value) => config::json_f64(value)
+                        .filter(|&padding| padding >= 0.0 && (2.0 * padding).is_finite())
+                        .ok_or_else(|| Error::InvalidModel {
+                            message: "Mindmap padding must be nonnegative and finite when doubled"
+                                .into(),
+                        })?,
+                };
+                let text_measurer = context.text_measurer;
+                let math_renderer = context.math_renderer;
 
-            let mut nodes: Vec<LayoutNode> = Vec::with_capacity(model.nodes.len());
-            let mut prepared_labels = work
-                .with_direct_meter(|meter| MindmapPreparedLabels::prepare(model, config, meter))?;
-            let html_labels = config::config_effective_html_labels(config);
-            let math_renderer_for_html = math_renderer.filter(|_| html_labels);
-            // Mermaid's Mindmap DB emits nodes in parser preorder, and Cytoscape consumes that order
-            // directly. The typed model already preserves it; re-sorting numeric-looking ids here added
-            // O(N log N) work and changed the geometry of manually constructed source-order models.
-            for (index, n) in model.nodes.iter().enumerate() {
-                work.checkpoint()?;
-                if !n.padding.is_finite() || n.padding < 0.0 {
-                    return Err(Error::InvalidModel {
-                        message: format!("Mindmap node {} has invalid padding", n.id),
+                let mut nodes: Vec<LayoutNode> = Vec::with_capacity(model.nodes.len());
+                let mut prepared_labels = work.with_direct_meter(|meter| {
+                    MindmapPreparedLabels::prepare(model, config, meter)
+                })?;
+                let html_labels = config::config_effective_html_labels(config);
+                let math_renderer_for_html = math_renderer.filter(|_| html_labels);
+                // Mermaid's Mindmap DB emits nodes in parser preorder, and Cytoscape consumes that order
+                // directly. The typed model already preserves it; re-sorting numeric-looking ids here added
+                // O(N log N) work and changed the geometry of manually constructed source-order models.
+                for (index, n) in model.nodes.iter().enumerate() {
+                    work.checkpoint()?;
+                    if !n.padding.is_finite() || n.padding < 0.0 {
+                        return Err(Error::InvalidModel {
+                            message: format!("Mindmap node {} has invalid padding", n.id),
+                        }
+                        .into());
                     }
-                    .into());
-                }
-                let wrap_width = mindmap_label_wrapping_width_px(n, config);
-                let formula = if let Some(renderer) = math_renderer_for_html
-                    && math::contains_delimited_math(&n.label)
-                {
-                    let checked = CheckedMindmapMeasurer {
-                        inner: text_measurer,
-                        invalid: Cell::new(false),
-                    };
-                    let occurrence = PreparedMathOccurrenceId::indexed(
-                        DiagramFamilyId::MINDMAP,
-                        "node-label",
-                        index,
-                    );
-                    let owner_bytes = std::mem::size_of::<(String, MindmapPreparedMath)>()
-                        .saturating_add(std::mem::size_of::<usize>())
-                        .saturating_add(n.id.len());
-                    let ink = appearance.html_label_ink(n, index);
-                    let request = PrepareMathLabelRequest::flowchart(
-                        mindmap_label_text_for_layout(&n.label),
-                        config,
-                        text_style,
-                        &ink,
-                        Some(wrap_width),
-                        WrapMode::HtmlLike,
-                    )
-                    .with_text_measurer(&checked)
-                    .with_occurrence_id(&occurrence)
-                    .with_owner_retained_bytes(owner_bytes);
-                    let prepared = work.prepare_renderer_owned_math_label(renderer, request);
-                    checked.ensure_valid()?;
-                    prepared?
-                        .map(|label| {
-                            let retained = work.reserve_prepared_text_retained_bytes(
-                                label.retained_bytes().saturating_add(owner_bytes),
-                            )?;
-                            Ok::<_, Error>(MindmapPreparedMath {
-                                label,
-                                _retained: retained,
-                            })
-                        })
-                        .transpose()?
-                } else {
-                    None
-                };
-                let (mut label_width, mut label_height) = if let Some(formula) = formula {
-                    let metrics = formula.label.metrics();
-                    prepared_labels.math.insert(n.id.clone(), formula);
-                    (metrics.width, metrics.height)
-                } else {
-                    mindmap_label_bbox_px_with_math(
-                        &n.label,
-                        text_measurer,
-                        text_style,
-                        wrap_width,
-                        config,
-                        math_renderer,
-                        prepared_labels.xhtml_for(&n.id),
-                        context.create_text_layout,
-                    )?
-                };
-                if !valid_dimensions(label_width, label_height) {
-                    return Err(Error::InvalidModel {
-                        message: format!("Mindmap node {} has invalid label dimensions", n.id),
-                    }
-                    .into());
-                }
-                if let Some((registry, icon)) = icon_registry.zip(n.icon.as_deref()) {
-                    work.charge_adapter(icon.len())?;
-                    if registry.resolve_icon(icon, None).is_some() {
-                        prepared_labels.icons.insert(
-                            n.id.clone(),
-                            MindmapIconLabel {
-                                text_width: label_width,
-                                text_height: label_height,
-                            },
+                    let wrap_width = mindmap_label_wrapping_width_px(n, config);
+                    let formula = if let Some(renderer) = math_renderer_for_html
+                        && math::contains_delimited_math(&n.label)
+                    {
+                        let checked = CheckedMindmapMeasurer {
+                            inner: text_measurer,
+                            invalid: Cell::new(false),
+                        };
+                        let occurrence = PreparedMathOccurrenceId::indexed(
+                            DiagramFamilyId::MINDMAP,
+                            "node-label",
+                            index,
                         );
-                        label_width += ICON_SIZE + ICON_GAP;
-                        label_height = label_height.max(ICON_SIZE);
+                        let owner_bytes = std::mem::size_of::<(String, MindmapPreparedMath)>()
+                            .saturating_add(std::mem::size_of::<usize>())
+                            .saturating_add(n.id.len());
+                        let ink = appearance.html_label_ink(n, index);
+                        let request = PrepareMathLabelRequest::flowchart(
+                            mindmap_label_text_for_layout(&n.label),
+                            config,
+                            text_style,
+                            &ink,
+                            Some(wrap_width),
+                            WrapMode::HtmlLike,
+                        )
+                        .with_text_measurer(&checked)
+                        .with_occurrence_id(&occurrence)
+                        .with_owner_retained_bytes(owner_bytes);
+                        let prepared = work.prepare_renderer_owned_math_label(renderer, request);
+                        checked.ensure_valid()?;
+                        prepared?
+                            .map(|label| {
+                                let retained = work.reserve_prepared_text_retained_bytes(
+                                    label.retained_bytes().saturating_add(owner_bytes),
+                                )?;
+                                Ok::<_, Error>(MindmapPreparedMath {
+                                    label,
+                                    _retained: retained,
+                                })
+                            })
+                            .transpose()?
+                    } else {
+                        None
+                    };
+                    let (mut label_width, mut label_height) = if let Some(formula) = formula {
+                        let metrics = formula.label.metrics();
+                        prepared_labels.math.insert(n.id.clone(), formula);
+                        (metrics.width, metrics.height)
+                    } else {
+                        mindmap_label_bbox_px_with_math(
+                            &n.label,
+                            text_measurer,
+                            text_style,
+                            wrap_width,
+                            config,
+                            math_renderer,
+                            prepared_labels.xhtml_for(&n.id),
+                            context.create_text_layout,
+                        )?
+                    };
+                    if !valid_dimensions(label_width, label_height) {
+                        return Err(Error::InvalidModel {
+                            message: format!("Mindmap node {} has invalid label dimensions", n.id),
+                        }
+                        .into());
                     }
+                    if let Some((registry, icon)) = icon_registry.zip(n.icon.as_deref()) {
+                        work.charge_adapter(icon.len())?;
+                        if registry.resolve_icon(icon, None).is_some() {
+                            prepared_labels.icons.insert(
+                                n.id.clone(),
+                                MindmapIconLabel {
+                                    text_width: label_width,
+                                    text_height: label_height,
+                                },
+                            );
+                            label_width += ICON_SIZE + ICON_GAP;
+                            label_height = label_height.max(ICON_SIZE);
+                        }
+                    }
+                    let (width, height, label_width, label_height) =
+                        mindmap_node_dimensions_from_label_bbox(
+                            n,
+                            label_width,
+                            label_height,
+                            mindmap_node_look(&n.look, config),
+                        );
+                    if !valid_dimensions(width, height) {
+                        return Err(Error::InvalidModel {
+                            message: format!("Mindmap node {} has invalid shape dimensions", n.id),
+                        }
+                        .into());
+                    }
+
+                    nodes.push(LayoutNode {
+                        id: n.id.clone(),
+                        // Mermaid mindmap uses Cytoscape COSE-Bilkent and initializes node positions at (0,0).
+                        // We keep that behavior so `manatee` can reproduce upstream placements deterministically.
+                        x: 0.0,
+                        y: 0.0,
+                        width: width.max(1.0),
+                        height: height.max(1.0),
+                        is_cluster: false,
+                        label_width: Some(label_width.max(0.0)),
+                        label_height: Some(label_height.max(0.0)),
+                    });
                 }
-                let (width, height, label_width, label_height) =
-                    mindmap_node_dimensions_from_label_bbox(
-                        n,
-                        label_width,
-                        label_height,
-                        mindmap_node_look(&n.look, config),
+                if !prepared_labels.icons.is_empty() {
+                    prepared_labels.icon_registry = icon_registry.cloned();
+                }
+                let mut id_to_idx: rustc_hash::FxHashMap<&str, usize> =
+                    rustc_hash::FxHashMap::with_capacity_and_hasher(
+                        nodes.len(),
+                        Default::default(),
                     );
-                if !valid_dimensions(width, height) {
+                for (idx, n) in nodes.iter().enumerate() {
+                    id_to_idx.insert(n.id.as_str(), idx);
+                }
+
+                let mut edge_indices: Vec<(usize, usize)> = Vec::with_capacity(model.edges.len());
+                for e in &model.edges {
+                    let Some(&a) = id_to_idx.get(e.start.as_str()) else {
+                        return Err(Error::InvalidModel {
+                            message: format!("edge start node not found: {}", e.start),
+                        }
+                        .into());
+                    };
+                    let Some(&b) = id_to_idx.get(e.end.as_str()) else {
+                        return Err(Error::InvalidModel {
+                            message: format!("edge end node not found: {}", e.end),
+                        }
+                        .into());
+                    };
+                    edge_indices.push((a, b));
+                }
+
+                let (layout, routing) = match backend {
+                    #[cfg(feature = "layout-grid")]
+                    MindmapLayoutBackend::Grid => work.with_direct_meter(|meter| {
+                        let (layout, paint) =
+                            grid::layout(model, nodes, &edge_indices, config, meter)?;
+                        Ok((layout, MindmapEdgeRouting::Grid(paint)))
+                    })?,
+                    #[cfg(feature = "layout-layered")]
+                    MindmapLayoutBackend::Layered { .. } => {
+                        work.try_with_direct_meter(|meter| {
+                            let (layout, paint) =
+                                layered::layout(model, nodes, &edge_indices, config, meter)?;
+                            Ok::<_, MindmapAttemptError>((
+                                layout,
+                                MindmapEdgeRouting::Layered(paint),
+                            ))
+                        })?
+                    }
+                    MindmapLayoutBackend::Swimlane(outline) => work.with_direct_meter(|meter| {
+                        Ok((
+                            registered::swimlane(
+                                model,
+                                nodes,
+                                config,
+                                Arc::clone(meter),
+                                *outline,
+                            )?,
+                            MindmapEdgeRouting::Swimlane,
+                        ))
+                    })?,
+                    #[cfg(feature = "layout-dagre")]
+                    MindmapLayoutBackend::Dagre => (
+                        registered::dagre(model, nodes, config, work)?,
+                        MindmapEdgeRouting::Dagre,
+                    ),
+                    #[cfg(feature = "layout-elk")]
+                    MindmapLayoutBackend::Elk {
+                        algorithm,
+                        operation_seed,
+                    } => (
+                        registered::elk(model, nodes, config, *algorithm, *operation_seed, work)?,
+                        MindmapEdgeRouting::Elk,
+                    ),
+                    #[cfg(feature = "layout-cytoscape")]
+                    MindmapLayoutBackend::CoseBilkent => (
+                        registered::cose_bilkent(model, nodes, &edge_indices, work)?,
+                        MindmapEdgeRouting::CoseBilkent,
+                    ),
+                    #[cfg(feature = "layout-shoal")]
+                    MindmapLayoutBackend::Shoal(run) => {
+                        let (routes, vertical) = run(&mut nodes, &edge_indices, work)?;
+                        if routes.len() != model.edges.len() {
+                            return Err(Error::InvalidModel {
+                                message: format!(
+                                    "Shoal returned {} routes for {} Mindmap edges",
+                                    routes.len(),
+                                    model.edges.len()
+                                ),
+                            }
+                            .into());
+                        }
+                        let mut edges = Vec::with_capacity(model.edges.len());
+                        for (source, points) in model.edges.iter().zip(routes) {
+                            work.charge_adapter(points.len())?;
+                            edges.push(registered::edge(source, points));
+                        }
+                        let bounds = compute_bounds(&nodes, &edges);
+                        (
+                            MindmapDiagramLayout {
+                                swimlane_lanes: Vec::new(),
+                                nodes,
+                                edges,
+                                bounds,
+                            },
+                            MindmapEdgeRouting::Shoal { vertical },
+                        )
+                    }
+                    MindmapLayoutBackend::TidyTree => work.with_direct_meter(|meter| {
+                        let edges = tidy_tree::layout(
+                            &mut nodes,
+                            &model.nodes,
+                            &model.edges,
+                            &edge_indices,
+                            native_theme.is_some(),
+                            meter.as_ref(),
+                        )?;
+                        let bounds = compute_bounds(&nodes, &edges);
+                        Ok((
+                            MindmapDiagramLayout {
+                                swimlane_lanes: Vec::new(),
+                                nodes,
+                                edges,
+                                bounds,
+                            },
+                            MindmapEdgeRouting::TidyTree,
+                        ))
+                    })?,
+                    MindmapLayoutBackend::Unavailable(error) => return Err(error().into()),
+                };
+                if let Some(bounds) = &layout.bounds
+                    && [
+                        bounds.min_x - viewport_padding,
+                        bounds.min_y - viewport_padding,
+                        bounds.max_x - bounds.min_x + 2.0 * viewport_padding,
+                        bounds.max_y - bounds.min_y + 2.0 * viewport_padding,
+                    ]
+                    .iter()
+                    .any(|value| !value.is_finite())
+                {
                     return Err(Error::InvalidModel {
-                        message: format!("Mindmap node {} has invalid shape dimensions", n.id),
+                        message: "Mindmap geometry overflows the viewport".into(),
                     }
                     .into());
                 }
-
-                nodes.push(LayoutNode {
-                    id: n.id.clone(),
-                    // Mermaid mindmap uses Cytoscape COSE-Bilkent and initializes node positions at (0,0).
-                    // We keep that behavior so `manatee` can reproduce upstream placements deterministically.
-                    x: 0.0,
-                    y: 0.0,
-                    width: width.max(1.0),
-                    height: height.max(1.0),
-                    is_cluster: false,
-                    label_width: Some(label_width.max(0.0)),
-                    label_height: Some(label_height.max(0.0)),
-                });
-            }
-            if !prepared_labels.icons.is_empty() {
-                prepared_labels.icon_registry = icon_registry.cloned();
-            }
-            let mut id_to_idx: rustc_hash::FxHashMap<&str, usize> =
-                rustc_hash::FxHashMap::with_capacity_and_hasher(nodes.len(), Default::default());
-            for (idx, n) in nodes.iter().enumerate() {
-                id_to_idx.insert(n.id.as_str(), idx);
-            }
-
-            let mut edge_indices: Vec<(usize, usize)> = Vec::with_capacity(model.edges.len());
-            for e in &model.edges {
-                let Some(&a) = id_to_idx.get(e.start.as_str()) else {
-                    return Err(Error::InvalidModel {
-                        message: format!("edge start node not found: {}", e.start),
-                    }
-                    .into());
-                };
-                let Some(&b) = id_to_idx.get(e.end.as_str()) else {
-                    return Err(Error::InvalidModel {
-                        message: format!("edge end node not found: {}", e.end),
-                    }
-                    .into());
-                };
-                edge_indices.push((a, b));
-            }
-
-            let (layout, routing) = match backend {
-                #[cfg(feature = "layout-grid")]
-                MindmapLayoutBackend::Grid => work.with_direct_meter(|meter| {
-                    let (layout, paint) = grid::layout(model, nodes, &edge_indices, config, meter)?;
-                    Ok((layout, MindmapEdgeRouting::Grid(paint)))
-                })?,
-                #[cfg(feature = "layout-layered")]
-                MindmapLayoutBackend::Layered { .. } => work.try_with_direct_meter(|meter| {
-                    let (layout, paint) =
-                        layered::layout(model, nodes, &edge_indices, config, meter)?;
-                    Ok::<_, MindmapAttemptError>((layout, MindmapEdgeRouting::Layered(paint)))
-                })?,
-                MindmapLayoutBackend::Swimlane(outline) => work.with_direct_meter(|meter| {
-                    Ok((
-                        registered::swimlane(model, nodes, config, Arc::clone(meter), *outline)?,
-                        MindmapEdgeRouting::Swimlane,
-                    ))
-                })?,
-                #[cfg(feature = "layout-dagre")]
-                MindmapLayoutBackend::Dagre => (
-                    registered::dagre(model, nodes, config, work)?,
-                    MindmapEdgeRouting::Dagre,
-                ),
-                #[cfg(feature = "layout-elk")]
-                MindmapLayoutBackend::Elk {
-                    algorithm,
-                    operation_seed,
-                } => (
-                    registered::elk(model, nodes, config, *algorithm, *operation_seed, work)?,
-                    MindmapEdgeRouting::Elk,
-                ),
-                #[cfg(feature = "layout-cytoscape")]
-                MindmapLayoutBackend::CoseBilkent => (
-                    registered::cose_bilkent(model, nodes, &edge_indices, work)?,
-                    MindmapEdgeRouting::CoseBilkent,
-                ),
-                MindmapLayoutBackend::TidyTree => work.with_direct_meter(|meter| {
-                    let edges = tidy_tree::layout(
-                        &mut nodes,
-                        &model.nodes,
-                        &model.edges,
-                        &edge_indices,
-                        native_theme.is_some(),
-                        meter.as_ref(),
-                    )?;
-                    let bounds = compute_bounds(&nodes, &edges);
-                    Ok((
-                        MindmapDiagramLayout {
-                            swimlane_lanes: Vec::new(),
-                            nodes,
-                            edges,
-                            bounds,
-                        },
-                        MindmapEdgeRouting::TidyTree,
-                    ))
-                })?,
-                MindmapLayoutBackend::Unavailable(error) => return Err(error().into()),
-            };
-            if let Some(bounds) = &layout.bounds
-                && [
-                    bounds.min_x - viewport_padding,
-                    bounds.min_y - viewport_padding,
-                    bounds.max_x - bounds.min_x + 2.0 * viewport_padding,
-                    bounds.max_y - bounds.min_y + 2.0 * viewport_padding,
-                ]
-                .iter()
-                .any(|value| !value.is_finite())
-            {
-                return Err(Error::InvalidModel {
-                    message: "Mindmap geometry overflows the viewport".into(),
-                }
-                .into());
-            }
-            Ok((layout, routing, prepared_labels))
-        },
-    )?;
+                Ok((layout, routing, prepared_labels, viewport_padding))
+            },
+        )?;
     let math_evidence = PreparedMathEvidenceLease::for_labels(
         prepared_labels
             .math
@@ -1168,6 +1235,7 @@ fn prepare_mindmap_attempt(
         prepared_labels,
         math_evidence,
         routing,
+        viewport_padding,
     })
 }
 

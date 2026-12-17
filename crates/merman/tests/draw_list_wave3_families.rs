@@ -713,7 +713,7 @@ C4Context
 "#;
 
     #[cfg(feature = "layout-shoal")]
-    const C4_UNSUPPORTED_SHOAL: &str = r#"---
+    const C4_SHOAL: &str = r#"---
 config:
   layout: shoal
 ---
@@ -807,10 +807,10 @@ C4Context
             deterministic_request(),
         );
         #[cfg(feature = "layout-shoal")]
-        contracts::assert_standalone_explicit_rejects_and_auto_falls_back(
-            &renderer,
-            C4_UNSUPPORTED_SHOAL,
-            deterministic_request(),
+        contracts::assert_standalone_compact_and_auto_supported(
+            &Renderer::new(),
+            C4_SHOAL,
+            SvgRequest::default().with_environment(SvgEnvironment::deterministic()),
         );
     }
 

@@ -47,9 +47,9 @@ use super::{
 use super::{C4PaintedShaft, C4RoutedGeometry, C4ShoalSvgRoutes, CLASSIC_SHAFT_OUTLINE_WIDTH};
 
 #[cfg(feature = "layout-shoal")]
-mod relation_paint;
+pub(super) mod relation_paint;
 #[cfg(feature = "layout-shoal")]
-mod routed;
+pub(super) mod routed;
 
 // C4 diagram SVG renderer implementation (split from parity.rs).
 
@@ -387,9 +387,9 @@ fn write_c4_relation_arrows(
 }
 
 #[derive(Clone, Copy)]
-struct RelationInk<'a> {
-    color: &'a str,
-    outline: Option<Color>,
+pub(super) struct RelationInk<'a> {
+    pub(super) color: &'a str,
+    pub(super) outline: Option<Color>,
 }
 
 fn write_classic_c4_relation_arrows_with_ink(
@@ -1243,12 +1243,12 @@ fn c4_write_unified_shape<'work>(
 }
 
 #[cfg(feature = "layout-shoal")]
-struct C4ShoalSvgContext<'a> {
-    routes: &'a C4RoutedGeometry,
-    shafts: Option<&'a [C4PaintedShaft]>,
-    viewport_padding: Option<[f64; 2]>,
-    text_measurer: &'a dyn TextMeasurer,
-    rough_centerlines: &'a [Option<String>],
+pub(super) struct C4ShoalSvgContext<'a> {
+    pub(super) routes: &'a C4RoutedGeometry,
+    pub(super) shafts: Option<&'a [C4PaintedShaft]>,
+    pub(super) viewport_padding: Option<[f64; 2]>,
+    pub(super) text_measurer: &'a dyn TextMeasurer,
+    pub(super) rough_centerlines: &'a [Option<String>],
 }
 
 /// The projected SVG identity, root policy, and resources of the current operation.
@@ -1260,7 +1260,7 @@ pub struct C4SvgContext<'a> {
     operation: &'a OperationContext,
     pub(super) legacy_boundary_measurer: Option<&'a dyn TextMeasurer>,
     #[cfg(feature = "layout-shoal")]
-    shoal: Option<C4ShoalSvgContext<'a>>,
+    pub(super) shoal: Option<C4ShoalSvgContext<'a>>,
 }
 
 impl<'a> C4SvgContext<'a> {

@@ -608,6 +608,65 @@ fn clip_circle_endpoints(
     points
 }
 
+fn mindmap_edge_path_d(
+    routing: &MindmapEdgeRouting,
+    edge_curve: &str,
+    points: &[LayoutPoint],
+) -> String {
+    match routing {
+        MindmapEdgeRouting::Swimlane => curve::curve_rounded_path_d(points, 10.0),
+        #[cfg(feature = "layout-shoal")]
+        MindmapEdgeRouting::Shoal { vertical } if edge_curve.trim() != "linear" => {
+            shoal_mindmap_curved_path_d(points, *vertical)
+        }
+        _ if edge_curve.trim() == "basis" => curve::curve_basis_path_d(points),
+        _ => curve::curve_linear_path_d(points),
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+fn shoal_mindmap_curved_path_d(points: &[LayoutPoint], vertical: bool) -> String {
+    let Some((first, rest)) = points.split_first() else {
+        return String::new();
+    };
+    if rest.is_empty() {
+        return format!("M{} {}", fmt_path(first.x), fmt_path(first.y));
+    }
+    let all_orthogonal = points
+        .windows(2)
+        .all(|pair| (pair[0].x - pair[1].x).abs() <= 1e-9 || (pair[0].y - pair[1].y).abs() <= 1e-9);
+    if all_orthogonal {
+        return curve::curve_rounded_path_d(points, 18.0);
+    }
+    let mut d = format!("M{} {}", fmt_path(first.x), fmt_path(first.y));
+    let mut prev = first;
+    for next in rest {
+        if (prev.x - next.x).abs() <= 1e-9 || (prev.y - next.y).abs() <= 1e-9 {
+            let _ = write!(&mut d, "L{} {}", fmt_path(next.x), fmt_path(next.y));
+        } else {
+            let (c1x, c1y, c2x, c2y) = if vertical {
+                let my = (prev.y + next.y) * 0.5;
+                (prev.x, my, next.x, my)
+            } else {
+                let mx = (prev.x + next.x) * 0.5;
+                (mx, prev.y, mx, next.y)
+            };
+            let _ = write!(
+                &mut d,
+                "C{} {},{} {},{} {}",
+                fmt_path(c1x),
+                fmt_path(c1y),
+                fmt_path(c2x),
+                fmt_path(c2y),
+                fmt_path(next.x),
+                fmt_path(next.y),
+            );
+        }
+        prev = next;
+    }
+    d
+}
+
 #[cfg(feature = "layout-elk")]
 fn sanitize_elk_endpoints(
     points: &[LayoutPoint],
@@ -1167,13 +1226,7 @@ pub fn render_mindmap_diagram_svg_for_target(
                     }
                     _ => projected_points(),
                 };
-                let d = if matches!(backend, MindmapEdgeRouting::Swimlane) {
-                    curve::curve_rounded_path_d(&points_for_data_points, 10.0)
-                } else if e.curve.trim() == "basis" {
-                    curve::curve_basis_path_d(&points_for_data_points)
-                } else {
-                    curve::curve_linear_path_d(&points_for_data_points)
-                };
+                let d = mindmap_edge_path_d(backend, &e.curve, &points_for_data_points);
                 (
                     d,
                     base64::engine::general_purpose::STANDARD

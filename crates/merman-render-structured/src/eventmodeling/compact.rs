@@ -287,6 +287,84 @@ pub fn with_eventmodeling_compact_scene<T>(
 
     for (index, relation) in layout.relations.iter().enumerate() {
         work_meter.charge_emit_work(1)?;
+        if relation.points.len() >= 2 {
+            let mut points = Vec::new();
+            for &[x, y] in &relation.points {
+                work_meter.charge_emit_work(1)?;
+                if !x.is_finite() || !y.is_finite() {
+                    return Err(unsupported("non-finite eventmodeling relation geometry"));
+                }
+                points.push([canonicalize_number(x), canonicalize_number(y)]);
+            }
+            let stroke =
+                fill(&relation.stroke)?.map(|color| SceneStroke::new(color, connector_width));
+            let Some(&tip) = points.last() else {
+                continue;
+            };
+            let mut last_segment = None;
+            for (prev_idx, &prev) in points[..points.len() - 1].iter().enumerate().rev() {
+                let dx = tip[0] - prev[0];
+                let dy = tip[1] - prev[1];
+                let len = dx.hypot(dy);
+                if !dx.is_finite() || !dy.is_finite() || !len.is_finite() {
+                    return Err(unsupported("non-finite eventmodeling relation geometry"));
+                }
+                if len > 1e-6 {
+                    last_segment = Some((prev_idx, dx, dy, len));
+                    break;
+                }
+            }
+            let (shaft_end, arrow_polygon) = if let Some((prev_idx, dx, dy, len)) = last_segment
+                && let Some(arrow_color) = arrow_fill
+                && canonicalize_number(arrow_len) > 0.0
+                && canonicalize_number(arrow_half_width) > 0.0
+            {
+                let (end_pt, polygon) = arrowhead_for_segment(
+                    tip,
+                    dx,
+                    dy,
+                    len,
+                    (arrow_color, arrow_len, arrow_half_width),
+                )?;
+                (Some((prev_idx, end_pt)), Some((polygon, arrow_color)))
+            } else {
+                (None, None)
+            };
+            if stroke.is_none() && arrow_polygon.is_none() {
+                continue;
+            }
+            let mut group = PositionedGroup::new(format!("relation-{index}"), SceneRole::Edge);
+            if let Some(stroke) = stroke {
+                let (prefix, final_pt) = match shaft_end {
+                    Some((prev_idx, end_pt)) => (&points[..=prev_idx], end_pt),
+                    None => (&points[..points.len() - 1], tip),
+                };
+                let mut commands = Vec::with_capacity(prefix.len() + 1);
+                commands.push(ScenePathCommand::MoveTo(prefix[0]));
+                for &pt in &prefix[1..] {
+                    commands.push(ScenePathCommand::LineTo(pt));
+                }
+                commands.push(ScenePathCommand::LineTo(final_pt));
+                group.path(
+                    commands,
+                    ScenePaint {
+                        fill: None,
+                        stroke: Some(stroke),
+                    },
+                );
+            }
+            if let Some((arrow_points, color)) = arrow_polygon {
+                group.polygon(
+                    arrow_points,
+                    ScenePaint {
+                        fill: Some(color),
+                        stroke: None,
+                    },
+                );
+            }
+            groups.push(group);
+            continue;
+        }
         if !relation.x1.is_finite()
             || !relation.y1.is_finite()
             || !relation.x2.is_finite()
@@ -374,6 +452,43 @@ pub fn with_eventmodeling_compact_scene<T>(
         work_meter,
         visit,
     )
+}
+
+fn arrowhead_for_segment(
+    tip: [f64; 2],
+    dx: f64,
+    dy: f64,
+    len: f64,
+    (arrow_color, arrow_len, arrow_half_width): (SceneColor, f64, f64),
+) -> Result<([f64; 2], Vec<[f64; 2]>)> {
+    let ux = dx / len;
+    let uy = dy / len;
+    let base_x = tip[0] - ux * arrow_len;
+    let base_y = tip[1] - uy * arrow_len;
+    let left = [
+        base_x - uy * arrow_half_width,
+        base_y + ux * arrow_half_width,
+    ];
+    let right = [
+        base_x + uy * arrow_half_width,
+        base_y - ux * arrow_half_width,
+    ];
+    if !left[0].is_finite()
+        || !left[1].is_finite()
+        || !right[0].is_finite()
+        || !right[1].is_finite()
+    {
+        return Err(unsupported("non-finite eventmodeling arrowhead geometry"));
+    }
+    let trim = if arrow_color.alpha == 1.0 && len > arrow_len {
+        arrow_len * 0.5
+    } else {
+        0.0
+    };
+    Ok((
+        [tip[0] - ux * trim, tip[1] - uy * trim],
+        vec![tip, left, right],
+    ))
 }
 
 fn is_nonnegative_finite(value: f64) -> bool {

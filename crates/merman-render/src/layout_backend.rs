@@ -103,6 +103,7 @@ pub(crate) fn benchmark_fixed_layout(
         DiagramFamilyId::ARCHITECTURE
         | DiagramFamilyId::BLOCK
         | DiagramFamilyId::C4
+        | DiagramFamilyId::EVENT_MODELING
         | DiagramFamilyId::SWIMLANE
             if requested == "shoal" =>
         {
@@ -148,10 +149,7 @@ pub(crate) fn resolve(
         if supports_shoal(family, diagram_type) {
             return Ok(Backend::Shoal);
         }
-        if matches!(
-            family,
-            DiagramFamilyId::FLOWCHART | DiagramFamilyId::MINDMAP
-        ) {
+        if family == DiagramFamilyId::FLOWCHART {
             return Err(Error::UnsupportedLayoutBackend {
                 backend: "shoal",
                 diagram_type: diagram_type.to_owned(),
@@ -257,6 +255,8 @@ pub(crate) fn supports_shoal(family: DiagramFamilyId, diagram_type: &str) -> boo
             | DiagramFamilyId::AGENTFLOW
             | DiagramFamilyId::CLASS
             | DiagramFamilyId::ER
+            | DiagramFamilyId::EVENT_MODELING
+            | DiagramFamilyId::MINDMAP
             | DiagramFamilyId::REQUIREMENT
             | DiagramFamilyId::STATE
             | DiagramFamilyId::SWIMLANE
@@ -458,7 +458,7 @@ mod tests {
                 "elk",
             ),
             (DiagramFamilyId::FLOWCHART, "flowchart-v2", "tala", "tala"),
-            (DiagramFamilyId::MINDMAP, "mindmap", "shoal", "shoal"),
+            (DiagramFamilyId::PIE, "pie", "shoal", "shoal"),
             (DiagramFamilyId::BLOCK, "block", "grid", "grid"),
             (
                 DiagramFamilyId::ARCHITECTURE,
@@ -471,6 +471,15 @@ mod tests {
                 resolve(family, diagram_type, &json!({"layout": requested})),
                 Err(Error::UnsupportedLayoutBackend { backend: actual, .. }) if actual == backend
             ));
+        }
+        for (family, diagram_type) in [
+            (DiagramFamilyId::MINDMAP, "mindmap"),
+            (DiagramFamilyId::EVENT_MODELING, "eventmodeling"),
+        ] {
+            assert_eq!(
+                resolve(family, diagram_type, &json!({"layout": "shoal"})).unwrap(),
+                Backend::Shoal
+            );
         }
         assert_eq!(
             resolve(

@@ -120,7 +120,13 @@ pub fn with_native_compact_scene<T>(
             });
         }
     }
-    if !matches!(prepared.routing, MindmapEdgeRouting::TidyTree) {
+    let routing_supported = match prepared.routing {
+        MindmapEdgeRouting::TidyTree => true,
+        #[cfg(feature = "layout-shoal")]
+        MindmapEdgeRouting::Shoal { .. } => true,
+        _ => false,
+    };
+    if !routing_supported {
         return Err(unsupported("mindmap-layout"));
     }
     let layout = &prepared.layout;
@@ -231,11 +237,7 @@ pub fn with_native_compact_scene<T>(
         } else {
             unreachable!()
         };
-        let d = if edge.curve.trim() == "basis" {
-            curve::curve_basis_path_d(&geometry.points)
-        } else {
-            curve::curve_linear_path_d(&geometry.points)
-        };
+        let d = mindmap_edge_path_d(&prepared.routing, &edge.curve, &geometry.points);
         let mut group = PositionedGroup::new(edge.id.as_str(), SceneRole::Edge);
         let commands = commands(&d, [0.0; 2])?;
         if commands.len() >= 2 {

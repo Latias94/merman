@@ -331,7 +331,12 @@ fn supported_layout_adaptations(
     shoal: bool,
 ) -> &'static [LayoutAdaptation] {
     if matches!(family, DiagramFamilyId::KANBAN | DiagramFamilyId::PACKET)
-        || (shoal && family != DiagramFamilyId::BLOCK)
+        || (shoal
+            && !matches!(
+                family,
+                DiagramFamilyId::BLOCK | DiagramFamilyId::EVENT_MODELING
+            )
+            && (cfg!(feature = "layout-shoal") || family != DiagramFamilyId::MINDMAP))
     {
         &[LayoutAdaptation::None, LayoutAdaptation::FitWidth]
     } else {

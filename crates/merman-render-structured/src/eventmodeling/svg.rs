@@ -147,14 +147,28 @@ pub fn render_eventmodeling_diagram_svg(
     for relation in &layout.relations {
         let _ = write!(
             &mut out,
-            r#"<path class="em-relation" fill="none" stroke="{}" stroke-width="{}" marker-end="url(#em-arrowhead-{diagram_id})" d="M{} {} L{} {}"></path>"#,
+            r#"<path class="em-relation" fill="none" stroke="{}" stroke-width="{}" marker-end="url(#em-arrowhead-{diagram_id})" d=""#,
             escape_attr_display(&relation.stroke),
             fmt(connector_width),
-            fmt(relation.x1),
-            fmt(relation.y1),
-            fmt(relation.x2),
-            fmt(relation.y2)
         );
+        if relation.points.len() >= 2 {
+            let [x0, y0] = relation.points[0];
+            let _ = write!(&mut out, "M{} {}", fmt(x0), fmt(y0));
+            for &[x, y] in &relation.points[1..] {
+                let _ = write!(&mut out, " L{} {}", fmt(x), fmt(y));
+                out.checkpoint()?;
+            }
+        } else {
+            let _ = write!(
+                &mut out,
+                "M{} {} L{} {}",
+                fmt(relation.x1),
+                fmt(relation.y1),
+                fmt(relation.x2),
+                fmt(relation.y2),
+            );
+        }
+        out.push_str(r#""></path>"#);
         out.checkpoint()?;
     }
 

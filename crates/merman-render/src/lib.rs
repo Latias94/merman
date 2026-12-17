@@ -1627,10 +1627,10 @@ id1(Start)-->id2(Stop)
     }
 
     #[test]
-    fn shoal_rejects_mindmap_during_planning_and_execution() {
-        let source = "---\nconfig:\n  layout: shoal\n---\nmindmap\n  root((Demo))\n    Leaf\n";
+    fn shoal_rejects_unsupported_family_and_admits_mindmap_and_eventmodeling() {
+        let unsupported = "---\nconfig:\n  layout: shoal\n---\npie\n  \"A\" : 1\n";
         let parsed = MermaidEngine::new()
-            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .parse_diagram_for_render_model_sync(unsupported, ParseOptions::strict())
             .unwrap()
             .unwrap()
             .into_presentation();
@@ -1646,10 +1646,32 @@ id1(Start)-->id2(Stop)
                 diagram_type,
             }) = error
             else {
-                panic!("expected an unsupported Shoal layout for Mindmap, got {error:?}");
+                panic!("expected an unsupported Shoal layout for Pie, got {error:?}");
             };
             assert_eq!(backend, "shoal");
             assert_eq!(diagram_type, parsed.metadata().diagram_type);
+        }
+
+        for source in [
+            "---\nconfig:\n  layout: shoal\n---\nmindmap\n  root((Demo))\n    Leaf\n",
+            "---\nconfig:\n  layout: shoal\n---\neventmodeling\ntf 01 ui A\ntf 02 cmd B ->> 01\n",
+        ] {
+            let parsed = MermaidEngine::new()
+                .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+                .unwrap()
+                .unwrap()
+                .into_presentation();
+            let session = crate::environment::RenderEnvironment::deterministic()
+                .begin_session()
+                .unwrap();
+            let plan = family::plan_render(&parsed, &session).unwrap();
+            assert_eq!(
+                plan.required_capabilities(),
+                &[RenderCapability::LayoutShoal]
+            );
+            if layout_shoal_available() {
+                assert!(family::prepare(&parsed, &LayoutOptions::default(), session).is_ok());
+            }
         }
     }
 

@@ -21,7 +21,7 @@ use super::super::{
 use super::{RelationInk, routed::ShaftGeometry};
 
 /// Backgrounds in their SVG paint order. A fully covering surface hides earlier paint.
-pub(super) struct BoundarySurfaces<'a> {
+pub(in crate::c4) struct BoundarySurfaces<'a> {
     canvas: Backdrop,
     ancestors: HashMap<usize, Backdrop>,
     surfaces: SurfaceStack<'a>,
@@ -29,7 +29,7 @@ pub(super) struct BoundarySurfaces<'a> {
 }
 
 impl<'a> BoundarySurfaces<'a> {
-    pub(super) fn new(canvas: Option<Color>, work: &'a OperationWorkMeter) -> Self {
+    pub(in crate::c4) fn new(canvas: Option<Color>, work: &'a OperationWorkMeter) -> Self {
         let canvas = Backdrop::new(canvas.unwrap_or(Color::TRANSPARENT), false);
         Self {
             canvas,
@@ -39,7 +39,7 @@ impl<'a> BoundarySurfaces<'a> {
         }
     }
 
-    pub(super) fn push(
+    pub(in crate::c4) fn push(
         &mut self,
         index: usize,
         parent: Option<usize>,
@@ -76,7 +76,7 @@ impl<'a> BoundarySurfaces<'a> {
         Ok(())
     }
 
-    pub(super) fn shaft_and_markers<'ink>(
+    pub(in crate::c4) fn shaft_and_markers<'ink>(
         &self,
         path: &ShaftGeometry<'_>,
         ink: RelationInk<'ink>,
@@ -115,7 +115,7 @@ impl<'a> BoundarySurfaces<'a> {
         Ok((shaft, markers))
     }
 
-    pub(super) fn caption<'ink>(
+    pub(in crate::c4) fn caption<'ink>(
         &self,
         route: &C4RoutedRelation,
         ink: RelationInk<'ink>,

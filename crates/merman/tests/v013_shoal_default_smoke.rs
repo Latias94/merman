@@ -700,12 +700,21 @@ db <-- web : "Back"
     for src in [context, container] {
         let parity = renderer.render_svg(src).unwrap();
         assert!(parity.svg().contains("<svg"));
-        let mut req = SvgRequest::default().with_prefer_shoal_layout(false);
-        req.output_profile = SvgOutputProfile::NativeCompact;
-        let compact = renderer
-            .render_svg_with(src, req, OperationControl::new())
-            .unwrap();
-        assert!(compact.svg().contains("<svg"));
+        // Both classic (non-Shoal) and default Shoal C4 must succeed in NativeCompact and Auto.
+        for prefer_shoal in [false, true] {
+            let compact = renderer
+                .render_svg_with(
+                    src,
+                    SvgRequest::default()
+                        .with_prefer_shoal_layout(prefer_shoal)
+                        .with_output_profile(SvgOutputProfile::NativeCompact),
+                    OperationControl::new(),
+                )
+                .unwrap_or_else(|err| {
+                    panic!("c4-beta compact (shoal={prefer_shoal}) failed: {err}")
+                });
+            assert!(compact.svg().contains("<svg"));
+        }
     }
 
     // Duplicate IDs and unknown relation endpoints must fail cleanly.
@@ -736,4 +745,136 @@ db <-- web : "Back"
     // Single `%` must not act as a `title` keyword boundary.
     let bad_title = "c4-beta\ntitle%not_a_comment\n";
     assert!(v13.parse_diagram_sync(bad_title).is_err());
+}
+
+#[test]
+fn eventmodeling_defaults_to_native_and_supports_explicit_shoal_routing() {
+    let renderer = Renderer::new();
+    let native_src = "\
+eventmodeling
+tf 01 ui ScreenA
+tf 02 ui Blocker
+tf 03 ui ScreenB ->> 01
+tf 04 cmd DoThing ->> 03
+tf 05 evt Done ->> 04
+";
+    let shoal_src = format!("---\nconfig:\n  layout: shoal\n---\n{native_src}");
+
+    let RenderOutput::SvgPlan(Some(native_plan)) = renderer
+        .render(RenderRequest::new(
+            native_src,
+            RenderTarget::SvgPlan(SvgRequest::default()),
+            OperationControl::new(),
+        ))
+        .unwrap()
+    else {
+        panic!("expected native eventmodeling plan");
+    };
+    assert!(native_plan.required_capabilities().is_empty());
+
+    let RenderOutput::SvgPlan(Some(shoal_plan)) = renderer
+        .render(RenderRequest::new(
+            &shoal_src,
+            RenderTarget::SvgPlan(SvgRequest::default()),
+            OperationControl::new(),
+        ))
+        .unwrap()
+    else {
+        panic!("expected shoal eventmodeling plan");
+    };
+    assert_eq!(
+        shoal_plan.required_capabilities(),
+        [RenderCapability::LayoutShoal]
+    );
+
+    let native_svg = renderer.render_svg(native_src).unwrap();
+    let shoal_svg = renderer.render_svg(&shoal_src).unwrap();
+    assert_ne!(native_svg.svg(), shoal_svg.svg());
+
+    let shoal_compact = renderer
+        .render_svg_with(
+            &shoal_src,
+            SvgRequest::default().with_output_profile(SvgOutputProfile::NativeCompact),
+            OperationControl::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        shoal_compact.output_profile(),
+        SvgOutputProfile::NativeCompact
+    );
+    assert!(shoal_compact.svg().contains("<svg"));
+
+    let RenderOutput::LayoutJson(Some(native_json)) = renderer
+        .render(RenderRequest::new(
+            native_src,
+            RenderTarget::LayoutJson(SvgRequest::default()),
+            OperationControl::new(),
+        ))
+        .unwrap()
+    else {
+        panic!("expected native layout json");
+    };
+    let native_rels =
+        native_json.layout().as_value()["layout"]["EventModelingDiagram"]["relations"]
+            .as_array()
+            .expect("relations array");
+    assert!(native_rels.iter().all(|rel| rel.get("points").is_none()));
+
+    let RenderOutput::LayoutJson(Some(shoal_json)) = renderer
+        .render(RenderRequest::new(
+            &shoal_src,
+            RenderTarget::LayoutJson(SvgRequest::default()),
+            OperationControl::new(),
+        ))
+        .unwrap()
+    else {
+        panic!("expected shoal layout json");
+    };
+    let shoal_rels = shoal_json.layout().as_value()["layout"]["EventModelingDiagram"]["relations"]
+        .as_array()
+        .expect("relations array");
+    assert!(shoal_rels.iter().any(|rel| {
+        rel.get("points")
+            .and_then(|pts| pts.as_array())
+            .is_some_and(|pts| pts.len() >= 2)
+    }));
+}
+
+#[test]
+fn mindmap_supports_explicit_shoal_without_changing_default() {
+    let renderer = Renderer::new();
+    let shoal_src = format!("---\nconfig:\n  layout: shoal\n---\n{MINDMAP}\n");
+
+    let RenderOutput::SvgPlan(Some(plan)) = renderer
+        .render(RenderRequest::new(
+            &shoal_src,
+            RenderTarget::SvgPlan(SvgRequest::default()),
+            OperationControl::new(),
+        ))
+        .unwrap()
+    else {
+        panic!("expected shoal mindmap plan");
+    };
+    assert_eq!(
+        plan.required_capabilities(),
+        [RenderCapability::LayoutShoal]
+    );
+
+    let tidy_svg = renderer.render_svg(MINDMAP).unwrap();
+    let shoal_svg = renderer.render_svg(&shoal_src).unwrap();
+    assert!(shoal_svg.svg().contains("<svg"));
+    assert_ne!(tidy_svg.svg(), shoal_svg.svg());
+
+    let shoal_compact = renderer
+        .render_svg_with(
+            &shoal_src,
+            SvgRequest::default().with_output_profile(SvgOutputProfile::NativeCompact),
+            OperationControl::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        shoal_compact.output_profile(),
+        SvgOutputProfile::NativeCompact
+    );
+    assert!(shoal_compact.svg().contains("Research"));
 }

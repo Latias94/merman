@@ -186,7 +186,11 @@ pub(super) fn project_graphical_defaults(
         && environment
             .capability_policy()
             .allows(RenderCapability::LayoutShoal)
-        && supports_shoal_layout(family_id, &metadata.diagram_type);
+        && supports_shoal_layout(family_id, &metadata.diagram_type)
+        && !matches!(
+            family_id,
+            DiagramFamilyId::MINDMAP | DiagramFamilyId::EVENT_MODELING
+        );
     let layout = if prefer_shoal {
         Some("shoal")
     } else if !owns_layout
