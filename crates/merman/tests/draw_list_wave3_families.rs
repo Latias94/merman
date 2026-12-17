@@ -7,9 +7,7 @@
     )
 ))]
 
-#[path = "native_compact/contracts.rs"]
-#[allow(dead_code)]
-mod contracts;
+use super::native_compact_contracts as contracts;
 
 fn assert_draw_list_roundtrip(
     renderer: &merman::Renderer,

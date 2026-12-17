@@ -107,6 +107,7 @@ fn inherited_presentation_uses_the_cumulative_host_edge_budget() {
             renderer.presentation_engine();
         }
         let parser = merman::SemanticParser::new()
+            .with_compatibility_policy(merman::CompatibilityPolicy::Mermaid12)
             .with_site_config(merman::MermaidConfig::from_value(serde_json::json!({
                 "maxEdges": {"ignored": true}
             })))
@@ -154,6 +155,44 @@ fn inherited_presentation_uses_the_cumulative_host_edge_budget() {
                 "presentation edge budget after warm={warm}"
             );
         }
+    }
+    let default_renderer = Renderer::new();
+    let targets = (0..501)
+        .map(|index| format!("N{index}"))
+        .collect::<Vec<_>>()
+        .join(" & ");
+    let source = format!("flowchart TD\nA --> {targets}");
+    let semantic_v13 = default_renderer
+        .parse_semantic(&source, OperationControl::new())
+        .expect("Mermaid 13 default raises maxEdges to 5000")
+        .unwrap();
+    assert_eq!(
+        semantic_v13.metadata().semantic_config.as_value()["maxEdges"],
+        serde_json::json!(5000)
+    );
+    let constrained = merman::Renderer::new().with_resource_policy(
+        merman::model::resources::InputResourcePolicy::for_profile(
+            merman::model::resources::ResourceProfile::Constrained,
+        ),
+    );
+    assert!(
+        constrained
+            .parse_semantic(&source, OperationControl::new())
+            .expect_err("Constrained profile clamps Mermaid 13 maxEdges to 500")
+            .to_string()
+            .contains("maxEdges")
+    );
+    #[cfg(feature = "svg")]
+    {
+        let parity = Renderer::parity_v12();
+        assert_eq!(
+            parity.compatibility_policy(),
+            merman::CompatibilityPolicy::Mermaid12
+        );
+        assert_eq!(
+            parity.presentation_engine().compatibility_policy(),
+            merman::CompatibilityPolicy::Mermaid12
+        );
     }
 }
 

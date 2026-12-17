@@ -77,7 +77,7 @@
 //! - `math`: opt-in pure-Rust math label rendering for the SVG path; this implies
 //!   `svg` and is not included in defaults.
 //!
-//! Defaults select `all-diagrams`, `svg`, `layout-cytoscape`, `layout-dagre`, and `layout-elk`.
+//! Defaults select `all-diagrams`, `svg`, `layout-shoal`, and `native-compact`.
 //! Mermaid 12 selects ELK for ordinary graph diagrams and Cytoscape for Architecture and Mindmap.
 //! Enable `math` explicitly to render math labels.
 //! Distributed artifacts must retain the ELK implementation's EPL-2.0 notices and source provenance.
@@ -149,7 +149,9 @@ pub use merman_core::{
     validate_untrusted_site_config_ordered,
 };
 pub use merman_model::baseline;
-pub use merman_model::config::{MermaidThemeId, MermaidThemeIdParseError};
+pub use merman_model::config::{
+    CompatibilityPolicy, CompatibilityPolicyParseError, MermaidThemeId, MermaidThemeIdParseError,
+};
 pub use merman_model::family::{DiagramFamilyId, diagram_family_selectors};
 #[cfg(feature = "lean-presentation")]
 pub use merman_model::presentation::ThemeEvaluationLimitExceeded;

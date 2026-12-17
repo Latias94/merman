@@ -1,4 +1,4 @@
-use merman_model::MermaidConfig;
+use merman_model::{MermaidConfig, config::CompatibilityPolicy};
 
 #[cfg(feature = "jpeg")]
 use super::JpegRequest;
@@ -160,6 +160,7 @@ fn input_policy_is_unbounded(policy: InputResourcePolicy) -> bool {
 #[must_use]
 pub struct RendererBuilder {
     site_config: Option<MermaidConfig>,
+    compatibility_policy: CompatibilityPolicy,
     default_layout: Option<LayoutBackend>,
     #[cfg(any(
         feature = "svg",
@@ -216,6 +217,7 @@ impl Default for RendererBuilder {
     fn default() -> Self {
         Self {
             site_config: None,
+            compatibility_policy: CompatibilityPolicy::default(),
             default_layout: None,
             #[cfg(any(
                 feature = "svg",
@@ -330,6 +332,12 @@ impl RendererBuilder {
     /// Sets the host site configuration used by both parsing paths.
     pub fn with_site_config(mut self, config: MermaidConfig) -> Self {
         self.site_config = Some(config);
+        self
+    }
+
+    /// Sets the input semantic compatibility policy (ADR-0107 Layer 0) for this renderer.
+    pub fn with_compatibility_policy(mut self, policy: CompatibilityPolicy) -> Self {
+        self.compatibility_policy = policy;
         self
     }
 
@@ -621,6 +629,9 @@ impl RendererBuilder {
                 .set_value("layout", backend.config_value().into());
         }
         let mut renderer = Renderer::new();
+        renderer.parser = renderer
+            .parser
+            .with_compatibility_policy(self.compatibility_policy);
         if let Some(config) = self.site_config {
             renderer.parser = renderer.parser.with_site_config(config);
         }
@@ -684,12 +695,13 @@ impl Renderer {
             .expect("fast defaults are bounded")
     }
 
-    /// Creates a parity SVG renderer without the default Shoal preference.
+    /// Creates a Mermaid 12.4.1-compatible parity SVG renderer without the default Shoal
+    /// preference (`CompatibilityPolicy::Mermaid12`, `prefer_shoal = false`, `MermaidV12Parity`).
     /// Enable the corresponding legacy Cargo features to render with those backends.
     #[cfg(feature = "svg")]
     pub fn parity_v12() -> Self {
-        // TODO(v0.13-w1-merge): wire CompatibilityPolicy::Mermaid12 into parser/engine once W1-core-syntax merges
         Self::builder()
+            .with_compatibility_policy(CompatibilityPolicy::Mermaid12)
             .with_prefer_shoal_layout(false)
             .with_output_profile(SvgOutputProfile::MermaidV12Parity)
             .build()

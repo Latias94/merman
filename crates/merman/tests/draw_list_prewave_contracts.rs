@@ -1,7 +1,6 @@
 #[cfg(feature = "native-compact")]
-#[path = "native_compact/contracts.rs"]
-#[allow(dead_code)]
-mod contracts;
+#[allow(unused_imports)]
+use super::native_compact_contracts as contracts;
 
 #[cfg(all(feature = "svg", feature = "diagram-railroad"))]
 mod railroad_budget {

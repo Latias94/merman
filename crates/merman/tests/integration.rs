@@ -32,6 +32,11 @@ mod draw_list_graph_families;
 #[path = "draw_list_math.rs"]
 mod draw_list_math;
 
+#[cfg(feature = "native-compact")]
+#[path = "native_compact/contracts.rs"]
+#[allow(dead_code)]
+mod native_compact_contracts;
+
 #[path = "draw_list_prewave_contracts.rs"]
 mod draw_list_prewave_contracts;
 

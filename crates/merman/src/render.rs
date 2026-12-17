@@ -1567,6 +1567,34 @@ impl Renderer {
         self
     }
 
+    /// Selects the input semantic compatibility policy (ADR-0107 Layer 0) for semantic and
+    /// presentation parsing on this renderer.
+    pub fn with_compatibility_policy(
+        mut self,
+        policy: merman_model::config::CompatibilityPolicy,
+    ) -> Self {
+        self.parser = self.parser.with_compatibility_policy(policy);
+        #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
+        {
+            self.scene_engine = OnceLock::new();
+        }
+        #[cfg(feature = "lean-presentation")]
+        match &mut self.presentation_engine {
+            PresentationEngineSource::Inherited(_) => {
+                self.presentation_engine = PresentationEngineSource::Inherited(OnceLock::new());
+            }
+            PresentationEngineSource::Explicit(engine) => {
+                *engine = engine.clone().with_compatibility_policy(policy);
+            }
+        }
+        self
+    }
+
+    /// Returns the input semantic compatibility policy configured on this renderer's parser.
+    pub const fn compatibility_policy(&self) -> merman_model::config::CompatibilityPolicy {
+        self.parser.compatibility_policy()
+    }
+
     pub fn with_parse_options(mut self, parse_options: ParseOptions) -> Self {
         self.parse_options = parse_options;
         self
@@ -1591,6 +1619,7 @@ impl Renderer {
             PresentationEngineSource::Explicit(engine) => engine,
             PresentationEngineSource::Inherited(cache) => cache.get_or_init(|| {
                 MermaidEngine::new()
+                    .with_compatibility_policy(self.parser.compatibility_policy())
                     .with_site_config(
                         merman_core::presentation::SourcePresentationConfig::from_config(
                             self.parser.site_config_overrides().clone(),

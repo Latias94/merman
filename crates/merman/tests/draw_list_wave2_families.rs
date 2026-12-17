@@ -8,9 +8,7 @@
     )
 ))]
 
-#[path = "native_compact/contracts.rs"]
-#[allow(dead_code)]
-mod contracts;
+use super::native_compact_contracts as contracts;
 
 fn assert_draw_list_roundtrip(
     renderer: &merman::Renderer,
@@ -584,7 +582,7 @@ mod wave2_audit_regressions {
                 })
                 .collect();
             assert!(
-                texts.iter().any(|text| *text == expected_text),
+                texts.contains(&expected_text),
                 "{family} draw list did not decode entity to {expected_text:?}; got {texts:?}"
             );
             assert!(
