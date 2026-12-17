@@ -3,10 +3,14 @@
 Merman `0.13.0` uses a **dual-track** compatibility model anchored by
 [ADR-0107](../adr/0107-mermaid-13-alignment-and-shoal-default.md):
 
-- **Standing SVG parity baseline:** Mermaid `12.4.1` (`9667c1be1b0735890aa3d2663b4bc3a9cd5be613`)
-  in [MERMAID_REFERENCE_BUNDLE.json](../../tools/upstreams/MERMAID_REFERENCE_BUNDLE.json) and frozen
-  `crates/merman-core/src/generated/default_config*.json` remain unchanged for deterministic `v12`
-  parity verification.
+- **Standing SVG parity baseline (intentionally frozen):** Mermaid `12.4.1`
+  (`9667c1be1b0735890aa3d2663b4bc3a9cd5be613`) in
+  [MERMAID_REFERENCE_BUNDLE.json](../../tools/upstreams/MERMAID_REFERENCE_BUNDLE.json) and frozen
+  `crates/merman-core/src/generated/default_config*.json` remain intentionally frozen as the stable
+  `MermaidV12Parity` anchor for drop-in DOM compatibility and snapshot tests. Merman does **not**
+  chase byte-for-byte or DOM/pixel parity with `mermaid@13.x`'s evolving browser SVG output; layout
+  and rendering quality advance on Merman's own **Shoal** engine and **`PaintScene`** pipeline
+  (`NativeCompact`, `DrawList v1`, `DirectPaint`).
 - **Mermaid 13.0.0 GA oracle:** Live behavior of `mermaid@13.0.0` GA
   (`4a8460282dc6802e8c818d04d4be116b79d7d48a`) is tracked in the 30-case
   [mermaid-v13-oracle](../../tools/upstreams/mermaid-v13-oracle/) suite (live GA: `detectType 28/30`,
@@ -107,4 +111,6 @@ under `CompatibilityPolicy::Mermaid13` (not detected under `Mermaid12`), raising
 - `v0.14` decoupling of `parity-svg` and `roughr` from default Rust builds (50 render `.rs` files
   reference `roughr-merman`, an in-workspace MIT/Apache-2.0 crate, for `handDrawn` and Parity
   paths; deferred together with `parity-svg` to keep `MermaidV12Parity` default intact in `0.13.0`).
-- Replacing the standing `12.4.1` `MERMAID_REFERENCE_BUNDLE.json` with a full `13.x` SVG baseline.
+- **Not planned:** replacing the frozen `12.4.1` `MERMAID_REFERENCE_BUNDLE.json` with a `13.x`
+  browser DOM/pixel baseline (Merman aligns with `13.x` **semantics** and evolves rendering on Shoal
+  + `PaintScene` rather than coupling to upstream `13.x` DOM/CSS churn).
