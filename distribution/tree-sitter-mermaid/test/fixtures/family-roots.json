@@ -65,6 +65,11 @@
     "source": "journey\ntitle My working day\nsection Go to work\n  Make tea: 5: Me\n  Go upstairs: 3: Me\n  Do work: 1: Me, Cat\nsection Go home\n  Go downstairs: 5: Me\n  Sit down: 5: Me\n"
   },
   {
+    "publicId": "json",
+    "root": "json_diagram",
+    "source": "json\n{\n  \"service\": \"merman\",\n  \"version\": \"0.13.0\"\n}\n"
+  },
+  {
     "publicId": "kanban",
     "root": "kanban_diagram",
     "source": "kanban\n  Todo\n    item1\n  Doing\n    item2\n\n"

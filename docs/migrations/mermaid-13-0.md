@@ -79,8 +79,7 @@ under `CompatibilityPolicy::Mermaid13` (not detected under `Mermaid12`), raising
 - Unbackticked `a@{ label: "**x**" }` plain-text flip.
 - Vendored Arimo font metric table.
 - Remaining 11 unsupported ASCII diagram families.
-- `v0.14` decoupling of `parity-svg` and `roughr` from default Rust builds.
-- `merman-lsp` first-class language-server admission for `json` (explicitly tracked in
-  `NOT_YET_ADMITTED_PUBLIC_DIAGRAM_TYPES`) and `@mermanjs/tree-sitter-mermaid` grammar/WASM
-  generation for `json` (pending a `tree-sitter-cli@0.27.2` generation pass).
+- `v0.14` decoupling of `parity-svg` and `roughr` from default Rust builds (50 render `.rs` files
+  reference `roughr-merman`, an in-workspace MIT/Apache-2.0 crate, for `handDrawn` and Parity
+  paths; deferred together with `parity-svg` to keep `MermaidV12Parity` default intact in `0.13.0`).
 - Replacing the standing `12.4.1` `MERMAID_REFERENCE_BUNDLE.json` with a full `13.x` SVG baseline.

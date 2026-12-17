@@ -1215,6 +1215,8 @@ def main(argv=None):
                         help="pass the frozen diagram ID as diagramId for a Merman variant without Options JSON")
     matrix.add_argument("--variant-layout", action="append", metavar="LABEL=LAYOUT",
                         help="set dagre, elk, shoal, tidy-tree or cytoscape once at construction for a Merman variant")
+    matrix.add_argument("--variant-engine-options", action="append", metavar="LABEL=OPTIONS_JSON",
+                        help="set Options JSON object once at engine construction for a Merman variant")
     matrix.add_argument("--samples", type=int, default=3, help="warm batches inside each scenario worker")
     matrix.add_argument("--process-rounds", type=int,
                         help="even number of independent rounds with balanced product order (minimum 2, default for variants: 2)")

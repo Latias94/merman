@@ -56,6 +56,10 @@
 (ishikawa_diagram
   body: (ishikawa_body) @class.inside) @class.around
 
+; json.
+(json_diagram
+  body: (json_body) @class.inside) @class.around
+
 ; journey.
 (journey_diagram
   body: (journey_body) @class.inside) @class.around

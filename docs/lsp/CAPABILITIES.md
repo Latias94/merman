@@ -101,6 +101,7 @@ entity. It does not mean that every family grammar exposes renameable entities a
 | Info | `info` | Yes | Yes | Yes | Yes | Yes | Yes | Mature for free-form metadata payloads and directive prefixes. |
 | Ishikawa | `ishikawa` | Yes | Yes | Yes | Yes | Yes | Yes | Mature for effect/cause ids, outline entries, and parser-backed payload spans. |
 | Journey | `journey` | Yes | Yes | Yes | Yes | Yes | Yes | Mature for section outlines, task rows, scores, and actor payloads. |
+| JSON | `json` | Yes | Yes | Yes | Yes | Yes | Yes | Mature for JSON and YAML document payloads, titles, accessibility text, and preamble styling. |
 | Kanban | `kanban` | Yes | Yes | Yes | Yes | Yes | Yes | Mature for sections, items, icons, classes, and role-separated payloads. |
 | Mindmap | `mindmap` | Yes | Yes | Yes | Yes | Yes | Yes | Mature for node ids, explicit labels, directives, and role-separated payloads. |
 | Packet | `packet` | Yes | Yes | Yes | Yes | Yes | Yes | Mature for title, accessibility text, and bit-field payloads. |

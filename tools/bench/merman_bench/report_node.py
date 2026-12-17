@@ -535,6 +535,10 @@ def _variant_engines(directory, rounds, digest):
             if engine != "merman" or row["site_layout"] not in SITE_LAYOUTS:
                 raise ValueError("invalid Node variant layout")
             expected["site_layout"] = row["site_layout"]
+        if "engine_options_json" in row:
+            if engine != "merman" or not isinstance(row["engine_options_json"], str) or not row["engine_options_json"].strip():
+                raise ValueError("invalid Node variant engine Options JSON")
+            expected["engine_options_json"] = row["engine_options_json"]
         if label in identities:
             identity = identities[label]
             product = identity.get("product") if isinstance(identity, dict) else None

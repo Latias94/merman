@@ -65,6 +65,7 @@ const EXPECTED_NON_HEADER_CAPTURE_CLASSES: &[(&str, &str)] = &[
         "journey",
         "keyword namespace number punctuation.delimiter string variable",
     ),
+    ("json", "string"),
     ("kanban", "string"),
     ("mindmap", "string"),
     (
@@ -331,8 +332,8 @@ fn every_packaged_query_compiles() {
 #[test]
 fn canonical_highlights_define_non_header_capture_classes_for_every_family() {
     let fixtures = family_fixtures();
-    assert_eq!(fixtures.len(), 37);
-    assert_eq!(EXPECTED_NON_HEADER_CAPTURE_CLASSES.len(), 37);
+    assert_eq!(fixtures.len(), 38);
+    assert_eq!(EXPECTED_NON_HEADER_CAPTURE_CLASSES.len(), 38);
 
     let expected_by_family: BTreeMap<_, _> = EXPECTED_NON_HEADER_CAPTURE_CLASSES
         .iter()

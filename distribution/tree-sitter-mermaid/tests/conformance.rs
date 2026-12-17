@@ -149,9 +149,7 @@ fn representative_sources_cover_the_public_family_catalog() {
         actual.len(),
         "duplicate public family fixture"
     );
-    // Families added in Mermaid 13.0 whose Tree-sitter grammar and generated `src/parser.c`
-    // await an update with `tree-sitter-cli` (kept explicit so any other drift still fails).
-    const NOT_YET_ADMITTED_PUBLIC_DIAGRAM_TYPES: &[&str] = &["json"];
+    const NOT_YET_ADMITTED_PUBLIC_DIAGRAM_TYPES: &[&str] = &[];
     let pending = NOT_YET_ADMITTED_PUBLIC_DIAGRAM_TYPES
         .iter()
         .copied()

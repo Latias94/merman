@@ -544,8 +544,15 @@ async function runScenario({ product, engine, variant, scenario, execution, samp
   const start = performance.now();
   const api = await import(entry);
   const wireSiteLayout = siteLayout === "cytoscape" ? "cose-bilkent" : siteLayout;
+  const engineOptions = variant?.engine_options_json ? JSON.parse(variant.engine_options_json) : null;
+  if (engineOptions && wireSiteLayout) {
+    engineOptions.site_config = { ...(engineOptions.site_config ?? {}), layout: wireSiteLayout };
+  }
+  const createArg = engineOptions
+    ? { bindingOptions: engineOptions }
+    : (wireSiteLayout ? { bindingOptions: { site_config: { layout: wireSiteLayout } } } : null);
   const instance = merman
-    ? await (wireSiteLayout ? api.createNodeEngine({ bindingOptions: { site_config: { layout: wireSiteLayout } } }) : api.createNodeEngine())
+    ? await (createArg ? api.createNodeEngine(createArg) : api.createNodeEngine())
     : null;
   const handles = new Map();
   const setup = {};
@@ -795,7 +802,7 @@ function isolatedScenario(input, timeoutSeconds) {
 async function main() {
   const { values } = parseArgs({ options: {
     plan: { type: "string" }, engine: { type: "string" }, module: { type: "string" },
-    "variant-label": { type: "string" }, "options-json": { type: "string" }, "direct-id": { type: "boolean" },
+    "variant-label": { type: "string" }, "options-json": { type: "string" }, "engine-options-json": { type: "string" }, "direct-id": { type: "boolean" },
     "site-layout": { type: "string" },
     "merman-api": { type: "string" }, "mermaid-output-mode": { type: "string" },
     "warmup-min-calls": { type: "string", default: "0" },
@@ -819,6 +826,7 @@ async function main() {
   if (values["all-drawings"] && !values["drawing-dir"]) throw new Error("--all-drawings requires --drawing-dir");
   const label = values["variant-label"] ?? (values["merman-api"] ? "merman-" + values["merman-api"] : undefined);
   const optionsJson = values["options-json"];
+  const engineOptionsJson = values["engine-options-json"];
   const directId = values["direct-id"];
   const siteLayout = values["site-layout"];
   if (label !== undefined && (!/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,62}[A-Za-z0-9_-])?$/u.test(label) ||
@@ -827,6 +835,15 @@ async function main() {
   }
   if (optionsJson !== undefined && (label === undefined || values.engine !== "merman" || !optionsJson.trim())) {
     throw new Error("--options-json requires a Merman variant and nonempty Options JSON text");
+  }
+  if (engineOptionsJson !== undefined) {
+    if (label === undefined || values.engine !== "merman" || !engineOptionsJson.trim()) {
+      throw new Error("--engine-options-json requires a Merman variant and nonempty Options JSON text");
+    }
+    const parsedEngine = JSON.parse(engineOptionsJson);
+    if (parsedEngine === null || typeof parsedEngine !== "object" || Array.isArray(parsedEngine)) {
+      throw new Error("--engine-options-json requires a JSON object");
+    }
   }
   if (directId && (label === undefined || values.engine !== "merman" || optionsJson !== undefined)) {
     throw new Error("--direct-id requires a Merman variant without --options-json");
@@ -837,6 +854,7 @@ async function main() {
   const variant = label === undefined ? undefined : {
     ...(values["merman-api"] ? { api: values["merman-api"] } : {}),
     label, options_json: optionsJson ?? null,
+    ...(engineOptionsJson !== undefined ? { engine_options_json: engineOptionsJson } : {}),
     ...(siteLayout ? { site_layout: siteLayout } : {}),
     ...(directId ? { direct_id: true } : {}),
   };
@@ -879,7 +897,8 @@ async function main() {
   ].join("\n"));
   const collector_sha256 = sha256(JSON.stringify([protocol_sha256, engine, execution.render_api,
     execution.execution_mode, execution.mermaid_output_mode ?? null, execution.output ?? null, execution.now ?? null,
-    siteLayout ?? null, optionsJson ?? null, directId ?? false]));
+    siteLayout ?? null, optionsJson ?? null, directId ?? false,
+    ...(engineOptionsJson !== undefined ? [engineOptionsJson] : [])]));
   const report = {
     schema_version: 1, surface: "node", output_format: "svg", engine, backend: product.backend,
     diagram_id_mode: noOptionsBridge(engine, variant) ? "omitted" : "plan",

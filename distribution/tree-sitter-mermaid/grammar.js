@@ -30,6 +30,7 @@ const {
 const { infoRules } = require('./grammar/families/info');
 const { ishikawaRules } = require('./grammar/families/ishikawa');
 const { journeyRules } = require('./grammar/families/journey');
+const { jsonRules } = require('./grammar/families/json');
 const { packetRules } = require('./grammar/families/packet');
 const { pieConflicts, pieRules } = require('./grammar/families/pie');
 const { quadrantChartRules } = require('./grammar/families/quadrant-chart');
@@ -140,6 +141,7 @@ module.exports = grammar({
         $.git_graph_diagram,
         $.ishikawa_diagram,
         $.journey_diagram,
+        $.json_diagram,
         $.packet_diagram,
         $.pie_diagram,
         $.quadrant_chart_diagram,
@@ -173,6 +175,7 @@ module.exports = grammar({
     ...gitGraphRules,
     ...ishikawaRules,
     ...journeyRules,
+    ...jsonRules,
     ...packetRules,
     ...pieRules,
     ...quadrantChartRules,

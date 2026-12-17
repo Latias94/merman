@@ -1039,3 +1039,6 @@
 (usecase_metadata_property ":" @punctuation.delimiter)
 (usecase_json_statement "@" @punctuation.delimiter)
 (usecase_class_suffix ":::" @operator class: (usecase_identifier) @type)
+
+; json.
+(json_payload_line) @string

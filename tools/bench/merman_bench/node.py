@@ -244,7 +244,7 @@ def _rounds_markdown(report):
     return "\n".join(lines)
 
 
-def _variant_recipes(specs, layouts=(), direct_ids=(), apis=()):
+def _variant_recipes(specs, layouts=(), direct_ids=(), apis=(), engine_options=()):
     recipes, labels = {}, set()
     for spec in specs:
         label, equals, selection = spec.partition("=")
@@ -288,6 +288,17 @@ def _variant_recipes(specs, layouts=(), direct_ids=(), apis=()):
         if "site_layout" in recipe:
             raise ValueError(f"duplicate site layout for Node variant {label}")
         recipe["site_layout"] = layout
+    for spec in engine_options:
+        label, equals, opts = spec.partition("=")
+        recipe = recipes.get(label)
+        if not equals or recipe is None or recipe["engine"] != "merman" or not opts.strip():
+            raise ValueError(f"expected --variant-engine-options LABEL=OPTIONS_JSON for a Merman variant: {spec!r}")
+        if "engine_options_json" in recipe:
+            raise ValueError(f"duplicate engine options for Node variant {label}")
+        parsed = json.loads(opts)
+        if not isinstance(parsed, dict):
+            raise ValueError(f"--variant-engine-options requires a JSON object: {spec!r}")
+        recipe["engine_options_json"] = opts
     left, *peers = recipes
     filenames = ["coverage.json", "drawing-audit.json", *(f"{name}.json" for name in recipes),
                  *(_comparison_file(left, name) for name in peers)]
@@ -311,11 +322,12 @@ def collect_node_matrix(args):
     variants = getattr(args, "variant", None)
     layouts = getattr(args, "variant_layout", None) or ()
     direct_ids = getattr(args, "variant_direct_id", None) or ()
+    engine_options = getattr(args, "variant_engine_options", None) or ()
     rounds = getattr(args, "process_rounds", None)
     if variants:
         if args.peer or args.merman_module:
             raise ValueError("--variant cannot be combined with --peer or --merman-module")
-        recipes = _variant_recipes(variants, layouts, direct_ids, apis)
+        recipes = _variant_recipes(variants, layouts, direct_ids, apis, engine_options)
         if rounds is None:
             rounds = 2
     else:
@@ -412,6 +424,8 @@ def _collect_round(args, plan, raw_plan, dest, order, recipes, versions, invento
         variant = dict(label=name, options_json=recipe["options_json"]) if "options_json" in recipe else None
         if variant and "site_layout" in recipe:
             variant["site_layout"] = recipe["site_layout"]
+        if variant and "engine_options_json" in recipe:
+            variant["engine_options_json"] = recipe["engine_options_json"]
         if variant and "api" in recipe:
             variant["api"] = recipe["api"]
         if variant and direct_id:
@@ -434,6 +448,8 @@ def _collect_round(args, plan, raw_plan, dest, order, recipes, versions, invento
                 cmd.append("--direct-id")
             if "site_layout" in variant:
                 cmd.extend(["--site-layout", variant["site_layout"]])
+            if "engine_options_json" in variant:
+                cmd.append(f"--engine-options-json={variant['engine_options_json']}")
         for key, limit in warmup.items():
             cmd.extend([f"--warmup-{key.removeprefix('max_').replace('_', '-')}", str(limit)])
         if args.check_drawings:

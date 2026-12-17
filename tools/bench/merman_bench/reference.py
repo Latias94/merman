@@ -59,6 +59,8 @@ def execution_identity(report):
     fields = [protocol, engine, report["render_api"], mode, identity.get("mermaid_output_mode"),
               identity.get("output"), identity.get("now"), variant.get("site_layout"),
               variant.get("options_json"), variant.get("direct_id", False)]
+    if "engine_options_json" in variant:
+        fields.append(variant["engine_options_json"])
     digest = sha256(json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
     if report.get("collector_sha256") != digest:
         raise ValueError("Node execution identity differs from collector fingerprint")
@@ -70,8 +72,9 @@ def same_svg_contract(left, right):
     def settings(report):
         variant = report.get("variant", {})
         options = json.loads(variant.get("options_json") or "{}")
+        engine_options = json.loads(variant["engine_options_json"]) if "engine_options_json" in variant else None
         return (report["package"], report["version"], report["backend"], variant.get("site_layout"),
-                options, report.get("mermaid_output_mode"))
+                engine_options, options, report.get("mermaid_output_mode"))
     return settings(left) == settings(right)
 
 
@@ -188,7 +191,7 @@ def _product(report, node):
                 raise ValueError("product artifact evidence differs from the Node entry")
         variant = report.get("variant")
         if "variant" in report:
-            if (not isinstance(variant, dict) or variant.keys() - {"site_layout", "direct_id", "api"} != {"label", "options_json"}
+            if (not isinstance(variant, dict) or variant.keys() - {"site_layout", "direct_id", "api", "engine_options_json"} != {"label", "options_json"}
                     or not valid_node_variant_label(variant["label"])):
                 raise ValueError("invalid Node variant identity")
             options = variant["options_json"]

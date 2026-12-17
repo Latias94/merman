@@ -13427,6 +13427,77 @@
     "fields": {}
   },
   {
+    "type": "json_body",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "json_payload_line",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "json_diagram",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "json_body",
+            "named": true
+          }
+        ]
+      },
+      "header": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "json_header",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "comment",
+          "named": true
+        },
+        {
+          "type": "directive",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "json_header",
+    "named": true,
+    "fields": {
+      "keyword": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "diagram_keyword",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "kanban_bang_shape",
     "named": true,
     "fields": {
@@ -24555,6 +24626,10 @@
         },
         {
           "type": "journey_diagram",
+          "named": true
+        },
+        {
+          "type": "json_diagram",
           "named": true
         },
         {
@@ -37557,6 +37632,10 @@
   },
   {
     "type": "journey_task_recovery_text",
+    "named": true
+  },
+  {
+    "type": "json_payload_line",
     "named": true
   },
   {
