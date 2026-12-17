@@ -2,6 +2,7 @@
 
 use merman_model::SourceSpan;
 
+mod beta;
 mod db;
 mod parse;
 

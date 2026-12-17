@@ -137,8 +137,9 @@ pub use fonts::{
 pub use heuristic::HeuristicTextWidth;
 #[cfg(feature = "lean-text-layout")]
 pub use heuristic::{
-    append_monospace_text_width_em, append_text_width_em, estimate_monospace_text_width_em,
-    estimate_text_width_em, is_monospace_font_family,
+    ARIMO_ASCENT_EM, ARIMO_DESCENT_EM, ARIMO_LINE_GAP_EM, append_monospace_text_width_em,
+    append_text_width_em, estimate_monospace_text_width_em, estimate_text_width_em,
+    is_arimo_font_family, is_monospace_font_family,
 };
 #[cfg(feature = "lean-text-layout")]
 #[doc(hidden)]

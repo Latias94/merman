@@ -642,3 +642,66 @@ fn class_native_compact_emits_crisp_box_and_divider_paths() {
         "expected class node border/divider paths: {after_nodes}"
     );
 }
+
+#[test]
+fn c4_beta_detects_parses_and_renders_under_mermaid_13_only() {
+    let context = r#"c4-beta
+title Banking Context
+direction LR
+legend off
+person user "Customer" "Uses banking"
+softwareSystem bank "Banking \"Core\"" "Holds accounts" :::external
+user --> bank : "Calls" "HTTPS"
+style bank fill:#1f2937,stroke:#111827,color:#ffffff
+"#;
+    let container = r#"c4-beta container
+person user "Customer"
+softwareSystem shop "Storefront" {
+  container web "Web App" "Serves UI" "Rust"
+  container db "Database" "Stores orders" "PostgreSQL" :::database
+}
+group empty_group "Reserved" {}
+user --> web : "Browses" "HTTPS"
+web <--> db : "Reads & writes" "SQL"
+db <-- web : "Back"
+"#;
+
+    let v12 = merman::SemanticParser::new()
+        .with_compatibility_policy(merman::CompatibilityPolicy::Mermaid12);
+    assert!(
+        v12.parse_diagram_sync(context).is_err(),
+        "c4-beta must not be detected under Mermaid12"
+    );
+
+    let v13 = merman::SemanticParser::new();
+    let parsed_ctx = v13.parse_diagram_sync(context).unwrap();
+    assert_eq!(parsed_ctx.metadata.diagram_type, "c4");
+    let parsed_ctr = v13.parse_diagram_sync(container).unwrap();
+    let merman_model::semantic::SemanticDiagramModel::C4(model) = parsed_ctr.model else {
+        panic!("expected C4 model");
+    };
+    let web = model.shapes.iter().find(|s| s.alias == "web").unwrap();
+    assert_eq!(web.techn.as_ref().unwrap().as_str(), "Rust");
+    assert_eq!(web.descr.as_ref().unwrap().as_str(), "Serves UI");
+    assert_eq!(web.parent_boundary, "shop");
+    let db = model.shapes.iter().find(|s| s.alias == "db").unwrap();
+    assert_eq!(db.type_c4_shape.as_str(), "container_db");
+
+    let renderer = Renderer::new();
+    for src in [context, container] {
+        let parity = renderer.render_svg(src).unwrap();
+        assert!(parity.svg().contains("<svg"));
+        let mut req = SvgRequest::default().with_prefer_shoal_layout(false);
+        req.output_profile = SvgOutputProfile::NativeCompact;
+        let compact = renderer
+            .render_svg_with(src, req, OperationControl::new())
+            .unwrap();
+        assert!(compact.svg().contains("<svg"));
+    }
+
+    // Duplicate IDs and unknown relation endpoints must fail cleanly.
+    let dup = "c4-beta\nperson a \"A\"\nperson a \"A2\"\n";
+    assert!(v13.parse_diagram_sync(dup).is_err());
+    let missing = "c4-beta\nperson a \"A\"\na --> ghost : \"Uses\"\n";
+    assert!(v13.parse_diagram_sync(missing).is_err());
+}

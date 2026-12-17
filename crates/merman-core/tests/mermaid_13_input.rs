@@ -596,3 +596,17 @@ fn legacy_security_levels_warn_only_when_normalized() {
         assert!(legacy.source_config().warning_facts().is_empty());
     }
 }
+
+#[test]
+fn theme_auto_normalizes_to_default_under_mermaid_13() {
+    let source = "---\nconfig:\n  theme: auto\n---\nflowchart TD\nA --> B\n";
+    let v13 = MermaidEngine::new().parse_metadata_sync(source).unwrap();
+    assert_eq!(v13.effective_config.get_str("theme"), Some("default"));
+    let v13_site = MermaidEngine::new()
+        .with_site_config(SourcePresentationConfig::from_value(
+            json!({"theme": "auto"}),
+        ))
+        .parse_metadata_sync(FLOW)
+        .unwrap();
+    assert_eq!(v13_site.effective_config.get_str("theme"), Some("default"));
+}

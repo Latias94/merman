@@ -28,7 +28,7 @@ pub fn c4_syntax_construction_count() -> usize {
 }
 
 #[cfg(feature = "editor-facts")]
-type Observer<'a> = dyn FnMut(C4Observation<'_>) + 'a;
+pub(super) type Observer<'a> = dyn FnMut(C4Observation<'_>) + 'a;
 
 fn leading_whitespace_len(text: &str) -> usize {
     text.len() - text.trim_start().len()
@@ -41,9 +41,9 @@ pub struct C4SourceIssue {
     pub recovery_span: SourceSpan,
 }
 
-struct C4ParseOutcome {
-    db: C4Db,
-    issues: Vec<C4SourceIssue>,
+pub(super) struct C4ParseOutcome {
+    pub(super) db: C4Db,
+    pub(super) issues: Vec<C4SourceIssue>,
 }
 
 /// Parses preprocessed C4 source using the caller's configuration and operation control.
@@ -1052,6 +1052,17 @@ fn construct_c4_source_controlled(
     control.checkpoint()?;
     #[cfg(any(test, feature = "test-support"))]
     C4_SYNTAX_CONSTRUCTION_COUNT.set(C4_SYNTAX_CONSTRUCTION_COUNT.get() + 1);
+    if super::beta::is_c4_beta_source(code) {
+        return super::beta::parse_c4_beta_source(
+            code,
+            config,
+            #[cfg(feature = "editor-facts")]
+            capture_rich,
+            #[cfg(feature = "editor-facts")]
+            observe,
+            control,
+        );
+    }
     parse_c4_semantic_source(
         code,
         config,
@@ -1585,7 +1596,7 @@ fn apply_c4_macro(
     Ok(None)
 }
 
-fn c4_parse_issue(diagnostic: C4Diagnostic, fallback: SourceSpan) -> C4SourceIssue {
+pub(super) fn c4_parse_issue(diagnostic: C4Diagnostic, fallback: SourceSpan) -> C4SourceIssue {
     C4SourceIssue {
         recovery_span: diagnostic.span().unwrap_or(fallback),
         diagnostic,

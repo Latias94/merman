@@ -205,6 +205,13 @@ fn matches_builtin(fact: DetectorFact, text: &str, policy: CompatibilityPolicy) 
 fn detector_c4(txt: &str, policy: CompatibilityPolicy) -> bool {
     if policy.is_mermaid_13() {
         let txt = txt.trim_start();
+        if txt.strip_prefix("c4-beta").is_some_and(|rest| {
+            rest.chars()
+                .next()
+                .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_' && ch != '-')
+        }) {
+            return true;
+        }
         return [
             "C4Context",
             "C4Container",
