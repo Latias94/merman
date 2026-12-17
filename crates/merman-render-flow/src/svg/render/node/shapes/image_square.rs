@@ -6,6 +6,7 @@ use crate::svg::{escape_attr_display, fmt_display};
 use merman_model::OperationPhase;
 use merman_render_core::{resources::OperationWorkMeter, svg_safety::inline_raster_url};
 
+#[cfg(feature = "rough-svg")]
 use super::super::roughjs::roughjs_stroke_path_for_svg_path;
 use super::super::{FlowchartNodeGeometry, FlowchartNodeLabelState, FlowchartNodeRenderCommon};
 
@@ -33,17 +34,19 @@ pub(in crate::svg::render::node) fn try_render_image_square(
         escape_attr_display(common.fill_color)
     );
     let stroke_path = close_image_path(fill_path, image);
-    if let Some(stroke_d) =
-        super::super::helpers::timed_node_roughjs(common.timing, details, || {
-            roughjs_stroke_path_for_svg_path(
-                &stroke_path,
-                common.stroke_width,
-                common.stroke_dasharray,
-                common.work_meter,
-                common.hand_drawn_seed,
-            )
-        })
-    {
+    #[cfg(not(feature = "rough-svg"))]
+    let stroke = Some(stroke_path);
+    #[cfg(feature = "rough-svg")]
+    let stroke = super::super::helpers::timed_node_roughjs(common.timing, details, || {
+        roughjs_stroke_path_for_svg_path(
+            &stroke_path,
+            common.stroke_width,
+            common.stroke_dasharray,
+            common.work_meter,
+            common.hand_drawn_seed,
+        )
+    });
+    if let Some(stroke_d) = stroke {
         let _ = write!(
             out,
             r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}"/>"#,
@@ -222,6 +225,7 @@ fn close_image_path(mut path: String, size: kurbo::Size) -> String {
     path
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(
     ctx: &FlowchartRenderCtx<'_>,
     common: &FlowchartNodeGeometry<'_>,

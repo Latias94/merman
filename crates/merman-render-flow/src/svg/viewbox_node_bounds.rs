@@ -3,11 +3,16 @@
 use super::*;
 use crate::node_body::document_shapes::generate_full_sine_wave_points;
 use crate::node_geometry::fork_join_bar;
-use crate::svg::path_bounds::{SvgPathBounds, svg_path_bounds_from_rough_ops};
+#[cfg(feature = "rough-svg")]
+use crate::svg::path_bounds::SvgPathBounds;
+#[cfg(feature = "rough-svg")]
+use crate::svg::path_bounds::svg_path_bounds_from_rough_ops;
+#[cfg(feature = "rough-svg")]
 use crate::svg::types::CurlyBracePaint;
 
+#[cfg(feature = "rough-svg")]
 fn rough_svg_path_bounds(
-    randomness: &roughr::core::RoughRandomness,
+    randomness: &merman_render_core::rough_svg::RoughRandomness,
     path_data: &str,
     work_meter: &merman_render_core::resources::OperationWorkMeter,
 ) -> Option<SvgPathBounds> {
@@ -22,8 +27,9 @@ fn rough_svg_path_bounds(
     .query_bounds()
 }
 
+#[cfg(feature = "rough-svg")]
 fn rough_stroke_svg_path_bounds(
-    randomness: &roughr::core::RoughRandomness,
+    randomness: &merman_render_core::rough_svg::RoughRandomness,
     path_data: &str,
     work_meter: &merman_render_core::resources::OperationWorkMeter,
 ) -> Option<SvgPathBounds> {
@@ -115,6 +121,7 @@ where
     let look_is_neo = ctx.effective_look_is_neo;
     // ViewBox estimation rebuilds RoughJS geometry but does not emit it. Keep that work on an
     // isolated stream so it cannot advance the operation-owned stream used by actual SVG nodes.
+    #[cfg(feature = "rough-svg")]
     let bounds_randomness = ctx.hand_drawn_seed.isolated_copy();
 
     let y_offset_for_root = |root: Option<&str>| -> f64 {
@@ -168,12 +175,19 @@ where
                     .get(n.id.as_str())
                     .and_then(|node| node.layout_shape.as_deref())
             {
+                #[cfg(feature = "rough-svg")]
                 let element = ctx.rough_shape_randomness(
                     "flow.node",
                     &n.id,
                     merman_model::OperationPhase::Emit,
                 )?;
+                #[cfg(feature = "rough-svg")]
                 let randomness = element.as_ref().unwrap_or(&bounds_randomness);
+                #[cfg(feature = "rough-svg")]
+                let path_bounds =
+                    |path: &str| rough_svg_path_bounds(randomness, path, ctx.work_meter);
+                #[cfg(not(feature = "rough-svg"))]
+                let path_bounds = crate::svg::path_bounds::svg_path_bounds_from_d;
                 if matches!(shape, "bang" | "cloud") {
                     let (label_width, label_height) = layout_node_label_size_or_zero(ctx, n);
                     let geometry = if shape == "bang" {
@@ -237,10 +251,8 @@ where
                     points.push((w / 2.0 + extra_w, -final_h / 2.0));
                     points.push((-w / 2.0 - extra_w, -final_h / 2.0));
 
-                    let path_data =
-                        merman_render_core::rough_svg::closed_path_d_from_points(&points);
-                    if let Some(pb) = rough_svg_path_bounds(randomness, &path_data, ctx.work_meter)
-                    {
+                    let path_data = crate::node_body::closed_path_d_from_points(&points);
+                    if let Some(pb) = path_bounds(&path_data) {
                         let y_shift = -wave_amplitude / 2.0;
                         left_hw = (-pb.min_x).max(0.0);
                         right_hw = pb.max_x.max(0.0);
@@ -278,10 +290,8 @@ where
                     points.push((-w / 2.0, (final_h / 2.0) * 1.1));
                     points.push((-w / 2.0, -final_h / 2.0));
 
-                    let path_data =
-                        merman_render_core::rough_svg::closed_path_d_from_points(&points);
-                    if let Some(pb) = rough_svg_path_bounds(randomness, &path_data, ctx.work_meter)
-                    {
+                    let path_data = crate::node_body::closed_path_d_from_points(&points);
+                    if let Some(pb) = path_bounds(&path_data) {
                         let y_shift = -wave_amplitude / 2.0;
                         left_hw = (-pb.min_x).max(0.0);
                         right_hw = pb.max_x.max(0.0);
@@ -331,17 +341,12 @@ where
                         0.5,
                     ));
 
-                    let wave_path_data =
-                        merman_render_core::rough_svg::closed_path_d_from_points(&wave_points);
-                    let tag_path_data =
-                        merman_render_core::rough_svg::closed_path_d_from_points(&tag_points);
+                    let wave_path_data = crate::node_body::closed_path_d_from_points(&wave_points);
+                    let tag_path_data = crate::node_body::closed_path_d_from_points(&tag_points);
                     let mut bounds: Option<crate::svg::path_bounds::SvgPathBounds> = None;
-                    for pb in [
-                        rough_svg_path_bounds(randomness, &wave_path_data, ctx.work_meter),
-                        rough_svg_path_bounds(randomness, &tag_path_data, ctx.work_meter),
-                    ]
-                    .into_iter()
-                    .flatten()
+                    for pb in [path_bounds(&wave_path_data), path_bounds(&tag_path_data)]
+                        .into_iter()
+                        .flatten()
                     {
                         bounds = Some(match bounds {
                             Some(mut acc) => {
@@ -390,6 +395,9 @@ where
                     );
                     let mut bounds: Option<crate::svg::path_bounds::SvgPathBounds> = None;
                     for path in geometry.paths {
+                        #[cfg(not(feature = "rough-svg"))]
+                        let extent = crate::svg::path_bounds::svg_path_bounds_from_d(&path.d);
+                        #[cfg(feature = "rough-svg")]
                         let extent = match paint {
                             CurlyBracePaint::Mermaid => rough_stroke_svg_path_bounds(
                                 randomness,
@@ -453,15 +461,11 @@ where
                         node_padding,
                         look_is_neo,
                     );
-                    let outer = merman_render_core::rough_svg::closed_path_d_from_points(
-                        &geometry.outer_points,
-                    );
-                    let inner = merman_render_core::rough_svg::closed_path_d_from_points(
-                        &geometry.inner_points,
-                    );
+                    let outer = crate::node_body::closed_path_d_from_points(&geometry.outer_points);
+                    let inner = crate::node_body::closed_path_d_from_points(&geometry.inner_points);
                     let mut bounds: Option<crate::svg::path_bounds::SvgPathBounds> = None;
                     for path in [&outer, &inner] {
-                        if let Some(pb) = rough_svg_path_bounds(randomness, path, ctx.work_meter) {
+                        if let Some(pb) = path_bounds(path) {
                             bounds = Some(match bounds {
                                 Some(mut acc) => {
                                     acc.min_x = acc.min_x.min(pb.min_x);
@@ -499,10 +503,8 @@ where
                     );
                     let points = geometry.points;
 
-                    let path_data =
-                        merman_render_core::rough_svg::closed_path_d_from_points(&points);
-                    if let Some(pb) = rough_svg_path_bounds(randomness, &path_data, ctx.work_meter)
-                    {
+                    let path_data = crate::node_body::closed_path_d_from_points(&points);
+                    if let Some(pb) = path_bounds(&path_data) {
                         left_hw = (-pb.min_x).max(0.0);
                         right_hw = pb.max_x.max(0.0);
                         top_hh = (-pb.min_y).max(0.0);
@@ -525,10 +527,8 @@ where
                         (-w / 2.0, h / 2.0),
                         (-w / 2.0, (-h / 2.0) * 0.6),
                     ];
-                    let path_data =
-                        merman_render_core::rough_svg::closed_path_d_from_points(&points);
-                    if let Some(pb) = rough_svg_path_bounds(randomness, &path_data, ctx.work_meter)
-                    {
+                    let path_data = crate::node_body::closed_path_d_from_points(&points);
+                    if let Some(pb) = path_bounds(&path_data) {
                         left_hw = (-pb.min_x).max(0.0);
                         right_hw = pb.max_x.max(0.0);
                         top_hh = (-pb.min_y).max(0.0);

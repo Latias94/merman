@@ -74,15 +74,15 @@ pub mod test_support {
         ops::{Deref, DerefMut, Index},
     };
 
-    pub use super::paint::{
-        FlowchartEdgeLabels, prepare_query_rough_paths, with_flowchart_paint_context,
-    };
-    pub use super::render::cluster::{
-        advance_rough_geometry as advance_cluster_rough_geometry, render_flowchart_cluster,
-    };
-    pub use super::render::node::{
-        advance_rough_geometry as advance_node_rough_geometry, render_flowchart_node,
-    };
+    #[cfg(feature = "rough-svg")]
+    pub use super::paint::prepare_query_rough_paths;
+    pub use super::paint::{FlowchartEdgeLabels, with_flowchart_paint_context};
+    #[cfg(feature = "rough-svg")]
+    pub use super::render::cluster::advance_rough_geometry as advance_cluster_rough_geometry;
+    pub use super::render::cluster::render_flowchart_cluster;
+    #[cfg(feature = "rough-svg")]
+    pub use super::render::node::advance_rough_geometry as advance_node_rough_geometry;
+    pub use super::render::node::render_flowchart_node;
     pub use super::types::{
         FlowchartEdgeDataPointsScratch, FlowchartLayoutEdgeRef, FlowchartRenderCtx,
         FlowchartRenderDetails,
@@ -209,6 +209,7 @@ use types::*;
 type SvgDiagramId<'a> = SvgId<'a>;
 
 mod path_bounds {
+    #[cfg(feature = "rough-svg")]
     pub(super) use merman_render_core::rough_svg::paths::svg_path_bounds_from_rough_ops;
     pub(super) use merman_render_core::svg_bounds::{SvgPathBounds, svg_path_bounds_from_d};
     pub(super) use merman_render_core::svg_edge_parity::svg_path_length_from_d;

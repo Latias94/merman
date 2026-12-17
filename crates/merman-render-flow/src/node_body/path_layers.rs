@@ -86,6 +86,7 @@ impl<'a> PathLayerStyles<'a> {
     }
 
     #[cfg(feature = "canonical-edge-paint")]
+    #[cfg(feature = "rough-svg")]
     pub(crate) fn fill_style(&self) -> &str {
         &self.fill
     }

@@ -1,21 +1,24 @@
 //! Mermaid 11.16 bang and cloud path renderers.
 
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::{RoughGeometryTarget, prepare_hachure_svg_path};
 use std::fmt::Write as _;
 
 #[cfg(feature = "canonical-edge-paint")]
 use kurbo::{Affine, BezPath, Size};
-use merman_render_core::{
-    number_format::canonical_number as fmt,
-    rough_svg::paths::{RoughGeometryTarget, prepare_hachure_svg_path},
-    svg_output::SvgOutput,
-};
+use merman_render_core::{number_format::canonical_number as fmt, svg_output::SvgOutput};
 
 use crate::shapes::{OrganicShapeGeometry, RelativeArc, bang_geometry, cloud_geometry};
 
-use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr};
+#[cfg(feature = "rough-svg")]
+use super::super::NodeBodyGeometry;
+use super::super::{NodeBodySvg, escape_attr};
 
+#[cfg(feature = "rough-svg")]
 const HAND_DRAWN_ROUGHNESS: f32 = 0.7;
+#[cfg(feature = "rough-svg")]
 const HAND_DRAWN_FILL_WEIGHT: f32 = 1.5;
+#[cfg(feature = "rough-svg")]
 const HAND_DRAWN_HACHURE_GAP: f32 = 1.5;
 
 fn path_data(arcs: &[RelativeArc]) -> String {
@@ -50,10 +53,11 @@ pub(in crate::node_body) fn organic_silhouette(
 
 pub(super) fn render_organic_shape(
     out: &mut impl SvgOutput,
-    mut svg: NodeBodySvg<'_>,
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_mut))] mut svg: NodeBodySvg<'_>,
     geometry: &OrganicShapeGeometry,
 ) {
     let path = path_data(&geometry.arcs);
+    #[cfg(feature = "rough-svg")]
     if svg.geometry.hand_drawn
         && let Some((fill_d, stroke_d)) = svg.timed_rough(|geometry| {
             prepare_hachure_svg_path(
@@ -100,6 +104,7 @@ pub(super) fn render_organic_shape(
     );
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(
     geometry: NodeBodyGeometry<'_>,
     cloud: bool,

@@ -1225,6 +1225,8 @@ pub fn with_native_compact_scene<T>(
     math_policy: NativeMathFallbackPolicy,
     visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgId<'_>) -> Result<T>,
 ) -> Result<T> {
+    #[cfg(not(feature = "rough-svg"))]
+    super::paint::check_rough_svg(request)?;
     admit_request(
         request,
         services.work_meter,

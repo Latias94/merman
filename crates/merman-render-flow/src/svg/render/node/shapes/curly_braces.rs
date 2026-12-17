@@ -13,8 +13,10 @@ use crate::svg::types::CurlyBracePaint;
 use crate::svg::{fmt, fmt_display};
 
 use super::super::geom::path_from_points;
+#[cfg(feature = "rough-svg")]
 use super::super::roughjs::{RoughGeometryTarget, roughjs_prepare_stroke_path_for_svg_path};
 #[cfg(feature = "layout-shoal-flat")]
+#[cfg(feature = "rough-svg")]
 use merman_render_core::rough_svg::{append_minor_circular_arc, ops_to_compact_svg_path_d};
 
 pub(in crate::svg) struct CurlyBraceCommentGeometry {
@@ -29,12 +31,13 @@ pub(in crate::svg) struct CurlyBraceCommentPath {
 }
 
 #[cfg(feature = "layout-shoal-flat")]
+#[cfg(feature = "rough-svg")]
 impl CurlyBraceCommentPath {
     pub(in crate::svg) fn shoal_stroke_operations(
         &self,
         target: RoughGeometryTarget,
         work_meter: &merman_render_core::resources::OperationWorkMeter,
-        randomness: &roughr::core::RoughRandomness,
+        randomness: &merman_render_core::rough_svg::RoughRandomness,
     ) -> Option<roughr::core::OpSet<f64>> {
         merman_render_core::rough_svg::paths::roughjs_prepare_hand_drawn_stroke_path_for_svg_path(
             target, &self.d, 0.7, work_meter, randomness,
@@ -69,7 +72,16 @@ fn shoal_brace_path(legs: &[BraceLeg], radius: f64, negate: bool) -> String {
                 };
                 pen(point(start), &mut last, &mut path);
                 let end_point = point(end);
+                #[cfg(feature = "rough-svg")]
                 append_minor_circular_arc(&mut path, radius, end_point, end > start);
+                #[cfg(not(feature = "rough-svg"))]
+                let _ = write!(
+                    path,
+                    "A{radius} {radius} 0 0 {} {} {}",
+                    u8::from(end > start),
+                    end_point.0,
+                    end_point.1
+                );
                 last = Some(end_point);
             }
         }
@@ -151,6 +163,7 @@ pub(in crate::svg::render::node) fn render_curly_brace_comment(
     ctx: &crate::svg::types::FlowchartRenderCtx<'_>,
     common: &super::super::FlowchartNodeRenderCommon<'_>,
     label: &mut super::super::FlowchartNodeLabelState<'_>,
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_variables))]
     details: &mut crate::svg::types::FlowchartRenderDetails,
 ) {
     let metrics = super::super::helpers::compute_node_label_metrics(
@@ -173,6 +186,7 @@ pub(in crate::svg::render::node) fn render_curly_brace_comment(
     );
     label.dx = geometry.label_dx;
 
+    #[cfg(feature = "rough-svg")]
     let mut stroke_d = |path: &CurlyBraceCommentPath| {
         super::super::helpers::timed_node_roughjs(common.timing, details, || match paint {
             CurlyBracePaint::Mermaid => roughjs_prepare_stroke_path_for_svg_path(
@@ -197,6 +211,8 @@ pub(in crate::svg::render::node) fn render_curly_brace_comment(
         })
         .unwrap_or_else(|| "M0,0".to_string())
     };
+    #[cfg(not(feature = "rough-svg"))]
+    let stroke_d = |path: &CurlyBraceCommentPath| path.d.clone();
 
     let styles = crate::node_body::PathLayerStyles::new(common.style, common.canonical_axis);
     let _ = write!(
@@ -243,6 +259,7 @@ pub(in crate::svg::render::node) fn render_curly_brace_comment(
     out.push_str("</g>");
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(
     ctx: &crate::svg::types::FlowchartRenderCtx<'_>,
     common: &super::super::FlowchartNodeGeometry<'_>,

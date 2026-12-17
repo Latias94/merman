@@ -2,7 +2,7 @@
 
 use merman_model::{OperationPhase, families::flowchart::FlowEdge};
 use merman_render_core::{
-    Error, LayoutPoint, Result, resources::OperationWorkMeter, rough_svg::RoughCenterlineAttribute,
+    Error, LayoutPoint, Result, resources::OperationWorkMeter,
     svg_edge_parity::svg_path_length_from_d, svg_output::SvgOutput,
 };
 
@@ -154,6 +154,7 @@ impl FlowchartEdgeTerminal<'_> {
             None
         };
         let d = after_paint_d.or(rough_d).unwrap_or(geometry.d);
+        #[cfg(feature = "rough-svg")]
         let centerline = (ctx.canonical && !geometry.line_hop_applied && rough_d.is_some())
             .then_some(geometry.d);
 
@@ -204,7 +205,8 @@ impl FlowchartEdgeTerminal<'_> {
             edge_dom_id: self.edge_dom_id,
             edge,
             d,
-            centerline: RoughCenterlineAttribute(centerline),
+            #[cfg(feature = "rough-svg")]
+            centerline: merman_render_core::rough_svg::RoughCenterlineAttribute(centerline),
             data_points_b64,
             data_look,
             hand_drawn,

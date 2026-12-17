@@ -28,7 +28,6 @@ diagram-agentflow = [
     "dep:merman-model",
     "dep:merman-theme-contract",
     "dep:quick-xml",
-    "dep:roughr",
     "dep:rustc-hash",
     "dep:ryu-js",
     "dep:serde_json",
@@ -46,7 +45,6 @@ diagram-agentflow = [
     "merman-render-core/math-labels",
     "merman-render-core/native-typography",
     "merman-render-core/root-svg",
-    "merman-render-core/rough-svg",
     "merman-render-core/styled-html-labels",
     "merman-render-core/svg-safety",
     "merman-render-core/theme-elevation",
@@ -63,7 +61,6 @@ diagram-flowchart = [
     "dep:merman-model",
     "dep:merman-theme-contract",
     "dep:quick-xml",
-    "dep:roughr",
     "dep:rustc-hash",
     "dep:ryu-js",
     "dep:serde_json",
@@ -81,7 +78,6 @@ diagram-flowchart = [
     "merman-render-core/math-labels",
     "merman-render-core/native-typography",
     "merman-render-core/root-svg",
-    "merman-render-core/rough-svg",
     "merman-render-core/styled-html-labels",
     "merman-render-core/svg-safety",
     "merman-render-core/theme-elevation",
@@ -98,7 +94,6 @@ diagram-swimlane = [
     "dep:merman-model",
     "dep:merman-theme-contract",
     "dep:quick-xml",
-    "dep:roughr",
     "dep:rustc-hash",
     "dep:ryu-js",
     "dep:serde_json",
@@ -116,7 +111,6 @@ diagram-swimlane = [
     "merman-render-core/math-labels",
     "merman-render-core/native-typography",
     "merman-render-core/root-svg",
-    "merman-render-core/rough-svg",
     "merman-render-core/styled-html-labels",
     "merman-render-core/svg-safety",
     "merman-render-core/theme-elevation",
@@ -148,6 +142,7 @@ lean-flowchart = [
     "merman-render-core/resources-flowchart",
 ]
 native-compact = ["merman-render-core/paint-scene"]
+rough-svg = ["dep:roughr", "merman-render-core/rough-svg"]
 test-support = []
 
 [dependencies]

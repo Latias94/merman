@@ -1,22 +1,23 @@
 //! Self-contained Mermaid Flowchart node bodies shared by the Flow SVG producers.
 
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::{
+    ops_to_svg_path_d,
+    paths::{
+        RoughGeometryTarget, RoughHachure, RoughPathPair, prepare_hachure_svg_path,
+        roughjs_prepare_paths_for_svg_path,
+    },
+    roughjs_circle_operations,
+};
 use std::{borrow::Cow, time::Duration};
 
+use merman_render_core::rough_svg::RoughRandomness;
 use merman_render_core::{
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
-    rough_svg::{
-        ops_to_svg_path_d,
-        paths::{
-            RoughGeometryTarget, RoughHachure, RoughPathPair, prepare_hachure_svg_path,
-            roughjs_prepare_paths_for_svg_path,
-        },
-        roughjs_circle_operations,
-    },
     svg_output::{SvgOutput, timing::RenderTiming},
     xml::{EscapeAttrDisplay, escape_attr_display},
 };
-use roughr::core::RoughRandomness;
 
 pub(crate) mod basic;
 mod datastore;
@@ -33,20 +34,45 @@ mod rough_paint;
 pub(crate) mod shapes;
 pub(crate) mod subroutine;
 
+#[cfg(feature = "rough-svg")]
+pub(crate) use merman_render_core::rough_svg::closed_path_d_from_points;
+
+#[cfg(not(feature = "rough-svg"))]
+pub(crate) fn closed_path_d_from_points(points: &[(f64, f64)]) -> String {
+    use std::fmt::Write as _;
+    let mut path = String::new();
+    for (index, (x, y)) in points.iter().enumerate() {
+        let command = if index == 0 { 'M' } else { 'L' };
+        let _ = write!(&mut path, "{command}{x},{y} ");
+    }
+    path.push('Z');
+    path
+}
 pub use crate::cylinders::CylinderBody;
+#[cfg(feature = "rough-svg")]
 pub use basic::{
     advance_basic_rough_geometry, advance_hexagon_rough_geometry, advance_odd_rough_geometry,
-    advance_stadium_rough_geometry, write_circle, write_diamond, write_double_circle,
-    write_hexagon, write_odd, write_stadium,
+    advance_stadium_rough_geometry,
 };
-pub use datastore::{advance_datastore, write_datastore};
+pub use basic::{
+    write_circle, write_diamond, write_double_circle, write_hexagon, write_odd, write_stadium,
+};
+#[cfg(feature = "rough-svg")]
+pub use datastore::advance_datastore;
+pub use datastore::write_datastore;
 #[cfg(feature = "canonical-edge-paint")]
 pub(crate) use depth::CanonicalSilhouette;
 pub(crate) use depth::native_node_silhouette;
 pub use depth::write_native_node_depth;
-pub use label_container::{advance_hourglass, write_hourglass, write_notched_rectangle};
-pub use lean_trapezoids::{advance_lean_hand_drawn, write_lean};
-pub use no_label::{NoLabelStyle, advance_no_label_rough_geometry, try_write_no_label};
+#[cfg(feature = "rough-svg")]
+pub use label_container::advance_hourglass;
+pub use label_container::{write_hourglass, write_notched_rectangle};
+#[cfg(feature = "rough-svg")]
+pub use lean_trapezoids::advance_lean_hand_drawn;
+pub use lean_trapezoids::write_lean;
+#[cfg(feature = "rough-svg")]
+pub use no_label::advance_no_label_rough_geometry;
+pub use no_label::{NoLabelStyle, try_write_no_label};
 pub use outer_path::{OuterPathBody, OuterPathTranslation};
 pub(crate) use path_layers::PathLayerStyles;
 pub use rectangle::{RectangleBody, RectangleStyle};
@@ -54,7 +80,9 @@ pub use rectangle_with_divider::RectangleWithDivider;
 pub use rough_paint::grouped_shape_child_style;
 pub(crate) use rough_paint::{RoughBacking, circle_outline, write_hand_drawn_hachure};
 pub use shapes::{LayoutNodeBody, MeasuredNodeBody};
-pub use subroutine::{advance_subroutine, write_subroutine};
+#[cfg(feature = "rough-svg")]
+pub use subroutine::advance_subroutine;
+pub use subroutine::write_subroutine;
 
 /// Layout dimensions and the operation's existing RoughJS inputs.
 pub struct NodeBodyGeometry<'a> {
@@ -62,6 +90,7 @@ pub struct NodeBodyGeometry<'a> {
     pub height: f64,
     pub hand_drawn: bool,
     #[cfg(feature = "canonical-edge-paint")]
+    #[cfg(feature = "rough-svg")]
     pub(crate) canonical_axis: bool,
     pub stroke_width: f32,
     pub stroke_dasharray: &'a str,
@@ -70,11 +99,18 @@ pub struct NodeBodyGeometry<'a> {
 }
 
 impl NodeBodyGeometry<'_> {
+    #[cfg(not(feature = "rough-svg"))]
+    fn circle_path(&self, diameter: f64) -> Option<String> {
+        Some(circle_outline(diameter / 2.0))
+    }
+
     #[cfg(feature = "layout-shoal-flat")]
+    #[cfg(feature = "rough-svg")]
     fn compact_rough(&self) -> bool {
         self.canonical_axis && self.hand_drawn
     }
 
+    #[cfg(feature = "rough-svg")]
     fn hachure(&self, weight: f32, gap: f32, roughness: f32) -> RoughHachure {
         #[cfg(feature = "layout-shoal-flat")]
         if self.compact_rough() {
@@ -84,6 +120,7 @@ impl NodeBodyGeometry<'_> {
         RoughHachure::mermaid(weight, gap, roughness)
     }
 
+    #[cfg(feature = "rough-svg")]
     pub(crate) fn write_rough_paths(
         &self,
         paths: merman_render_core::rough_svg::paths::RoughPathPair,
@@ -95,7 +132,8 @@ impl NodeBodyGeometry<'_> {
         paths.into_svg_paths(self.work_meter)
     }
 
-    fn rough_circle_path(&self, diameter: f64) -> Option<String> {
+    #[cfg(feature = "rough-svg")]
+    fn circle_path(&self, diameter: f64) -> Option<String> {
         let circle = roughjs_circle_operations(diameter, self.randomness)?;
         #[cfg(feature = "canonical-edge-paint")]
         if self.canonical_axis {
@@ -106,6 +144,7 @@ impl NodeBodyGeometry<'_> {
         Some(ops_to_svg_path_d(&circle))
     }
 
+    #[cfg(feature = "rough-svg")]
     fn rough_circle(
         &self,
         target: RoughGeometryTarget,
@@ -154,6 +193,16 @@ pub struct NodeBodySvg<'a> {
 }
 
 impl<'a> NodeBodySvg<'a> {
+    #[cfg(not(feature = "rough-svg"))]
+    fn hand_drawn_path_pair(&mut self, _path: &str) -> Option<(String, String)> {
+        None
+    }
+
+    #[cfg(not(feature = "rough-svg"))]
+    fn solid_path_pair(&mut self, path: &str) -> Option<(String, String)> {
+        Some((path.to_owned(), path.to_owned()))
+    }
+
     pub(crate) fn timed_rough<T>(
         &mut self,
         generate: impl FnOnce(&NodeBodyGeometry<'a>) -> T,
@@ -168,6 +217,7 @@ impl<'a> NodeBodySvg<'a> {
         }
     }
 
+    #[cfg(feature = "rough-svg")]
     fn hand_drawn_path_pair(&mut self, path: &str) -> Option<(String, String)> {
         if !self.geometry.hand_drawn {
             return None;
@@ -179,6 +229,7 @@ impl<'a> NodeBodySvg<'a> {
         .filter(|(fill, stroke)| !fill.is_empty() && !stroke.is_empty())
     }
 
+    #[cfg(feature = "rough-svg")]
     fn solid_path_pair(&mut self, path: &str) -> Option<(String, String)> {
         self.timed_rough(|geometry| {
             roughjs_prepare_paths_for_svg_path(
@@ -191,6 +242,25 @@ impl<'a> NodeBodySvg<'a> {
             )
             .and_then(|paths| geometry.write_rough_paths(paths))
         })
+    }
+
+    pub(crate) fn mermaid_path_pair(&mut self, path: &str) -> Option<(String, String)> {
+        #[cfg(feature = "rough-svg")]
+        {
+            self.timed_rough(|geometry| {
+                merman_render_core::rough_svg::paths::roughjs_paths_for_svg_path(
+                    path,
+                    geometry.stroke_width,
+                    geometry.stroke_dasharray,
+                    geometry.work_meter,
+                    geometry.randomness,
+                )
+            })
+        }
+        #[cfg(not(feature = "rough-svg"))]
+        {
+            self.solid_path_pair(path)
+        }
     }
 
     pub(crate) fn path_layer_styles(&self) -> PathLayerStyles<'a> {
@@ -269,6 +339,7 @@ impl<'a> NodeBodySvg<'a> {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 fn rectangle_backing(body: &NodeBodySvg<'_>, width: f64, height: f64) -> String {
     use kurbo::Shape as _;
 
@@ -281,6 +352,7 @@ fn rectangle_backing(body: &NodeBodySvg<'_>, width: f64, height: f64) -> String 
     }
 }
 
+#[cfg(feature = "rough-svg")]
 fn circle_backing(body: &NodeBodySvg<'_>, radius: f64) -> String {
     if body.rough_backing.is_some() {
         circle_outline(radius)
@@ -289,6 +361,7 @@ fn circle_backing(body: &NodeBodySvg<'_>, radius: f64) -> String {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 pub(crate) fn prepare_node_path(
     geometry: &NodeBodyGeometry<'_>,
     path: &str,

@@ -1,12 +1,13 @@
 //! Mermaid 11.17 folder/directory flowchart shape.
 
-use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr, prepare_node_path};
+use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr};
+use crate::node_body::closed_path_d_from_points as path_from_points;
+#[cfg(feature = "rough-svg")]
+use crate::node_body::prepare_node_path;
 use crate::shape_geometry::details::folder_geometry;
-use merman_render_core::{
-    rough_svg::{closed_path_d_from_points as path_from_points, paths::RoughGeometryTarget},
-    svg_output::SvgOutput,
-    text::TextMetrics,
-};
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::RoughGeometryTarget;
+use merman_render_core::{svg_output::SvgOutput, text::TextMetrics};
 
 pub(super) fn render_folder(
     out: &mut impl SvgOutput,
@@ -48,6 +49,7 @@ fn prepare_folder_geometry(
     (label_y, path_from_points(&points))
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(
     geometry: NodeBodyGeometry<'_>,
     metrics: TextMetrics,

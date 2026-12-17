@@ -261,6 +261,7 @@ pub(super) fn flowchart_node_label_span_class(label_type: &str) -> &'static str 
     }
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn timed_node_roughjs<T>(
     timing: merman_render_core::svg_output::timing::RenderTiming,
     details: &mut FlowchartRenderDetails,
@@ -276,6 +277,7 @@ pub(super) fn timed_node_roughjs<T>(
     }
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn prepare_node_path(
     common: &super::FlowchartNodeGeometry<'_>,
     path: &str,
@@ -284,11 +286,21 @@ pub(super) fn prepare_node_path(
     crate::node_body::prepare_node_path(&super::shapes::body_geometry(common), path, target)
 }
 
+#[cfg(not(feature = "rough-svg"))]
+pub(super) fn hand_drawn_path_pair(
+    _common: &super::FlowchartNodeRenderCommon<'_>,
+    _details: &mut FlowchartRenderDetails,
+    _path_data: &str,
+) -> Option<(String, String)> {
+    None
+}
+
 /// Generate the complete RoughJS hand-drawn pair for a node path.
 ///
 /// Shape renderers still own their DOM wrappers and classic fallback markup, but the admission
 /// boundary is shared: rejected resources or empty generated paths must fall back as a whole
 /// shape instead of emitting a partial hand-drawn fragment.
+#[cfg(feature = "rough-svg")]
 pub(super) fn hand_drawn_path_pair(
     common: &super::FlowchartNodeRenderCommon<'_>,
     details: &mut FlowchartRenderDetails,
@@ -313,6 +325,7 @@ pub(super) fn hand_drawn_path_pair(
     clippy::too_many_arguments,
     reason = "The RoughJS adapter passes independent stroke inputs, deterministic randomness, and resource accounting through unchanged."
 )]
+#[cfg(feature = "rough-svg")]
 pub(super) fn hand_drawn_path_pair_with_stroke(
     hand_drawn: bool,
     timing: merman_render_core::svg_output::timing::RenderTiming,
@@ -321,7 +334,7 @@ pub(super) fn hand_drawn_path_pair_with_stroke(
     stroke_width: f32,
     stroke_dasharray: &str,
     work_meter: &merman_render_core::resources::OperationWorkMeter,
-    hand_drawn_seed: &roughr::core::RoughRandomness,
+    hand_drawn_seed: &merman_render_core::rough_svg::RoughRandomness,
 ) -> Option<(String, String)> {
     if !hand_drawn {
         return None;

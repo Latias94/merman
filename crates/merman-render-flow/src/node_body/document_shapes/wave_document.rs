@@ -2,7 +2,9 @@
 
 use merman_render_core::svg_output::SvgOutput;
 
-use super::super::{NodeBodyGeometry, NodeBodySvg, OuterPathBody, OuterPathTranslation};
+#[cfg(feature = "rough-svg")]
+use super::super::NodeBodyGeometry;
+use super::super::{NodeBodySvg, OuterPathBody, OuterPathTranslation};
 use super::{DocumentLabelOffset, SINE_WAVE_POINT_COUNT, full_sine_wave_points};
 
 pub struct WaveDocumentBody {
@@ -78,6 +80,7 @@ impl WaveDocumentBody {
         self.label_offset()
     }
 
+    #[cfg(feature = "rough-svg")]
     pub fn advance_rough_geometry(self, geometry: NodeBodyGeometry<'_>) {
         self.path().advance_rough_geometry(geometry);
     }

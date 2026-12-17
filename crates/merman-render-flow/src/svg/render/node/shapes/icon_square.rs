@@ -83,6 +83,7 @@ fn render_icon_rect_frame(
         hand_drawn,
     ) = prepare_icon_rect_frame_geometry(ctx, common, label, corner_radius);
     let icon_name = common.node_icon.filter(|icon| !icon.trim().is_empty());
+    #[cfg(feature = "rough-svg")]
     let frame_paths = if hand_drawn {
         helpers::hand_drawn_path_pair_with_stroke(
             true,
@@ -105,6 +106,8 @@ fn render_icon_rect_frame(
             )
         })
     };
+    #[cfg(not(feature = "rough-svg"))]
+    let frame_paths = Some((rounded_rect.clone(), rounded_rect.clone()));
     let raw_hand_drawn_frame = hand_drawn && frame_paths.is_none();
     let (fill_d, stroke_d) = match frame_paths {
         Some(v) => v,
@@ -279,6 +282,7 @@ fn prepare_icon_rect_frame_geometry(
     )
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(
     ctx: &crate::svg::types::FlowchartRenderCtx<'_>,
     common: &super::super::FlowchartNodeGeometry<'_>,

@@ -5,18 +5,23 @@ use crate::shape_geometry::details::{
     INDICATOR_ROW_HEIGHT, INDICATOR_X,
 };
 use crate::svg::escape_attr;
-use crate::svg::{fmt, fmt_display};
+use crate::svg::fmt;
+#[cfg(feature = "rough-svg")]
+use crate::svg::fmt_display;
 use merman_render_core::theme_svg::edge_label_background::{adaptive_text_ink, literal_fill};
 
 use super::super::helpers;
+#[cfg(feature = "rough-svg")]
 use super::super::roughjs::{
     RoughGeometryTarget, roughjs_paths_for_svg_path_single_set,
     roughjs_prepare_paths_for_svg_path_single_set,
 };
 #[cfg(feature = "canonical-edge-paint")]
+#[cfg(feature = "rough-svg")]
 use super::super::roughjs::{roughjs_closed_outline, roughjs_prepare_closed_outline};
 
 #[cfg(feature = "canonical-edge-paint")]
+#[cfg(feature = "rough-svg")]
 const AGENTFLOW_OUTLINE_OFFSET: f32 = 2.0;
 
 pub(in crate::svg::render::node) struct CollapsedGroupGeometry {
@@ -26,6 +31,7 @@ pub(in crate::svg::render::node) struct CollapsedGroupGeometry {
     border: String,
 }
 
+#[cfg(feature = "rough-svg")]
 fn rounded_rect_path_d(x: f64, y: f64, width: f64, height: f64, radius: f64) -> String {
     let radius = radius.min(width / 2.0).min(height / 2.0).max(0.0);
     format!(
@@ -60,6 +66,7 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
     ctx: &crate::svg::types::FlowchartRenderCtx<'_>,
     common: &super::super::FlowchartNodeRenderCommon<'_>,
     label: &mut super::super::FlowchartNodeLabelState<'_>,
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_variables))]
     details: &mut crate::svg::types::FlowchartRenderDetails,
 ) -> CollapsedGroupGeometry {
     let CollapsedFrame {
@@ -107,6 +114,7 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
     };
 
     #[cfg(feature = "canonical-edge-paint")]
+    #[cfg(feature = "rough-svg")]
     if common.look_is_hand_drawn() && is_agentflow_flow && common.canonical_axis {
         let path = rounded_rect_path_d(left, top, width, height, radius);
         let outline = helpers::timed_node_roughjs(common.timing, details, || {
@@ -141,6 +149,7 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
         return geometry;
     }
 
+    #[cfg(feature = "rough-svg")]
     if common.look_is_hand_drawn() {
         let path = rounded_rect_path_d(left, top, width, height, radius);
         let effective_stroke_width = if is_agentflow_flow {
@@ -185,26 +194,26 @@ pub(in crate::svg::render::node) fn render_collapsed_group_body(
                 escape_attr(common.style),
             );
         }
-    } else {
-        let _ = write!(
-            out,
-            r#"<rect class="basic label-container {class}" style="{}" rx="{}" ry="{}" x="{}" y="{}" width="{}" height="{}" fill="{}" stroke="{}"{} />"#,
-            escape_attr(common.style),
-            fmt(radius),
-            fmt(radius),
-            fmt(left),
-            fmt(top),
-            fmt(width),
-            fmt(height),
-            escape_attr(fill),
-            escape_attr(border),
-            if is_agentflow_flow {
-                format!(r#" stroke-width="{}px""#, fmt(stroke_width))
-            } else {
-                String::new()
-            },
-        );
+        return geometry;
     }
+    let _ = write!(
+        out,
+        r#"<rect class="basic label-container {class}" style="{}" rx="{}" ry="{}" x="{}" y="{}" width="{}" height="{}" fill="{}" stroke="{}"{} />"#,
+        escape_attr(common.style),
+        fmt(radius),
+        fmt(radius),
+        fmt(left),
+        fmt(top),
+        fmt(width),
+        fmt(height),
+        escape_attr(fill),
+        escape_attr(border),
+        if is_agentflow_flow {
+            format!(r#" stroke-width="{}px""#, fmt(stroke_width))
+        } else {
+            String::new()
+        },
+    );
 
     geometry
 }
@@ -261,6 +270,7 @@ fn collapsed_group_geometry(
     )
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(
     ctx: &crate::svg::types::FlowchartRenderCtx<'_>,
     common: &super::super::FlowchartNodeGeometry<'_>,

@@ -1,18 +1,19 @@
 //! Flowchart v2 tagged rectangle (Tagged process).
 
-use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr, prepare_node_path};
-use merman_render_core::{
-    number_format::canonical_number as fmt_display,
-    rough_svg::{
-        closed_path_d_from_points as path_from_points,
-        paths::{
-            RoughGeometryTarget, roughjs_paths_for_hand_drawn_solid_svg_path,
-            roughjs_paths_for_svg_path, roughjs_prepare_paths_for_hand_drawn_solid_svg_path,
-        },
-    },
-    svg_output::SvgOutput,
-    text::TextMetrics,
+use super::super::NodeBodySvg;
+#[cfg(feature = "rough-svg")]
+use super::super::{NodeBodyGeometry, escape_attr};
+use crate::node_body::closed_path_d_from_points as path_from_points;
+#[cfg(feature = "rough-svg")]
+use crate::node_body::prepare_node_path;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::number_format::canonical_number as fmt_display;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::{
+    RoughGeometryTarget, roughjs_paths_for_hand_drawn_solid_svg_path,
+    roughjs_prepare_paths_for_hand_drawn_solid_svg_path,
 };
+use merman_render_core::{svg_output::SvgOutput, text::TextMetrics};
 
 pub(super) fn render_tag_rect(
     out: &mut impl SvgOutput,
@@ -22,6 +23,7 @@ pub(super) fn render_tag_rect(
     neo: bool,
 ) {
     let (rect_path, tag_path) = prepare_tag_rect_geometry(neo, metrics, padding);
+    #[cfg(feature = "rough-svg")]
     if svg.geometry.hand_drawn {
         let rect_paths = svg.hand_drawn_path_pair(&rect_path);
         let tag_paths = svg
@@ -78,27 +80,11 @@ pub(super) fn render_tag_rect(
     }
 
     let (rect_fill_d, rect_stroke_d) = svg
-        .timed_rough(|geometry| {
-            roughjs_paths_for_svg_path(
-                &rect_path,
-                geometry.stroke_width,
-                geometry.stroke_dasharray,
-                geometry.work_meter,
-                geometry.randomness,
-            )
-        })
+        .mermaid_path_pair(&rect_path)
         .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()));
 
     let (tag_fill_d, tag_stroke_d) = svg
-        .timed_rough(|geometry| {
-            roughjs_paths_for_svg_path(
-                &tag_path,
-                geometry.stroke_width,
-                geometry.stroke_dasharray,
-                geometry.work_meter,
-                geometry.randomness,
-            )
-        })
+        .mermaid_path_pair(&tag_path)
         .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()));
 
     let styles = svg.path_layer_styles();
@@ -151,6 +137,7 @@ pub(crate) fn tag_rect_points(
     (rect_points, tag_points)
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(
     geometry: NodeBodyGeometry<'_>,
     metrics: TextMetrics,

@@ -1,37 +1,46 @@
 //! Flowchart v2 basic geometry shapes.
 
+#[cfg(feature = "rough-svg")]
+use crate::node_body::closed_path_d_from_points as path_from_points;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::{RoughGeometryTarget, prepare_hachure_svg_path};
+#[cfg(feature = "rough-svg")]
 use std::borrow::Cow;
 
+#[cfg(feature = "rough-svg")]
 use merman_model::OperationPhase;
-use merman_render_core::{
-    Result,
-    mermaid_style::parse_safe_style_decl,
-    rough_svg::{
-        closed_path_d_from_points as path_from_points,
-        paths::{RoughGeometryTarget, prepare_hachure_svg_path},
-    },
-    svg_output::SvgOutput,
-};
+use merman_render_core::{Result, svg_output::SvgOutput};
 
-use crate::{
-    node_geometry::DoubleCircleGeometry, shapes::FlowchartShape,
-    style::flowchart_split_mermaid_style_decls,
+use super::{NodeBodySvg, OptionalStyleAttr, escape_attr, fmt};
+use crate::node_geometry::DoubleCircleGeometry;
+#[cfg(feature = "rough-svg")]
+use {
+    super::{NodeBodyGeometry, circle_backing},
+    crate::{shapes::FlowchartShape, style::flowchart_split_mermaid_style_decls},
+    merman_render_core::mermaid_style::parse_safe_style_decl,
 };
-
-use super::{NodeBodyGeometry, NodeBodySvg, OptionalStyleAttr, circle_backing, escape_attr, fmt};
 
 mod hexagon;
 mod odd;
 mod stadium;
 
-pub use hexagon::{advance_hexagon_rough_geometry, write_hexagon};
-pub use odd::{advance_odd_rough_geometry, write_odd};
+#[cfg(feature = "rough-svg")]
+pub use hexagon::advance_hexagon_rough_geometry;
+pub use hexagon::write_hexagon;
+#[cfg(feature = "rough-svg")]
+pub use odd::advance_odd_rough_geometry;
+pub use odd::write_odd;
+#[cfg(feature = "rough-svg")]
+pub use stadium::advance_stadium_rough_geometry;
 #[cfg(feature = "canonical-edge-paint")]
 pub(super) use stadium::stadium_path;
-pub use stadium::{advance_stadium_rough_geometry, write_stadium};
+pub use stadium::write_stadium;
 
+#[cfg(feature = "rough-svg")]
 const FLOWCHART_DIAMOND_HAND_DRAWN_ROUGHNESS: f32 = 0.7;
+#[cfg(feature = "rough-svg")]
 const FLOWCHART_DIAMOND_HAND_DRAWN_FILL_WEIGHT: f32 = 1.5;
+#[cfg(feature = "rough-svg")]
 const FLOWCHART_DIAMOND_HAND_DRAWN_HACHURE_GAP: f32 = 1.5;
 const SUPPRESS_NEO_FILTER_STYLE: &str = ";filter:none !important";
 
@@ -39,7 +48,7 @@ pub(crate) use crate::classic_geometry::{circle_radius, diamond_translation};
 
 pub fn write_diamond(
     out: &mut impl SvgOutput,
-    mut body: NodeBodySvg<'_>,
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_mut))] mut body: NodeBodySvg<'_>,
     centered_diamond: bool,
     suppress_neo_filter: bool,
 ) {
@@ -47,6 +56,7 @@ pub fn write_diamond(
     let h = body.geometry.height.max(1.0);
     let [tx, ty] = diamond_translation(w, h, centered_diamond);
 
+    #[cfg(feature = "rough-svg")]
     if body.geometry.hand_drawn {
         // RoughJS normalizes this path to a left-edge hachure start. `roughr` is start-point
         // sensitive for this diamond, so feed the same polygon from the left vertex to keep the
@@ -111,11 +121,12 @@ pub fn write_diamond(
 
 pub fn write_circle(
     out: &mut impl SvgOutput,
-    mut body: NodeBodySvg<'_>,
-    source_styles: &[String],
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_mut))] mut body: NodeBodySvg<'_>,
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_variables))] source_styles: &[String],
     suppress_neo_filter: bool,
 ) -> Result<()> {
     let r = circle_radius(body.geometry.width, body.geometry.height);
+    #[cfg(feature = "rough-svg")]
     if body.geometry.hand_drawn {
         let paths = body.timed_rough(|geometry| {
             geometry
@@ -159,16 +170,17 @@ pub fn write_circle(
 
 pub fn write_double_circle(
     out: &mut impl SvgOutput,
-    mut body: NodeBodySvg<'_>,
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_mut))] mut body: NodeBodySvg<'_>,
     neo: bool,
-    node_classes: &[String],
-    source_styles: &[String],
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_variables))] node_classes: &[String],
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_variables))] source_styles: &[String],
     suppress_neo_filter: bool,
 ) -> Result<()> {
     let rings = DoubleCircleGeometry::from_outer_diameter(
         body.geometry.width.min(body.geometry.height),
         neo,
     );
+    #[cfg(feature = "rough-svg")]
     if body.geometry.hand_drawn {
         // Mermaid doubleCircle.ts overrides even user stroke widths for each ring.
         let outer = body.timed_rough(|geometry| {
@@ -234,6 +246,7 @@ pub fn write_double_circle(
     Ok(())
 }
 
+#[cfg(feature = "rough-svg")]
 fn hand_drawn_circle_style(styles: &[String]) -> String {
     // circle.ts and doubleCircle.ts use cssStyles, rather than the compiled nodeStyles.
     // Preserve that distinction while applying the renderer's usual safe-declaration filter.
@@ -245,6 +258,7 @@ fn hand_drawn_circle_style(styles: &[String]) -> String {
         .join(",")
 }
 
+#[cfg(feature = "rough-svg")]
 fn circle_group_style<'a>(body: &NodeBodySvg<'a>, source_styles: &[String]) -> Cow<'a, str> {
     if body.rough_backing.is_some() {
         Cow::Borrowed(body.style)
@@ -253,6 +267,7 @@ fn circle_group_style<'a>(body: &NodeBodySvg<'a>, source_styles: &[String]) -> C
     }
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn write_rough_circle_paths(
     out: &mut impl SvgOutput,
     body: &NodeBodySvg<'_>,
@@ -275,6 +290,7 @@ pub(super) fn write_rough_circle_paths(
     }
 }
 
+#[cfg(any(feature = "rough-svg", feature = "canonical-edge-paint"))]
 pub(super) fn diamond_points(w: f64, h: f64) -> [(f64, f64); 4] {
     [
         (0.0, -h / 2.0),
@@ -284,10 +300,12 @@ pub(super) fn diamond_points(w: f64, h: f64) -> [(f64, f64); 4] {
     ]
 }
 
+#[cfg(feature = "rough-svg")]
 fn diamond_path(w: f64, h: f64) -> String {
     path_from_points(&diamond_points(w, h))
 }
 
+#[cfg(feature = "rough-svg")]
 pub fn advance_basic_rough_geometry(
     shape: FlowchartShape,
     geometry: NodeBodyGeometry<'_>,

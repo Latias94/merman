@@ -10,9 +10,9 @@ use merman_theme_contract::v2::Paint;
 
 use super::super::*;
 
-use crate::cluster_shell::{
-    ClusterHandDrawn, FlowchartClusterShape, FlowchartClusterSvg, FlowchartClusterTitle,
-};
+#[cfg(feature = "rough-svg")]
+use crate::cluster_shell::ClusterHandDrawn;
+use crate::cluster_shell::{FlowchartClusterShape, FlowchartClusterSvg, FlowchartClusterTitle};
 
 use crate::graph::FlowchartClusterPass;
 use crate::style::compiled::FlowchartCompiledStyles;
@@ -110,6 +110,7 @@ pub(in crate::svg) fn swimlane_label_ink(
     Ok(adaptive_text_ink(backdrop, default_ink).map(Cow::Borrowed))
 }
 
+#[cfg(feature = "rough-svg")]
 pub fn advance_rough_geometry(
     ctx: &FlowchartRenderCtx<'_>,
     cluster: &LayoutCluster,

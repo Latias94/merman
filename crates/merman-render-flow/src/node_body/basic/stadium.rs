@@ -1,25 +1,27 @@
 //! Flowchart v2 stadium shape.
 
-use merman_render_core::{
-    rough_svg::{
-        closed_path_d_from_points as path_from_points,
-        paths::{RoughGeometryTarget, prepare_hachure_svg_path},
-    },
-    svg_output::SvgOutput,
-};
+use crate::node_body::closed_path_d_from_points as path_from_points;
+#[cfg(feature = "rough-svg")]
+use crate::node_body::prepare_node_path;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::{RoughGeometryTarget, prepare_hachure_svg_path};
+use merman_render_core::svg_output::SvgOutput;
 
 use crate::node_geometry::StadiumGeometry;
 
-use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr, fmt, prepare_node_path};
+use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr, fmt};
 
+#[cfg(feature = "rough-svg")]
 const FLOWCHART_STADIUM_HAND_DRAWN_ROUGHNESS: f32 = 0.7;
+#[cfg(feature = "rough-svg")]
 const FLOWCHART_STADIUM_HAND_DRAWN_FILL_WEIGHT: f32 = 1.5;
+#[cfg(feature = "rough-svg")]
 const FLOWCHART_STADIUM_HAND_DRAWN_HACHURE_GAP: f32 = 1.5;
 
 fn silhouette(geometry: &NodeBodyGeometry<'_>, stadium: &StadiumGeometry) -> String {
-    #[cfg(feature = "layout-shoal-flat")]
+    #[cfg(all(feature = "layout-shoal-flat", feature = "rough-svg"))]
     let arc_caps = geometry.compact_rough();
-    #[cfg(not(feature = "layout-shoal-flat"))]
+    #[cfg(not(all(feature = "layout-shoal-flat", feature = "rough-svg")))]
     let arc_caps = {
         let _ = geometry;
         false
@@ -53,6 +55,7 @@ pub fn write_stadium(
     let h = stadium.height;
     let radius = h / 2.0;
     if body.geometry.hand_drawn {
+        #[cfg(feature = "rough-svg")]
         if let Some((fill_d, stroke_d)) = body.timed_rough(|geometry| {
             prepare_hachure_svg_path(
                 RoughGeometryTarget::Svg,
@@ -113,6 +116,7 @@ pub fn write_stadium(
     );
 }
 
+#[cfg(feature = "rough-svg")]
 pub fn advance_stadium_rough_geometry(geometry: NodeBodyGeometry<'_>, stadium: StadiumGeometry) {
     let path_data = silhouette(&geometry, &stadium);
     let target = RoughGeometryTarget::Query;

@@ -47,6 +47,8 @@ pub fn with_swimlane_compact_scene<T>(
     _math_policy: NativeMathFallbackPolicy,
     visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgId<'_>) -> Result<T>,
 ) -> Result<T> {
+    #[cfg(not(feature = "rough-svg"))]
+    super::super::paint::check_rough_svg(request)?;
     let meter = services.work_meter;
     meter.checkpoint(OperationPhase::Emit)?;
     let canvas = admit(

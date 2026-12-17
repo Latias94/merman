@@ -1,17 +1,17 @@
 //! Flowchart v2 note shape.
 
+#[cfg(feature = "rough-svg")]
+use crate::node_body::prepare_node_path;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::{
+    RoughRectSpec, paths::RoughGeometryTarget, roughjs_paths_for_rect, roughjs_rect_operations,
+};
 use merman_render_core::{
-    mermaid_style::visit_parsed_style_declarations,
-    number_format::canonical_number as fmt,
-    rough_svg::{
-        RoughRectSpec, paths::RoughGeometryTarget, roughjs_paths_for_rect, roughjs_rect_operations,
-    },
+    mermaid_style::visit_parsed_style_declarations, number_format::canonical_number as fmt,
     svg_output::SvgOutput,
 };
 
-use super::super::{
-    NodeBodyGeometry, NodeBodySvg, escape_attr, prepare_node_path, write_hand_drawn_hachure,
-};
+use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr, write_hand_drawn_hachure};
 
 pub(super) fn write(
     out: &mut impl SvgOutput,
@@ -65,46 +65,52 @@ pub(super) fn write(
             escape_attr(note_stroke),
             fmt(svg.geometry.stroke_width as f64),
         );
-    } else if let Some((fill_d, stroke_d)) = svg.timed_rough(|geometry| {
-        roughjs_paths_for_rect(RoughRectSpec {
-            x,
-            y,
-            w,
-            h,
-            stroke_width: geometry.stroke_width,
-            work_meter: geometry.work_meter,
-            phase: merman_model::OperationPhase::Emit,
-            randomness: geometry.randomness,
-        })
-    }) {
-        let styles = svg.path_layer_styles();
-        let _ = write!(
-            out,
-            r#"<g class="basic label-container outer-path"{}>"#,
-            styles.group_attr()
-        );
-        styles.write(
-            out,
-            (&fill_d, note_fill),
-            (&stroke_d, note_stroke),
-            (
-                f64::from(svg.geometry.stroke_width),
-                svg.geometry.stroke_dasharray,
-            ),
-            false,
-        );
-        out.push_str("</g>");
     } else {
-        // Fallback: basic rect.
-        let _ = write!(
-            out,
-            r#"<rect class="basic label-container outer-path" style="{}" x="{}" y="{}" width="{}" height="{}"/>"#,
-            escape_attr(svg.style),
-            fmt(x),
-            fmt(y),
-            fmt(w),
-            fmt(h)
-        );
+        #[cfg(not(feature = "rough-svg"))]
+        let paths = Some((outline.clone(), outline));
+        #[cfg(feature = "rough-svg")]
+        let paths = svg.timed_rough(|geometry| {
+            roughjs_paths_for_rect(RoughRectSpec {
+                x,
+                y,
+                w,
+                h,
+                stroke_width: geometry.stroke_width,
+                work_meter: geometry.work_meter,
+                phase: merman_model::OperationPhase::Emit,
+                randomness: geometry.randomness,
+            })
+        });
+        if let Some((fill_d, stroke_d)) = paths {
+            let styles = svg.path_layer_styles();
+            let _ = write!(
+                out,
+                r#"<g class="basic label-container outer-path"{}>"#,
+                styles.group_attr()
+            );
+            styles.write(
+                out,
+                (&fill_d, note_fill),
+                (&stroke_d, note_stroke),
+                (
+                    f64::from(svg.geometry.stroke_width),
+                    svg.geometry.stroke_dasharray,
+                ),
+                false,
+            );
+            out.push_str("</g>");
+        } else {
+            // Fallback: basic rect.
+            let _ = write!(
+                out,
+                r#"<rect class="basic label-container outer-path" style="{}" x="{}" y="{}" width="{}" height="{}"/>"#,
+                escape_attr(svg.style),
+                fmt(x),
+                fmt(y),
+                fmt(w),
+                fmt(h)
+            );
+        }
     }
 }
 
@@ -121,6 +127,7 @@ fn note_outline(w: f64, h: f64, x: f64, y: f64) -> String {
     format!("M{x} {y} H{} V{} H{x} Z", x + w, y + h)
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(geometry: NodeBodyGeometry<'_>) {
     let (w, h, x, y) = note_geometry(&geometry);
     if geometry.hand_drawn {

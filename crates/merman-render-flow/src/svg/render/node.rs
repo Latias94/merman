@@ -19,6 +19,7 @@ mod label;
 #[cfg(feature = "canonical-edge-paint")]
 pub(in crate::svg) mod paint_bounds;
 pub(in crate::svg) use depth::{native_silhouette, render_flowchart_node_depth};
+#[cfg(feature = "rough-svg")]
 pub(in crate::svg) use merman_render_core::rough_svg::paths as roughjs;
 pub(in crate::svg) mod shapes;
 
@@ -66,7 +67,7 @@ pub(in crate::svg::render) struct FlowchartNodeGeometry<'a> {
     pub native_corner_radius: Option<f64>,
     pub source_corner_radii: [Option<f64>; 2],
     pub configured_corner_radius: Option<f64>,
-    pub hand_drawn_seed: &'a roughr::core::RoughRandomness,
+    pub hand_drawn_seed: &'a merman_render_core::rough_svg::RoughRandomness,
     pub work_meter: &'a merman_render_core::resources::OperationWorkMeter,
     pub source_text_style: &'a merman_render_core::text::TextStyle,
 }
@@ -422,7 +423,7 @@ fn prepare_node_geometry<'a>(
     ctx: &'a FlowchartRenderCtx<'a>,
     node_id: &'a str,
     resolved: &helpers::ResolvedNodeRenderInfo<'a>,
-    randomness: &'a roughr::core::RoughRandomness,
+    randomness: &'a merman_render_core::rough_svg::RoughRandomness,
 ) -> merman_render_core::Result<FlowchartNodeGeometry<'a>> {
     let layout_node = ctx.layout_nodes_by_id.get(node_id).ok_or_else(|| {
         merman_render_core::Error::InvalidModel {
@@ -460,6 +461,7 @@ fn prepare_node_geometry<'a>(
     })
 }
 
+#[cfg(feature = "rough-svg")]
 pub fn advance_rough_geometry(
     ctx: &FlowchartRenderCtx<'_>,
     node_id: &str,

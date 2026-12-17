@@ -1,8 +1,10 @@
 //! Flowchart node shape renderers.
 
+#[cfg(feature = "rough-svg")]
+use crate::node_body::RectangleBody;
 use crate::node_body::{
     self, LayoutNodeBody, MeasuredNodeBody, NoLabelStyle, NodeBodyGeometry, NodeBodySvg,
-    RectangleBody, RectangleWithDivider,
+    RectangleWithDivider,
 };
 
 use crate::shapes::FlowchartShape;
@@ -168,6 +170,7 @@ impl<'a> TerminalNodeBody<'a> {
         }
     }
 
+    #[cfg(feature = "rough-svg")]
     fn advance_rough_geometry(
         self,
         ctx: &FlowchartRenderCtx<'_>,
@@ -194,6 +197,7 @@ pub(super) fn body_geometry<'a>(common: &'a FlowchartNodeGeometry<'_>) -> NodeBo
         height: common.layout_node.height,
         hand_drawn: common.look_is_hand_drawn(),
         #[cfg(feature = "canonical-edge-paint")]
+        #[cfg(feature = "rough-svg")]
         canonical_axis: common.canonical_axis,
         stroke_width: common.stroke_width,
         stroke_dasharray: common.stroke_dasharray,
@@ -260,6 +264,7 @@ fn stadium_geometry(
     )
 }
 
+#[cfg(feature = "rough-svg")]
 fn advance_lean(common: &FlowchartNodeGeometry<'_>, kind: crate::node_geometry::LeanKind) {
     let geometry = body_geometry(common);
     if geometry.hand_drawn {
@@ -269,6 +274,7 @@ fn advance_lean(common: &FlowchartNodeGeometry<'_>, kind: crate::node_geometry::
     }
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(
     ctx: &crate::svg::types::FlowchartRenderCtx<'_>,
     common: &super::FlowchartNodeGeometry<'_>,

@@ -1,6 +1,6 @@
 //! Complete child SVG for the Flowchart document shapes.
 
-use merman_render_core::rough_svg::closed_path_d_from_points as path_from_points;
+use crate::node_body::closed_path_d_from_points as path_from_points;
 
 mod lined_wave_document;
 mod stacked_document;

@@ -18,6 +18,7 @@ pub(in crate::svg::render::node) fn render_icon_circle(
     let (top_label, icon_size, label_bbox_w, label_bbox_h, diameter, outer_w, outer_h, icon_dy) =
         prepare_icon_circle_geometry(ctx, common, label);
     let icon_name = common.node_icon.filter(|icon| !icon.trim().is_empty());
+    #[cfg(feature = "rough-svg")]
     let (fill_d, stroke_d) = match helpers::timed_node_roughjs(common.timing, details, || {
         super::super::roughjs::roughjs_paths_for_circle(
             diameter,
@@ -35,6 +36,11 @@ pub(in crate::svg::render::node) fn render_icon_circle(
                 message: "Flowchart iconCircle frame generation failed".to_string(),
             });
         }
+    };
+    #[cfg(not(feature = "rough-svg"))]
+    let (fill_d, stroke_d) = {
+        let path = crate::node_body::circle_outline(diameter / 2.0);
+        (path.clone(), path)
     };
 
     let backed = common.look_is_hand_drawn() && common.rough_backing.is_some();
@@ -174,6 +180,7 @@ fn prepare_icon_circle_geometry(
     )
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(
     _ctx: &crate::svg::types::FlowchartRenderCtx<'_>,
     common: &super::super::FlowchartNodeGeometry<'_>,

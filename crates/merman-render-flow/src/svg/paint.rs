@@ -6,10 +6,21 @@ use super::svg_emit::FlowchartSvgModelRequest;
 use super::*;
 use merman_model::OperationPhase;
 
+#[cfg(feature = "rough-svg")]
 use merman_render_core::theme_svg::viewport::ViewportSolver;
 
 #[cfg(feature = "layout-shoal-flat")]
 use super::swimlane::label_seating as swimlane_label_seating;
+
+#[cfg(not(feature = "rough-svg"))]
+pub(super) fn check_rough_svg(request: FlowchartSvgModelRequest<'_>) -> Result<()> {
+    let theme = request.prepared_theme;
+    let rough = theme.compatibility.look.is_hand_drawn()
+        || theme.native.as_ref().is_some_and(|native| {
+            native.form.edge_style == merman_theme_contract::v2::EdgeStyle::Sketch
+        });
+    crate::check_rough_config(request.effective_config, request.diagram_type, rough)
+}
 
 pub fn with_flowchart_paint_context<T>(
     request: FlowchartSvgModelRequest<'_>,
@@ -33,6 +44,8 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
         &FlowchartHierarchyPlan<'_>,
     ) -> Result<T>,
 ) -> Result<T> {
+    #[cfg(not(feature = "rough-svg"))]
+    check_rough_svg(request)?;
     let FlowchartSvgModelRequest {
         render_config,
         prepared_nodes,
@@ -631,6 +644,7 @@ pub fn prepare_edge_routes(
     Ok(cache)
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn paints_rough_edges_first(
     ctx: &FlowchartRenderCtx<'_>,
     adaptive_edges: bool,
@@ -647,6 +661,7 @@ pub(super) fn paints_rough_edges_first(
         || !ctx.hand_drawn_seed.seed().may_use_math_random()
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn prepare_rough_edge_paths(
     ctx: &FlowchartRenderCtx<'_>,
     edges: &[super::render_input::FlowchartRenderEdgeRef<'_>],
@@ -728,6 +743,11 @@ pub(super) fn prepare_rough_edge_paths(
     Ok(viewport.into_bounds())
 }
 
+#[cfg(any(
+    feature = "rough-svg",
+    feature = "layout-shoal-flat",
+    feature = "native-compact"
+))]
 pub(super) fn uses_theme_sketch(ctx: &FlowchartRenderCtx<'_>) -> bool {
     use merman_theme_contract::v2::EdgeStyle;
 
@@ -742,6 +762,11 @@ pub(super) fn uses_theme_sketch(ctx: &FlowchartRenderCtx<'_>) -> bool {
     })
 }
 
+#[cfg(any(
+    feature = "rough-svg",
+    feature = "layout-shoal-flat",
+    feature = "native-compact"
+))]
 pub(super) fn has_authored_curve(
     ctx: &FlowchartRenderCtx<'_>,
     key: crate::projection::FlowchartEdgeKey,
@@ -921,6 +946,7 @@ fn fallback_label_position(
     )
 }
 
+#[cfg(feature = "rough-svg")]
 pub fn prepare_query_rough_paths(
     ctx: &FlowchartRenderCtx<'_>,
     hierarchy: &FlowchartHierarchyPlan<'_>,
@@ -1029,12 +1055,17 @@ pub fn edge_geometry(
     services: &FlowchartSvgServices<'_>,
 ) -> Result<Vec<merman_render_core::EdgePaintGeometry>> {
     with_flowchart_paint_context(request, services, |ctx, edges, hierarchy| {
-        let mut routes = prepare_edge_routes(ctx, edges, hierarchy, false)?;
-        #[cfg(feature = "layout-shoal-flat")]
+        let routes = prepare_edge_routes(ctx, edges, hierarchy, false)?;
+        #[cfg(feature = "rough-svg")]
+        let mut routes = routes;
+        #[cfg(all(feature = "layout-shoal-flat", feature = "rough-svg"))]
         if swimlane_label_seating::applies(ctx) {
             prepare_rough_edge_paths(ctx, hierarchy.ordered_edges(), &mut routes)?;
         }
-        let mut labels = FlowchartEdgeLabels::prepare(ctx, hierarchy, &routes)?;
+        let labels = FlowchartEdgeLabels::prepare(ctx, hierarchy, &routes)?;
+        #[cfg(feature = "rough-svg")]
+        let mut labels = labels;
+        #[cfg(feature = "rough-svg")]
         if prepare_query_rough_paths(ctx, hierarchy, &mut routes, &labels, services)? {
             labels.update(ctx, hierarchy, &routes, &ctx.edge_order)?;
         }

@@ -1,15 +1,15 @@
 //! Flowchart v2 odd shape.
 
-use merman_render_core::{
-    rough_svg::{closed_path_d_from_points as path_from_points, paths::RoughGeometryTarget},
-    svg_output::SvgOutput,
-};
+use crate::node_body::closed_path_d_from_points as path_from_points;
+#[cfg(feature = "rough-svg")]
+use crate::node_body::prepare_node_path;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::RoughGeometryTarget;
+use merman_render_core::svg_output::SvgOutput;
 
 use crate::node_geometry::OddGeometry;
 
-use super::super::{
-    NodeBodyGeometry, NodeBodySvg, OptionalStyleAttr, escape_attr, fmt, prepare_node_path,
-};
+use super::super::{NodeBodyGeometry, NodeBodySvg, OptionalStyleAttr, escape_attr, fmt};
 
 pub fn write_odd(out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>, label_dx: &mut f64) {
     let (geometry, dx, path_data) = prepare_odd_geometry(&body.geometry, label_dx);
@@ -73,6 +73,7 @@ fn prepare_odd_geometry(
     (geometry, dx, path_data)
 }
 
+#[cfg(feature = "rough-svg")]
 pub fn advance_odd_rough_geometry(geometry: NodeBodyGeometry<'_>, label_dx: &mut f64) {
     let (_, _, path_data) = prepare_odd_geometry(&geometry, label_dx);
     let _ = prepare_node_path(&geometry, &path_data, RoughGeometryTarget::Query);

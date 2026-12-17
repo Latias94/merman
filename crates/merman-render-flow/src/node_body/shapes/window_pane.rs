@@ -1,16 +1,15 @@
 //! Flowchart v2 window pane shape.
 
+#[cfg(feature = "rough-svg")]
+use crate::node_body::prepare_node_path;
 use crate::shape_geometry::details::WindowPaneGeometry;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::RoughGeometryTarget;
 use merman_render_core::{
-    number_format::canonical_number as fmt,
-    rough_svg::paths::{RoughGeometryTarget, roughjs_paths_for_svg_path},
-    svg_output::SvgOutput,
-    xml::escape_attr,
+    number_format::canonical_number as fmt, svg_output::SvgOutput, xml::escape_attr,
 };
 
-use super::super::{
-    NodeBodyGeometry, NodeBodySvg, prepare_node_path, write_raw_filled_stroked_path,
-};
+use super::super::{NodeBodyGeometry, NodeBodySvg, write_raw_filled_stroked_path};
 
 pub(super) fn write(
     out: &mut impl SvgOutput,
@@ -32,15 +31,7 @@ pub(super) fn write(
         return;
     }
 
-    if let Some((fill_d, stroke_d)) = svg.timed_rough(|geometry| {
-        roughjs_paths_for_svg_path(
-            &path_data,
-            geometry.stroke_width,
-            geometry.stroke_dasharray,
-            geometry.work_meter,
-            geometry.randomness,
-        )
-    }) {
+    if let Some((fill_d, stroke_d)) = svg.mermaid_path_pair(&path_data) {
         let styles = svg.path_layer_styles();
         let _ = write!(
             out,
@@ -109,6 +100,7 @@ fn prepare_window_pane_geometry(
     (offset, path_data)
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(
     geometry: NodeBodyGeometry<'_>,
     label_dx: &mut f64,
