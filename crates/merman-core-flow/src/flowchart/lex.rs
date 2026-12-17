@@ -193,6 +193,7 @@ struct StyleSeparators<'a> {
     cursor: usize,
     depth: usize,
     unclosed: [bool; 2],
+    font_family: bool,
 }
 
 impl<'a> StyleSeparators<'a> {
@@ -202,6 +203,8 @@ impl<'a> StyleSeparators<'a> {
             cursor: 0,
             depth: 0,
             unclosed: [false; 2],
+            font_family: style_property(source)
+                .is_some_and(|property| property.eq_ignore_ascii_case("font-family")),
         }
     }
 }
@@ -219,11 +222,16 @@ impl Iterator for StyleSeparators<'_> {
                 self.cursor = bytes.len();
                 return Some((index, byte));
             }
-            if byte == b',' && self.depth == 0 && bytes[..index].last() != Some(&b'\\') {
-                return Some((index, byte));
-            }
             if std::mem::take(&mut escaped) {
                 continue;
+            }
+            if byte == b',' && self.depth == 0 {
+                let property = style_property(&self.source[self.cursor..]);
+                if !self.font_family || property.is_some() {
+                    self.font_family = property
+                        .is_some_and(|property| property.eq_ignore_ascii_case("font-family"));
+                    return Some((index, byte));
+                }
             }
             match byte {
                 b'\\' => escaped = true,
@@ -253,6 +261,44 @@ impl Iterator for StyleSeparators<'_> {
         }
         None
     }
+}
+
+fn style_property(source: &str) -> Option<&str> {
+    let horizontal = |ch| !matches!(ch, '\r' | '\n') && is_ecmascript_whitespace(ch);
+    let source = source.trim_start_matches(horizontal);
+    let bytes = source.as_bytes();
+    if !bytes
+        .first()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || matches!(byte, b'-' | b'_'))
+    {
+        return None;
+    }
+    let end = bytes
+        .iter()
+        .position(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'-' | b'_'))?;
+    source[end..]
+        .trim_start_matches(horizontal)
+        .starts_with(':')
+        .then_some(&source[..end])
+}
+
+fn unescape_style_commas(source: &str) -> String {
+    if !source.contains("\\,") {
+        return source.to_owned();
+    }
+    let mut result = String::with_capacity(source.len());
+    let mut escaped = false;
+    for ch in source.chars() {
+        if std::mem::take(&mut escaped) {
+            if ch == ',' {
+                result.pop();
+            }
+        } else {
+            escaped = ch == '\\';
+        }
+        result.push(ch);
+    }
+    result
 }
 
 fn closing_style_quote(bytes: &[u8], delimiter: u8) -> Option<usize> {
@@ -313,7 +359,7 @@ fn parse_styles_list(
             declaration.trim_matches(is_ecmascript_whitespace)
         };
         if !value.trim_matches(is_ecmascript_whitespace).is_empty() {
-            out.push(value.replace("\\,", ","));
+            out.push(unescape_style_commas(value));
         }
     }
     let tail = &s[start..];
@@ -328,7 +374,7 @@ fn parse_styles_list(
         tail.trim_matches(is_ecmascript_whitespace)
     };
     if !tail_value.trim_matches(is_ecmascript_whitespace).is_empty() {
-        out.push(tail_value.replace("\\,", ","));
+        out.push(unescape_style_commas(tail_value));
     }
     Ok(out)
 }

@@ -3,7 +3,6 @@
 mod grid;
 mod sanitize;
 
-use super::PreprocessedSource;
 #[cfg(feature = "editor-facts")]
 use super::rewrite_order::{FrontmatterConfigReplacement, FrontmatterInsertOrder};
 #[cfg(feature = "editor-facts")]
@@ -13,10 +12,12 @@ use super::{
     FrontmatterSourceEvidence, LocalConfigKeyEvidence, SourceConfigCaptureMode,
     SourceConfigEvidence, SourceConfigKeyEvidence, SourceConfigOrigin, SourceDirectiveEvidence,
 };
+use super::{PreprocessPolicy, PreprocessedSource};
 #[cfg(feature = "source-config")]
 use crate::SourceSpan;
 use crate::{
-    Error, MermaidConfig, OperationControl, OperationControlResult, Result, diagram::CapturedPanic,
+    CompatibilityPolicy, Error, MermaidConfig, OperationControl, OperationControlResult, Result,
+    diagram::CapturedPanic,
 };
 pub(super) use grid::GridSource;
 #[cfg(any(
@@ -32,13 +33,12 @@ use merman_core_preprocess::directives::DirectiveBlock;
 use merman_core_preprocess::directives::decode_directive_with_evidence_controlled;
 #[cfg(feature = "source-config")]
 use merman_core_preprocess::directives::{
-    decode_directive_controlled, remove_directive_blocks_controlled,
+    decode_directive_controlled, has_structured_directive_argument_controlled,
+    remove_directive_blocks_controlled,
 };
 use merman_core_preprocess::frontmatter::FrontmatterByteSpan;
 #[cfg(feature = "source-config")]
-use merman_core_preprocess::frontmatter::decode_frontmatter_controlled;
-#[cfg(feature = "editor-facts")]
-use merman_core_preprocess::frontmatter::decode_frontmatter_with_evidence_controlled;
+use merman_core_preprocess::frontmatter::decode_versioned_frontmatter_controlled;
 use merman_core_preprocess::grid_config::GridPlacementsSource;
 #[cfg(feature = "editor-facts")]
 use merman_core_preprocess::yaml::YamlConfigKeyEvidence;
@@ -109,6 +109,20 @@ pub(super) fn append_directive_evidence(
             ));
         }
     }
+    for (index, span) in captured.ignored_directives.iter().enumerate() {
+        if index.is_multiple_of(128) {
+            control.checkpoint()?;
+        }
+        let mut warning = crate::DiagramWarningFact::new(
+            "merman.config.malformed_directive",
+            "Ignored a malformed Mermaid directive",
+        );
+        warning.span = source
+            .try_map_span(*span)
+            .or_else(|| source.try_map_enclosing_span(*span));
+        evidence.push_warning(warning);
+        evidence.mark_rewrite_unsafe();
+    }
     evidence.set_legacy_init_namespace(captured.legacy_init_namespace);
     if captured.recovered_incomplete_directive {
         evidence.mark_rewrite_unsafe();
@@ -126,6 +140,8 @@ pub(super) struct ProcessedDirectives {
     pub(super) recovered_incomplete_directive: bool,
     #[cfg(feature = "editor-facts")]
     evidence: Vec<LocalDirectiveEvidence>,
+    #[cfg(feature = "editor-facts")]
+    ignored_directives: Vec<SourceSpan>,
     #[cfg(feature = "editor-facts")]
     legacy_init_namespace: Option<&'static str>,
     pub(super) error: Option<Error>,
@@ -152,12 +168,15 @@ pub(super) fn process_directives_controlled(
     detector: &DiagramTypeDetector<'_>,
     blocks: Vec<DirectiveBlock>,
     #[cfg(feature = "editor-facts")] capture_mode: SourceConfigCaptureMode,
-    evaluate_config: bool,
+    compatibility: Option<CompatibilityPolicy>,
     grid_detection: GridInitDetection,
     control: &OperationControl,
 ) -> OperationControlResult<ProcessedDirectives> {
     control.checkpoint()?;
     let input = source.text();
+    let recover_malformed = compatibility.is_some_and(CompatibilityPolicy::is_mermaid_13);
+    #[cfg(feature = "editor-facts")]
+    let mut ignored_directives = Vec::new();
     #[cfg(feature = "editor-facts")]
     let mut appearance_capture = SourceAppearanceCapture::default();
     #[cfg(feature = "editor-facts")]
@@ -175,6 +194,8 @@ pub(super) fn process_directives_controlled(
             recovered_incomplete_directive: false,
             #[cfg(feature = "editor-facts")]
             evidence: Vec::new(),
+            #[cfg(feature = "editor-facts")]
+            ignored_directives,
             #[cfg(feature = "editor-facts")]
             legacy_init_namespace: None,
             error: None,
@@ -213,8 +234,17 @@ pub(super) fn process_directives_controlled(
             decode_directive_controlled(raw, control)?
         };
         if let Some(directive) = parsed.directive {
+            let malformed = recover_malformed
+                && parsed.error.is_none()
+                && (!block.complete
+                    || (directive.args.is_none()
+                        && has_structured_directive_argument_controlled(raw, control)?));
             #[cfg(feature = "editor-facts")]
-            if matches!(directive.ty.as_str(), "init" | "initialize") {
+            if malformed && capture_mode.collects() {
+                ignored_directives.push(SourceSpan::new(block.range.start, block.range.end));
+            }
+            #[cfg(feature = "editor-facts")]
+            if !malformed && matches!(directive.ty.as_str(), "init" | "initialize") {
                 appearance_complete &= directive.arguments_complete;
             }
             #[cfg(feature = "editor-facts")]
@@ -256,7 +286,7 @@ pub(super) fn process_directives_controlled(
             } else {
                 None
             };
-            if block.complete && parsed.error.is_none() {
+            if !malformed && block.complete && parsed.error.is_none() {
                 directives.push(Directive {
                     ty: directive.ty,
                     args: directive.args,
@@ -293,6 +323,8 @@ pub(super) fn process_directives_controlled(
                 #[cfg(feature = "editor-facts")]
                 evidence,
                 #[cfg(feature = "editor-facts")]
+                ignored_directives,
+                #[cfg(feature = "editor-facts")]
                 legacy_init_namespace: None,
                 error: first_error,
                 panic: None,
@@ -321,15 +353,15 @@ pub(super) fn process_directives_controlled(
         }
     }
 
-    let detected_init = if !evaluate_config || first_error.is_some() {
-        Ok((MermaidConfig::empty_object(), GridSource::default()))
-    } else {
+    let detected_init = if let Some(compatibility) = compatibility.filter(|_| first_error.is_none())
+    {
         let detect_init = || {
             detect_init_controlled(
                 directives,
                 input_without_directives.as_ref(),
                 detector,
                 grid_detection,
+                compatibility,
                 #[cfg(feature = "editor-facts")]
                 &mut appearance_capture,
                 #[cfg(feature = "editor-facts")]
@@ -354,6 +386,8 @@ pub(super) fn process_directives_controlled(
                             #[cfg(feature = "editor-facts")]
                             evidence,
                             #[cfg(feature = "editor-facts")]
+                            ignored_directives,
+                            #[cfg(feature = "editor-facts")]
                             legacy_init_namespace: None,
                             error: first_error,
                             panic: Some(CapturedPanic::from_payload(payload)),
@@ -372,6 +406,8 @@ pub(super) fn process_directives_controlled(
         {
             detect_init()?
         }
+    } else {
+        Ok((MermaidConfig::empty_object(), GridSource::default()))
     };
     let (merged, grid_source) = match detected_init {
         Ok(init) => init,
@@ -395,6 +431,8 @@ pub(super) fn process_directives_controlled(
         #[cfg(feature = "editor-facts")]
         evidence,
         #[cfg(feature = "editor-facts")]
+        ignored_directives,
+        #[cfg(feature = "editor-facts")]
         legacy_init_namespace,
         error: first_error,
         panic: None,
@@ -406,11 +444,19 @@ pub(super) fn process_directives_controlled(
 }
 
 #[cfg(feature = "source-config")]
+#[cfg_attr(
+    feature = "editor-facts",
+    expect(
+        clippy::too_many_arguments,
+        reason = "Editor capture has two independent outputs"
+    )
+)]
 fn detect_init_controlled(
     directives: Vec<Directive>,
     input: &str,
     detector: &DiagramTypeDetector<'_>,
     grid_detection: GridInitDetection,
+    compatibility: CompatibilityPolicy,
     #[cfg(feature = "editor-facts")] appearance_capture: &mut SourceAppearanceCapture,
     #[cfg(feature = "editor-facts")] legacy_init_namespace: &mut Option<&'static str>,
     control: &OperationControl,
@@ -509,7 +555,7 @@ fn detect_init_controlled(
         } else {
             args.as_object_mut().and_then(|args| args.remove("grid"))
         };
-        sanitize_directive_controlled(&mut args, control)?;
+        sanitize_directive_controlled(&mut args, compatibility, control)?;
         if multiple_inits {
             if let Err(error) = sanitize_grid_section(&mut args, &d.grid_source, control)? {
                 return Ok(Err(error));
@@ -673,18 +719,22 @@ pub(super) struct FrontmatterCapture {
 #[cfg(feature = "source-config")]
 pub(super) fn process_frontmatter_controlled(
     input: &str,
+    policy: PreprocessPolicy,
     admits_extension: &dyn Fn(&str) -> bool,
     #[cfg(feature = "editor-facts")] capture_mode: SourceConfigCaptureMode,
     control: &OperationControl,
 ) -> OperationControlResult<FrontmatterCapture> {
     #[cfg(not(feature = "editor-facts"))]
-    let decoded = decode_frontmatter_controlled(input, control)?;
+    let capture_keys = false;
     #[cfg(feature = "editor-facts")]
-    let decoded = if capture_mode.collects() {
-        decode_frontmatter_with_evidence_controlled(input, control)?
-    } else {
-        decode_frontmatter_controlled(input, control)?
-    };
+    let capture_keys = capture_mode.collects();
+    let decoded = decode_versioned_frontmatter_controlled(
+        input,
+        policy.compatibility,
+        policy.reject_yaml_anchors,
+        capture_keys,
+        control,
+    )?;
     let Some(decoded) = decoded else {
         return Ok(FrontmatterCapture {
             result: Ok(ProcessedFrontmatter {
@@ -772,6 +822,7 @@ pub(super) fn process_frontmatter_controlled(
     sanitize::sanitize_frontmatter_config_controlled(
         config.as_value_mut(),
         admits_extension,
+        policy.compatibility,
         control,
     )?;
     crate::config::mirror_legacy_font_family_into_theme_variables(&mut config);
@@ -849,7 +900,7 @@ pub(super) fn process_directives_controlled(
     _source: &PreprocessedSource<'_>,
     _detector: &DiagramTypeDetector<'_>,
     blocks: Vec<DirectiveBlock>,
-    _evaluate_config: bool,
+    _compatibility: Option<CompatibilityPolicy>,
     _grid_detection: GridInitDetection,
     control: &OperationControl,
 ) -> OperationControlResult<ProcessedDirectives> {
@@ -868,12 +919,16 @@ pub(super) fn process_directives_controlled(
 #[cfg(not(feature = "source-config"))]
 pub(super) fn process_frontmatter_controlled(
     input: &str,
+    policy: PreprocessPolicy,
     _admits_extension: &dyn Fn(&str) -> bool,
     control: &OperationControl,
 ) -> OperationControlResult<FrontmatterCapture> {
-    let full =
-        merman_core_preprocess::frontmatter::locate_frontmatter_block_controlled(input, control)?
-            .map(|block| block.full);
+    let full = merman_core_preprocess::frontmatter::locate_versioned_frontmatter_controlled(
+        input,
+        policy.compatibility,
+        control,
+    )?
+    .map(|block| block.full);
     let result = if full.is_some() {
         Err(Error::UnsupportedCapability {
             capability: crate::SourceCapability::SourceConfig,

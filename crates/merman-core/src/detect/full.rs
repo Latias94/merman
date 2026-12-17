@@ -1,10 +1,10 @@
 use super::{
-    detect_precleaned_controlled, strip_detection_comments_controlled,
+    detect_precleaned_controlled, matches_builtin, strip_detection_comments_controlled,
     strip_detection_frontmatter_and_directives_controlled,
 };
 use crate::family::DetectorFact;
 use crate::presentation::SourcePresentationConfig;
-use crate::{OperationControl, OperationControlResult, Result};
+use crate::{CompatibilityPolicy, OperationControl, OperationControlResult, Result};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -63,6 +63,7 @@ impl DetectorEntry {
         &self,
         builtin_text: &str,
         custom_text: &str,
+        policy: CompatibilityPolicy,
         state: &mut State,
         config: impl for<'a> FnOnce(
             &'a mut State,
@@ -72,7 +73,7 @@ impl DetectorEntry {
     ) -> OperationControlResult<bool> {
         match self {
             Self::Builtin(fact) => {
-                if !(fact.detector)(builtin_text) {
+                if !matches_builtin(*fact, builtin_text, policy) {
                     return Ok(false);
                 }
                 if let Some((path, value)) = fact.config_effect.assignment() {
@@ -100,6 +101,7 @@ impl DetectorEntry {
 #[derive(Debug, Clone)]
 pub struct DetectorRegistry {
     detectors: Arc<Vec<DetectorEntry>>,
+    compatibility_policy: CompatibilityPolicy,
 }
 
 impl DetectorRegistry {
@@ -107,7 +109,16 @@ impl DetectorRegistry {
     pub fn new() -> Self {
         Self {
             detectors: Arc::new(Vec::new()),
+            compatibility_policy: CompatibilityPolicy::default(),
         }
+    }
+
+    pub(crate) fn set_compatibility_policy(&mut self, policy: CompatibilityPolicy) {
+        self.compatibility_policy = policy;
+    }
+
+    pub(crate) fn compatibility_policy(&self) -> CompatibilityPolicy {
+        self.compatibility_policy
     }
 
     /// Adds a detector entry to the end of the ordered registry.
@@ -148,7 +159,11 @@ impl DetectorRegistry {
         config: &mut SourcePresentationConfig,
         control: &OperationControl,
     ) -> OperationControlResult<Result<&'static str>> {
-        let source = strip_detection_frontmatter_and_directives_controlled(text, control)?;
+        let source = strip_detection_frontmatter_and_directives_controlled(
+            text,
+            self.compatibility_policy,
+            control,
+        )?;
         let custom = self
             .detectors
             .iter()
@@ -224,6 +239,7 @@ impl DetectorRegistry {
                 detector.matches(
                     builtin.as_ref(),
                     custom_text.unwrap_or(text),
+                    self.compatibility_policy,
                     state,
                     &mut config,
                     control,
@@ -239,6 +255,7 @@ impl DetectorRegistry {
         static PINNED: std::sync::OnceLock<DetectorRegistry> = std::sync::OnceLock::new();
         PINNED
             .get_or_init(|| Self {
+                compatibility_policy: CompatibilityPolicy::default(),
                 detectors: Arc::new(
                     crate::family::detector_facts()
                         .iter()
@@ -290,9 +307,13 @@ mod tests {
             ("railroad-ebnf-beta", "railroadEbnf"),
             ("C4Container", "c4"),
         ] {
-            let fact = detect_builtin_controlled(source, &OperationControl::new())
-                .expect("active operation")
-                .expect("built-in detection");
+            let fact = detect_builtin_controlled(
+                source,
+                registry.compatibility_policy(),
+                &OperationControl::new(),
+            )
+            .expect("active operation")
+            .expect("built-in detection");
             let mut semantic_config = MermaidConfig::empty_object();
             fact.config_effect.apply(&mut semantic_config);
             let mut full_config = SourcePresentationConfig::empty_object();
@@ -336,7 +357,8 @@ mod tests {
 
     #[test]
     fn detection_uses_the_greedy_frontmatter_match_without_parsing_yaml() {
-        let registry = DetectorRegistry::pinned_mermaid_baseline();
+        let mut registry = DetectorRegistry::pinned_mermaid_baseline();
+        registry.set_compatibility_policy(CompatibilityPolicy::Mermaid12);
         let mut config = SourcePresentationConfig::empty_object();
         let source = "---\n\n---\n\nMORE\n---\nerror";
         assert_eq!(registry.detect_type(source, &mut config).unwrap(), "error");

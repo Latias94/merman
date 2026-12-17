@@ -10,6 +10,7 @@ use merman_core_preprocess::scan::controlled::{
 use merman_core_preprocess::yaml::{
     InlineGridNonfinite, YamlInlineBudget, parse_mermaid_inline_yaml_with_budget_controlled,
 };
+use merman_model::config::{CompatibilityPolicy, default_max_edges_for, resolve_max_edges};
 use merman_model::families::agentflow::{
     ALLOWED_SHAPES, AgentflowAuthoredStyles, AgentflowConnector, AgentflowDiagnostic,
     AgentflowDiagnosticPosition, AgentflowDiagramModel, AgentflowEdge, AgentflowEdgeSemantic,
@@ -17,6 +18,7 @@ use merman_model::families::agentflow::{
 };
 use merman_model::families::flowchart::shapes;
 use merman_model::grid::GridPlacementOwner;
+use merman_model::resources::ResourceProfile;
 use merman_model::text::is_ecmascript_whitespace;
 use merman_model::warnings::DiagramWarningFact;
 use merman_model::{
@@ -89,10 +91,11 @@ pub fn parse_agentflow_source_controlled(
     title: Option<&str>,
     control: &OperationControl,
 ) -> OperationControlResult<Result<ParsedAgentflow, AgentflowSyntaxIssue>> {
-    parse_source(
+    parse_agentflow_source_with_policy_controlled(
         code,
         config,
         title,
+        CompatibilityPolicy::Mermaid12,
         #[cfg(feature = "editor-facts")]
         None,
         false,
@@ -109,7 +112,15 @@ pub fn parse_agentflow_source_with_observer_controlled(
     observe: &mut dyn FnMut(AgentflowObservation<'_>),
     control: &OperationControl,
 ) -> OperationControlResult<Result<ParsedAgentflow, AgentflowSyntaxIssue>> {
-    parse_source(code, config, title, Some(observe), false, control)
+    parse_agentflow_source_with_policy_controlled(
+        code,
+        config,
+        title,
+        CompatibilityPolicy::Mermaid12,
+        Some(observe),
+        false,
+        control,
+    )
 }
 
 /// Constructs the model and its render-only DOM ordinals without editor collection.
@@ -120,10 +131,11 @@ pub fn parse_agentflow_source_for_render_controlled(
     title: Option<&str>,
     control: &OperationControl,
 ) -> OperationControlResult<Result<ParsedAgentflow, AgentflowSyntaxIssue>> {
-    parse_source(
+    parse_agentflow_source_with_policy_controlled(
         code,
         config,
         title,
+        CompatibilityPolicy::Mermaid12,
         #[cfg(feature = "editor-facts")]
         None,
         true,
@@ -131,10 +143,13 @@ pub fn parse_agentflow_source_for_render_controlled(
     )
 }
 
-fn parse_source(
+/// Parses Agentflow with a selected input compatibility contract.
+#[doc(hidden)]
+pub fn parse_agentflow_source_with_policy_controlled(
     code: &str,
     config: &MermaidConfig,
     title: Option<&str>,
+    compatibility_policy: CompatibilityPolicy,
     #[cfg(feature = "editor-facts")] mut observe: Option<&mut dyn FnMut(AgentflowObservation<'_>)>,
     capture_visuals: bool,
     control: &OperationControl,
@@ -146,10 +161,11 @@ fn parse_source(
     if let Some(observe) = observe.as_deref_mut() {
         observe(AgentflowObservation::Started);
     }
-    let mut parser = Parser::new(
+    let mut parser = Parser::new_with_policy(
         code,
         config,
         title,
+        compatibility_policy,
         #[cfg(feature = "editor-facts")]
         observe
             .as_mut()
@@ -193,6 +209,7 @@ struct Parser<'a> {
     title: Option<&'a str>,
     control: &'a OperationControl,
     inline_yaml_budget: YamlInlineBudget,
+    max_edges: usize,
     #[cfg(feature = "editor-facts")]
     observe: Option<&'a mut dyn FnMut(AgentflowObservation<'_>)>,
     authored: AgentflowAuthoredStyles,
@@ -242,6 +259,7 @@ impl EdgeIdSlots {
 }
 
 impl<'a> Parser<'a> {
+    #[cfg(all(test, feature = "presentation"))]
     fn new(
         source: &'a str,
         config: &'a MermaidConfig,
@@ -252,6 +270,32 @@ impl<'a> Parser<'a> {
         capture_visuals: bool,
         control: &'a OperationControl,
     ) -> Self {
+        Self::new_with_policy(
+            source,
+            config,
+            title,
+            CompatibilityPolicy::Mermaid12,
+            #[cfg(feature = "editor-facts")]
+            observe,
+            capture_visuals,
+            control,
+        )
+    }
+
+    fn new_with_policy(
+        source: &'a str,
+        config: &'a MermaidConfig,
+        title: Option<&'a str>,
+        compatibility_policy: CompatibilityPolicy,
+        #[cfg(feature = "editor-facts")] observe: Option<
+            &'a mut dyn FnMut(AgentflowObservation<'_>),
+        >,
+        capture_visuals: bool,
+        control: &'a OperationControl,
+    ) -> Self {
+        let profile = control
+            .input_resource_policy()
+            .map_or(ResourceProfile::Interactive, |policy| policy.profile());
         Self {
             source,
             config,
@@ -259,7 +303,13 @@ impl<'a> Parser<'a> {
             control,
             inline_yaml_budget: YamlInlineBudget::for_source_len(
                 source.len(),
-                config.get_str("securityLevel") == Some("stricter"),
+                compatibility_policy.is_mermaid_13()
+                    || profile == ResourceProfile::Constrained
+                    || config.get_str("securityLevel") == Some("stricter"),
+            ),
+            max_edges: resolve_max_edges(
+                config,
+                default_max_edges_for(compatibility_policy, profile),
             ),
             #[cfg(feature = "editor-facts")]
             observe,
@@ -931,10 +981,7 @@ impl<'a> Parser<'a> {
         if self.edges.len().is_multiple_of(128) {
             self.control.checkpoint().map_err(ParseFailure::Cancelled)?;
         }
-        let limit = merman_model::config::resolve_max_edges(
-            self.config,
-            merman_model::config::DEFAULT_MAX_EDGES_MERMAID_12,
-        );
+        let limit = self.max_edges;
         if self.edges.len() >= limit {
             return Err(self.failure(
                 format!(

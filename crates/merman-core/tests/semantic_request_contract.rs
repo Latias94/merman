@@ -221,7 +221,8 @@ fn semantic_request_lenient_family_failure_retains_admitted_metadata_and_error_t
 #[cfg(feature = "diagram-flowchart")]
 #[test]
 fn semantic_request_lenient_mode_recovers_incomplete_directive_lines() {
-    let parser = SemanticParser::new();
+    let parser = SemanticParser::new()
+        .with_compatibility_policy(merman_core::CompatibilityPolicy::Mermaid12);
     let context = parser.begin_operation().unwrap();
     let source = "%%{init: {theme: 'dark'}\nflowchart TD\nA-->B\n";
     assert!(parse(&parser, source, ParseOptions::strict(), &context).is_err());

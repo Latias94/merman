@@ -5,7 +5,7 @@ mod full;
 pub use full::{ConfigDetectorFn, Detector, DetectorConfig, DetectorFn, DetectorRegistry};
 
 use crate::family::DetectorFact;
-use crate::{MermaidConfig, OperationControl, OperationControlResult, Result};
+use crate::{CompatibilityPolicy, MermaidConfig, OperationControl, OperationControlResult, Result};
 use merman_core_preprocess::detection_comments::strip_detection_comments_controlled;
 use merman_model::text::is_ecmascript_whitespace;
 use std::borrow::Cow;
@@ -65,29 +65,32 @@ pub(crate) fn builtin_config_effect(diagram_type: &str) -> DetectorConfigEffect 
 
 pub(crate) fn detect_builtin_controlled(
     text: &str,
+    policy: CompatibilityPolicy,
     control: &OperationControl,
 ) -> OperationControlResult<Result<DetectorFact>> {
-    let cleaned = strip_detection_frontmatter_and_directives_controlled(text, control)?;
-    detect_builtin_cleaned_controlled(cleaned.as_ref(), control)
+    let cleaned = strip_detection_frontmatter_and_directives_controlled(text, policy, control)?;
+    detect_builtin_cleaned_controlled(cleaned.as_ref(), policy, control)
 }
 
 pub(crate) fn detect_builtin_precleaned_controlled(
     text: &str,
+    policy: CompatibilityPolicy,
     control: &OperationControl,
 ) -> OperationControlResult<Result<DetectorFact>> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    detect_builtin_cleaned_controlled(text, control)
+    detect_builtin_cleaned_controlled(text, policy, control)
 }
 
 fn detect_builtin_cleaned_controlled(
     text: &str,
+    policy: CompatibilityPolicy,
     control: &OperationControl,
 ) -> OperationControlResult<Result<DetectorFact>> {
     let text = strip_detection_comments_controlled(text, control)?;
     Ok(detect_precleaned_controlled(
         text.as_ref(),
         crate::family::detector_facts(),
-        |fact, text, _| Ok((fact.detector)(text)),
+        |fact, text, _| Ok(matches_builtin(*fact, text, policy)),
         control,
     )?
     .copied())
@@ -117,41 +120,64 @@ fn detect_precleaned_controlled<'a, T>(
 
 fn strip_detection_frontmatter_and_directives_controlled<'a>(
     text: &'a str,
+    policy: CompatibilityPolicy,
     control: &OperationControl,
 ) -> OperationControlResult<Cow<'a, str>> {
     control.checkpoint()?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let no_frontmatter = crate::preprocess::locate_frontmatter_block_controlled(text, control)?
-        .map_or(text, |block| block.stripped);
+    let block = merman_core_preprocess::frontmatter::locate_versioned_frontmatter_controlled(
+        text, policy, control,
+    )?;
     control.checkpoint()?;
-    remove_directives_controlled(no_frontmatter, control)
+    if let Some(block) = block {
+        if block.full.start == 0 {
+            return remove_directives_controlled(block.stripped, policy, control);
+        }
+        let mut source =
+            merman_core_preprocess::MappedSource::new_controlled(text, false, control)?;
+        source.apply_edits(
+            vec![merman_core_preprocess::SourceEdit::delete(
+                block.full.start..block.full.end,
+            )],
+            control,
+        )?;
+        let cleaned = remove_directives_controlled(source.text(), policy, control)?;
+        return Ok(Cow::Owned(cleaned.into_owned()));
+    }
+    remove_directives_controlled(text, policy, control)
 }
 
 #[cfg(test)]
 fn remove_directives(text: &str) -> Cow<'_, str> {
     let control = OperationControl::new();
-    remove_directives_controlled(text, &control)
+    remove_directives_controlled(text, CompatibilityPolicy::Mermaid12, &control)
         .expect("a private parse control cannot be cancelled")
 }
 
 fn remove_directives_controlled<'a>(
     text: &'a str,
+    policy: CompatibilityPolicy,
     control: &OperationControl,
 ) -> OperationControlResult<Cow<'a, str>> {
     control.checkpoint()?;
-    let ranges = crate::preprocess::directive_removal_ranges_controlled(text, control)?;
+    let recovery = crate::preprocess::versioned_directive_recovery(
+        policy,
+        crate::preprocess::DirectiveRecoveryMode::Strict,
+    );
+    let ranges =
+        merman_core_preprocess::directives::directive_blocks_controlled(text, recovery, control)?;
     if ranges.is_empty() {
         return Ok(Cow::Borrowed(text));
     }
 
     let mut out = String::with_capacity(text.len());
     let mut pos = 0;
-    for (index, range) in ranges.into_iter().enumerate() {
+    for (index, block) in ranges.into_iter().enumerate() {
         if index % 32 == 0 {
             control.checkpoint()?;
         }
-        out.push_str(&text[pos..range.start]);
-        pos = range.end;
+        out.push_str(&text[pos..block.range.start]);
+        pos = block.range.end;
     }
     out.push_str(&text[pos..]);
     control.checkpoint()?;
@@ -166,7 +192,30 @@ pub(crate) fn detector_error(txt: &str) -> bool {
     txt.trim().eq_ignore_ascii_case("error")
 }
 
-pub(crate) fn detector_c4(txt: &str) -> bool {
+fn matches_builtin(fact: DetectorFact, text: &str, policy: CompatibilityPolicy) -> bool {
+    if fact.id == "c4" {
+        return detector_c4(text, policy);
+    }
+    (fact.detector)(text)
+}
+
+fn detector_c4(txt: &str, policy: CompatibilityPolicy) -> bool {
+    if policy.is_mermaid_13() {
+        let txt = txt.trim_start();
+        return [
+            "C4Context",
+            "C4Container",
+            "C4Component",
+            "C4Dynamic",
+            "C4Deployment",
+        ]
+        .iter()
+        .any(|header| txt.starts_with(header));
+    }
+    detector_c4_legacy(txt)
+}
+
+pub(crate) fn detector_c4_legacy(txt: &str) -> bool {
     // Only C4Context is anchored in Mermaid's ungrouped detector expression.
     let txt = txt.trim_start_matches(char::is_whitespace);
     txt.starts_with("C4Context")
@@ -183,13 +232,15 @@ pub(crate) fn detector_c4(txt: &str) -> bool {
 #[cfg(test)]
 #[test]
 fn c4_detector_preserves_upstream_alternative_anchoring() {
-    assert!(detector_c4(" \t\nC4Context"));
-    assert!(!detector_c4("flowchart TD\nA[C4Context]"));
-    assert!(!detector_c4("C4C4c4Dynamic C4Comp C4Deploymen"));
+    let policy = CompatibilityPolicy::Mermaid12;
+    assert!(detector_c4(" \t\nC4Context", policy));
+    assert!(!detector_c4("flowchart TD\nA[C4Context]", policy));
+    assert!(!detector_c4("C4C4c4Dynamic C4Comp C4Deploymen", policy));
     for keyword in ["C4Container", "C4Component", "C4Dynamic", "C4Deployment"] {
-        assert!(detector_c4(&format!(
-            "flowchart TD\n A[ΩC4C4{keyword}Suffix]"
-        )));
+        assert!(detector_c4(
+            &format!("flowchart TD\n A[ΩC4C4{keyword}Suffix]"),
+            policy
+        ));
     }
 }
 
@@ -408,7 +459,7 @@ pub(crate) fn detector_zenuml(txt: &str) -> bool {
 #[cfg(test)]
 mod remove_directives_tests {
     use super::{detect_builtin_controlled, remove_directives};
-    use crate::{OperationCancelled, OperationControl};
+    use crate::{CompatibilityPolicy, OperationCancelled, OperationControl};
     use std::borrow::Cow;
 
     #[test]
@@ -417,7 +468,7 @@ mod remove_directives_tests {
         let control = OperationControl::new();
         control.cancel_after_checkpoints(3);
         assert!(matches!(
-            detect_builtin_controlled(&source, &control),
+            detect_builtin_controlled(&source, CompatibilityPolicy::default(), &control),
             Err(OperationCancelled { .. })
         ));
     }

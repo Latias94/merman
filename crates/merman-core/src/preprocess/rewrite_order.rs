@@ -251,7 +251,11 @@ pub fn source_config_rewrite_order_controlled(
         // Keep track of the entries that can contribute order, including array items that
         // directive sanitization turns into null. The action still uses the captured values.
         let mut admitted = order.value.clone();
-        sanitize_directive_controlled(&mut admitted, control)?;
+        sanitize_directive_controlled(
+            &mut admitted,
+            crate::CompatibilityPolicy::default(),
+            control,
+        )?;
         directive_order.push((order, admitted));
     }
     control.checkpoint()?;

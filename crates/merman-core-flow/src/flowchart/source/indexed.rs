@@ -12,6 +12,7 @@ use crate::grid::InlineGridCoordinates;
 use merman_markup::plain::borrow_unchanged_sanitized_text;
 #[cfg(feature = "rich-html")]
 use merman_markup::sanitize::borrow_unchanged_sanitized_text;
+use merman_model::config::CompatibilityPolicy;
 use merman_model::families::flowchart::{
     EdgeId, FlowLabelKind, IndexedFlowDroppedSubgraphMember, IndexedFlowEdge,
     IndexedFlowEdgeDefaults, IndexedFlowEdgeName, IndexedFlowLabelSources, IndexedFlowNode,
@@ -62,6 +63,31 @@ pub fn parse_indexed_flowchart_checked(
         SourceParseFailure<IndexedFlowchartParseError>,
     >,
 > {
+    parse_indexed_flowchart_with_policy_checked(
+        source,
+        diagram_type,
+        config,
+        max_edges,
+        CompatibilityPolicy::Mermaid12,
+        control,
+    )
+}
+
+/// Parses an indexed model under the selected syntax and inline YAML contract.
+#[doc(hidden)]
+pub fn parse_indexed_flowchart_with_policy_checked(
+    source: Arc<str>,
+    diagram_type: &str,
+    config: &MermaidConfig,
+    max_edges: usize,
+    policy: CompatibilityPolicy,
+    control: &OperationControl,
+) -> OperationControlResult<
+    Result<
+        (IndexedFlowchart, InlineGridCoordinates),
+        SourceParseFailure<IndexedFlowchartParseError>,
+    >,
+> {
     control.checkpoint()?;
     let mut lexer = Lexer::new(&source).with_control(control);
     let statements = match parse_into::<_, RenderSink<_>>(
@@ -69,6 +95,7 @@ pub fn parse_indexed_flowchart_checked(
         control,
         max_edges,
         source.len(),
+        policy,
     )? {
         Ok(statements) => statements,
         Err(error) => {
@@ -505,6 +532,7 @@ impl IndexedText<'_> {
             constraint: self.optional(node.constraint.as_deref()),
             asset_width: node.asset_width,
             asset_height: node.asset_height,
+            pin: node.pin.map(|(pin, _)| pin),
             classes: self.list(&node.classes)?,
             styles: self.list(&node.styles)?,
             link,

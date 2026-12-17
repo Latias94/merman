@@ -1746,11 +1746,13 @@ click Class1 href "javascript:alert(1)" "A tooltip" _self"#,
 
 #[test]
 fn parse_diagram_class_security_level_sandbox_forces_link_target_top() {
-    let engine = MermaidEngine::new().with_site_config({
-        let mut cfg = SourcePresentationConfig::empty_object();
-        cfg.set_value("securityLevel", json!("sandbox"));
-        cfg
-    });
+    let engine = MermaidEngine::new()
+        .with_compatibility_policy(crate::CompatibilityPolicy::Mermaid12)
+        .with_site_config({
+            let mut cfg = SourcePresentationConfig::empty_object();
+            cfg.set_value("securityLevel", json!("sandbox"));
+            cfg
+        });
 
     let text = r#"classDiagram
 class Class1

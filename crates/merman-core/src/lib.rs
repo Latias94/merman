@@ -107,6 +107,7 @@ pub use error::{
 pub use family::{BuiltInTypedRenderFamily, DiagramFamilyCapability};
 #[cfg(feature = "compat-json")]
 use json_value::ManagedJson as ManagedSemanticJson;
+pub use merman_model::config::CompatibilityPolicy;
 use merman_model::config::{MermaidConfig, MermaidThemeId};
 use merman_model::family::DiagramHeaderFact;
 #[cfg(all(test, feature = "lean-presentation"))]

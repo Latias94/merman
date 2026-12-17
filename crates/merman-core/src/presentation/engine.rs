@@ -1,9 +1,8 @@
 use crate::config::SiteConfigState;
 use crate::config::presentation::{SiteAppearance, SourcePresentationConfig};
 use crate::{
-    DetectorRegistry, Error, MermaidConfig, MermaidThemeId, OperationControl,
-    OperationControlResult, ParsedDiagramRender, RenderDiagramRegistry, Result, generated, theme,
-    time,
+    CompatibilityPolicy, DetectorRegistry, Error, MermaidConfig, MermaidThemeId, OperationControl,
+    OperationControlResult, ParsedDiagramRender, RenderDiagramRegistry, Result, theme, time,
 };
 #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
 use crate::{
@@ -33,8 +32,8 @@ struct SiteConfigInitialization {
 }
 
 impl SiteConfigInitialization {
-    fn new(state: &SiteConfigState) -> Self {
-        let mut site_config = generated::default_presentation_config();
+    fn new(state: &SiteConfigState, policy: CompatibilityPolicy) -> Self {
+        let mut site_config = crate::config::compatibility::presentation_site_defaults(policy);
         site_config.merge_site_config(state);
         let default_effective_config = build_default_effective_config(&site_config);
         Self {
@@ -48,7 +47,9 @@ impl SiteConfigInitialization {
         static DEFAULTS: OnceLock<SiteConfigInitialization> = OnceLock::new();
         DEFAULTS
             .get_or_init(|| {
-                let site_config = generated::default_presentation_config();
+                let site_config = crate::config::compatibility::presentation_site_defaults(
+                    CompatibilityPolicy::default(),
+                );
                 let default_effective_config = build_default_effective_config(&site_config);
                 Self {
                     site_config,
@@ -177,6 +178,7 @@ pub struct MermaidEngine {
     render_diagram_registry: RenderDiagramRegistry,
     initialization: SiteConfigInitialization,
     site: SiteConfigState,
+    compatibility_policy: CompatibilityPolicy,
     runtime_policy: merman_model::runtime::RuntimePolicy,
 }
 
@@ -189,6 +191,7 @@ impl Default for MermaidEngine {
             render_diagram_registry: RenderDiagramRegistry::pinned_mermaid_baseline(),
             initialization: SiteConfigInitialization::pinned_defaults(),
             site: SiteConfigState::default(),
+            compatibility_policy: CompatibilityPolicy::default(),
             runtime_policy: merman_model::runtime::RuntimePolicy::deterministic(),
         }
     }
@@ -198,6 +201,20 @@ impl MermaidEngine {
     /// Creates an engine using the pinned Mermaid baseline registries and default site config.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Selects the input contract used for future preprocess, parse, and freeze operations.
+    pub fn with_compatibility_policy(mut self, policy: CompatibilityPolicy) -> Self {
+        if self.compatibility_policy != policy {
+            self.compatibility_policy = policy;
+            self.registry.set_compatibility_policy(policy);
+            self.initialization = SiteConfigInitialization::new(&self.site, policy);
+        }
+        self
+    }
+
+    pub const fn compatibility_policy(&self) -> CompatibilityPolicy {
+        self.compatibility_policy
     }
 
     /// Creates an engine backed by all native system adapters.
@@ -278,7 +295,8 @@ impl MermaidEngine {
     /// Explicit `secure` arrays add locks to the hardened defaults and earlier host layers.
     pub fn with_site_config(mut self, site_config: SourcePresentationConfig) -> Self {
         if self.site.append(site_config.into_config()) {
-            self.initialization = SiteConfigInitialization::new(&self.site);
+            self.initialization =
+                SiteConfigInitialization::new(&self.site, self.compatibility_policy);
         }
         self
     }
@@ -288,7 +306,8 @@ impl MermaidEngine {
     #[doc(hidden)]
     pub fn with_site_config_defaults(mut self, defaults: SourcePresentationConfig) -> Self {
         if self.site.prepend_defaults(defaults.into_config()) {
-            self.initialization = SiteConfigInitialization::new(&self.site);
+            self.initialization =
+                SiteConfigInitialization::new(&self.site, self.compatibility_policy);
         }
         self
     }
@@ -299,7 +318,7 @@ impl MermaidEngine {
     /// defaults without inheriting values from the engine's previous site config.
     pub fn with_exact_site_config(mut self, site_config: Option<SourcePresentationConfig>) -> Self {
         self.site = SiteConfigState::exact(site_config.map(SourcePresentationConfig::into_config));
-        self.initialization = SiteConfigInitialization::new(&self.site);
+        self.initialization = SiteConfigInitialization::new(&self.site, self.compatibility_policy);
         self
     }
 
@@ -311,7 +330,7 @@ impl MermaidEngine {
         site_config: SourcePresentationConfig,
     ) -> Self {
         self.site = SiteConfigState::upstream_compat(site_config.into_config());
-        self.initialization = SiteConfigInitialization::new(&self.site);
+        self.initialization = SiteConfigInitialization::new(&self.site, self.compatibility_policy);
         self
     }
 
@@ -323,6 +342,16 @@ impl MermaidEngine {
     /// Returns a mutable detector registry for custom diagram detection.
     pub fn registry_mut(&mut self) -> &mut DetectorRegistry {
         &mut self.registry
+    }
+
+    fn operation_detector_registry(&self) -> std::borrow::Cow<'_, DetectorRegistry> {
+        if self.registry.compatibility_policy() == self.compatibility_policy {
+            std::borrow::Cow::Borrowed(&self.registry)
+        } else {
+            let mut registry = self.registry.clone();
+            registry.set_compatibility_policy(self.compatibility_policy);
+            std::borrow::Cow::Owned(registry)
+        }
     }
 
     /// Returns the semantic JSON parser registry.
@@ -722,7 +751,10 @@ mod tests {
         };
 
         for competing_section in ["flowchart", "sequence"] {
-            let initialization = SiteConfigInitialization::new(&SiteConfigState::default());
+            let initialization = SiteConfigInitialization::new(
+                &SiteConfigState::default(),
+                CompatibilityPolicy::default(),
+            );
             let cache = &initialization.materialized_appearances;
             let seed = Arc::new(SiteAppearance::new(SourcePresentationConfig::empty_object()));
             cache.lock().unwrap().extend(
@@ -765,7 +797,10 @@ mod tests {
     #[cfg(panic = "unwind")]
     #[test]
     fn site_appearance_cache_resumes_memoization_after_poison() {
-        let initialization = SiteConfigInitialization::new(&SiteConfigState::default());
+        let initialization = SiteConfigInitialization::new(
+            &SiteConfigState::default(),
+            CompatibilityPolicy::default(),
+        );
         let cache = &initialization.materialized_appearances;
         let poison = || {
             let unwind = std::panic::catch_unwind(|| {

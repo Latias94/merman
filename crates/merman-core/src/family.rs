@@ -890,6 +890,7 @@ pub(crate) type CanonicalSemanticParser =
     fn(
         code: &str,
         metadata: &crate::SemanticMetadata,
+        compatibility_policy: crate::CompatibilityPolicy,
         #[cfg(feature = "editor-facts")] editor_demand: EditorFactsDemand,
         control: &OperationControl,
     ) -> OperationControlResult<SemanticConstruction<crate::SemanticDiagramModel>>;
@@ -975,6 +976,7 @@ macro_rules! variant {
         detector: $detector:expr,
         $(detector_effect: $detector_effect:expr,)?
         $(canonical: $canonical:expr,)?
+        $(canonical_with_policy: $versioned:expr,)?
         $(canonical_editor_facts: $canonical_editor_facts:expr,)?
         semantic: $semantic:expr,
         combined: $combined:expr,
@@ -988,7 +990,7 @@ macro_rules! variant {
                 $(#[cfg(feature = $feature)])?
                 {
                     FamilyImplementation {
-                        canonical: variant!(@canonical $($canonical)?),
+                        canonical: variant!(@canonical $($canonical)? $([$versioned])?),
                         #[cfg(feature = "editor-facts")]
                         canonical_editor_facts: variant!(@canonical_editor_facts $($canonical_editor_facts)?),
                         #[cfg(feature = "compat-json")]
@@ -1023,7 +1025,12 @@ macro_rules! variant {
         $detector_effect
     };
     (@canonical) => { None };
-    (@canonical $canonical:expr) => { Some($canonical) };
+    (@canonical [$versioned:expr]) => { Some($versioned) };
+    (@canonical $canonical:expr) => {
+        Some(|code, metadata, _policy, #[cfg(feature = "editor-facts")] demand, control| {
+            $canonical(code, metadata, #[cfg(feature = "editor-facts")] demand, control)
+        })
+    };
     (@canonical_editor_facts) => { true };
     (@canonical_editor_facts $canonical_editor_facts:expr) => { $canonical_editor_facts };
 }
@@ -1060,7 +1067,7 @@ fn bind_variant(identity: &FamilyVariantIdentity) -> FamilyVariantDefinition {
             identity: *identity,
             detector: Some(ordered(2, crate::detect::detector_flowchart_elk)),
             detector_effect: DetectorConfigEffect::ElkLayout,
-            canonical: semantic::canonical_flowchart,
+            canonical_with_policy: semantic::canonical_flowchart,
             semantic: Some(ordered(3, BuiltInDiagramSemanticParser::Typed(crate::diagrams::flowchart::parse_flowchart_compatibility_model_controlled))),
             combined: Some(ordered(2, crate::diagrams::flowchart::parse_flowchart_json_and_editor_facts)),
             typed: Some(ordered(7, render_flowchart)),
@@ -1069,7 +1076,7 @@ fn bind_variant(identity: &FamilyVariantIdentity) -> FamilyVariantDefinition {
             feature: "lean-flowchart",
             identity: *identity,
             detector: Some(ordered(17, crate::detect::detector_flowchart_v2)),
-            canonical: semantic::canonical_flowchart,
+            canonical_with_policy: semantic::canonical_flowchart,
             semantic: Some(ordered(1, BuiltInDiagramSemanticParser::Typed(crate::diagrams::flowchart::parse_flowchart_compatibility_model_controlled))),
             combined: Some(ordered(0, crate::diagrams::flowchart::parse_flowchart_json_and_editor_facts)),
             typed: Some(ordered(5, render_flowchart)),
@@ -1078,7 +1085,7 @@ fn bind_variant(identity: &FamilyVariantIdentity) -> FamilyVariantDefinition {
             feature: "lean-flowchart",
             identity: *identity,
             detector: None,
-            canonical: semantic::canonical_flowchart,
+            canonical_with_policy: semantic::canonical_flowchart,
             semantic: Some(ordered(2, BuiltInDiagramSemanticParser::Typed(crate::diagrams::flowchart::parse_flowchart_compatibility_model_controlled))),
             combined: Some(ordered(1, crate::diagrams::flowchart::parse_flowchart_json_and_editor_facts)),
             typed: Some(ordered(6, render_flowchart)),
@@ -1087,7 +1094,7 @@ fn bind_variant(identity: &FamilyVariantIdentity) -> FamilyVariantDefinition {
             feature: "diagram-swimlane",
             identity: *identity,
             detector: Some(ordered(16, crate::detect::detector_swimlane)),
-            canonical: semantic::canonical_flowchart,
+            canonical_with_policy: semantic::canonical_flowchart,
             semantic: Some(ordered(9, BuiltInDiagramSemanticParser::Typed(crate::diagrams::flowchart::parse_flowchart_compatibility_model_controlled))),
             combined: Some(ordered(3, crate::diagrams::flowchart::parse_flowchart_json_and_editor_facts)),
             typed: Some(ordered(39, render_flowchart)),
@@ -1131,7 +1138,7 @@ fn bind_variant(identity: &FamilyVariantIdentity) -> FamilyVariantDefinition {
         DiagramTypeId::C4 => variant! {
             feature: "diagram-c4",
             identity: *identity,
-            detector: Some(ordered(6, crate::detect::detector_c4)),
+            detector: Some(ordered(6, crate::detect::detector_c4_legacy)),
             canonical: semantic::canonical_c4,
             semantic: Some(ordered(6, BuiltInDiagramSemanticParser::Json(crate::diagrams::c4::parse_c4))),
             combined: Some(ordered(28, crate::diagrams::c4::parse_c4_json_and_editor_facts)),
@@ -1429,7 +1436,7 @@ fn bind_variant(identity: &FamilyVariantIdentity) -> FamilyVariantDefinition {
             feature: "diagram-agentflow",
             identity: *identity,
             detector: Some(ordered(43, crate::detect::detector_agentflow)),
-            canonical: semantic::canonical_agentflow,
+            canonical_with_policy: semantic::canonical_agentflow,
             semantic: Some(ordered(43, BuiltInDiagramSemanticParser::Typed(crate::diagrams::agentflow::parse_agentflow_compatibility_model_controlled))),
             combined: Some(ordered(43, crate::diagrams::agentflow::parse_agentflow_json_and_editor_facts)),
             typed: Some(ordered(43, render_agentflow)),

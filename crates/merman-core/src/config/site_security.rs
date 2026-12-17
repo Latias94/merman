@@ -20,6 +20,30 @@ pub(super) const HARDENED_SECURE_KEYS: &[&str] = &[
 const HOST_THEME_LOCK_KEYS: &[&str] =
     &["theme", "themeVariables", "darkMode", "fontFamily", "look"];
 
+pub(super) fn canonical_theme_name(
+    name: &str,
+    policy: crate::CompatibilityPolicy,
+) -> Option<&'static str> {
+    if name == "null" {
+        Some("null")
+    } else if policy.is_mermaid_13() {
+        crate::MermaidThemeId::canonical_name(name)
+    } else {
+        crate::MermaidThemeId::parse(name)
+            .ok()
+            .map(crate::MermaidThemeId::as_str)
+    }
+}
+
+pub(super) fn normalized_site_theme(
+    config: &MermaidConfig,
+    policy: crate::CompatibilityPolicy,
+) -> Option<&'static str> {
+    let name = config.get_str("theme")?;
+    let canonical = canonical_theme_name(name, policy).unwrap_or("default");
+    (name != canonical).then_some(canonical)
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) enum SiteSecurityPolicy {
     #[default]
@@ -39,7 +63,7 @@ impl SiteSecurityPolicy {
         if root.get("theme").is_some_and(|value| {
             !value.is_null()
                 && !value.as_str().is_some_and(|name| {
-                    name == "null" || crate::MermaidThemeId::NAMES.contains(&name)
+                    canonical_theme_name(name, crate::CompatibilityPolicy::Mermaid13).is_some()
                 })
         }) && let Some(theme) = crate::generated::upstream_default_config().get("theme")
             && let Some(old) = root.insert("theme".to_owned(), clone_value_nonrecursive(theme))

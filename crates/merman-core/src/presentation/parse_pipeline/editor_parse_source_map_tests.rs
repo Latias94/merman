@@ -276,6 +276,7 @@ fn disjoint_source_spacing_reuses_the_site_palette_and_keeps_its_assignment() {
             engine.site.overrides(),
             engine.site.defaults(),
             &defaults,
+            engine.compatibility_policy(),
         );
         let mut reference = OperationConfigBuilder::materialize_operation_theme(
             &engine,

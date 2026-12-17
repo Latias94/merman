@@ -68,12 +68,15 @@ impl<'source> PreprocessedSource<'source> {
         (self.parser_line_offset, self.first_line_column_offset)
     }
 
-    pub(super) fn record_frontmatter_removal(&mut self, end: usize) {
-        self.parser_line_offset += self.text()[..end]
+    pub(super) fn record_frontmatter_removal(&mut self, range: std::ops::Range<usize>) {
+        let removed_prefix = range.start == 0;
+        self.parser_line_offset += self.text()[range]
             .bytes()
             .filter(|byte| *byte == b'\n')
             .count();
-        self.first_line_column_offset = 0;
+        if removed_prefix {
+            self.first_line_column_offset = 0;
+        }
     }
 
     pub(super) fn set_first_line_column_offset(&mut self, columns: usize) {
