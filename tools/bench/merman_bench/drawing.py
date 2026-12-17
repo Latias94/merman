@@ -9,7 +9,7 @@ import stat
 import subprocess
 
 from .coverage import _indexed, _schema_v1, _source_digest, ordered_requests
-from .reference import NODE_PRODUCTS, _output, _product, expected_outcome, node_worker_failures
+from .reference import NODE_PRODUCTS, _output, _product, expected_outcome, node_worker_failures, product_label
 
 
 OBSERVER = (Path(__file__).resolve().parents[1] / "workload_drawing_browser.mjs")
@@ -108,14 +108,17 @@ def _candidates(report_path, report, row, i, j, results):
             raise FileNotFoundError("collector did not retain a drawing_artifact for this request")
         if name != f"{i}-{j}.svg":
             raise ValueError("drawing_artifact differs from the planned occurrence filename")
+    if node:
+        # Only the validated product label owns this directory, including after relocation.
+        relative = Path("drawings") / product_label(report)
+        root = report_path.parent.resolve() / relative
+        yield _svg_path(root, name), results[-1], report["samples"] - 1
+        if directory == relative.as_posix() or "variant" in report:
+            return
     if not isinstance(directory, str) or ".." in PureWindowsPath(directory).parts or not (
         PureWindowsPath(directory).is_absolute() or PurePosixPath(directory).is_absolute()
     ):
         raise ValueError("expected an absolute artifact directory in the raw report")
-    if node:
-        # Keep this root lexical under the resolved bundle so a relocated directory link cannot escape it.
-        root = report_path.parent.resolve() / "drawings" / report["engine"]
-        yield _svg_path(root, name), results[-1], report["samples"] - 1
     original = Path(directory)
     if original.is_absolute():
         root = original.resolve()
@@ -143,7 +146,7 @@ def _read_artifact(report_path, report, row, i, j, results):
         if (len(data) != sample["output_bytes" if node else "bytes"]
                 or digest != sample["output_sha256" if node else "sha256"]):
             raise ValueError(f"retained SVG bytes or SHA-256 differ from the raw result: {path}")
-        return data.decode("utf-8"), dict(path=str(path), bytes=len(data), sha256=digest, sample_index=sample_index)
+        return data.decode("utf-8"), dict(path=path.name, bytes=len(data), sha256=digest, sample_index=sample_index)
     raise FileNotFoundError("recorded SVG artifact is missing")
 
 
@@ -165,7 +168,7 @@ def _collect(report_path, report, scenarios, inventory, plan_sha256, pending):
     if type(samples) is not int or samples < 1:
         raise ValueError("samples must be a positive integer")
     product = dict(_product(report, node), surface=report["surface"], format="svg", samples=samples,
-                   collector_sha256=report.get("collector_sha256"), report_path=str(report_path),
+                   collector_sha256=report.get("collector_sha256"), report_path=report_path.name,
                    report_status=report.get("status"), scenarios=deepcopy(inventory))
     if not isinstance(product.get("version"), str) or not product["version"].strip():
         raise ValueError("missing collector product version")
@@ -217,7 +220,7 @@ def _collect(report_path, report, scenarios, inventory, plan_sha256, pending):
             except FileNotFoundError as error:
                 case.update(reason="missing-artifact", detail=str(error))
             except (OSError, ValueError, RuntimeError) as error:
-                case.update(reason="invalid-artifact", detail=str(error))
+                case.update(reason="invalid-artifact", detail=str(error).split(": ", 1)[0])
             else:
                 pending.append((case, dict(svg=svg, facts=scenario["requests"][j]["drawing_facts"])))
     return product

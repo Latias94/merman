@@ -3,7 +3,7 @@
 from collections import Counter, defaultdict
 from hashlib import sha256
 import json
-from math import isfinite
+from math import ceil, isfinite
 from pathlib import Path
 import re
 from statistics import median
@@ -11,7 +11,7 @@ from sys import float_info
 
 from .coverage import _schema_v1, _source_digest, summarize_coverage
 from .node import PEAK_RSS_BEFORE_VALIDATION, _comparison_file, _process_order
-from .reference import (LAYOUTS, NODE_PRODUCTS, _product as reference_product,
+from .reference import (MERMAN_APIS, NODE_PRODUCTS, SITE_LAYOUTS, locked_versions, matching_protocol, same_svg_contract, _product as reference_product,
                         _scenario as compare_scenario,
                         node_expected_layout_capabilities, node_worker_failures, product_label, valid_node_variant_label)
 
@@ -63,6 +63,8 @@ def _product(engine, record, runs, scenarios):
                 package=name if name in backends else None, version=_text(package.get("version"), r"v?\d[\da-zA-Z.+-]{0,127}"),
                 backend=product.get("backend") if product.get("backend") == backends.get(name) else None,
                 entry_sha256=entry, transport_sha256=files,
+                render_api=_text(product.get("render_api")), execution_mode=_text(product.get("execution_mode")),
+                mermaid_output_mode=_text(product.get("mermaid_output_mode")),
                 collector_sha256=_hash(record.get("collector_sha256")),
                 workers=dict(planned=planned, missing=missing, failed=failures["failed"], timeout=failures["timeout"]))
 
@@ -108,7 +110,12 @@ def _latency(peer, title, scenario, row, cases, *, named):
         peer_ms = median(p["peer_ms"] for p in pairs)
         ratios = [p["ratio"] for p in pairs]
         ratio = dict(min=min(ratios), median=median(ratios), max=max(ratios))
-    return dict(peer=peer, scenario=title, requests_per_batch=scenario["requests"], distinct_sources=scenario["distinct_sources"],
+    p95 = {"left": None, "right": None}
+    if len(pairs) == count and count >= 5:
+        for side in p95:
+            values = sorted(case["batch"][side] for case in cases)
+            p95[side] = values[ceil(count * 0.95) - 1]
+    return dict(peer=peer, scenario=title, warm_p95_ms=p95, requests_per_batch=scenario["requests"], distinct_sources=scenario["distinct_sources"],
                 visual_checks=dict(planned=scenario.get("with_drawing_facts", {}).get("requests", 0),
                                    passed_pairs=sum(case["visual_passed"] for case in cases)),
                 status="complete" if len(pairs) == count else "partial" if pairs else "unavailable",
@@ -222,7 +229,8 @@ def _comparison(path, left, peer, summary, digest, frozen, records, rounds, runs
         if issue:
             return {}, issue
     collectors = data["collector_sha256"]
-    if data.get("ratio_withheld_reason") or not _hash(collectors.get("left")) or collectors["left"] != collectors.get("right"):
+    if (data.get("ratio_withheld_reason") or not all(_hash(collectors.get(k)) for k in ("left", "right"))
+            or not matching_protocol([data["left"], data["right"]], [collectors["left"], collectors["right"]])):
         return {}, "collector-withheld"
     return {r["id"]: r for r in data["scenarios"]}, None
 
@@ -258,7 +266,7 @@ def _case(scenario, observation, compared, issue, failures, audit_issue):
         elif compared.get("common_stable") != scenario["requests"] or observation["common_stable"]["requests"] != scenario["requests"]:
             issue = "output-not-stable"
         elif compared.get("ratio_withheld_reason"):
-            issue = "different-svg"
+            issue = "topology-mismatch" if "topology" in compared["ratio_withheld_reason"] else "different-svg"
         elif batch.get("right_over_left") is None:
             issue = "collector-withheld"
         elif not all(_positive(batch.get(k)) for k in ("left", "right", "right_over_left")):
@@ -298,6 +306,7 @@ def _matches_requests(observed, planned, *, raw=False):
     return isinstance(observed, list) and len(observed) == len(planned) and all(
         isinstance(got, dict) and all(got.get(k) == want[k] for k in ("fixture", "diagram_id", "source_sha256"))
         and got.get("expected_labels", []) == want.get("expected_labels", [])
+        and got.get("expected_topology") == want.get("expected_topology")
         and got.get("expected_outcome", "draw") == want.get("expected_outcome", "draw")
         and got.get("drawing_required", raw and "drawing_facts" in want) is ("drawing_facts" in want)
         for got, want in zip(observed, planned))
@@ -314,16 +323,33 @@ def _measured_worker(row, index, requests, raw):
                     for batch in [row.get("cold_batch"), *warm]))
 
 
-def _replay_pair(workers, compared, planned):
+def _replay_pair(workers, compared, planned, drawings):
     """Bind a published eligible pair to its two raw scenario rows and their warm batches."""
     if any(worker is None for worker in workers) or not _matches_requests(compared.get("requests"), planned):
         return "evidence-mismatch"
     (left, left_row), (right, right_row) = workers
     for raw, row in workers:
         variant = raw.get("variant")
+        if "protocol_sha256" in raw:
+            if any(not _hash(result.get("output_sha256")) for batch in [row["cold_batch"], *row["warm_samples"]]
+                   for result in batch["results"]):
+                return "evidence-mismatch"
+            if raw["engine"] == "merman":
+                realized, plans = row.get("realized"), row.get("layout_plans")
+                if not realized or not plans or len(realized) != len(planned) or len(plans) != len(planned):
+                    return "evidence-mismatch"
+                for fact, plan in zip(realized, plans):
+                    if not isinstance(fact, dict) or not isinstance(plan, dict) or fact.get("status") != "recorded":
+                        return "evidence-mismatch"
+                    profiles = {"compact": "native-compact", "parity": "mermaid-v12-parity"}
+                    layouts = [cap[7:] for cap in plan.get("required_capability_ids", []) if cap.startswith("layout-")]
+                    fixed = "tidy-tree" if plan.get("diagram_type") == "mindmap" else "fixed"
+                    if (fact.get("layout") != (layouts or [fixed])[0] or fact.get("svg_profile") not in profiles
+                            or profiles[fact["svg_profile"]] != fact.get("output_profile")):
+                        return "evidence-mismatch"
         if raw["engine"] != "merman" or variant is None:
             continue
-        if variant["options_json"] is None and not variant.get("direct_id"):
+        if variant["options_json"] is None and not variant.get("direct_id") and not variant.get("api"):
             return "diagram-id-not-applied"
         if raw.get("diagram_id_mode") != "plan":
             return "diagram-id-unverified"
@@ -339,15 +365,15 @@ def _replay_pair(workers, compared, planned):
             ):
                 return "evidence-mismatch"
 
-    same_backend = (left["engine"] == right["engine"] == "merman" and left.get("variant") and right.get("variant")
-                    and left["backend"] == right["backend"]
-                    and left["variant"].get("site_layout") == right["variant"].get("site_layout"))
-    declared = [{"request_index": i} for i, request in enumerate(planned) if "drawing_facts" in request]
-    checks = compared.get("drawing_checks", {})
-    drawings = {side: dict(status=checks.get(side, "not-checked"), cases=declared) for side in ("left", "right")}
     try:
+        products = [reference_product(raw, True) for raw, _ in workers]
+        if not matching_protocol(products, [left["collector_sha256"], right["collector_sha256"]]):
+            return "evidence-mismatch"
+        if (all(p["engine"].startswith("mermaid-v13") for p in products)
+                and products[0].get("mermaid_output_mode") != products[1].get("mermaid_output_mode")):
+            return "evidence-mismatch"
         replayed = compare_scenario(left_row, right_row, True, False, left["samples"], True, drawings,
-                                    identical_svg=same_backend)
+                                    identical_svg=same_svg_contract(*products))
     except (KeyError, TypeError, ValueError):
         return "evidence-mismatch"
     return None if replayed == compared else "evidence-mismatch"
@@ -443,7 +469,7 @@ def _passed_drawing(proof, row, planned):
 
 def _round_workers(folder, order, collection, rounds, frozen, plan, audit, measurements):
     """Verify each product once and collect its worker measurements and drawing checks."""
-    verified, passed = {}, set()
+    verified, passed = {}, {}
     for label, run in collection.get("runs", {}).items():
         if (order.count(label) != 1
                 or (label in collection.get("errors", {}) and not run.get("worker_failures"))):
@@ -460,7 +486,7 @@ def _round_workers(folder, order, collection, rounds, frozen, plan, audit, measu
                 matches = boundary == rounds.get("peak_rss_boundary") and row.get("peak_rss_boundary", boundary) == boundary
                 measurements[name, label].append(_worker_measurements(row, raw.get("init_scope"), rss_boundary_matches=matches))
                 if _passed_drawing(drawings.get(name), row, plan[name]):
-                    passed.add((name, label))
+                    passed[name, label] = drawings[name]
     return verified, passed
 
 
@@ -501,8 +527,12 @@ def _variant_engines(directory, rounds, digest):
             if row["direct_id"] is not True or engine != "merman" or options is not None:
                 raise ValueError("invalid Node variant direct diagram ID settings")
             expected["direct_id"] = True
+        if "api" in row:
+            if engine != "merman" or row["api"] not in MERMAN_APIS:
+                raise ValueError("invalid Node variant API")
+            expected["api"] = row["api"]
         if "site_layout" in row:
-            if engine != "merman" or row["site_layout"] not in LAYOUTS:
+            if engine != "merman" or row["site_layout"] not in SITE_LAYOUTS:
                 raise ValueError("invalid Node variant layout")
             expected["site_layout"] = row["site_layout"]
         if label in identities:
@@ -563,6 +593,13 @@ def _load(directory, *, independent):
         frozen[name] = sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
     records = dict(rounds.get("reference_identities", {}))
+    if all(frozen.values()):
+        versions = locked_versions(*((directory / "consumer" / file).read_bytes() for file in frozen))
+        for label, record in records.items():
+            product = record["product"]
+            if product.get("protocol_sha256") and product.get("locked_reference"):
+                if versions.get(product["package"]) != product["version"]:
+                    raise ValueError(f"{label} version differs from frozen Node lock")
     warm_batches = rounds.get("warm_batches_per_worker")
     plan = {}
     if independent:
@@ -574,6 +611,8 @@ def _load(directory, *, independent):
     measurements = defaultdict(list)
     reference_observer = None
     observations = []
+    signatures = {}
+    drift = set()
     status = rounds.get("collection_status") if independent else "complete"
     incomplete = status != "complete"
     unexplained = status not in ("complete", "incomplete") or (
@@ -599,7 +638,7 @@ def _load(directory, *, independent):
                 audit, audit_issue = _sidecar(folder / "drawing-audit.json", digest)
             else:
                 audit_issue = "evidence-mismatch"
-        verified, passed_drawings = {}, set()
+        verified, passed_drawings = {}, {}
         if independent and not issue:
             observer = audit.get("observer")
             if (isinstance(observer, dict) and isinstance(observer.get("browser"), str) and observer["browser"].strip()
@@ -608,6 +647,14 @@ def _load(directory, *, independent):
             if not reference_observer or observer != reference_observer:
                 audit = {}
             verified, passed_drawings = _round_workers(folder, order, collection, rounds, frozen, plan, audit, measurements)
+            for key, (_, row) in verified.items():
+                # Compare every occurrence, even when a peer in this round was ineligible.
+                for i, result in enumerate(row["cold_batch"]["results"]):
+                    if result["status"] != "ok":
+                        continue
+                    signature = (result.get("output_sha256"), result.get("output_bytes"), result.get("output_class", "draw"))
+                    if signatures.setdefault((key, i), signature) != signature:
+                        drift.add(key)
         cases = {}
         for peer in peers:
             problem = issue
@@ -637,7 +684,12 @@ def _load(directory, *, independent):
                 if independent:
                     if not case["reason"]:
                         workers = [verified.get((name, label)) for label in (left, peer)]
-                        case["reason"] = _replay_pair(workers, comparison, plan[name])
+                        drawings = {side: passed_drawings.get((name, label), {})
+                                    for side, label in (("left", left), ("right", peer))}
+                        if s.get("with_drawing_facts") and not all(drawings.values()):
+                            case["reason"] = "drawing-unchecked"
+                        else:
+                            case["reason"] = _replay_pair(workers, comparison, plan[name], drawings)
                     checks = {"left": "passed", "right": "passed"}
                     case["visual_passed"] = (
                         case["reason"] != "evidence-mismatch"
@@ -672,8 +724,11 @@ def _load(directory, *, independent):
             for position, scenario in enumerate(scenarios, 1):
                 name = scenario["id"]
                 row = rounds.get("comparisons", {}).get(peer, {}).get(name, {})
-                latency.append(_latency(peer, _text(name) or f"scenario #{position}", scenario, row,
-                                        [cases[peer, name] for cases in observations], named=named))
+                cases = [frame[peer, name] for frame in observations]
+                if (name, left) in drift or (name, peer) in drift:
+                    for case in cases:
+                        case["reason"] = "cross-round-output-drift"
+                latency.append(_latency(peer, _text(name) or f"scenario #{position}", scenario, row, cases, named=named))
         startup = [_startup(_text(s["id"]) or f"scenario #{i}", variants.get(label, label),
                             measurements[s["id"], label], count, variant=label if named else None)
                    for i, s in enumerate(scenarios, 1) for label in (left, *peers)]

@@ -301,6 +301,20 @@ def materialize(args):
     )
     cases = []
     builtin_documents = set()
+    compare_suite = "mermaid-v13-compare"
+    if args.suite == compare_suite or any(name.startswith("compare-") for name in args.scenario):
+        manifest = HERE / catalog[compare_suite]
+        upstream = load(manifest)
+        origin = f"{upstream['repository']}@{upstream['commit']}/{upstream['path']}"
+        for entry in upstream["diagrams"]:
+            fixture = entry["id"]
+            data = (manifest.parent / entry["file"]).read_bytes()
+            if digest(data) != entry["sha256"] or b"\r" in data or not entry["expected_labels"]:
+                raise ValueError(f"review changed upstream compare fixture {fixture}")
+            case = scenario(fixture.replace("/", "-"), origin, [(fixture, data.decode("utf-8"))],
+                            {fixture: entry["expected_labels"]})
+            case["requests"][0]["expected_topology"] = entry["expected_topology"]
+            cases.append(case)
     for recipe in catalog["scenarios"]:
         included = args.suite == "full" or (args.suite == "quick" and recipe.get("quick"))
         if not included and recipe["id"] not in args.scenario:
@@ -381,7 +395,7 @@ def materialize(args):
     topology_suite = args.suite
     if args.suite in family_suites or (args.scenario and args.suite == "quick"):
         topology_suite = "full"
-    for series in catalog["topologies"][topology_suite]:
+    for series in catalog["topologies"].get(topology_suite, []):
         for shape, nodes, order in product(series["shapes"], series["nodes"], series.get("orders", ["canonical"])):
             canonical = f"{shape}-{nodes}"
             name = canonical if order == "canonical" else f"{canonical}-{order}"
@@ -993,6 +1007,8 @@ def _summarize_layout_runs(runs, operations, scenarios, sample_count):
             if not reviewed or any(row.get("status") or len(row.get("samples", ())) != sample_count for row in rows.values()):
                 continue
             inventory = {op: row["layout_evidence"][0]["inventory"] for op, row in rows.items()}
+            if any(not item.get("nodes") and not item.get("groups") for item in inventory.values()):
+                continue
             if len(operations) == 2:
                 graph, painting = (inventory[op] for op in operations)
                 if (graph["nodes"] != [node for node, _ in painting["nodes"]]
@@ -1186,17 +1202,21 @@ def main(argv=None):
     matrix = sub.add_parser("node-matrix", help="collect and compare Node products or named variants")
     matrix.add_argument("--plan", type=Path, required=True)
     matrix.add_argument("--out-dir", type=Path, required=True, help="directory for a new result bundle")
-    matrix.add_argument("--peer", action="append", help="select a registered peer (repeatable, default: all)")
+    matrix.add_argument("--peer", action="append", help="select a registered peer (repeatable, default: pele and mermaid-v13)")
     matrix.add_argument("--variant", action="append", metavar="LABEL=ENGINE[:MODULE][:OPTIONS_JSON]",
                         help="select a named Node variant (repeat at least twice; first is the baseline). "
                              "Use ::OPTIONS_JSON with the locked Merman entry.")
     matrix.add_argument("--variant-direct-id", action="append", metavar="LABEL",
                         help="pass the frozen diagram ID as diagramId for a Merman variant without Options JSON")
     matrix.add_argument("--variant-layout", action="append", metavar="LABEL=LAYOUT",
-                        help="set dagre, elk, or shoal once at construction for a Merman variant")
+                        help="set dagre, elk, shoal, tidy-tree or cytoscape once at construction for a Merman variant")
     matrix.add_argument("--samples", type=int, default=3, help="warm batches inside each scenario worker")
     matrix.add_argument("--process-rounds", type=int,
                         help="even number of independent rounds with balanced product order (minimum 2, default for variants: 2)")
+    matrix.add_argument("--variant-api", action="append", metavar="LABEL=API",
+                        help="Merman string, buffer or prepared rendering")
+    matrix.add_argument("--mermaid-output-mode", choices=["default", "no-css-vars", "no-css-vars-no-ast"], default="default")
+    matrix.add_argument("--warmup-min-calls", type=int, help="minimum calls before the elapsed budget stops warmup")
     matrix.add_argument("--warmup-calls", type=int, help="maximum calls in the Node warmup (default: 20; 0 skips warmup)")
     matrix.add_argument("--warmup-ms", type=int, help="maximum elapsed ms in the Node warmup (default: 150; 0 skips warmup)")
     matrix.add_argument("--timeout-seconds", type=float, default=300, help="time budget per scenario")
@@ -1209,7 +1229,7 @@ def main(argv=None):
     drawings.add_argument("--chrome", type=Path, help="Chromium executable (default: Puppeteer configuration)")
     drawings.add_argument("--require-pass", action="store_true", help="return a failure for missing or failing drawing evidence")
     plan = sub.add_parser("plan", help="freeze portable source bytes and occurrence IDs")
-    plan.add_argument("--suite", choices=["quick", "full", "families", "shoal-families", "topology-orders"], default="quick")
+    plan.add_argument("--suite", choices=["quick", "full", "families", "shoal-families", "topology-orders", "mermaid-v13-compare"], default="quick")
     plan.add_argument(
         "--document", type=Path, action="append", default=[], help="ordered local .mmd file manifest"
     )

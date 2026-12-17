@@ -154,13 +154,15 @@ class ReaderReportsTest(unittest.TestCase):
         for faster in ("Pele", "Merman"):
             self.assertIn(f"{faster} faster in 8/8 rounds with the declared drawing properties verified. "
                           "| Checks declared for 2/3 requests. Both passed all declared properties in 8/8 pairs.", page)
-        for evidence in ("SVG and any declared labels only", "Drawing checks unreported for this row",
-                         "Checks declared for 2/3 requests. Both passed all declared properties in 7/8 pairs."):
+        self.assertIn("| incomplete-audit | Pele | 3 / — | — | — | — | Warm ratio withheld. "
+                      "Required drawing evidence failed or is incomplete. | Checks declared for 2/3 requests. "
+                      "Both passed all declared properties in 7/8 pairs.", page)
+        for evidence in ("SVG and any declared labels only", "Drawing checks unreported for this row"):
             self.assertIn(f"Timing only. Pele faster in 8/8 rounds. | {evidence}", page)
         self.assertIn("| legacy | Pele | 3 / — |", page)
         self.assertIn("| partial | Pele | 3 / — | — | — | — | Insufficient data. 7/8 eligible pairs (missing-evidence).", page)
         self.assertIn("Insufficient data. 0/8 eligible pairs (missing-product).", page)
-        self.assertIn("2 consistent with verified drawing properties, 3 consistent on timing alone, 2 with insufficient data", page)
+        self.assertIn("2 consistent with verified drawing properties, 2 consistent on timing alone, 3 with insufficient data", page)
         self.assertIn("no Node startup or peak RSS measurements", page)
 
     def test_node_startup_keeps_the_first_svg_when_a_later_request_is_an_expected_rejection(self):

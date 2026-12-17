@@ -10,7 +10,7 @@ from statistics import median
 
 from .weekly import work_outcomes
 from .coverage import _indexed, _schema_v1, _source_digest, summarize_coverage
-from .reference import compare_reference
+from .reference import LAYOUTS, SITE_LAYOUTS, compare_reference
 from .workloads import selected_layout_operations
 
 
@@ -365,7 +365,7 @@ STAGES = (
     "preprocess", "parse", "theme_prepare", "measure", "layout_prepare", "layout_solve", "svg_emit",
     "css_emit", "postprocess", "unattributed", "end_to_end",
 )
-LAYOUTS = {"dagre", "elk", "shoal"}
+
 
 
 def load_stages(path):
@@ -375,7 +375,7 @@ def load_stages(path):
     if not _schema_v1(report) or report.get("surface") != "rust-stages":
         raise ValueError("expected a Rust stage report")
     layouts = report["layouts"]
-    if not isinstance(layouts, dict) or not layouts or layouts.keys() - LAYOUTS:
+    if not isinstance(layouts, dict) or not layouts or layouts.keys() - set(SITE_LAYOUTS):
         raise ValueError("stage report has no recognized layout observations")
     rows = []
     plans = set()
@@ -448,7 +448,7 @@ def load_layouts(path):
         status = observation["status"]
         medians = observation.get("median_ns", {}) if status == "matching-inventories" else {}
         if status == "matching-inventories" and (
-            medians.keys() != LAYOUTS or any(data.keys() != operations for data in medians.values())
+            medians.keys() != set(LAYOUTS) or any(data.keys() != operations for data in medians.values())
             or any(type(value) not in (int, float) or not isfinite(value) or value < 0
                    for data in medians.values() for value in data.values())
         ):
