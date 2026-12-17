@@ -213,7 +213,13 @@ fn detector_c4(txt: &str, policy: CompatibilityPolicy) -> bool {
             "C4Deployment",
         ]
         .iter()
-        .any(|header| txt.starts_with(header));
+        .any(|header| {
+            txt.strip_prefix(header).is_some_and(|rest| {
+                rest.chars()
+                    .next()
+                    .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_')
+            })
+        });
     }
     detector_c4_legacy(txt)
 }

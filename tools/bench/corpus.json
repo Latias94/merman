@@ -2892,8 +2892,8 @@
         "group": "",
         "package": "merman",
         "bench": "pipeline",
-        "features": "all-diagrams,svg,compat-json,editor-facts,layout-dagre",
-        "default_features": true,
+        "features": "all-diagrams,svg,compat-json,editor-facts,layout-cytoscape,layout-dagre,layout-elk,layout-shoal",
+        "default_features": false,
         "artifact": "perf-regression",
         "title": "Merman Performance Regression",
         "marker": "<!-- merman-perf -->"
@@ -2919,8 +2919,8 @@
         "group": "frontmatter_preprocess",
         "package": "merman",
         "bench": "pipeline",
-        "features": "all-diagrams,svg,compat-json,editor-facts,layout-dagre",
-        "default_features": true,
+        "features": "all-diagrams,svg,compat-json,editor-facts,layout-cytoscape,layout-dagre,layout-elk,layout-shoal",
+        "default_features": false,
         "artifact": "perf-frontmatter",
         "title": "Merman Frontmatter Performance Regression",
         "marker": "<!-- merman-perf-frontmatter -->"

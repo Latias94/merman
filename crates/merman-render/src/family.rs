@@ -105,13 +105,10 @@ pub fn validate_svg_output_profile(
             || flowchart
             || agentflow
             || swimlane
-            || (graph_layout && (class || state))
-            || er
+            || (graph_layout && (class || state || er || requirement || usecase))
             || block
             || mindmap
             || architecture
-            || requirement
-            || usecase
             || json
             || kanban
             || packet
@@ -2905,7 +2902,9 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                 | DiagramFamilyId::C4
                 | DiagramFamilyId::ARCHITECTURE
                 | DiagramFamilyId::FLOWCHART
-                | DiagramFamilyId::AGENTFLOW,
+                | DiagramFamilyId::AGENTFLOW
+                | DiagramFamilyId::SWIMLANE
+                | DiagramFamilyId::REQUIREMENT,
                 Some(observation),
                 Some(width),
             ) => Some(crate::LayoutAdaptationObservation::fit_width(

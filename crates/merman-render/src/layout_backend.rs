@@ -159,7 +159,11 @@ pub(crate) fn resolve(
         }
     }
 
-    let elk = ElkRootAlgorithm::from_name(requested);
+    let elk = if !strict && requested == "elk.layered" {
+        None
+    } else {
+        ElkRootAlgorithm::from_name(requested)
+    };
     Ok(match family {
         DiagramFamilyId::ARCHITECTURE => Backend::CoseBilkent,
         DiagramFamilyId::MINDMAP => match requested {

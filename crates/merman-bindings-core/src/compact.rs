@@ -140,10 +140,7 @@ impl CompactSvgRenderer {
                     ));
                 }
                 Some(false) => {
-                    request.environment = request.environment.with_capability_policy(
-                        self.capability_policy
-                            .with_denied(RenderCapability::LayoutShoal),
-                    );
+                    request.environment = request.environment.with_prefer_shoal_layout(false);
                 }
                 _ => {}
             }

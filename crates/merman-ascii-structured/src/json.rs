@@ -5,9 +5,7 @@ use crate::options::AsciiRenderOptions;
 use crate::resource::{AsciiResourceLimitId, AsciiResourceLimitPhase, ResourceContext};
 use crate::safe_text::{BudgetedTextDocument, BudgetedWrappedText, push_optional_document_field};
 use crate::tree_outline::{TreeOutlineBuffers, TreeOutlineChars};
-use merman_model::families::json::{
-    JsonDiagramModel, JsonValue, assign_ast_id, child_index_path, child_key_path,
-};
+use merman_model::families::json::{JsonDiagramModel, JsonValue, child_index_path, child_key_path};
 use merman_model::resources::ModelComplexity;
 use std::collections::{HashMap, HashSet};
 
@@ -38,9 +36,6 @@ pub fn complexity(
     }
     for def in &model.class_defs {
         items = items.saturating_add(1).saturating_add(def.styles.len());
-        text_bytes = text_bytes
-            .saturating_add(def.name.len())
-            .saturating_add(def.styles.iter().map(String::len).sum::<usize>());
         check_progress(items, text_bytes, nesting_depth)?;
     }
     for styled in &model.styled {
@@ -48,15 +43,10 @@ pub fn complexity(
             .saturating_add(1)
             .saturating_add(styled.classes.len())
             .saturating_add(styled.styles.len());
-        text_bytes = text_bytes
-            .saturating_add(styled.ast.len())
-            .saturating_add(styled.classes.iter().map(String::len).sum::<usize>())
-            .saturating_add(styled.styles.iter().map(String::len).sum::<usize>());
         check_progress(items, text_bytes, nesting_depth)?;
     }
     for list in [&model.folded, &model.expanded, &model.warnings] {
         items = items.saturating_add(list.len());
-        text_bytes = text_bytes.saturating_add(list.iter().map(String::len).sum::<usize>());
         check_progress(items, text_bytes, nesting_depth)?;
     }
 
@@ -85,6 +75,7 @@ pub fn complexity(
                     })?;
                     if !members.is_empty() {
                         resources.check_nesting_depth(child_depth)?;
+                        resources.check_usage(items.saturating_add(members.len()), 0)?;
                         stack
                             .try_reserve(members.len())
                             .map_err(|_| layout_allocation_error())?;
@@ -102,6 +93,7 @@ pub fn complexity(
                     })?;
                     if !children.is_empty() {
                         resources.check_nesting_depth(child_depth)?;
+                        resources.check_usage(items.saturating_add(children.len()), 0)?;
                         stack
                             .try_reserve(children.len())
                             .map_err(|_| layout_allocation_error())?;
@@ -164,6 +156,13 @@ pub(super) fn render_json_diagram(
         return document.finish_with_execution(execution);
     };
 
+    let max_selector_len = folded
+        .iter()
+        .chain(expanded.iter())
+        .map(|s| s.len())
+        .max()
+        .unwrap_or(0);
+
     let mut outline = TreeOutlineBuffers::new();
     let mut stack = Vec::new();
     push_enter_frame(
@@ -171,7 +170,8 @@ pub(super) fn render_json_diagram(
         JsonEnterFrame {
             label: NodeLabel::Root,
             value: root,
-            ast_id: "$".to_owned(),
+            ast_id: (max_selector_len > 0).then(|| "$".to_owned()),
+            force_expanded: false,
             is_last: true,
             depth: 0,
         },
@@ -189,6 +189,7 @@ pub(super) fn render_json_diagram(
                     label,
                     value,
                     ast_id,
+                    force_expanded,
                     is_last,
                     depth,
                 } = frame;
@@ -197,8 +198,12 @@ pub(super) fn render_json_diagram(
                     JsonValue::Array { items } => !items.is_empty(),
                     _ => false,
                 };
+                let is_explicit_expanded =
+                    force_expanded || ast_id.as_deref().is_some_and(|a| expanded.contains(a));
                 let is_folded = has_children
-                    && is_node_folded(ast_id.as_str(), depth, collapse_depth, &folded, &expanded);
+                    && (ast_id.as_deref().is_some_and(|a| folded.contains(a))
+                        || (!is_explicit_expanded
+                            && collapse_depth.is_some_and(|limit| depth >= limit)));
                 let branch = if matches!(label, NodeLabel::Root) {
                     None
                 } else if is_last {
@@ -237,25 +242,57 @@ pub(super) fn render_json_diagram(
 
                 match value {
                     JsonValue::Object { members } => {
-                        let mut seen: HashMap<String, usize> = HashMap::new();
-                        let mut child_ids = Vec::new();
-                        child_ids
-                            .try_reserve(members.len())
-                            .map_err(|_| layout_allocation_error())?;
-                        for member in members {
-                            let base = child_key_path(&ast_id, &member.key);
-                            child_ids.push(assign_ast_id(&mut seen, &base));
+                        let parent_ref = ast_id.as_deref();
+                        let track_ast =
+                            parent_ref.is_some_and(|p| p == "$" || p.len() < max_selector_len);
+                        let mut seen: HashMap<&str, usize> = HashMap::new();
+                        let mut child_ids: Vec<Option<String>> = Vec::new();
+                        if track_ast {
+                            document.resources_mut().charge_layout_work(members.len())?;
+                            child_ids
+                                .try_reserve(members.len())
+                                .map_err(|_| layout_allocation_error())?;
+                            let parent = parent_ref.unwrap();
+                            for member in members {
+                                if !is_container_value(&member.value)
+                                    || member.key.len() > max_selector_len
+                                {
+                                    child_ids.push(None);
+                                    continue;
+                                }
+                                let count = seen.entry(member.key.as_str()).or_insert(0);
+                                *count += 1;
+                                let base = child_key_path(parent, &member.key);
+                                let candidate = if *count == 1 {
+                                    base
+                                } else {
+                                    format!("{base}@{}", *count)
+                                };
+                                if candidate.len() <= max_selector_len {
+                                    document
+                                        .resources_mut()
+                                        .charge_layout_work(candidate.len().div_ceil(16).max(1))?;
+                                    child_ids.push(Some(candidate));
+                                } else {
+                                    child_ids.push(None);
+                                }
+                            }
                         }
-                        for (index, (member, child_ast)) in
-                            members.iter().zip(child_ids).enumerate().rev()
-                        {
+                        for index in (0..members.len()).rev() {
                             execution.checkpoint(merman_model::OperationPhase::Emit)?;
+                            let member = &members[index];
+                            let child_ast = if track_ast {
+                                child_ids[index].take()
+                            } else {
+                                None
+                            };
                             push_enter_frame(
                                 &mut stack,
                                 JsonEnterFrame {
                                     label: NodeLabel::Key(&member.key),
                                     value: &member.value,
                                     ast_id: child_ast,
+                                    force_expanded: is_explicit_expanded,
                                     is_last: index + 1 == members.len(),
                                     depth: child_depth,
                                 },
@@ -264,14 +301,31 @@ pub(super) fn render_json_diagram(
                         }
                     }
                     JsonValue::Array { items } => {
+                        let parent_ref = ast_id.as_deref();
+                        let track_ast =
+                            parent_ref.is_some_and(|p| p == "$" || p.len() < max_selector_len);
                         for (index, item) in items.iter().enumerate().rev() {
                             execution.checkpoint(merman_model::OperationPhase::Emit)?;
+                            let child_ast = if track_ast && is_container_value(item) {
+                                let candidate = child_index_path(parent_ref.unwrap(), index);
+                                if candidate.len() <= max_selector_len {
+                                    document
+                                        .resources_mut()
+                                        .charge_layout_work(candidate.len().div_ceil(16).max(1))?;
+                                    Some(candidate)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
                             push_enter_frame(
                                 &mut stack,
                                 JsonEnterFrame {
                                     label: NodeLabel::Index(index),
                                     value: item,
-                                    ast_id: child_index_path(&ast_id, index),
+                                    ast_id: child_ast,
+                                    force_expanded: is_explicit_expanded,
                                     is_last: index + 1 == items.len(),
                                     depth: child_depth,
                                 },
@@ -288,20 +342,8 @@ pub(super) fn render_json_diagram(
     document.finish_with_execution(execution)
 }
 
-fn is_node_folded(
-    ast_id: &str,
-    depth: usize,
-    collapse_depth: Option<usize>,
-    folded: &HashSet<&str>,
-    expanded: &HashSet<&str>,
-) -> bool {
-    if folded.contains(ast_id) {
-        true
-    } else if expanded.contains(ast_id) {
-        false
-    } else {
-        collapse_depth.is_some_and(|limit| depth >= limit)
-    }
+fn is_container_value(value: &JsonValue) -> bool {
+    matches!(value, JsonValue::Object { .. } | JsonValue::Array { .. })
 }
 
 enum NodeLabel<'a> {
@@ -318,7 +360,8 @@ enum JsonFrame<'a> {
 struct JsonEnterFrame<'a> {
     label: NodeLabel<'a>,
     value: &'a JsonValue,
-    ast_id: String,
+    ast_id: Option<String>,
+    force_expanded: bool,
     is_last: bool,
     depth: usize,
 }

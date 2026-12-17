@@ -44,7 +44,7 @@ use std::ops::Range;
 
 const YAML_MATERIALIZATION_MIN_BYTES: usize = 64 * 1024;
 const YAML_MATERIALIZATION_INPUT_MULTIPLIER: usize = 16;
-const YAML_PARSER_MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
+pub const YAML_PARSER_MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
 /// Default total materialized byte budget shared across inline YAML blocks in one diagram.
 pub const DEFAULT_SHARED_INLINE_YAML_BUDGET_BYTES: usize = 1024 * 1024;
 /// Covers `serde_json`'s decimal integer and finite binary64 spellings.
@@ -98,6 +98,32 @@ pub enum YamlTreeNode {
     Array(Vec<YamlTreeNode>),
 }
 
+impl Drop for YamlTreeNode {
+    fn drop(&mut self) {
+        let mut stack = Vec::new();
+        match self {
+            YamlTreeNode::Object(entries) => {
+                stack.extend(std::mem::take(entries).into_iter().map(|(_, v)| v));
+            }
+            YamlTreeNode::Array(items) => {
+                stack.extend(std::mem::take(items));
+            }
+            _ => return,
+        }
+        while let Some(mut node) = stack.pop() {
+            match &mut node {
+                YamlTreeNode::Object(entries) => {
+                    stack.extend(std::mem::take(entries).into_iter().map(|(_, v)| v));
+                }
+                YamlTreeNode::Array(items) => {
+                    stack.extend(std::mem::take(items));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Parses a single YAML document into [`YamlTreeNode`] using bounded iterative construction,
 /// enforcing `YAML_PARSER_MAX_INPUT_BYTES`, `max_nesting_depth`, `budget`, and cancellation.
 pub fn parse_yaml_tree_controlled(
@@ -119,12 +145,12 @@ pub fn parse_yaml_tree_controlled(
             pending_key: Option<String>,
         },
     }
-    fn node_as_key(node: YamlTreeNode) -> String {
-        match node {
+    fn node_as_key(mut node: YamlTreeNode) -> String {
+        match &mut node {
             YamlTreeNode::Null => "null".to_owned(),
             YamlTreeNode::Bool(v) => v.to_string(),
-            YamlTreeNode::Number(t) => t,
-            YamlTreeNode::String { value, .. } => value,
+            YamlTreeNode::Number(t) => std::mem::take(t),
+            YamlTreeNode::String { value, .. } => std::mem::take(value),
             YamlTreeNode::Object(_) => "[object]".to_owned(),
             YamlTreeNode::Array(_) => "[array]".to_owned(),
         }
@@ -144,6 +170,9 @@ pub fn parse_yaml_tree_controlled(
      -> Result<(), String> {
         match stack.last_mut() {
             None => {
+                if root.is_some() {
+                    return Err("YAML diagrams support a single document only".to_owned());
+                }
                 *root = Some(node);
             }
             Some(Frame::Seq(items)) => items.push(node),
@@ -168,7 +197,10 @@ pub fn parse_yaml_tree_controlled(
         index += 1;
         let (event, _span) = match next {
             Ok(pair) => pair,
-            Err(err) => return Ok(Err(err.to_string())),
+            Err(err) => {
+                budget.remaining_bytes = remaining;
+                return Ok(Err(err.to_string()));
+            }
         };
         let step: Result<(), String> = (|| match event {
             Event::DocumentStart(_, _) => {
@@ -249,11 +281,13 @@ pub fn parse_yaml_tree_controlled(
                         let text = if style == ScalarStyle::Plain
                             && yaml_nonfinite_number(&raw).is_none()
                         {
+                            charge_yaml_arena(&mut remaining, raw.len())?;
                             raw.into_owned()
                         } else {
-                            num.to_string()
+                            let formatted = num.to_string();
+                            charge_yaml_arena(&mut remaining, formatted.len())?;
+                            formatted
                         };
-                        charge_yaml_arena(&mut remaining, text.len())?;
                         YamlTreeNode::Number(text)
                     }
                     Value::String(s) => YamlTreeNode::String {
@@ -493,6 +527,20 @@ pub fn parse_mermaid_inline_yaml_with_budget_controlled(
             "YAML inline metadata exceeds the shared materialization budget".to_string(),
         ));
     }
+    if input.len().saturating_add(4) > YAML_PARSER_MAX_INPUT_BYTES {
+        budget.remaining_bytes = budget
+            .remaining_bytes
+            .saturating_sub(JSON_VALUE_CHARGE_BYTES);
+        return Ok(Err(format!(
+            "YAML input exceeds the safe parser budget of {YAML_PARSER_MAX_INPUT_BYTES} bytes"
+        )));
+    }
+    if input.len() > budget.remaining_bytes {
+        budget.remaining_bytes = 0;
+        return Ok(Err(
+            "YAML inline metadata exceeds the shared materialization budget".to_string(),
+        ));
+    }
     let wrapped = mermaid_inline_yaml(input);
     let per_block_budget = default_materialization_budget(&wrapped).min(budget.remaining_bytes);
     let mut spent_bytes = 0usize;
@@ -510,12 +558,8 @@ pub fn parse_mermaid_inline_yaml_with_budget_controlled(
         },
         control,
     )?;
-    if captured.value.is_ok() {
-        let charge = spent_bytes.max(JSON_VALUE_CHARGE_BYTES);
-        budget.remaining_bytes = budget.remaining_bytes.saturating_sub(charge);
-    } else if spent_bytes > 0 {
-        budget.remaining_bytes = budget.remaining_bytes.saturating_sub(spent_bytes);
-    }
+    let charge = spent_bytes.max(JSON_VALUE_CHARGE_BYTES);
+    budget.remaining_bytes = budget.remaining_bytes.saturating_sub(charge);
     Ok(captured.value)
 }
 
@@ -588,9 +632,7 @@ fn parse_yaml_controlled(
         builder.rewrite_safe = false;
     }
     if let Err(error) = scan {
-        if let YamlEventScanError::Value(_) = &error
-            && let Some(spent) = capture.spent_bytes
-        {
+        if let Some(spent) = capture.spent_bytes {
             *spent = initial_arena_bytes.saturating_sub(builder.remaining_arena_bytes);
         }
         #[cfg(feature = "yaml-editor")]
@@ -1488,6 +1530,9 @@ impl YamlValueBuilder {
         control: &OperationControl,
     ) -> OperationControlResult<Result<Value, String>> {
         if !self.stack.is_empty() {
+            if let Some(spent) = spent_bytes {
+                *spent = self.materialization_budget;
+            }
             return Ok(Err("incomplete YAML document".to_string()));
         }
 
@@ -1672,6 +1717,9 @@ fn materialize_yaml_controlled(
         match task {
             MaterializeTask::Visit { node, depth } => {
                 if depth > max_nesting_depth {
+                    if let Some(spent) = spent_bytes.as_deref_mut() {
+                        *spent = materialized_bytes;
+                    }
                     drop_materialized_values(values);
                     return Ok(Err(format!(
                         "config nesting exceeds {max_nesting_depth} levels after resolving YAML aliases"

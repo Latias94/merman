@@ -254,6 +254,18 @@ pub fn decode_versioned_frontmatter_controlled<'a>(
         indent: location.indent,
     };
     if reject_anchors {
+        if body.len() > crate::yaml::YAML_PARSER_MAX_INPUT_BYTES {
+            return Ok(Some(without_fields(
+                Err(format!(
+                    "YAML input exceeds the safe parser budget of {} bytes",
+                    crate::yaml::YAML_PARSER_MAX_INPUT_BYTES
+                )),
+                Some(merman_model::SourceSpan::new(
+                    location.body.start,
+                    location.body.end,
+                )),
+            )));
+        }
         let yaml = dedent_frontmatter_body_controlled(body, location.indent, control)?;
         if crate::yaml::contains_yaml_anchor_controlled(&yaml, control)? {
             return Ok(Some(without_fields(
@@ -272,6 +284,17 @@ pub fn decode_versioned_frontmatter_controlled<'a>(
     let fenced = &input[location.full.start..location.full.end];
     let terminated = if fenced.ends_with(['\r', '\n']) {
         Cow::Borrowed(fenced)
+    } else if fenced.len() > crate::yaml::YAML_PARSER_MAX_INPUT_BYTES {
+        return Ok(Some(without_fields(
+            Err(format!(
+                "YAML input exceeds the safe parser budget of {} bytes",
+                crate::yaml::YAML_PARSER_MAX_INPUT_BYTES
+            )),
+            Some(merman_model::SourceSpan::new(
+                location.body.start,
+                location.body.end,
+            )),
+        )));
     } else {
         let mut checkpoints = ControlledScanCheckpoints::new(control)?;
         let mut terminated = String::with_capacity(fenced.len() + 1);
@@ -349,6 +372,7 @@ fn frontmatter_preamble_end(
     let mut line_start = cursor;
     let mut close = 0;
     let mut next_open = 0;
+    let mut cached_line_end = 0;
     while cursor < eof {
         let offset = cursor + frontmatter_indent_end_controlled(&input[cursor..], checkpoints)?;
         let rest = &input[offset..];
@@ -369,9 +393,11 @@ fn frontmatter_preamble_end(
                 cursor = close + 3;
                 continue;
             }
-            let end = find_physical_line_ending_controlled(input, offset, checkpoints)?
-                .map_or(eof, |(_, end)| end);
-            if next_open < end {
+            if cached_line_end <= offset {
+                cached_line_end = find_physical_line_ending_controlled(input, offset, checkpoints)?
+                    .map_or(eof, |(_, end)| end);
+            }
+            if next_open < cached_line_end {
                 cursor = next_open;
                 continue;
             }

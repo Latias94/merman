@@ -112,7 +112,7 @@ pub fn with_native_compact_scene<T>(
     meter.checkpoint(OperationPhase::Emit)?;
     if let Some(css) = config.get_str("themeCSS") {
         meter.charge_emit_work(css.len())?;
-        if !css.trim().is_empty() {
+        if !matches!(css.trim(), "" | "{ /* ERROR: Unbalanced CSS */ }") {
             return Err(if trusted_theme_css {
                 unsupported("mindmap-authored-css")
             } else {

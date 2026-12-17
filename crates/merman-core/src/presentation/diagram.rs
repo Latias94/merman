@@ -41,7 +41,8 @@ pub(crate) enum BuiltInDiagramSemanticParser {
         feature = "diagram-swimlane",
         feature = "diagram-git-graph",
         feature = "diagram-block",
-        feature = "diagram-agentflow"
+        feature = "diagram-agentflow",
+        feature = "diagram-json"
     ))]
     Typed(
         fn(
@@ -70,7 +71,8 @@ impl BuiltInDiagramSemanticParser {
                 feature = "diagram-swimlane",
                 feature = "diagram-git-graph",
                 feature = "diagram-block",
-                feature = "diagram-agentflow"
+                feature = "diagram-agentflow",
+                feature = "diagram-json"
             ))]
             Self::Typed(parser) => parser(code, meta, control)?,
         };

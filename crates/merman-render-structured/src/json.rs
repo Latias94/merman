@@ -1,15 +1,14 @@
 //! Deterministic layered box-and-edge layout, parity SVG, and `PaintScene` projection
 //! for the single logical `json` diagram family (`json`, `json-beta`, `yaml`, `yaml-beta`).
 
-use merman_markup::style::is_safe_paint_declaration;
 use merman_model::OperationPhase;
 use merman_model::families::json::{
-    DEFAULT_JSON_DIRECTION, JsonDiagramModel, JsonValue, assign_ast_id, child_index_path,
-    child_key_path,
+    DEFAULT_JSON_DIRECTION, JsonDiagramModel, JsonValue, child_index_path, child_key_path,
 };
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
     Error, Result,
+    mermaid_style::{is_resource_free_css_value, parse_style_declaration},
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
     root_svg::{
@@ -19,7 +18,7 @@ use merman_render_core::{
     svg_css::SvgId,
     svg_output::{BoundedSvgOutput, SvgOutput},
     text::{TextMeasurer, TextStyle},
-    xml::{escape_attr_into, escape_xml},
+    xml::{escape_attr_display, escape_attr_into, escape_xml_serialized_text_into},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -43,6 +42,7 @@ const RANK_GAP_V: f64 = 42.0;
 const NODE_GAP_V: f64 = 20.0;
 const CANVAS_PADDING: f64 = 16.0;
 const DEFAULT_MAX_VALUE_WIDTH: f64 = 300.0;
+const MAX_VALUE_WIDTH_UPPER: f64 = 4096.0;
 const ARROW_LEN: f64 = 7.0;
 const ARROW_HALF_W: f64 = 3.5;
 
@@ -71,6 +71,10 @@ pub struct JsonRowLayout {
     pub y_offset: f64,
     pub height: f64,
     pub key_width: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_color: Option<String>,
 }
 
 /// Laid-out rounded card box representing a JSON/YAML object, array, or root scalar.
@@ -150,7 +154,7 @@ impl JsonPalette {
             config
                 .get_str(&format!("themeVariables.{k}"))
                 .map(str::trim)
-                .filter(|s| !s.is_empty() && s.len() <= 64)
+                .filter(|s| !s.is_empty() && s.len() <= 64 && is_safe_json_paint(s))
                 .map(str::to_owned)
         };
         if dark {
@@ -223,45 +227,107 @@ struct StyleOverrides {
     text_color: Option<String>,
 }
 
-fn resolve_style_overrides(model: &JsonDiagramModel) -> HashMap<String, StyleOverrides> {
+fn is_safe_json_paint(value: &str) -> bool {
+    !value.is_empty()
+        && !value.contains(['&', '\\', '\u{fb02}', '\u{00b6}'])
+        && !(value.contains('#') && value.contains(';'))
+        && is_resource_free_css_value(value)
+}
+
+fn format_raw_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    escape_xml_serialized_text_into(&mut out, text);
+    out
+}
+
+fn next_child_ast(
+    parent_ast: Option<&str>,
+    key_or_index: std::result::Result<&str, usize>,
+    seen: &mut HashMap<String, usize>,
+    max_selector_len: usize,
+    work_meter: &OperationWorkMeter,
+) -> Result<Option<String>> {
+    let Some(parent) = parent_ast else {
+        return Ok(None);
+    };
+    if parent != "$" && parent.len() >= max_selector_len {
+        return Ok(None);
+    }
+    let base = match key_or_index {
+        Ok(key) => {
+            if key.len() > max_selector_len {
+                return Ok(None);
+            }
+            child_key_path(parent, key)
+        }
+        Err(index) => child_index_path(parent, index),
+    };
+    if base.len() > max_selector_len {
+        return Ok(None);
+    }
+    let ast = match key_or_index {
+        Ok(key) => {
+            let count = seen.entry(key.to_owned()).or_insert(0);
+            *count += 1;
+            if *count == 1 {
+                base
+            } else {
+                let suffixed = format!("{base}@{}", *count);
+                if suffixed.len() > max_selector_len {
+                    return Ok(None);
+                }
+                suffixed
+            }
+        }
+        Err(_) => base,
+    };
+    work_meter.charge_work(ast.len().div_ceil(16).max(1), OperationPhase::Layout)?;
+    Ok(Some(ast))
+}
+
+fn resolve_style_overrides(
+    model: &JsonDiagramModel,
+    work_meter: &OperationWorkMeter,
+) -> Result<HashMap<String, StyleOverrides>> {
     let mut class_map: HashMap<&str, &[String]> = HashMap::new();
     for def in &model.class_defs {
+        work_meter.charge_work(1, OperationPhase::Layout)?;
         class_map.insert(def.name.as_str(), def.styles.as_slice());
     }
     let mut out = HashMap::new();
     for styled in &model.styled {
+        work_meter.charge_work(1, OperationPhase::Layout)?;
         let mut ov = StyleOverrides::default();
         for cls in &styled.classes {
             if let Some(decls) = class_map.get(cls.as_str()) {
+                work_meter.charge_work(decls.len().max(1), OperationPhase::Layout)?;
                 apply_safe_decls(&mut ov, decls);
             }
         }
+        work_meter.charge_work(styled.styles.len().max(1), OperationPhase::Layout)?;
         apply_safe_decls(&mut ov, &styled.styles);
         out.insert(styled.ast.clone(), ov);
     }
-    out
+    Ok(out)
 }
 
 fn apply_safe_decls(ov: &mut StyleOverrides, decls: &[String]) {
     for decl in decls {
-        let trimmed = decl.trim();
-        if !is_safe_paint_declaration(trimmed) {
-            continue;
-        }
-        let Some((prop, val)) = trimmed.split_once(':') else {
+        let trimmed = decl.trim().trim_end_matches(';').trim();
+        let Some(parsed) = parse_style_declaration(trimmed) else {
             continue;
         };
-        let prop = prop.trim();
-        let val = val.trim().trim_end_matches(';').trim();
+        let prop = parsed.property().to_ascii_lowercase();
+        let val = parsed.value().trim();
         if val.is_empty() {
             continue;
         }
-        match prop {
-            "fill" => ov.fill = Some(val.to_owned()),
-            "stroke" => ov.stroke = Some(val.to_owned()),
-            "color" => ov.text_color = Some(val.to_owned()),
+        match prop.as_str() {
+            "fill" if is_safe_json_paint(val) => ov.fill = Some(val.to_owned()),
+            "stroke" if is_safe_json_paint(val) => ov.stroke = Some(val.to_owned()),
+            "color" if is_safe_json_paint(val) => ov.text_color = Some(val.to_owned()),
             "stroke-width" => {
-                if let Ok(w) = val.trim_end_matches("px").trim().parse::<f64>()
+                if let Some(w) = parsed.svg_number_or_px()
                     && w.is_finite()
                     && (0.0..=16.0).contains(&w)
                 {
@@ -285,20 +351,35 @@ fn truncate_to_width(
     max_width: f64,
     measurer: &dyn TextMeasurer,
     style: &TextStyle,
-) -> String {
+    work_meter: &OperationWorkMeter,
+) -> Result<String> {
+    work_meter.charge_work(text.len().div_ceil(64).max(1), OperationPhase::Layout)?;
     if measurer.measure(text, style).width <= max_width {
-        return text.to_owned();
+        return Ok(text.to_owned());
     }
     let ellipsis = "...";
-    let mut out = String::new();
-    for ch in text.chars() {
-        let candidate = format!("{out}{ch}{ellipsis}");
-        if measurer.measure(&candidate, style).width > max_width {
-            break;
+    let mut boundaries: Vec<usize> = text.char_indices().map(|(idx, _)| idx).collect();
+    boundaries.push(text.len());
+    let mut lo = 0usize;
+    let mut hi = boundaries.len() - 1;
+    let mut candidate = String::with_capacity(text.len().min(512) + ellipsis.len());
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        let end = boundaries[mid];
+        work_meter.charge_work(end.div_ceil(128).max(1), OperationPhase::Layout)?;
+        candidate.clear();
+        candidate.push_str(&text[..end]);
+        candidate.push_str(ellipsis);
+        if measurer.measure(&candidate, style).width <= max_width {
+            lo = mid;
+        } else {
+            hi = mid - 1;
         }
-        out.push(ch);
     }
-    format!("{out}{ellipsis}")
+    candidate.clear();
+    candidate.push_str(&text[..boundaries[lo]]);
+    candidate.push_str(ellipsis);
+    Ok(candidate)
 }
 
 fn format_json_string_display(value: &str, multiline: bool) -> Vec<String> {
@@ -360,6 +441,7 @@ pub fn prepare_json_diagram(
         .get_path(&["json", "maxValueWidth"])
         .and_then(|v| v.as_f64())
         .filter(|v| v.is_finite() && *v >= 40.0)
+        .map(|v| v.min(MAX_VALUE_WIDTH_UPPER))
         .unwrap_or(DEFAULT_MAX_VALUE_WIDTH);
     let collapse_depth = config
         .get_path(&["json", "collapseDepth"])
@@ -374,9 +456,16 @@ pub fn prepare_json_diagram(
         _ => DEFAULT_JSON_DIRECTION.to_owned(),
     };
     let palette = JsonPalette::from_config(config);
-    let styles = resolve_style_overrides(model);
+    let styles = resolve_style_overrides(model, work_meter)?;
     let folded: HashSet<&str> = model.folded.iter().map(String::as_str).collect();
     let expanded: HashSet<&str> = model.expanded.iter().map(String::as_str).collect();
+    let max_selector_len = styles
+        .keys()
+        .map(String::len)
+        .chain(folded.iter().map(|s| s.len()))
+        .chain(expanded.iter().map(|s| s.len()))
+        .max()
+        .unwrap_or(0);
     let body_style = body_text_style();
     let header_style = header_text_style();
 
@@ -393,20 +482,16 @@ pub fn prepare_json_diagram(
             .map(str::to_owned);
         struct WorkItem<'a> {
             value: &'a JsonValue,
-            path: String,
-            ast: String,
+            ast: Option<String>,
             header: Option<String>,
             depth: usize,
             force_expanded: bool,
             parent: Option<(usize, Option<usize>)>,
         }
-        let mut seen = HashMap::new();
-        let root_ast = assign_ast_id(&mut seen, "$");
         let mut queue = std::collections::VecDeque::new();
         queue.push_back(WorkItem {
             value: root,
-            path: "$".to_owned(),
-            ast: root_ast,
+            ast: (max_selector_len > 0).then(|| "$".to_owned()),
             header: root_header,
             depth: 0,
             force_expanded: false,
@@ -415,8 +500,10 @@ pub fn prepare_json_diagram(
 
         while let Some(item) = queue.pop_front() {
             work_meter.charge_work(1, OperationPhase::Layout)?;
-            let is_explicit_expanded = expanded.contains(item.ast.as_str()) || item.force_expanded;
-            let is_explicit_folded = folded.contains(item.ast.as_str());
+            let item_ast = item.ast.as_deref();
+            let is_explicit_expanded =
+                item_ast.is_some_and(|a| expanded.contains(a)) || item.force_expanded;
+            let is_explicit_folded = item_ast.is_some_and(|a| folded.contains(a));
             let depth_collapsed =
                 collapse_depth.is_some_and(|limit| item.depth >= limit) && !is_explicit_expanded;
             let collapsed = is_container(item.value) && (is_explicit_folded || depth_collapsed);
@@ -453,20 +540,31 @@ pub fn prepare_json_diagram(
                                 y_offset: 0.0,
                                 height: 0.0,
                                 key_width: 0.0,
+                                fill: None,
+                                text_color: None,
                             });
                         } else {
                             if header.is_some() {
                                 badge = Some(format!("{{{}}}", members.len()));
                             }
+                            let mut seen_keys: HashMap<String, usize> = HashMap::new();
                             for member in members {
                                 work_meter.charge_work(1, OperationPhase::Layout)?;
-                                let c_path = child_key_path(&item.path, &member.key);
-                                let c_ast = assign_ast_id(&mut seen, &c_path);
+                                let c_ast = next_child_ast(
+                                    item_ast,
+                                    Ok(member.key.as_str()),
+                                    &mut seen_keys,
+                                    max_selector_len,
+                                    work_meter,
+                                )?;
+                                let row_ov = c_ast.as_deref().and_then(|a| styles.get(a));
                                 let row_idx = rows.len();
                                 if is_container(&member.value) {
                                     let child_exp =
-                                        expanded.contains(c_ast.as_str()) || is_explicit_expanded;
-                                    let child_fold = folded.contains(c_ast.as_str());
+                                        c_ast.as_deref().is_some_and(|a| expanded.contains(a))
+                                            || is_explicit_expanded;
+                                    let child_fold =
+                                        c_ast.as_deref().is_some_and(|a| folded.contains(a));
                                     let child_collapsed = child_fold
                                         || (collapse_depth
                                             .is_some_and(|limit| item.depth + 1 >= limit)
@@ -484,11 +582,12 @@ pub fn prepare_json_diagram(
                                         y_offset: 0.0,
                                         height: 0.0,
                                         key_width: 0.0,
+                                        fill: None,
+                                        text_color: None,
                                     });
                                     if !child_collapsed {
                                         queue.push_back(WorkItem {
                                             value: &member.value,
-                                            path: c_path,
                                             ast: c_ast,
                                             header: Some(member.key.clone()),
                                             depth: item.depth + 1,
@@ -503,7 +602,9 @@ pub fn prepare_json_diagram(
                                         max_value_width,
                                         measurer,
                                         &body_style,
-                                    ));
+                                        row_ov,
+                                        work_meter,
+                                    )?);
                                 }
                             }
                         }
@@ -522,18 +623,29 @@ pub fn prepare_json_diagram(
                                 y_offset: 0.0,
                                 height: 0.0,
                                 key_width: 0.0,
+                                fill: None,
+                                text_color: None,
                             });
                         } else {
+                            let mut empty_seen: HashMap<String, usize> = HashMap::new();
                             for (idx, elem) in items.iter().enumerate() {
                                 work_meter.charge_work(1, OperationPhase::Layout)?;
-                                let c_path = child_index_path(&item.path, idx);
-                                let c_ast = assign_ast_id(&mut seen, &c_path);
+                                let c_ast = next_child_ast(
+                                    item_ast,
+                                    Err(idx),
+                                    &mut empty_seen,
+                                    max_selector_len,
+                                    work_meter,
+                                )?;
+                                let row_ov = c_ast.as_deref().and_then(|a| styles.get(a));
                                 let row_idx = rows.len();
                                 let label_key = format!("[{idx}]");
                                 if is_container(elem) {
                                     let child_exp =
-                                        expanded.contains(c_ast.as_str()) || is_explicit_expanded;
-                                    let child_fold = folded.contains(c_ast.as_str());
+                                        c_ast.as_deref().is_some_and(|a| expanded.contains(a))
+                                            || is_explicit_expanded;
+                                    let child_fold =
+                                        c_ast.as_deref().is_some_and(|a| folded.contains(a));
                                     let child_collapsed = child_fold
                                         || (collapse_depth
                                             .is_some_and(|limit| item.depth + 1 >= limit)
@@ -550,11 +662,12 @@ pub fn prepare_json_diagram(
                                         y_offset: 0.0,
                                         height: 0.0,
                                         key_width: 0.0,
+                                        fill: None,
+                                        text_color: None,
                                     });
                                     if !child_collapsed {
                                         queue.push_back(WorkItem {
                                             value: elem,
-                                            path: c_path,
                                             ast: c_ast,
                                             header: Some(label_key),
                                             depth: item.depth + 1,
@@ -569,7 +682,9 @@ pub fn prepare_json_diagram(
                                         max_value_width,
                                         measurer,
                                         &body_style,
-                                    ));
+                                        row_ov,
+                                        work_meter,
+                                    )?);
                                 }
                             }
                         }
@@ -581,7 +696,9 @@ pub fn prepare_json_diagram(
                             max_value_width,
                             measurer,
                             &body_style,
-                        ));
+                            None,
+                            work_meter,
+                        )?);
                     }
                 }
             }
@@ -589,6 +706,7 @@ pub fn prepare_json_diagram(
             let mut max_key_w = 0.0f64;
             let mut max_val_w = 0.0f64;
             for row in &mut rows {
+                work_meter.charge_work(1 + row.lines.len(), OperationPhase::Layout)?;
                 if let Some(key) = &row.key {
                     let kw = measurer.measure(key, &body_style).width;
                     row.key_width = kw;
@@ -640,9 +758,14 @@ pub fn prepare_json_diagram(
                 cur_y += h;
             }
             let box_h = cur_y.max(HEADER_HEIGHT);
-            let ov = styles.get(item.ast.as_str()).cloned().unwrap_or_default();
+            let ov = item
+                .ast
+                .as_deref()
+                .and_then(|a| styles.get(a))
+                .cloned()
+                .unwrap_or_default();
             boxes.push(JsonBoxLayout {
-                id: item.ast,
+                id: item.ast.unwrap_or_else(|| format!("#{box_idx}")),
                 x: 0.0,
                 y: 0.0,
                 width: box_w,
@@ -682,8 +805,12 @@ fn build_scalar_row(
     max_value_width: f64,
     measurer: &dyn TextMeasurer,
     style: &TextStyle,
-) -> JsonRowLayout {
-    match value {
+    overrides: Option<&StyleOverrides>,
+    work_meter: &OperationWorkMeter,
+) -> Result<JsonRowLayout> {
+    let fill = overrides.and_then(|ov| ov.fill.clone());
+    let text_color = overrides.and_then(|ov| ov.text_color.clone());
+    Ok(match value {
         JsonValue::Null => JsonRowLayout {
             key,
             lines: vec!["null".to_owned()],
@@ -692,6 +819,8 @@ fn build_scalar_row(
             y_offset: 0.0,
             height: 0.0,
             key_width: 0.0,
+            fill,
+            text_color,
         },
         JsonValue::Bool { value } => JsonRowLayout {
             key,
@@ -701,15 +830,25 @@ fn build_scalar_row(
             y_offset: 0.0,
             height: 0.0,
             key_width: 0.0,
+            fill,
+            text_color,
         },
         JsonValue::Number { text } => JsonRowLayout {
             key,
-            lines: vec![truncate_to_width(text, max_value_width, measurer, style)],
+            lines: vec![truncate_to_width(
+                text,
+                max_value_width,
+                measurer,
+                style,
+                work_meter,
+            )?],
             kind: JsonRowKind::Number,
             swatch: None,
             y_offset: 0.0,
             height: 0.0,
             key_width: 0.0,
+            fill,
+            text_color,
         },
         JsonValue::String { value, multiline } => {
             let swatch = (!*multiline && is_hex_color(value)).then(|| value.clone());
@@ -718,10 +857,13 @@ fn build_scalar_row(
             } else {
                 max_value_width
             };
-            let lines = format_json_string_display(value, *multiline)
-                .into_iter()
-                .map(|line| truncate_to_width(&line, budget, measurer, style))
-                .collect();
+            let raw_lines = format_json_string_display(value, *multiline);
+            let mut lines = Vec::with_capacity(raw_lines.len());
+            for line in raw_lines {
+                lines.push(truncate_to_width(
+                    &line, budget, measurer, style, work_meter,
+                )?);
+            }
             JsonRowLayout {
                 key,
                 lines,
@@ -730,10 +872,12 @@ fn build_scalar_row(
                 y_offset: 0.0,
                 height: 0.0,
                 key_width: 0.0,
+                fill,
+                text_color,
             }
         }
         JsonValue::Object { .. } | JsonValue::Array { .. } => unreachable!(),
-    }
+    })
 }
 
 fn position_tree(
@@ -759,6 +903,7 @@ fn position_tree(
 
     let mut span = vec![0.0f64; n];
     for &u in order.iter().rev() {
+        work_meter.checkpoint(OperationPhase::Layout)?;
         let self_cross = if horizontal {
             boxes[u].height
         } else {
@@ -777,6 +922,7 @@ fn position_tree(
     // Assign coordinates in positive LR or TB space first.
     let mut place = vec![(0usize, CANVAS_PADDING, CANVAS_PADDING)];
     while let Some((u, main_pos, cross_start)) = place.pop() {
+        work_meter.checkpoint(OperationPhase::Layout)?;
         let self_main = if horizontal {
             boxes[u].width
         } else {
@@ -817,6 +963,11 @@ fn position_tree(
     }
     let total_w = (max_x + CANVAS_PADDING).max(1.0);
     let total_h = (max_y + CANVAS_PADDING).max(1.0);
+    if !total_w.is_finite() || !total_h.is_finite() {
+        return Err(Error::InvalidModel {
+            message: "json diagram layout dimensions overflowed finite bounds".to_owned(),
+        });
+    }
 
     if reversed {
         for b in boxes.iter_mut() {
@@ -935,17 +1086,19 @@ pub fn render_json_svg(
     let root_document = root_viewport.write_open(&mut out, root_spec, root_chrome)?;
 
     if let (Some(id), Some(title)) = (&aria_labelledby, model.acc_title.as_deref()) {
+        work_meter.charge_emit_work(title.len().div_ceil(64).max(1))?;
         out.push_str("<title id=\"");
         escape_attr_into(&mut out, id);
         out.push_str("\">");
-        out.push_str(&escape_xml(title));
+        escape_xml_serialized_text_into(&mut out, title);
         out.push_str("</title>");
     }
     if let (Some(id), Some(descr)) = (&aria_describedby, model.acc_descr.as_deref()) {
+        work_meter.charge_emit_work(descr.len().div_ceil(64).max(1))?;
         out.push_str("<desc id=\"");
         escape_attr_into(&mut out, id);
         out.push_str("\">");
-        out.push_str(&escape_xml(descr));
+        escape_xml_serialized_text_into(&mut out, descr);
         out.push_str("</desc>");
     }
 
@@ -964,7 +1117,7 @@ pub fn render_json_svg(
             c2y = fmt(edge.ctrl2[1]),
             ex = fmt(edge.end[0]),
             ey = fmt(edge.end[1]),
-            stroke = escape_xml(&pal.edge_color),
+            stroke = escape_attr_display(&pal.edge_color),
         );
         let tri = arrowhead_points(edge, &layout.direction);
         let _ = write!(
@@ -976,12 +1129,12 @@ pub fn render_json_svg(
             y1 = fmt(tri[1][1]),
             x2 = fmt(tri[2][0]),
             y2 = fmt(tri[2][1]),
-            fill = escape_xml(&pal.edge_color),
+            fill = escape_attr_display(&pal.edge_color),
         );
     }
     out.push_str("</g><g class=\"json-nodes\">");
     for (idx, b) in layout.boxes.iter().enumerate() {
-        work_meter.charge_emit_work(1 + b.rows.len())?;
+        work_meter.charge_emit_work(1)?;
         let fill = b.fill.as_deref().unwrap_or(&pal.box_fill);
         let stroke = b.stroke.as_deref().unwrap_or(&pal.box_stroke);
         let sw = b.stroke_width.unwrap_or(1.25);
@@ -994,8 +1147,8 @@ pub fn render_json_svg(
             w = fmt(b.width),
             h = fmt(b.height),
             r = fmt(BOX_RADIUS),
-            fill = escape_xml(fill),
-            stroke = escape_xml(stroke),
+            fill = escape_attr_display(fill),
+            stroke = escape_attr_display(stroke),
             sw = fmt(sw),
         );
         let has_header = b.header.is_some() || b.badge.is_some();
@@ -1009,7 +1162,7 @@ pub fn render_json_svg(
                 w = fmt((b.width - 1.5).max(0.0)),
                 h = fmt((HEADER_HEIGHT - 0.75).max(0.0)),
                 r = fmt((BOX_RADIUS - 0.5).max(0.0)),
-                fill = escape_xml(hdr_fill),
+                fill = escape_attr_display(hdr_fill),
             );
             if !b.rows.is_empty() {
                 let hy = b.y + HEADER_HEIGHT;
@@ -1019,11 +1172,12 @@ pub fn render_json_svg(
                     x0 = fmt(b.x),
                     x1 = fmt(b.x + b.width),
                     y = fmt(hy),
-                    stroke = escape_xml(&pal.divider),
+                    stroke = escape_attr_display(&pal.divider),
                 );
             }
             let cy = b.y + HEADER_HEIGHT / 2.0;
             if let Some(h) = &b.header {
+                work_meter.charge_emit_work(h.len().div_ceil(64).max(1))?;
                 let _ = write!(
                     out,
                     "<text x=\"{x}\" y=\"{y}\" font-family=\"{ff}\" font-size=\"{fs}px\" font-weight=\"600\" dominant-baseline=\"middle\" alignment-baseline=\"middle\" text-anchor=\"start\" fill=\"{fill}\">{text}</text>",
@@ -1031,8 +1185,8 @@ pub fn render_json_svg(
                     y = fmt(cy),
                     ff = FONT_FAMILY,
                     fs = fmt(HEADER_FONT_SIZE),
-                    fill = escape_xml(b.text_color.as_deref().unwrap_or(&pal.text_color)),
-                    text = escape_xml(h),
+                    fill = escape_attr_display(b.text_color.as_deref().unwrap_or(&pal.text_color)),
+                    text = format_raw_text(h),
                 );
             }
             if let Some(badge) = &b.badge {
@@ -1043,12 +1197,30 @@ pub fn render_json_svg(
                     y = fmt(cy),
                     ff = FONT_FAMILY,
                     fs = fmt(FONT_SIZE),
-                    fill = escape_xml(&pal.badge_color),
-                    text = escape_xml(badge),
+                    fill = escape_attr_display(&pal.badge_color),
+                    text = format_raw_text(badge),
                 );
             }
         }
         for (r_idx, row) in b.rows.iter().enumerate() {
+            let text_bytes: usize = row.key.as_deref().map_or(0, str::len)
+                + row.lines.iter().map(String::len).sum::<usize>();
+            work_meter.charge_emit_work(1 + row.lines.len() + text_bytes / 64)?;
+            if let Some(row_fill) = row.fill.as_deref() {
+                let rw = (b.width - 1.5).max(0.0);
+                let rh = (row.height - 0.75).max(0.0);
+                if rw > 0.0 && rh > 0.0 {
+                    let _ = write!(
+                        out,
+                        "<rect x=\"{x}\" y=\"{y}\" width=\"{w}\" height=\"{h}\" fill=\"{fill}\"/>",
+                        x = fmt(b.x + 0.75),
+                        y = fmt(b.y + row.y_offset + 0.375),
+                        w = fmt(rw),
+                        h = fmt(rh),
+                        fill = escape_attr_display(row_fill),
+                    );
+                }
+            }
             if r_idx > 0 {
                 let ry = b.y + row.y_offset;
                 let _ = write!(
@@ -1057,10 +1229,15 @@ pub fn render_json_svg(
                     x0 = fmt(b.x + 1.0),
                     x1 = fmt(b.x + b.width - 1.0),
                     y = fmt(ry),
-                    stroke = escape_xml(&pal.divider),
+                    stroke = escape_attr_display(&pal.divider),
                 );
             }
             let first_line_cy = b.y + row.y_offset + ROW_PAD_Y + LINE_HEIGHT / 2.0;
+            let row_key_color = row
+                .text_color
+                .as_deref()
+                .or(b.text_color.as_deref())
+                .unwrap_or(&pal.key_color);
             if let Some(key) = &row.key {
                 let _ = write!(
                     out,
@@ -1069,8 +1246,8 @@ pub fn render_json_svg(
                     y = fmt(first_line_cy),
                     ff = FONT_FAMILY,
                     fs = fmt(FONT_SIZE),
-                    fill = escape_xml(b.text_color.as_deref().unwrap_or(&pal.key_color)),
-                    text = escape_xml(key),
+                    fill = escape_attr_display(row_key_color),
+                    text = format_raw_text(key),
                 );
             }
             let mut val_x = if row.key.is_some() {
@@ -1086,14 +1263,15 @@ pub fn render_json_svg(
                     x = fmt(val_x),
                     y = fmt(sy),
                     s = fmt(SWATCH_SIZE),
-                    fill = escape_xml(swatch),
-                    stroke = escape_xml(&pal.box_stroke),
+                    fill = escape_attr_display(swatch),
+                    stroke = escape_attr_display(&pal.box_stroke),
                 );
                 val_x += SWATCH_SIZE + SWATCH_GAP;
             }
-            let val_color = b
+            let val_color = row
                 .text_color
                 .as_deref()
+                .or(b.text_color.as_deref())
                 .unwrap_or_else(|| pal.row_value_color(row.kind));
             for (l_idx, line) in row.lines.iter().enumerate() {
                 let ly = first_line_cy + l_idx as f64 * LINE_HEIGHT;
@@ -1104,8 +1282,8 @@ pub fn render_json_svg(
                     y = fmt(ly),
                     ff = FONT_FAMILY,
                     fs = fmt(FONT_SIZE),
-                    fill = escape_xml(val_color),
-                    text = escape_xml(line),
+                    fill = escape_attr_display(val_color),
+                    text = format_raw_text(line),
                 );
             }
         }
@@ -1252,6 +1430,25 @@ pub fn with_json_compact_scene<T>(
             }
         }
         for (r_idx, row) in b.rows.iter().enumerate() {
+            let text_bytes: usize = row.key.as_deref().map_or(0, str::len)
+                + row.lines.iter().map(String::len).sum::<usize>();
+            meter.charge_emit_work(1 + row.lines.len() + text_bytes / 64)?;
+            if let Some(row_fill_str) = row.fill.as_deref()
+                && let Some(c) = fill(row_fill_str)?
+            {
+                let rw = (b.width - 1.5).max(0.0);
+                let rh = (row.height - 0.75).max(0.0);
+                if rw > 0.0 && rh > 0.0 {
+                    group.push(SceneItem::Rect(SceneRect {
+                        bounds: scene_box(rect(b.x + 0.75, b.y + row.y_offset + 0.375, rw, rh)?),
+                        radius: 0.0,
+                        paint: ScenePaint {
+                            fill: Some(c),
+                            stroke: None,
+                        },
+                    }));
+                }
+            }
             if r_idx > 0 {
                 let ry = b.y + row.y_offset;
                 group.line(
@@ -1261,11 +1458,13 @@ pub fn with_json_compact_scene<T>(
                 );
             }
             let first_line_cy = b.y + row.y_offset + ROW_PAD_Y + LINE_HEIGHT / 2.0;
+            let row_key_color = row
+                .text_color
+                .as_deref()
+                .or(b.text_color.as_deref())
+                .unwrap_or(&pal.key_color);
             if let Some(key) = &row.key {
-                let style = LabelStyle::from_text_style(
-                    &body_font,
-                    ink(b.text_color.as_deref().unwrap_or(&pal.key_color))?,
-                )?;
+                let style = LabelStyle::from_text_style(&body_font, ink(row_key_color)?)?;
                 if let Some(lbl) = label(
                     key,
                     Point::new(b.x + BOX_PAD_X, first_line_cy),
@@ -1293,9 +1492,10 @@ pub fn with_json_compact_scene<T>(
             }
             let val_style = LabelStyle::from_text_style(
                 &body_font,
-                ink(b
+                ink(row
                     .text_color
                     .as_deref()
+                    .or(b.text_color.as_deref())
                     .unwrap_or_else(|| pal.row_value_color(row.kind)))?,
             )?;
             for (l_idx, line) in row.lines.iter().enumerate() {

@@ -49,7 +49,13 @@ pub fn with_swimlane_compact_scene<T>(
 ) -> Result<T> {
     let meter = services.work_meter;
     meter.checkpoint(OperationPhase::Emit)?;
-    let canvas = admit(request, services, standard_debug, trusted_theme_css)?;
+    let canvas = admit(
+        request,
+        services,
+        standard_debug,
+        trusted_theme_css,
+        include_interactions,
+    )?;
     with_flowchart_paint_context_in_phase(
         request,
         services,
@@ -74,6 +80,7 @@ fn admit(
     services: &FlowchartSvgServices<'_>,
     standard_debug: bool,
     trusted_theme_css: bool,
+    include_interactions: bool,
 ) -> Result<Option<SceneColor>> {
     let meter = services.work_meter;
     if !standard_debug {
@@ -111,8 +118,14 @@ fn admit(
     if request.diagram_title.is_some_and(|title| !title.is_empty()) {
         return Err(unsupported("swimlane diagram title"));
     }
+    if !include_interactions && !request.model.tooltips.is_empty() {
+        return Err(unsupported("swimlane interaction"));
+    }
     for node in &request.model.nodes {
         meter.charge_emit_work(1)?;
+        if !include_interactions && (node.link.is_some() || node.have_callback) {
+            return Err(unsupported("swimlane interaction"));
+        }
         if !node.styles.is_empty() || node.img.is_some() || node.icon.is_some() {
             return Err(unsupported("swimlane authored CSS or node asset"));
         }

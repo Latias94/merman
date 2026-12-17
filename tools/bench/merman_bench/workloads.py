@@ -428,13 +428,15 @@ def materialize(args):
             **({"stage_scenarios": stage_scenarios} if stage_scenarios else {})}
 
 
-def build_runner(metric, *, shoal=False, operation="svg-data"):
+def build_runner(metric, *, shoal=False, operation="svg-data", legacy=False):
     name = "memory" if metric in ("memory", "stage-memory", "heap-profile") else "workloads"
     features = ["benchmark-stages"] if metric in ("stages", "stage-memory") else []
     if metric == "heap-profile":
         features.append("dhat-heap")
     if shoal:
         features.append("layout-shoal")
+    if legacy or metric in ("memory", "stage-memory", "heap-profile"):
+        features.append("layout-mermaid-legacy")
     features.extend(OPERATION_FEATURES.get(operation, ()))
     # Path dependencies have the same crate names and versions in two revision worktrees.
     # Keep a reusable build slot per checkout even when the caller normally shares targets.
@@ -783,7 +785,10 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
     if runner is None:
         metric = "heap-profile" if heap_profile else args.metric
         runner = args.runner.resolve() if args.runner else build_runner(
-            metric, shoal=shoal or replay_frames, operation=args.operation,
+            metric,
+            shoal=shoal or replay_frames,
+            operation=args.operation,
+            legacy=args.site_layout in ("dagre", "elk"),
         )
     if with_memory and memory_runner is None:
         memory_runner = frozen_memory.resolve() if frozen_memory else build_runner(
@@ -1044,7 +1049,7 @@ def run_rust_layouts(args):
     by_id = {case["id"]: case for case in plan["scenarios"]}
     scenarios = {name: [r.get("expected_outcome", "draw") for r in by_id[name]["requests"]] == ["draw"]
                  for name in (args.scenario or by_id)}
-    runner = args.runner.resolve() if args.runner else build_runner("clock", shoal=True)
+    runner = args.runner.resolve() if args.runner else build_runner("clock", shoal=True, legacy=True)
     runner_sha = digest(runner.read_bytes())
     svg_operation = args.svg_operation
     operations = selected_layout_operations(args.operations, svg_operation)

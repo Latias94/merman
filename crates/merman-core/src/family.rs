@@ -1446,7 +1446,7 @@ fn bind_variant(identity: &FamilyVariantIdentity) -> FamilyVariantDefinition {
             identity: *identity,
             detector: Some(ordered(44, crate::detect::detector_json)),
             canonical_with_policy: semantic::canonical_json,
-            semantic: Some(ordered(44, BuiltInDiagramSemanticParser::Json(crate::diagrams::json::parse_json))),
+            semantic: Some(ordered(44, BuiltInDiagramSemanticParser::Typed(crate::diagrams::json::parse_json_compatibility_model_controlled))),
             combined: Some(ordered(44, crate::diagrams::json::parse_json_and_editor_facts)),
             typed: Some(ordered(44, render_json)),
         },

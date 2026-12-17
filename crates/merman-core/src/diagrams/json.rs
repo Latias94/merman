@@ -10,8 +10,6 @@ use crate::{CompatibilityPolicy, Error, MermaidConfig, OperationControl, Operati
 use crate::{Result, SourcePresentationMetadata};
 use merman_core_structured::json::{JsonParseOptions, parse_json_diagram_controlled};
 pub(crate) use merman_model::families::json::JsonDiagramModel;
-#[cfg(feature = "compat-json")]
-use serde_json::Value;
 
 pub(crate) fn sanitize_common_db_fields(model: &mut JsonDiagramModel, config: &MermaidConfig) {
     crate::common_db::sanitize_optional_title(&mut model.title, config);
@@ -76,17 +74,26 @@ fn construct_json_model_controlled(
 }
 
 #[cfg(feature = "compat-json")]
-pub(crate) fn parse_json(code: &str, meta: &SourcePresentationMetadata) -> Result<Value> {
-    let control = OperationControl::new();
-    let model = parse_json_model_for_render_controlled(code, meta, &control)
-        .expect("a private parse control cannot be cancelled")?;
-    merman_model::families::json::compat::project_controlled(
+pub(crate) fn parse_json_compatibility_model_controlled(
+    code: &str,
+    meta: &SourcePresentationMetadata,
+    control: &OperationControl,
+) -> OperationControlResult<Result<crate::family::FamilySemanticModel>> {
+    control.checkpoint()?;
+    let mut model = match parse_json_model_for_render_controlled(code, meta, control)? {
+        Ok(model) => model,
+        Err(err) => return Ok(Err(err)),
+    };
+    sanitize_common_db_fields(&mut model, meta.effective_config.as_config());
+    let projected = merman_model::families::json::compat::project_controlled(
         &model,
         &meta.compat_json_metadata(),
-        &control,
-    )
-    .expect("a private projection control cannot be cancelled")
-    .map_err(Into::into)
+        control,
+    )?;
+    Ok(projected
+        .map(crate::json_value::ManagedJson::from)
+        .map(crate::family::FamilySemanticModel::Json)
+        .map_err(Into::into))
 }
 
 #[cfg(all(feature = "compat-json", feature = "editor-facts"))]

@@ -1238,10 +1238,7 @@ mod profile_tests {
             (CLASSIC_FLOWCHART, vec![]),
             (CLASSIC_FLOWCHART, vec!["--svg-profile", "parity"]),
             ("sankey-beta\nA,B,10", vec!["--svg-profile", "auto"]),
-            (
-                "mindmap\n root((Plan))\n  Ship",
-                vec!["--svg-profile", "compact"],
-            ),
+            ("sankey-beta\nA,B,10", vec!["--svg-profile", "compact"]),
             (html.as_str(), vec!["--svg-profile", "auto"]),
             (
                 CLASSIC_FLOWCHART,

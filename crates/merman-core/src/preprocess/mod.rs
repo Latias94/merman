@@ -365,7 +365,7 @@ fn preprocess_source_capture_controlled<'source>(
     let raw_json_source = diagram_type == Some("json")
         || (diagram_type.is_none()
             && policy.compatibility.is_mermaid_13()
-            && looks_like_json_diagram(source.text()));
+            && looks_like_json_diagram_controlled(source.text(), control)?);
     let cleanup_markers = if raw_json_source {
         markers.without(PreprocessMarkers::TAG_OPEN)
     } else {
@@ -497,10 +497,10 @@ fn finish_source_capture_controlled<'source>(
     let is_json_after_fm = diagram_type == Some("json")
         || (diagram_type.is_none()
             && policy.compatibility.is_mermaid_13()
-            && first_diagram_header_is_json(source.text()));
+            && first_diagram_header_is_json_controlled(source.text(), control)?);
     let directive_blocks = if markers.contains(PreprocessMarkers::PERCENT) {
         let scan_text = if is_json_after_fm {
-            &source.text()[..json_preamble_limit(source.text())]
+            &source.text()[..json_preamble_limit_controlled(source.text(), control)?]
         } else {
             source.text()
         };
@@ -686,55 +686,126 @@ fn finish_source_capture_controlled<'source>(
     })
 }
 
-fn looks_like_json_diagram(input: &str) -> bool {
+fn looks_like_json_diagram_controlled(
+    input: &str,
+    control: &OperationControl,
+) -> OperationControlResult<bool> {
     let text = input.strip_prefix('\u{feff}').unwrap_or(input);
-    let mut in_frontmatter = false;
+    let mut fm_indent: Option<usize> = None;
     let mut saw_frontmatter = false;
-    for raw_line in text.lines() {
-        let trimmed = raw_line.trim();
-        if in_frontmatter {
-            if trimmed == "---" {
-                in_frontmatter = false;
+    let mut in_directive = false;
+    for (line_no, raw_line) in text.lines().enumerate() {
+        if line_no.is_multiple_of(64) {
+            control.checkpoint()?;
+        }
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        let lead_indent = line.len() - line.trim_start().len();
+        if let Some(open_indent) = fm_indent {
+            if lead_indent == open_indent && line[open_indent..].trim_end() == "---" {
+                fm_indent = None;
             }
             continue;
         }
-        if trimmed.is_empty() || trimmed.starts_with("%%") {
+        if in_directive {
+            if trimmed.contains("}%%") {
+                in_directive = false;
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("%%{") {
+            if !rest.contains("}%%") {
+                in_directive = true;
+            }
+            continue;
+        }
+        if trimmed.starts_with("%%") {
             continue;
         }
         if !saw_frontmatter && trimmed == "---" {
-            in_frontmatter = true;
+            fm_indent = Some(lead_indent);
             saw_frontmatter = true;
             continue;
         }
-        return crate::detect::detector_json(trimmed);
+        return Ok(crate::detect::detector_json(trimmed));
     }
-    false
+    Ok(false)
 }
 
-fn first_diagram_header_is_json(text: &str) -> bool {
-    text.lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with("%%"))
-        .is_some_and(crate::detect::detector_json)
+fn first_diagram_header_is_json_controlled(
+    text: &str,
+    control: &OperationControl,
+) -> OperationControlResult<bool> {
+    let mut in_directive = false;
+    for (line_no, raw_line) in text.lines().enumerate() {
+        if line_no.is_multiple_of(64) {
+            control.checkpoint()?;
+        }
+        let trimmed = raw_line.trim();
+        if in_directive {
+            if trimmed.contains("}%%") {
+                in_directive = false;
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("%%{") {
+            if !rest.contains("}%%") {
+                in_directive = true;
+            }
+            continue;
+        }
+        if trimmed.starts_with("%%") {
+            continue;
+        }
+        return Ok(crate::detect::detector_json(trimmed));
+    }
+    Ok(false)
 }
 
-fn json_preamble_limit(text: &str) -> usize {
+fn json_preamble_limit_controlled(
+    text: &str,
+    control: &OperationControl,
+) -> OperationControlResult<usize> {
     #[cfg(feature = "diagram-json")]
     {
-        merman_core_structured::json::json_preamble_end_byte(text)
+        merman_core_structured::json::json_preamble_end_byte_controlled(text, control)
     }
     #[cfg(not(feature = "diagram-json"))]
     {
         let mut offset = 0usize;
-        for raw_line in text.split_inclusive('\n') {
+        let mut in_directive = false;
+        for (line_no, raw_line) in text.split_inclusive('\n').enumerate() {
+            if line_no.is_multiple_of(64) {
+                control.checkpoint()?;
+            }
             let trimmed = raw_line.trim();
+            if in_directive {
+                offset += raw_line.len();
+                if trimmed.contains("}%%") {
+                    in_directive = false;
+                }
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("%%{") {
+                offset += raw_line.len();
+                if !rest.contains("}%%") {
+                    in_directive = true;
+                }
+                continue;
+            }
             if trimmed.is_empty() || trimmed.starts_with("%%") {
                 offset += raw_line.len();
                 continue;
             }
-            return offset + raw_line.len();
+            return Ok(offset + raw_line.len());
         }
-        text.len()
+        Ok(text.len())
     }
 }
 

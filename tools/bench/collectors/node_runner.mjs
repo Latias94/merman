@@ -311,11 +311,27 @@ async function warmRenderer(requests, render, { now, asyncSvg, max_calls, max_ms
   return { calls, elapsed_ms };
 }
 
+function stripLeadingPreamble(source) {
+  if (typeof source !== "string") return "";
+  let s = source.replace(/^\uFEFF/, "");
+  const fm = s.match(/^[ \t]*---[ \t]*\r?\n[\s\S]*?\r?\n[ \t]*---[ \t]*(?:\r?\n|$)/);
+  if (fm) s = s.slice(fm[0].length);
+  while (true) {
+    s = s.replace(/^[ \t]*(?:\r?\n)+/, "");
+    const dir = s.match(/^[ \t]*%%\{[\s\S]*?\}%%[^\r\n]*(?:\r?\n|$)/);
+    if (dir) { s = s.slice(dir[0].length); continue; }
+    const cmt = s.match(/^[ \t]*%%[^\r\n]*(?:\r?\n|$)/);
+    if (cmt) { s = s.slice(cmt[0].length); continue; }
+    break;
+  }
+  return s;
+}
+
 function deferredValidation(requests, validate, directory, maxBytes) {
   const resultsByCheck = new Map();
   const files = [];
   const checks = requests.map(({ source, expected_labels, expected_outcome = "draw", expected_topology }) => {
-    const header = source?.match(/^\s*(flowchart(?:-elk)?|graph|sequenceDiagram|classDiagram)\b/mu)?.[1];
+    const header = stripLeadingPreamble(source).match(/^\s*(flowchart(?:-elk)?|graph|sequenceDiagram|classDiagram)\b/mu)?.[1];
     const family = header === "sequenceDiagram" ? "sequence" : header ? "graph" : null;
     const policy = JSON.stringify([expected_outcome, expected_labels ?? [],
       ...(family || expected_topology ? [expected_topology, family] : [])]);
@@ -527,8 +543,9 @@ async function runScenario({ product, engine, variant, scenario, execution, samp
   const previousModules = merman ? new Set(Object.keys(createRequire(entry).cache)) : null;
   const start = performance.now();
   const api = await import(entry);
+  const wireSiteLayout = siteLayout === "cytoscape" ? "cose-bilkent" : siteLayout;
   const instance = merman
-    ? await (siteLayout ? api.createNodeEngine({ bindingOptions: { site_config: { layout: siteLayout } } }) : api.createNodeEngine())
+    ? await (wireSiteLayout ? api.createNodeEngine({ bindingOptions: { site_config: { layout: wireSiteLayout } } }) : api.createNodeEngine())
     : null;
   const handles = new Map();
   const setup = {};

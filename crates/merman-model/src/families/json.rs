@@ -8,11 +8,13 @@ use crate::resources::ModelComplexity;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+const MAX_JSON_DESER_DEPTH: usize = crate::MAX_DIAGRAM_NESTING_DEPTH;
+
 /// Default layout direction for JSON/YAML diagrams (matches Mermaid 13).
 pub const DEFAULT_JSON_DIRECTION: &str = "LR";
 
 /// A single value in a JSON or YAML diagram document.
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum JsonValue {
     Null,
@@ -44,6 +46,280 @@ fn is_false(value: &bool) -> bool {
 impl Default for JsonValue {
     fn default() -> Self {
         Self::Null
+    }
+}
+
+impl PartialEq for JsonValue {
+    fn eq(&self, other: &Self) -> bool {
+        let mut stack = vec![(self, other)];
+        while let Some((lhs, rhs)) = stack.pop() {
+            match (lhs, rhs) {
+                (JsonValue::Null, JsonValue::Null) => {}
+                (JsonValue::Bool { value: a }, JsonValue::Bool { value: b }) if a == b => {}
+                (JsonValue::Number { text: a }, JsonValue::Number { text: b }) if a == b => {}
+                (
+                    JsonValue::String {
+                        value: a,
+                        multiline: ma,
+                    },
+                    JsonValue::String {
+                        value: b,
+                        multiline: mb,
+                    },
+                ) if a == b && ma == mb => {}
+                (JsonValue::Object { members: a }, JsonValue::Object { members: b })
+                    if a.len() == b.len() =>
+                {
+                    for (ma, mb) in a.iter().zip(b.iter()) {
+                        if ma.key != mb.key {
+                            return false;
+                        }
+                        stack.push((&ma.value, &mb.value));
+                    }
+                }
+                (JsonValue::Array { items: a }, JsonValue::Array { items: b })
+                    if a.len() == b.len() =>
+                {
+                    for (ia, ib) in a.iter().zip(b.iter()) {
+                        stack.push((ia, ib));
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+}
+
+struct JsonValueSeed(usize);
+struct JsonMemberSeed(usize);
+struct JsonMemberVecSeed(usize);
+struct JsonValueVecSeed(usize);
+
+impl<'de> serde::de::DeserializeSeed<'de> for JsonMemberSeed {
+    type Value = JsonMember;
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        struct Visitor(usize);
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = JsonMember;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON diagram object member")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut key: Option<String> = None;
+                let mut value: Option<JsonValue> = None;
+                while let Some(k) = map.next_key::<String>()? {
+                    match k.as_str() {
+                        "key" => key = Some(map.next_value()?),
+                        "value" => value = Some(map.next_value_seed(JsonValueSeed(self.0))?),
+                        _ => {
+                            let _: serde::de::IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                Ok(JsonMember {
+                    key: key.ok_or_else(|| serde::de::Error::missing_field("key"))?,
+                    value: value.ok_or_else(|| serde::de::Error::missing_field("value"))?,
+                })
+            }
+        }
+        deserializer.deserialize_map(Visitor(self.0))
+    }
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for JsonMemberVecSeed {
+    type Value = Vec<JsonMember>;
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        struct Visitor(usize);
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Vec<JsonMember>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a sequence of JSON diagram object members")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some(m) = seq.next_element_seed(JsonMemberSeed(self.0))? {
+                    out.push(m);
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_seq(Visitor(self.0))
+    }
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for JsonValueVecSeed {
+    type Value = Vec<JsonValue>;
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        struct Visitor(usize);
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Vec<JsonValue>;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a sequence of JSON diagram values")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut out = Vec::new();
+                while let Some(v) = seq.next_element_seed(JsonValueSeed(self.0))? {
+                    out.push(v);
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_seq(Visitor(self.0))
+    }
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for JsonValueSeed {
+    type Value = JsonValue;
+    fn deserialize<D: serde::Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Self::Value, D::Error> {
+        if self.0 > MAX_JSON_DESER_DEPTH {
+            return Err(serde::de::Error::custom(
+                "JSON diagram value nesting depth exceeds maximum allowed",
+            ));
+        }
+        struct Visitor(usize);
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = JsonValue;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a tagged JSON diagram value")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut tag: Option<String> = None;
+                let mut bool_val: Option<bool> = None;
+                let mut str_val: Option<String> = None;
+                let mut multiline = false;
+                let mut text: Option<String> = None;
+                let mut members: Option<Vec<JsonMember>> = None;
+                let mut items: Option<Vec<JsonValue>> = None;
+                let next_depth = self.0 + 1;
+                while let Some(k) = map.next_key::<String>()? {
+                    match k.as_str() {
+                        "type" => tag = Some(map.next_value()?),
+                        "value" => match tag.as_deref() {
+                            Some("bool") => bool_val = Some(map.next_value()?),
+                            Some("string") => str_val = Some(map.next_value()?),
+                            _ => {
+                                enum ScalarVal {
+                                    Bool(bool),
+                                    Str(String),
+                                }
+                                struct ScalarVisitor;
+                                impl<'de> serde::de::Visitor<'de> for ScalarVisitor {
+                                    type Value = ScalarVal;
+                                    fn expecting(
+                                        &self,
+                                        f: &mut std::fmt::Formatter<'_>,
+                                    ) -> std::fmt::Result {
+                                        f.write_str("a boolean or string value")
+                                    }
+                                    fn visit_bool<E: serde::de::Error>(
+                                        self,
+                                        v: bool,
+                                    ) -> Result<Self::Value, E>
+                                    {
+                                        Ok(ScalarVal::Bool(v))
+                                    }
+                                    fn visit_str<E: serde::de::Error>(
+                                        self,
+                                        v: &str,
+                                    ) -> Result<Self::Value, E>
+                                    {
+                                        Ok(ScalarVal::Str(v.to_owned()))
+                                    }
+                                    fn visit_string<E: serde::de::Error>(
+                                        self,
+                                        v: String,
+                                    ) -> Result<Self::Value, E>
+                                    {
+                                        Ok(ScalarVal::Str(v))
+                                    }
+                                }
+                                struct ScalarSeed;
+                                impl<'de> serde::de::DeserializeSeed<'de> for ScalarSeed {
+                                    type Value = ScalarVal;
+                                    fn deserialize<D: serde::Deserializer<'de>>(
+                                        self,
+                                        d: D,
+                                    ) -> Result<Self::Value, D::Error>
+                                    {
+                                        d.deserialize_any(ScalarVisitor)
+                                    }
+                                }
+                                match map.next_value_seed(ScalarSeed)? {
+                                    ScalarVal::Bool(b) => bool_val = Some(b),
+                                    ScalarVal::Str(s) => str_val = Some(s),
+                                }
+                            }
+                        },
+                        "multiline" => multiline = map.next_value()?,
+                        "text" => text = Some(map.next_value()?),
+                        "members" => {
+                            members = Some(map.next_value_seed(JsonMemberVecSeed(next_depth))?)
+                        }
+                        "items" => items = Some(map.next_value_seed(JsonValueVecSeed(next_depth))?),
+                        _ => {
+                            let _: serde::de::IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                match tag.as_deref() {
+                    Some("null") => Ok(JsonValue::Null),
+                    Some("bool") => Ok(JsonValue::Bool {
+                        value: bool_val.ok_or_else(|| serde::de::Error::missing_field("value"))?,
+                    }),
+                    Some("number") => Ok(JsonValue::Number {
+                        text: text.ok_or_else(|| serde::de::Error::missing_field("text"))?,
+                    }),
+                    Some("string") => Ok(JsonValue::String {
+                        value: str_val.ok_or_else(|| serde::de::Error::missing_field("value"))?,
+                        multiline,
+                    }),
+                    Some("object") => Ok(JsonValue::Object {
+                        members: members
+                            .ok_or_else(|| serde::de::Error::missing_field("members"))?,
+                    }),
+                    Some("array") => Ok(JsonValue::Array {
+                        items: items.ok_or_else(|| serde::de::Error::missing_field("items"))?,
+                    }),
+                    Some(other) => Err(serde::de::Error::unknown_variant(
+                        other,
+                        &["null", "bool", "number", "string", "object", "array"],
+                    )),
+                    None => Err(serde::de::Error::missing_field("type")),
+                }
+            }
+        }
+        deserializer.deserialize_map(Visitor(self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for JsonValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        serde::de::DeserializeSeed::deserialize(JsonValueSeed(0), deserializer)
     }
 }
 

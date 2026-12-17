@@ -527,7 +527,60 @@ fn json_and_yaml_family_semantics_and_compat_policy() {
         let ascii = renderer
             .render_ascii("json\n{\"name\": \"merman\", \"n\": 1.0}\n")
             .unwrap();
-        assert!(ascii.text().contains("merman"), "{}", ascii.text());
-        assert!(ascii.text().contains("1.0"), "{}", ascii.text());
+        assert!(ascii.as_text().contains("merman"), "{}", ascii.as_text());
+        assert!(ascii.as_text().contains("1.0"), "{}", ascii.as_text());
     }
+
+    // Security P0-1: placeholder-decoded url(...) and var(...) in style/classDef must be stripped.
+    let sneaky = "json\nstyle box fill:url\u{fb02}\u{00b0}\u{00b0}40\u{00b6}\u{00df}https://evil.test/x\u{fb02}\u{00b0}\u{00b0}41\u{00b6}\u{00df}\nstyle box2 stroke:var(--x)\n{\"box\": {\"a\": 1}, \"box2\": {\"b\": 2}}\n";
+    let sneaky_svg = renderer.render_svg(sneaky).unwrap();
+    assert!(!sneaky_svg.svg().contains("url("), "{}", sneaky_svg.svg());
+    assert!(
+        !sneaky_svg.svg().contains("evil.test"),
+        "{}",
+        sneaky_svg.svg()
+    );
+    assert!(!sneaky_svg.svg().contains("var("), "{}", sneaky_svg.svg());
+
+    // Security P1-8: raw XML text must not decode Mermaid placeholder markers or HTML entities.
+    let raw_entity =
+        "json\n{\"e\": \"&lt;raw&gt; #65; \u{fb02}\u{00b0}\u{00b0}40\u{00b6}\u{00df}\"}\n";
+    let raw_entity_svg = renderer.render_svg(raw_entity).unwrap();
+    assert!(
+        raw_entity_svg.svg().contains("&amp;lt;raw&amp;gt;"),
+        "{}",
+        raw_entity_svg.svg()
+    );
+    assert!(
+        raw_entity_svg.svg().contains("#65;"),
+        "{}",
+        raw_entity_svg.svg()
+    );
+
+    // P1-4: multiline %%{init:...}%% directive before json preserves raw body quotes/HTML.
+    let multiline_dir =
+        "%%{init: {\n  \"theme\": \"default\"\n}}%%\njson\n{\"html\": \"<a href=\\\"x\\\">\"}\n";
+    let ml_svg = renderer.render_svg(multiline_dir).unwrap();
+    assert!(
+        ml_svg.svg().contains("&lt;a href=&quot;x&quot;&gt;"),
+        "{}",
+        ml_svg.svg()
+    );
+
+    // P1-5: YAML key with whitespace before colon is a YAML mapping key, not a preamble statement.
+    let yaml_ws_colon = "yaml\nstyle : bold\ndirection : north\n";
+    let ywc_svg = renderer.render_svg(yaml_ws_colon).unwrap();
+    assert!(ywc_svg.svg().contains("bold"), "{}", ywc_svg.svg());
+    assert!(ywc_svg.svg().contains("north"), "{}", ywc_svg.svg());
+
+    // P1-9: scalar row styling, uppercase CSS property, and rgb(...) with commas.
+    let row_styled =
+        "json\nstyle name FILL:rgb(219, 234, 254),color:#1d4ed8\n{\"name\": \"merman\"}\n";
+    let rs_svg = renderer.render_svg(row_styled).unwrap();
+    assert!(
+        rs_svg.svg().contains("rgb(219, 234, 254)"),
+        "{}",
+        rs_svg.svg()
+    );
+    assert!(rs_svg.svg().contains("#1d4ed8"), "{}", rs_svg.svg());
 }

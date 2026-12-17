@@ -1016,6 +1016,14 @@ fn resolve_native_common(
         parse.theme = Some((*id).to_owned());
         parse.theme_precedence = Some(theme.theme_precedence);
     }
+    #[cfg(feature = "svg")]
+    if compat.is_some_and(merman::CompatibilityPolicy::is_mermaid_12)
+        && profile.selection() == crate::cli::SvgProfileKind::Compact
+    {
+        return Err(CliError::InvalidInput(
+            "--compat mermaid12 cannot be combined with --svg-profile compact".to_owned(),
+        ));
+    }
     Ok(ResolvedRenderCommon {
         cwd: cwd.to_path_buf(),
         operation_timeout: operation.timeout_ms.map(Duration::from_millis),

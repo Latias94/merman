@@ -27,9 +27,13 @@ pub fn project_controlled(
     out.insert("folded".to_owned(), json!(&model.folded));
     out.insert("expanded".to_owned(), json!(&model.expanded));
     if let Some(root) = &model.root {
-        let mut seen = HashMap::new();
-        let projected = project_value_controlled(root, &mut seen, control)?;
-        out.insert("root".to_owned(), projected.into_unmanaged_value());
+        let mut remaining_bytes = MAX_COMPAT_JSON_BYTES;
+        match project_value_controlled(root, &mut remaining_bytes, control)? {
+            Ok(projected) => {
+                out.insert("root".to_owned(), projected.into_unmanaged_value());
+            }
+            Err(err) => return Ok(Err(err)),
+        }
     } else {
         out.insert("root".to_owned(), Value::Null);
     }
@@ -38,11 +42,26 @@ pub fn project_controlled(
     Ok(Ok(managed.into_unmanaged_value()))
 }
 
+const MAX_COMPAT_JSON_BYTES: usize = 16 * 1024 * 1024;
+
+fn charge_compat(remaining: &mut usize, bytes: usize) -> Result<(), CompatProjectionError> {
+    if *remaining < bytes {
+        *remaining = 0;
+        return Err(CompatProjectionError::invalid_model(
+            "json",
+            "compatibility JSON projection exceeded byte budget",
+        ));
+    }
+    *remaining -= bytes;
+    Ok(())
+}
+
 fn project_value_controlled(
     root: &JsonValue,
-    seen: &mut HashMap<String, usize>,
+    remaining: &mut usize,
     control: &OperationControl,
-) -> OperationControlResult<ManagedJson> {
+) -> OperationControlResult<Result<ManagedJson, CompatProjectionError>> {
+    let mut seen = HashMap::new();
     enum Frame<'a> {
         Object {
             path: String,
@@ -62,9 +81,18 @@ fn project_value_controlled(
     let mut stack: Vec<Frame<'_>> = Vec::new();
     let mut cur_val = root;
     let mut cur_path = "$".to_owned();
-    let mut cur_ast = assign_ast_id(seen, "$");
+    let mut cur_ast = assign_ast_id(&mut seen, "$");
     loop {
         control.checkpoint()?;
+        if let Err(err) = charge_compat(
+            remaining,
+            cur_path
+                .len()
+                .saturating_add(cur_ast.len())
+                .saturating_add(64),
+        ) {
+            return Ok(Err(err));
+        }
         let mut produced = match cur_val {
             JsonValue::Null => make_node("null", cur_path, cur_ast, |m| {
                 m.insert("value".to_owned(), Value::Null);
@@ -88,7 +116,7 @@ fn project_value_controlled(
             }
             JsonValue::Object { members } => {
                 let next_path = child_key_path(&cur_path, &members[0].key);
-                let next_ast = assign_ast_id(seen, &next_path);
+                let next_ast = assign_ast_id(&mut seen, &next_path);
                 let first = &members[0].value;
                 stack.push(Frame::Object {
                     path: cur_path,
@@ -109,7 +137,7 @@ fn project_value_controlled(
             }
             JsonValue::Array { items } => {
                 let next_path = child_index_path(&cur_path, 0);
-                let next_ast = assign_ast_id(seen, &next_path);
+                let next_ast = assign_ast_id(&mut seen, &next_path);
                 let first = &items[0];
                 stack.push(Frame::Array {
                     path: cur_path,
@@ -127,7 +155,7 @@ fn project_value_controlled(
         loop {
             control.checkpoint()?;
             match stack.last_mut() {
-                None => return Ok(produced),
+                None => return Ok(Ok(produced)),
                 Some(Frame::Object {
                     path,
                     members,
@@ -143,7 +171,7 @@ fn project_value_controlled(
                     if let Some(member) = members.get(*next) {
                         *next += 1;
                         cur_path = child_key_path(path, &member.key);
-                        cur_ast = assign_ast_id(seen, &cur_path);
+                        cur_ast = assign_ast_id(&mut seen, &cur_path);
                         cur_val = &member.value;
                         break;
                     }
@@ -175,7 +203,7 @@ fn project_value_controlled(
                         let idx = *next;
                         *next += 1;
                         cur_path = child_index_path(path, idx);
-                        cur_ast = assign_ast_id(seen, &cur_path);
+                        cur_ast = assign_ast_id(&mut seen, &cur_path);
                         cur_val = item;
                         break;
                     }
