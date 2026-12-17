@@ -17,7 +17,6 @@ use merman_render_graph::usecase::{
 mod canonical;
 
 #[cfg(feature = "native-compact")]
-#[allow(dead_code)]
 pub(crate) fn with_native_compact_scene<T>(
     prepared: &UsecasePreparedArtifact,
     model: &UsecaseDiagramModel,

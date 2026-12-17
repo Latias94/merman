@@ -427,6 +427,68 @@ pub(crate) fn with_native_compact_family_scene<T>(
                 visit,
             )
         }
+        #[cfg(feature = "diagram-swimlane")]
+        crate::family::BuiltinFamilyArtifact::Swimlane(artifact) => {
+            crate::svg::parity::flowchart::with_native_compact_swimlane_scene(
+                artifact,
+                metadata,
+                &execution,
+                include_interactions,
+                visit,
+            )
+        }
+        #[cfg(all(
+            feature = "diagram-swimlane",
+            any(feature = "layout-grid", feature = "layout-layered")
+        ))]
+        crate::family::BuiltinFamilyArtifact::SwimlaneFlowchart(artifact) => {
+            crate::svg::parity::flowchart::with_native_compact_swimlane_flowchart_scene(
+                artifact,
+                metadata,
+                &execution,
+                include_interactions,
+                visit,
+            )
+        }
+        #[cfg(feature = "diagram-block")]
+        crate::family::BuiltinFamilyArtifact::Block(artifact) => {
+            crate::svg::parity::block::with_native_compact_block_scene(
+                artifact, metadata, &execution, visit,
+            )
+        }
+        #[cfg(feature = "diagram-mindmap")]
+        crate::family::BuiltinFamilyArtifact::Mindmap(artifact) => {
+            crate::svg::parity::mindmap::with_native_compact_scene(
+                artifact, metadata, &execution, visit,
+            )
+        }
+        #[cfg(all(feature = "diagram-architecture", feature = "layout-shoal-flat"))]
+        crate::family::BuiltinFamilyArtifact::Architecture(artifact) => {
+            crate::svg::parity::architecture::with_native_compact_scene(
+                artifact, metadata, &execution, visit,
+            )
+        }
+        #[cfg(feature = "diagram-requirement")]
+        crate::family::BuiltinFamilyArtifact::Requirement(artifact) => {
+            crate::svg::parity::requirement::with_native_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.paint_theme(),
+                metadata,
+                &execution,
+                visit,
+            )
+        }
+        #[cfg(feature = "diagram-usecase")]
+        crate::family::BuiltinFamilyArtifact::Usecase(pair) => {
+            crate::svg::parity::usecase::with_native_compact_scene(
+                pair.layout(),
+                pair.semantic(),
+                metadata,
+                &execution,
+                visit,
+            )
+        }
         _ => Err(crate::family::compact_family_unavailable()),
     };
     execution.finish_diagram_id_projection()?;

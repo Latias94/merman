@@ -14,7 +14,6 @@ use merman_render_structured::block::{self, BlockSvgContext};
 mod orthogonal_tests;
 
 #[cfg(feature = "native-compact")]
-#[allow(dead_code)]
 pub(crate) fn with_native_compact_block_scene<T>(
     artifact: &crate::family::BlockFamilyArtifact<'_>,
     metadata: &merman_model::presentation::PresentationMetadata,

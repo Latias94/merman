@@ -289,7 +289,8 @@ pub fn with_native_compact_scene<T>(
         .map(|marker| marker.compact(arrow_ink))
         .collect();
     let mut groups = Vec::new();
-    let mut bounds = layout.bounds.as_ref().map(bounds_rect);
+    let mut bounds = None;
+    let mut painted_ink = None;
     let mut group_paths = Vec::new();
     let mut emitted = vec![false; model.groups.len()];
     let group_stroke = SceneStroke {
@@ -334,8 +335,9 @@ pub fn with_native_compact_scene<T>(
                     stroke: Some(group_stroke),
                 },
             }));
+            include(&mut bounds, frame);
             include(
-                &mut bounds,
+                &mut painted_ink,
                 frame.inflate(settings.group_stroke_outset, settings.group_stroke_outset),
             );
             groups.push(group);
@@ -386,10 +388,11 @@ pub fn with_native_compact_scene<T>(
                     stroke: Some(stroke),
                 },
             );
+            let path_box = path.bounding_box();
+            include(&mut bounds, path_box);
             include(
-                &mut bounds,
-                path.bounding_box()
-                    .inflate(stroke.width / 2.0, stroke.width / 2.0),
+                &mut painted_ink,
+                path_box.inflate(stroke.width / 2.0, stroke.width / 2.0),
             );
         }
         for (width, tip, lead, reference) in [
@@ -452,10 +455,11 @@ pub fn with_native_compact_scene<T>(
                         stroke: None,
                     },
                 );
+                let arrow_box = Rect::from_points((tip.x, tip.y), (base[0], base[1]));
+                include(&mut bounds, arrow_box);
                 include(
-                    &mut bounds,
-                    Rect::from_points((tip.x, tip.y), (base[0], base[1]))
-                        .inflate(width / 2.0, width / 2.0),
+                    &mut painted_ink,
+                    arrow_box.inflate(width / 2.0, width / 2.0),
                 );
             }
         }
@@ -476,7 +480,15 @@ pub fn with_native_compact_scene<T>(
                 }));
                 include(&mut bounds, plate);
             }
-            paint_rows(&mut group, caption, text_style, &[], context, &mut bounds)?;
+            paint_rows(
+                &mut group,
+                caption,
+                text_style,
+                &[],
+                context,
+                &mut bounds,
+                &mut painted_ink,
+            )?;
             edge_labels.push(group);
         }
     }
@@ -531,8 +543,9 @@ pub fn with_native_compact_scene<T>(
                         theme.stroke_width,
                     )?,
                 }));
+                include(&mut bounds, frame);
                 include(
-                    &mut bounds,
+                    &mut painted_ink,
                     frame.inflate(theme.stroke_width / 2.0, theme.stroke_width / 2.0),
                 );
             }
@@ -548,7 +561,15 @@ pub fn with_native_compact_scene<T>(
                 include(&mut bounds, frame);
             }
             if let Some(title) = &services[index] {
-                paint_rows(&mut group, title, text_style, &[], context, &mut bounds)?;
+                paint_rows(
+                    &mut group,
+                    title,
+                    text_style,
+                    &[],
+                    context,
+                    &mut bounds,
+                    &mut painted_ink,
+                )?;
             }
             service_index += 1;
         }
@@ -586,11 +607,13 @@ pub fn with_native_compact_scene<T>(
                 geometry.group_title_row_widths(index),
                 context,
                 &mut bounds,
+                &mut painted_ink,
             )?;
         }
         groups.push(group);
     }
-    let mut bounds = bounds.unwrap_or(Rect::new(0.0, 0.0, 1.0, 1.0));
+    let mut bounds =
+        bounds.unwrap_or_else(|| Rect::new(0.0, 0.0, settings.icon_size_px, settings.icon_size_px));
     let title = model
         .title
         .as_deref()
@@ -615,6 +638,8 @@ pub fn with_native_compact_scene<T>(
         }
     }
     let padding = settings.viewport_padding_px;
+    let padded = bounds.inflate(padding, padding);
+    let final_bounds = painted_ink.map_or(padded, |ink| padded.union(ink));
     let metadata = SceneMetadata {
         title: model.acc_title.as_deref().or(title),
         description: model.acc_descr.as_deref(),
@@ -622,7 +647,7 @@ pub fn with_native_compact_scene<T>(
     with_scene_and_markers(
         &groups,
         &markers,
-        viewport(bounds.inflate(padding, padding), &context.viewport, canvas)?,
+        viewport(final_bounds, &context.viewport, canvas)?,
         metadata,
         meter,
         |scene| visit(scene, SceneEdgeLayers::default(), context.diagram_id),
@@ -682,6 +707,7 @@ fn paint_rows<'a>(
     widths: &[f64],
     context: &ArchitectureSvgContext<'_>,
     bounds: &mut Option<Rect>,
+    painted_ink: &mut Option<Rect>,
 ) -> Result<()> {
     for (row, text) in caption.rows.iter().enumerate() {
         context.work_meter.charge_emit_work(1 + text.len())?;
@@ -700,7 +726,7 @@ fn paint_rows<'a>(
             if let Some(&width) = widths.get(row).filter(|width| **width > 0.0) {
                 label = label.with_exact_width(width)?;
             }
-            include(bounds, label.bounds());
+            include(painted_ink, label.bounds());
             group.push_label(label);
         }
     }

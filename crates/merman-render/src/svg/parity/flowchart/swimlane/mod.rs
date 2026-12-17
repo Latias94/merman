@@ -1,7 +1,6 @@
 use super::*;
 
 #[cfg(all(feature = "diagram-swimlane", feature = "native-compact"))]
-#[allow(dead_code)]
 pub(crate) fn with_native_compact_swimlane_scene<T>(
     artifact: &crate::family::FlowchartFamilyArtifact<SwimlaneLayout>,
     metadata: &merman_model::presentation::PresentationMetadata,
@@ -24,7 +23,6 @@ pub(crate) fn with_native_compact_swimlane_scene<T>(
     feature = "native-compact",
     any(feature = "layout-grid", feature = "layout-layered")
 ))]
-#[allow(dead_code)]
 pub(crate) fn with_native_compact_swimlane_flowchart_scene<T>(
     artifact: &crate::family::FlowchartFamilyArtifact<FlowchartLayout>,
     metadata: &merman_model::presentation::PresentationMetadata,

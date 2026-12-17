@@ -319,6 +319,7 @@ pub fn with_native_compact_scene<T>(
     let mut bounds = layout.bounds.as_ref().map_or(Rect::ZERO, |bounds| {
         Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y)
     });
+    let mut painted_ink = bounds;
     let connector = binding.canonical_stroke_width(&config_view);
     let edge_ink = ink(&binding.relation_color)?;
     #[cfg(feature = "layout-shoal")]
@@ -376,11 +377,13 @@ pub fn with_native_compact_scene<T>(
             plan.marker_end.then_some(SceneMarkerRef(1)),
         );
         let outset = if plan.marker_start || plan.marker_end {
-            connector / 2.0 + 20.0
+            connector / 2.0 + 10.0
         } else {
             connector / 2.0
         };
-        bounds = bounds.union(path.bounding_box().inflate(outset, outset));
+        let path_box = path.bounding_box();
+        bounds = bounds.union(path_box);
+        painted_ink = painted_ink.union(path_box.inflate(outset, outset));
         groups.push(group);
         if let Some((seat, caption)) = edge.label.as_ref().zip(caption.as_deref()) {
             #[cfg(feature = "layout-shoal")]
@@ -444,7 +447,9 @@ pub fn with_native_compact_scene<T>(
             radius,
             paint: paint(&visual.fill, &visual.stroke, visual.stroke_width)?,
         }));
-        bounds = bounds.union(frame.inflate(visual.stroke_width / 2.0, visual.stroke_width / 2.0));
+        bounds = bounds.union(frame);
+        painted_ink =
+            painted_ink.union(frame.inflate(visual.stroke_width / 2.0, visual.stroke_width / 2.0));
         let divider = plan.divider_y_offset.map(|offset| node.y + offset);
         if let Some((native, bottom)) = native.zip(divider).filter(|_| !visual.source_owns_fill) {
             let inset = visual.stroke_width / 2.0;
@@ -581,10 +586,11 @@ pub fn with_native_compact_scene<T>(
     }
     let canvas = canvas.map(|color| ink(&color.to_string())).transpose()?;
     let padding = settings.viewport_padding;
+    let final_bounds = bounds.inflate(padding, padding).union(painted_ink);
     with_scene_and_markers(
         &groups,
         &markers,
-        viewport(bounds.inflate(padding, padding), &context.viewport, canvas)?,
+        viewport(final_bounds, &context.viewport, canvas)?,
         SceneMetadata {
             title: model.acc_title.as_deref().or(title),
             description: model.acc_descr.as_deref(),

@@ -364,6 +364,7 @@ pub fn with_native_compact_scene<T>(
         paint_bounds.max_x,
         paint_bounds.max_y,
     );
+    let mut painted_ink = bounds;
     let mut groups = Vec::new();
     let mut captions = Vec::new();
     #[cfg(feature = "layout-shoal")]
@@ -457,11 +458,11 @@ pub fn with_native_compact_scene<T>(
         );
         let tab = Rect::new(tab_x, frame.y0, tab_x + tab_width, frame.y0 + tab_height);
         if plan.package && !is_canonical {
-            push_rect(&mut group, tab, paint, &mut bounds);
+            push_rect(&mut group, tab, paint, &mut bounds, &mut painted_ink);
         }
-        push_rect(&mut group, body, paint, &mut bounds);
+        push_rect(&mut group, body, paint, &mut bounds, &mut painted_ink);
         if plan.package && is_canonical {
-            push_rect(&mut group, tab, paint, &mut bounds);
+            push_rect(&mut group, tab, paint, &mut bounds, &mut painted_ink);
         }
         let anchor = placed_title.map_or_else(
             || {
@@ -618,11 +619,13 @@ pub fn with_native_compact_scene<T>(
         );
         let outset = stroke.width / 2.0
             + if refs.iter().any(Option::is_some) {
-                12.0
+                6.0
             } else {
                 0.0
             };
-        bounds = bounds.union(path.bounding_box().inflate(outset, outset));
+        let path_box = path.bounding_box();
+        bounds = bounds.union(path_box);
+        painted_ink = painted_ink.union(path_box.inflate(outset, outset));
         groups.push(group);
         if let Some(((plan, rows), seat)) = plan
             .label
@@ -658,6 +661,7 @@ pub fn with_native_compact_scene<T>(
                         stroke: None,
                     },
                     &mut bounds,
+                    &mut painted_ink,
                 );
             } else {
                 return Err(unsupported("usecase-transparent-caption"));
@@ -782,10 +786,9 @@ pub fn with_native_compact_scene<T>(
                     shape
                 },
             );
-            bounds = bounds.union(
-                Rect::from_center_size((node.x, node.y), (node.width, node.height))
-                    .inflate(1.0, 1.0),
-            );
+            let actor_box = Rect::from_center_size((node.x, node.y), (node.width, node.height));
+            bounds = bounds.union(actor_box);
+            painted_ink = painted_ink.union(actor_box.inflate(1.0, 1.0));
             name_y = node.y + actor::name_bounds(plan, placement.caption_top).center().y;
             stereo_y = node.y + placement.caption_top + stereo_height / 2.0;
         } else {
@@ -814,9 +817,10 @@ pub fn with_native_compact_scene<T>(
                         stroke,
                     );
                 }
-                bounds = bounds.union(frame.inflate(1.0, 1.0));
+                bounds = bounds.union(frame);
+                painted_ink = painted_ink.union(frame.inflate(1.0, 1.0));
             } else {
-                push_rect(&mut group, frame, shape, &mut bounds);
+                push_rect(&mut group, frame, shape, &mut bounds, &mut painted_ink);
             }
             name_y += (stereo_height + gap) / 2.0;
         }
@@ -893,7 +897,11 @@ pub fn with_native_compact_scene<T>(
     with_scene_and_markers(
         &groups,
         &markers,
-        viewport(bounds.inflate(padding, padding), &context.viewport, canvas)?,
+        viewport(
+            bounds.inflate(padding, padding).union(painted_ink),
+            &context.viewport,
+            canvas,
+        )?,
         SceneMetadata {
             title: model.acc_title.as_deref().or(title),
             description: model.acc_description.as_deref(),
@@ -903,9 +911,16 @@ pub fn with_native_compact_scene<T>(
     )
 }
 
-fn push_rect(group: &mut PositionedGroup<'_>, frame: Rect, paint: ScenePaint, bounds: &mut Rect) {
+fn push_rect(
+    group: &mut PositionedGroup<'_>,
+    frame: Rect,
+    paint: ScenePaint,
+    bounds: &mut Rect,
+    painted_ink: &mut Rect,
+) {
     let outset = paint.stroke.map_or(0.0, |stroke| stroke.width / 2.0);
-    *bounds = bounds.union(frame.inflate(outset, outset));
+    *bounds = bounds.union(frame);
+    *painted_ink = painted_ink.union(frame.inflate(outset, outset));
     group.push(SceneItem::Rect(SceneRect {
         bounds: scene_box(frame),
         radius: 0.0,

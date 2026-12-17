@@ -11,7 +11,6 @@ use super::SvgExecution;
 mod shoal_tests;
 
 #[cfg(all(feature = "native-compact", feature = "layout-shoal-flat"))]
-#[allow(dead_code)]
 pub(crate) fn with_native_compact_scene<T>(
     artifact: &ArchitectureFamilyArtifact<'_>,
     metadata: &PresentationMetadata,

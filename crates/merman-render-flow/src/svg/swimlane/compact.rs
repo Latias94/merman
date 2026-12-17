@@ -175,6 +175,7 @@ fn project<T>(
     let work = ctx.work_meter;
     let mut groups = Vec::new();
     let mut bounds = None;
+    let mut painted_ink = None;
     work.charge_emit_work(request.layout.clusters.len())?;
     let clusters = hierarchy.painted_clusters();
     let palette_borders = request
@@ -226,6 +227,7 @@ fn project<T>(
             add_rect(
                 &mut group,
                 &mut bounds,
+                &mut painted_ink,
                 body,
                 0.0,
                 paint(
@@ -237,6 +239,7 @@ fn project<T>(
             add_rect(
                 &mut group,
                 &mut bounds,
+                &mut painted_ink,
                 header,
                 0.0,
                 paint(
@@ -260,6 +263,7 @@ fn project<T>(
             add_rect(
                 &mut group,
                 &mut bounds,
+                &mut painted_ink,
                 frame,
                 radius,
                 paint(
@@ -387,11 +391,13 @@ fn project<T>(
         );
         stroke.dash = (edge.edge.stroke_kind == FlowEdgeStroke::Dotted).then_some([2.0, 2.0]);
         let outset = if refs.iter().any(Option::is_some) {
-            16.0
+            8.0
         } else {
-            stroke.width * 2.0
+            stroke.width / 2.0
         };
-        include(&mut bounds, path.bounding_box().inflate(outset, outset));
+        let path_box = path.bounding_box();
+        include(&mut bounds, path_box);
+        include(&mut painted_ink, path_box.inflate(outset, outset));
         let mut group = PositionedGroup::new(edge.edge.id.as_str(), SceneRole::Edge);
         group.path_with_markers(
             path.elements().iter().map(scene_command).collect(),
@@ -424,6 +430,7 @@ fn project<T>(
                 add_rect(
                     &mut caption,
                     &mut bounds,
+                    &mut painted_ink,
                     backplate,
                     0.0,
                     ScenePaint {
@@ -511,6 +518,7 @@ fn project<T>(
         add_node_shape(
             &mut group,
             &mut bounds,
+            &mut painted_ink,
             shape,
             frame,
             &terminal.selection,
@@ -551,11 +559,9 @@ fn project<T>(
     groups.extend(captions);
     let bounds = bounds.ok_or_else(|| unsupported("swimlane empty scene"))?;
     let padding = request.render_config.diagram_padding;
-    let viewport = viewport(
-        bounds.inflate(padding, padding),
-        &services.root_viewport,
-        canvas,
-    )?;
+    let padded = bounds.inflate(padding, padding);
+    let final_bounds = painted_ink.map_or(padded, |ink| padded.union(ink));
+    let viewport = viewport(final_bounds, &services.root_viewport, canvas)?;
     let title = plain(request.model.acc_title.as_deref().unwrap_or(""), None, work)?;
     let description = plain(request.model.acc_descr.as_deref().unwrap_or(""), None, work)?;
     let metadata = SceneMetadata {
@@ -570,6 +576,7 @@ fn project<T>(
 fn add_node_shape(
     group: &mut PositionedGroup<'_>,
     bounds: &mut Option<Rect>,
+    painted_ink: &mut Option<Rect>,
     shape: FlowchartShape,
     frame: Rect,
     selection: &crate::style::node::PreparedNodeSelection,
@@ -586,7 +593,7 @@ fn add_node_shape(
                     .unwrap_or(5.0),
                 _ => selection.native_radius.map_or(0.0, f64::from),
             };
-            add_rect(group, bounds, frame, radius, paint);
+            add_rect(group, bounds, painted_ink, frame, radius, paint);
             return Ok(());
         }
         FlowchartShape::Circle => group.push(SceneItem::Circle(SceneCircle {
@@ -609,8 +616,9 @@ fn add_node_shape(
         FlowchartShape::Text => return Ok(()),
         _ => return Err(unsupported("swimlane node shape")),
     }
-    let outset = paint.stroke.map_or(0.0, |stroke| stroke.width * 2.0);
-    include(bounds, frame.inflate(outset, outset));
+    let outset = paint.stroke.map_or(0.0, |stroke| stroke.width / 2.0);
+    include(bounds, frame);
+    include(painted_ink, frame.inflate(outset, outset));
     Ok(())
 }
 
@@ -639,6 +647,7 @@ mod tests;
 fn add_rect(
     group: &mut PositionedGroup<'_>,
     bounds: &mut Option<Rect>,
+    painted_ink: &mut Option<Rect>,
     frame: Rect,
     radius: f64,
     paint: ScenePaint,
@@ -652,7 +661,8 @@ fn add_rect(
         paint,
     }));
     let outset = paint.stroke.map_or(0.0, |stroke| stroke.width / 2.0);
-    include(bounds, frame.inflate(outset, outset));
+    include(bounds, frame);
+    include(painted_ink, frame.inflate(outset, outset));
 }
 
 #[allow(clippy::too_many_arguments)]

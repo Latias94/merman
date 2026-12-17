@@ -89,6 +89,7 @@ pub fn with_block_compact_scene<T>(
 
     let mut groups = Vec::new();
     let mut bounds = None;
+    let mut painted_ink = None;
     let mut shapes = std::collections::HashMap::new();
     let node_width = theme.default_node_stroke_width();
     let mut ordinal = 0;
@@ -161,11 +162,10 @@ pub fn with_block_compact_scene<T>(
         )?;
         shape_items(&mut group, shape, paint, meter)?;
         let (left, top, right, bottom) = shape.rendered_extents();
-        let outset = paint.stroke.map_or(0.0, |stroke| stroke.width * 2.0);
-        include(
-            &mut bounds,
-            Rect::new(left, top, right, bottom).inflate(outset, outset),
-        );
+        let frame = Rect::new(left, top, right, bottom);
+        let outset = paint.stroke.map_or(0.0, |stroke| stroke.width / 2.0);
+        include(&mut bounds, frame);
+        include(&mut painted_ink, frame.inflate(outset, outset));
         let offset = shape.label_offset(
             node.block_type.as_str(),
             placed.label_height.unwrap_or_default(),
@@ -282,12 +282,14 @@ pub fn with_block_compact_scene<T>(
                 .flatten()
                 .map(|reference| {
                     let marker = &markers[reference.0];
-                    marker.width.max(marker.height) * 1.5
+                    marker.width.max(marker.height) / 2.0
                 })
-                .fold(width * 2.0, f64::max);
+                .fold(width / 2.0, f64::max);
+            let path_box = path.bounding_box();
+            include(&mut bounds, path_box);
             include(
-                &mut bounds,
-                path.bounding_box().inflate(marker_outset, marker_outset),
+                &mut painted_ink,
+                path_box.inflate(marker_outset, marker_outset),
             );
             let mut group = PositionedGroup::new(placed.id.as_str(), SceneRole::Edge);
             group.path_with_markers(
@@ -334,13 +336,17 @@ pub fn with_block_compact_scene<T>(
         .canvas_background
         .map(|color| ink(&color.to_string()))
         .transpose()?;
-    let viewport = viewport(
-        bounds
-            .unwrap_or(Rect::new(0.0, 0.0, 100.0, 100.0))
-            .inflate(5.0, 5.0),
-        &options.viewport,
-        canvas,
-    )?;
+    let ordinary_outset = if !layout.edges.is_empty() || !layout.shape_geometries.is_empty() {
+        css_width / 2.0
+    } else {
+        0.0
+    };
+    let padded = bounds
+        .unwrap_or(Rect::new(0.0, 0.0, 100.0, 100.0))
+        .inflate(ordinary_outset, ordinary_outset)
+        .inflate(5.0, 5.0);
+    let final_bounds = painted_ink.map_or(padded, |ink| padded.union(ink));
+    let viewport = viewport(final_bounds, &options.viewport, canvas)?;
     with_scene_and_markers(
         &groups,
         &markers,

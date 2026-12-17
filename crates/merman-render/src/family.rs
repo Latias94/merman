@@ -89,12 +89,28 @@ pub fn validate_svg_output_profile(
         cfg!(feature = "diagram-git-graph") && family == Some(DiagramFamilyId::GIT_GRAPH);
     let journey = cfg!(feature = "diagram-journey") && family == Some(DiagramFamilyId::JOURNEY);
     let c4 = cfg!(feature = "diagram-c4") && family == Some(DiagramFamilyId::C4);
+    let swimlane = cfg!(feature = "diagram-swimlane") && family == Some(DiagramFamilyId::SWIMLANE);
+    let block = cfg!(feature = "diagram-block") && family == Some(DiagramFamilyId::BLOCK);
+    let mindmap = cfg!(feature = "diagram-mindmap") && family == Some(DiagramFamilyId::MINDMAP);
+    let architecture = cfg!(all(
+        feature = "diagram-architecture",
+        feature = "layout-shoal-flat"
+    )) && family == Some(DiagramFamilyId::ARCHITECTURE);
+    let requirement =
+        cfg!(feature = "diagram-requirement") && family == Some(DiagramFamilyId::REQUIREMENT);
+    let usecase = cfg!(feature = "diagram-usecase") && family == Some(DiagramFamilyId::USECASE);
     if cfg!(feature = "native-compact")
         && (sequence
             || flowchart
             || agentflow
+            || swimlane
             || (graph_layout && (class || state))
             || er
+            || block
+            || mindmap
+            || architecture
+            || requirement
+            || usecase
             || kanban
             || packet
             || quadrant

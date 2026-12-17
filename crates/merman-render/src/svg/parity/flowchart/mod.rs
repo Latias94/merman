@@ -35,6 +35,14 @@ pub(crate) use merman_render_flow::svg::flowchart_marker_metrics;
 ))]
 pub(crate) use svg_emit::with_native_compact_flowchart_scene;
 pub(super) use svg_emit::{flowchart_edge_geometry, render_flowchart_svg_artifact};
+#[cfg(all(
+    feature = "native-compact",
+    feature = "diagram-swimlane",
+    any(feature = "layout-grid", feature = "layout-layered")
+))]
+pub(crate) use swimlane::with_native_compact_swimlane_flowchart_scene;
+#[cfg(all(feature = "native-compact", feature = "diagram-swimlane"))]
+pub(crate) use swimlane::with_native_compact_swimlane_scene;
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub(super) use swimlane::{render_swimlane_svg_artifact, swimlane_edge_geometry};
 

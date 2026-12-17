@@ -6,7 +6,6 @@ use super::SvgExecution;
 use crate::{Result, family::MindmapFamilyArtifact};
 
 #[cfg(feature = "native-compact")]
-#[allow(dead_code)]
 pub(crate) fn with_native_compact_scene<T>(
     artifact: &MindmapFamilyArtifact<'_>,
     metadata: &merman_model::presentation::PresentationMetadata,

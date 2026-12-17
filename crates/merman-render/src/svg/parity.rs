@@ -13,9 +13,9 @@ use merman_render_core::svg_css::{SvgDiagramIdProjection, SvgId};
     feature = "diagram-architecture",
     any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
 ))]
-mod architecture;
+pub(crate) mod architecture;
 #[cfg(feature = "diagram-block")]
-mod block;
+pub(crate) mod block;
 #[cfg(feature = "diagram-c4")]
 pub(crate) mod c4;
 #[cfg(feature = "diagram-class")]
@@ -51,7 +51,7 @@ mod info;
 #[cfg(feature = "diagram-journey")]
 mod journey;
 #[cfg(feature = "diagram-mindmap")]
-mod mindmap;
+pub(crate) mod mindmap;
 #[cfg(test)]
 mod path_bounds;
 #[cfg(feature = "diagram-pie")]
@@ -59,7 +59,7 @@ mod pie;
 #[cfg(feature = "diagram-quadrant-chart")]
 mod quadrantchart;
 #[cfg(feature = "diagram-requirement")]
-mod requirement;
+pub(crate) mod requirement;
 #[cfg(all(
     test,
     any(
@@ -100,7 +100,7 @@ mod timeline;
 )]
 use merman_render_core::svg_output::timing;
 #[cfg(feature = "diagram-usecase")]
-mod usecase;
+pub(crate) mod usecase;
 #[cfg(test)]
 mod util;
 #[cfg(feature = "diagram-zenuml")]

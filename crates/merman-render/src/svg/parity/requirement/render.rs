@@ -118,7 +118,6 @@ struct RequirementRoutePaint {
 }
 
 #[cfg(feature = "native-compact")]
-#[allow(dead_code)]
 pub(crate) fn with_native_compact_scene<T>(
     prepared: &crate::requirement::RequirementPreparedArtifact,
     model: &RequirementDiagramModel,

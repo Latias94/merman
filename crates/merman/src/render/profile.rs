@@ -219,13 +219,16 @@ pub(super) fn project_graphical_defaults(
         }
         if matches!(
             family_id,
+            DiagramFamilyId::FLOWCHART | DiagramFamilyId::AGENTFLOW | DiagramFamilyId::SWIMLANE
+        ) && (!frozen.explicit_config_owns_path("htmlLabels")
+            || frozen.get_bool("htmlLabels") == Some(false))
+        {
+            defaults.push(("flowchart.htmlLabels", json!(false)));
+        }
+        if matches!(
+            family_id,
             DiagramFamilyId::FLOWCHART | DiagramFamilyId::AGENTFLOW
         ) {
-            if !frozen.explicit_config_owns_path("htmlLabels")
-                || frozen.get_bool("htmlLabels") == Some(false)
-            {
-                defaults.push(("flowchart.htmlLabels", json!(false)));
-            }
             use family::GraphLayoutBackend;
             let backend = if prefer_shoal {
                 GraphLayoutBackend::Shoal
