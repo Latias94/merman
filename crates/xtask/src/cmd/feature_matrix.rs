@@ -3307,13 +3307,7 @@ path = '../local crate'
                 &[
                     (
                         "default",
-                        &[
-                            "all-diagrams",
-                            "svg",
-                            "layout-cytoscape",
-                            "layout-dagre",
-                            "layout-elk",
-                        ],
+                        &["all-diagrams", "svg", "layout-shoal", "native-compact"],
                     ),
                     ("complete-svg", &["svg", "layout-cytoscape", "layout-dagre"]),
                     ("complete-svg-elk", &["complete-svg", "layout-elk"]),

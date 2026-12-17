@@ -18,6 +18,7 @@
       "info",
       "ishikawa",
       "journey",
+      "json",
       "kanban",
       "mindmap",
       "packet",
@@ -75,7 +76,7 @@
     "offline": true,
     "third_party_cargo_lock_sha256": "91073fc558cae2b667bc98a0971afdef30a88b923eea18d6ee7b40d1c33d5e58",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4",
-    "artifact_profile_sha256": "6df7e0c7cbf10d0517c21bdb69af517bf6ecdbda75043d1f1ef2e86992b6a15c"
+    "artifact_profile_sha256": "797cf456eb4bfca3e9f63f941b6ccfa03a25b93a3a7c9f0de6e8ba7624b816f7"
   },
   "dependency_closure": {
     "package_count": 92,

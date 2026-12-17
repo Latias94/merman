@@ -6,17 +6,20 @@ use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use serde_json::json;
 
 fn render_paths(source: &str, color: &str, seed: u32) -> Vec<String> {
-    let engine = MermaidEngine::new().with_site_config(
-        merman_core::presentation::SourcePresentationConfig::from_value(json!({
-            "layout":"dagre", "theme":"default", "look":"neo", "htmlLabels":false,
-            "handDrawnSeed":seed,
-            "themeVariables": {
-                "noteBkgColor":color, "noteBorderColor":color,
-                "mainBkg":color, "nodeBorder":color, "lineColor":color,
-                "requirementBackground":color, "requirementBorderColor":color
-            }
-        })),
-    );
+    let mut site = json!({
+        "theme":"default", "look":"neo", "htmlLabels":false,
+        "handDrawnSeed":seed,
+        "themeVariables": {
+            "noteBkgColor":color, "noteBorderColor":color,
+            "mainBkg":color, "nodeBorder":color, "lineColor":color,
+            "requirementBackground":color, "requirementBorderColor":color
+        }
+    });
+    if !source.trim_start().starts_with("block") {
+        site["layout"] = json!("dagre");
+    }
+    let engine = MermaidEngine::new()
+        .with_site_config(merman_core::presentation::SourcePresentationConfig::from_value(site));
     let parsed = engine
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .expect("parse diagram")

@@ -304,7 +304,8 @@
       "team-overlap": ["Frontend", "Backend", "APIs"],
       "tea-shop-wardley-map": ["Tea Shop", "Cup of Tea", "Kettle"],
       "xy-series": [],
-      "zenuml-interaction": ["Alice", "Hello", "Reply"]
+      "zenuml-interaction": ["Alice", "Hello", "Reply"],
+      "json-document": ["service", "merman", "features"]
     },
     "empty_label_reasons": {
       "mermaid-version": "The info diagram displays the renderer's runtime version.",

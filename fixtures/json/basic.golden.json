@@ -1,0 +1,95 @@
+{
+  "diagramType": "json",
+  "model": {
+    "accDescr": null,
+    "accTitle": null,
+    "classDefs": [],
+    "direction": "LR",
+    "expanded": [],
+    "folded": [],
+    "root": {
+      "ast": "$",
+      "members": [
+        {
+          "key": "service",
+          "value": {
+            "ast": "service",
+            "path": "service",
+            "type": "string",
+            "value": "merman"
+          }
+        },
+        {
+          "key": "version",
+          "value": {
+            "ast": "version",
+            "path": "version",
+            "type": "string",
+            "value": "0.13.0"
+          }
+        },
+        {
+          "key": "features",
+          "value": {
+            "ast": "features",
+            "items": [
+              {
+                "ast": "features[0]",
+                "path": "features[0]",
+                "type": "string",
+                "value": "shoal"
+              },
+              {
+                "ast": "features[1]",
+                "path": "features[1]",
+                "type": "string",
+                "value": "compact"
+              },
+              {
+                "ast": "features[2]",
+                "path": "features[2]",
+                "type": "string",
+                "value": "json"
+              }
+            ],
+            "path": "features",
+            "type": "array"
+          }
+        },
+        {
+          "key": "limits",
+          "value": {
+            "ast": "limits",
+            "members": [
+              {
+                "key": "maxEdges",
+                "value": {
+                  "ast": "limits.maxEdges",
+                  "path": "limits.maxEdges",
+                  "text": "5000",
+                  "type": "number"
+                }
+              },
+              {
+                "key": "deterministic",
+                "value": {
+                  "ast": "limits.deterministic",
+                  "path": "limits.deterministic",
+                  "type": "boolean",
+                  "value": true
+                }
+              }
+            ],
+            "path": "limits",
+            "type": "object"
+          }
+        }
+      ],
+      "path": "$",
+      "type": "object"
+    },
+    "styled": [],
+    "title": null,
+    "type": "json"
+  }
+}

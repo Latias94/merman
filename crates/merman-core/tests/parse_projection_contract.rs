@@ -555,6 +555,7 @@ fn fixture_for(diagram_type: &str, family: &str) -> &'static str {
         "cynefin" => "cynefin/basic_domains_transitions.mmd",
         "usecase" => "usecase/basic.mmd",
         "agentflow" => "agentflow/basic.mmd",
+        "json" => "json/basic.mmd",
         family => panic!("add a legal projection sample for catalog family {family}"),
     }
 }

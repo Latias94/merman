@@ -295,7 +295,12 @@ fn mindmap_plan_and_outputs_share_the_registered_fallback() {
             || body.to_owned(),
             |layout| format!("---\nconfig:\n  layout: {layout}\n---\n{body}"),
         );
-        let parsed = parse(&source);
+        let parsed = MermaidEngine::new()
+            .with_compatibility_policy(merman_model::config::CompatibilityPolicy::Mermaid12)
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
         for (policy, ready) in [
             (RenderCapabilityPolicy::unrestricted(), compiled),
             (RenderCapabilityPolicy::deny_all(), false),

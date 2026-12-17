@@ -23,6 +23,7 @@ from artifact_profile_recipe import (  # noqa: E402
     load_artifact_profiles,
 )
 from verify_artifact_dependency_closures import (  # noqa: E402
+    FULL_SHOAL_PROFILE_IDS,
     HOST_CLOSURE_REFERENCE_TARGET,
     LINUX_REFERENCE_SCOPE,
     NATIVE_BINDING_FORBIDDEN_PACKAGES,
@@ -60,6 +61,44 @@ DAGRE_SVG_FIXTURE_PACKAGES = {
     "dugong-graphlib": (),
     "merman-render": ("layout-dagre",),
 }
+
+FULL_SHOAL_ENGINE_FEATURES = (
+    "adaptive",
+    "card-grid",
+    "compound",
+    "flat",
+    "grid",
+    "lanes",
+    "orthogonal-refinement",
+)
+
+
+def _add_fixture_features(
+    packages: dict[str, tuple[str, ...]],
+    package: str,
+    features: Sequence[str],
+) -> None:
+    existing = set(packages.get(package, ()))
+    existing.update(features)
+    packages[package] = tuple(sorted(existing))
+
+
+def apply_full_shoal_fixture(
+    packages: dict[str, tuple[str, ...]],
+    profile_id: str,
+    root_package: str,
+) -> dict[str, tuple[str, ...]]:
+    if profile_id not in FULL_SHOAL_PROFILE_IDS:
+        return packages
+    _add_fixture_features(packages, "merman-layout-shoal", FULL_SHOAL_ENGINE_FEATURES)
+    owners = {root_package, "merman-render"}
+    if root_package != "merman-render":
+        owners.add("merman")
+    if profile_id in NATIVE_BINDING_PROFILE_IDS or profile_id.startswith("sdk-"):
+        owners.add("merman-bindings-core")
+    for owner in owners:
+        _add_fixture_features(packages, owner, ("layout-shoal",))
+    return packages
 
 
 def recipe(
@@ -476,6 +515,7 @@ class VerificationCaseTests(unittest.TestCase):
                 self.assertNotIn("manatee", current.claim.forbidden_packages)
                 baseline = {name: () for name in current.claim.required_packages}
                 baseline.update(DAGRE_SVG_FIXTURE_PACKAGES)
+                apply_full_shoal_fixture(baseline, profile_id, current.recipe.package)
                 baseline.update({"fonttide": ("fs",), "merman-resvg": (), "merman-usvg": ()})
                 if "-native-" in profile_id:
                     baseline.update({"merman-krilla": (), "merman-krilla-svg": ()})
@@ -507,6 +547,7 @@ class VerificationCaseTests(unittest.TestCase):
             self.assertEqual(current.target, "wasm32-wasip1")
             baseline = {name: () for name in current.claim.required_packages}
             baseline.update(DAGRE_SVG_FIXTURE_PACKAGES)
+            apply_full_shoal_fixture(baseline, current.recipe.profile_id, current.recipe.package)
             baseline.update({"fonttide": ("fs",), "merman-resvg": (), "merman-usvg": ()})
             for feature in ("default", "cluster-fallback", "platform-query", "system-scan"):
                 with self.subTest(profile=current.recipe.profile_id, fonttide_feature=feature):
@@ -538,8 +579,10 @@ class VerificationCaseTests(unittest.TestCase):
                 if package == "fontdb" and not current.recipe.profile_id.endswith("standard"):
                     continue
                 with self.subTest(profile=current.recipe.profile_id, package=package, feature=feature):
+                    mutated = dict(baseline)
+                    _add_fixture_features(mutated, package, (feature,))
                     closure = parse_fixture_metadata(
-                        metadata_document(current.recipe.package, {**baseline, package: (feature,)}),
+                        metadata_document(current.recipe.package, mutated),
                         root_package=current.recipe.package,
                     )
                     self.assertIn(f"package {package!r} enables forbidden features: {feature}",
@@ -779,7 +822,15 @@ class DescriptorTests(unittest.TestCase):
     def test_static_svg_profile_covers_the_default_rust_feature_set(self) -> None:
         loaded = load_artifact_profile("rust-static-svg")
         manifest = tomllib.loads((SCRIPT_DIR.parent / loaded.manifest).read_text(encoding="utf-8"))
-        self.assertCountEqual(loaded.features, manifest["features"]["default"])
+        default_features = set(manifest["features"]["default"])
+        # ADR-0107: default Rust features are EPL-2.0-free (Shoal + native-compact),
+        # while rust-static-svg explicitly pins legacy layout backends alongside Shoal.
+        self.assertEqual(default_features, {"all-diagrams", "svg", "layout-shoal", "native-compact"})
+        self.assertCountEqual(
+            loaded.features,
+            (default_features - {"native-compact"})
+            | {"layout-cytoscape", "layout-dagre", "layout-elk"},
+        )
 
     def test_reference_profiles_are_default_empty_exact_recipes(self) -> None:
         expected = {
@@ -1165,6 +1216,7 @@ class ClaimTests(unittest.TestCase):
                 baseline["fonttide"] = ("fs",)
             if "layout-dagre" in current.recipe.features:
                 baseline.update(DAGRE_SVG_FIXTURE_PACKAGES)
+            apply_full_shoal_fixture(baseline, profile_id, current.recipe.package)
             allowed = ("system-fonts",) if explicit_system_fonts else ()
             forbidden = ("memmap-fonts",) if explicit_system_fonts else ("memmap-fonts", "system-fonts")
             for leak in (None, *forbidden):
@@ -1215,7 +1267,10 @@ class ClaimTests(unittest.TestCase):
                         if not normal_build and "layout-dagre" in current.recipe.features:
                             baseline.update(DAGRE_SVG_FIXTURE_PACKAGES)
                         if not normal_build and "layout-shoal" in current.recipe.features:
-                            baseline["merman-layout-shoal"] = ()
+                            if profile_id in FULL_SHOAL_PROFILE_IDS:
+                                apply_full_shoal_fixture(baseline, profile_id, current.recipe.package)
+                            else:
+                                baseline["merman-layout-shoal"] = ()
                         document = metadata_document(current.recipe.package, baseline)
                         closure = parse_fixture_metadata(document, root_package=current.recipe.package)
                         return check_case(current, closure, normal_build=normal_build)[0]
@@ -1267,23 +1322,26 @@ class ClaimTests(unittest.TestCase):
             for current in load_verification_cases()
             if current.recipe.profile_id == "c-abi-native"
         )
+        packages: dict[str, tuple[str, ...]] = {
+            "merman-ffi": (),
+            "fonttide": ("fs", "system-scan"),
+            "merman-cli": (),
+            "reqwest": (),
+            "tokio": (),
+            "uniffi_bindgen": (),
+        }
+        apply_full_shoal_fixture(packages, "c-abi-native", "merman-ffi")
         closure = parse_fixture_metadata(
-            metadata_document(
-                "merman-ffi",
-                {
-                    "merman-ffi": (),
-                    "fonttide": ("fs", "system-scan"),
-                    "merman-cli": (),
-                    "reqwest": (),
-                    "tokio": (),
-                    "uniffi_bindgen": (),
-                },
-            ),
+            metadata_document("merman-ffi", packages),
             root_package="merman-ffi",
         )
 
         failures, _ = check_case(
-            case("c-abi-native", loaded_claim=loaded_claim),
+            case(
+                "c-abi-native",
+                loaded_recipe=recipe("c-abi-native", package="merman-ffi", features=("layout-shoal",)),
+                loaded_claim=loaded_claim,
+            ),
             closure,
         )
 

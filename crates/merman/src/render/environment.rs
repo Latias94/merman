@@ -386,6 +386,12 @@ impl SvgEnvironment {
         self
     }
 
+    /// Controls whether supported graphical families prefer Shoal when no layout is authored.
+    pub fn with_prefer_shoal_layout(mut self, prefer: bool) -> Self {
+        self.prefer_shoal_layout = prefer;
+        self
+    }
+
     pub fn with_resource_policy(mut self, policy: RenderResourcePolicy) -> Self {
         self.backend = self.backend.with_resource_policy(policy);
         self

@@ -756,13 +756,16 @@ fn shoal_block_reserves_marker_room_for_a_caption_wider_than_the_grid_gap() {
 fn block_painted_captions_and_legacy_routes_keep_their_shafts() {
     let opaque = Color::rgb(250, 249, 248);
     for (layout, mode, canvas, paint) in [
-        ("shoal", Some("auto"), opaque, None),
-        ("shoal", Some("pill"), Color::TRANSPARENT, None),
-        ("shoal", None, Color::TRANSPARENT, Some("#123456")),
+        (Some("shoal"), Some("auto"), opaque, None),
+        (Some("shoal"), Some("pill"), Color::TRANSPARENT, None),
+        (Some("shoal"), None, Color::TRANSPARENT, Some("#123456")),
         #[cfg(feature = "layout-dagre")]
-        ("dagre", Some("transparent"), Color::TRANSPARENT, None),
+        (None, Some("transparent"), Color::TRANSPARENT, None),
     ] {
-        let mut config = json!({ "layout": layout });
+        let mut config = match layout {
+            Some(layout) => json!({ "layout": layout }),
+            None => json!({}),
+        };
         if let Some(paint) = paint {
             config["themeVariables"] = json!({ "edgeLabelBackground": paint });
         }

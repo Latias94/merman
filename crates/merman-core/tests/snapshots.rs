@@ -245,7 +245,8 @@ fn snapshot_value(diagram_type: &str, mut model: Value) -> Value {
 
 #[test]
 fn fixtures_match_golden_snapshots() {
-    let fixtures = list_fixture_mmd_files(&fixtures_root());
+    let root = fixtures_root();
+    let fixtures = list_fixture_mmd_files(&root);
     assert!(
         !fixtures.is_empty(),
         "no fixtures found under {}",
@@ -264,6 +265,14 @@ fn fixtures_match_golden_snapshots() {
         let text = std::fs::read_to_string(&mmd_path)
             .unwrap_or_else(|e| panic!("failed to read fixture {}: {e}", mmd_path.display()));
         let fixture_engine = engine_for_fixture(&engine, &mmd_path);
+        let fixture_engine = if mmd_path
+            .strip_prefix(&root)
+            .is_ok_and(|rel| rel.starts_with("json"))
+        {
+            fixture_engine.with_compatibility_policy(merman_core::CompatibilityPolicy::Mermaid13)
+        } else {
+            fixture_engine
+        };
         let parsed = futures::executor::block_on(fixture_engine.parse_diagram(
             &text,
             ParseOptions {

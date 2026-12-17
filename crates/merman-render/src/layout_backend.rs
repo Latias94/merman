@@ -299,9 +299,15 @@ mod tests {
 
     #[test]
     fn preserves_the_selected_registered_elk_algorithm() {
+        let expected_elk = |algorithm| {
+            if crate::layout_elk_available() || !crate::layout_dagre_available() {
+                Backend::Elk(algorithm)
+            } else {
+                Backend::Dagre
+            }
+        };
         for (name, algorithm) in [
             ("elk", ElkRootAlgorithm::Layered),
-            ("elk.layered", ElkRootAlgorithm::Layered),
             ("elk.stress", ElkRootAlgorithm::Stress),
             ("elk.force", ElkRootAlgorithm::Force),
             ("elk.mrtree", ElkRootAlgorithm::MrTree),
@@ -309,15 +315,12 @@ mod tests {
             ("elk.box", ElkRootAlgorithm::Box),
             ("elk.rectpacking", ElkRootAlgorithm::Rectpacking),
         ] {
-            let expected = if crate::layout_elk_available() || !crate::layout_dagre_available() {
-                Backend::Elk(algorithm)
-            } else {
-                Backend::Dagre
-            };
-            assert_eq!(flowchart(name), expected, "{name}");
+            assert_eq!(flowchart(name), expected_elk(algorithm), "{name}");
         }
+        // Under Mermaid12 (ADR-0107), `elk.layered` is ignored and falls back to Dagre.
         for name in [
             "dagre",
+            "elk.layered",
             "elk.radial",
             "elk.sporeoverlap",
             "ELK",
@@ -326,6 +329,23 @@ mod tests {
         ] {
             assert_eq!(flowchart(name), Backend::Dagre, "{name}");
         }
+        // Under Mermaid13, `elk.layered` selects the registered ELK layered algorithm.
+        let strict_parts = FrozenPresentationConfigParts::new(
+            merman_model::MermaidConfig::from_value(json!({"layout": "elk.layered"})),
+        )
+        .with_compatibility_policy(CompatibilityPolicy::Mermaid13);
+        let strict_cfg = PresentationConfig::try_from_frozen_parts_controlled(
+            strict_parts,
+            &merman_model::resources::InputResourcePolicy::default(),
+            &merman_model::OperationControl::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            resolve(DiagramFamilyId::FLOWCHART, "flowchart-v2", &strict_cfg).unwrap(),
+            expected_elk(ElkRootAlgorithm::Layered),
+            "mermaid13 elk.layered"
+        );
     }
 
     #[test]

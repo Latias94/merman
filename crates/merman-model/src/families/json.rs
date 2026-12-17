@@ -14,9 +14,10 @@ const MAX_JSON_DESER_DEPTH: usize = crate::MAX_DIAGRAM_NESTING_DEPTH;
 pub const DEFAULT_JSON_DIRECTION: &str = "LR";
 
 /// A single value in a JSON or YAML diagram document.
-#[derive(Debug, Eq, Serialize)]
+#[derive(Debug, Default, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum JsonValue {
+    #[default]
     Null,
     Bool {
         value: bool,
@@ -41,12 +42,6 @@ pub enum JsonValue {
 
 fn is_false(value: &bool) -> bool {
     !*value
-}
-
-impl Default for JsonValue {
-    fn default() -> Self {
-        Self::Null
-    }
 }
 
 impl PartialEq for JsonValue {
@@ -573,11 +568,12 @@ impl JsonDiagramModel {
         let mut items = 1usize;
         let mut text_bytes = self.direction.len();
         let mut nesting_depth = 1usize;
-        for opt in [&self.title, &self.acc_title, &self.acc_descr] {
-            if let Some(text) = opt {
-                items = items.saturating_add(1);
-                text_bytes = text_bytes.saturating_add(text.len());
-            }
+        for text in [&self.title, &self.acc_title, &self.acc_descr]
+            .into_iter()
+            .flatten()
+        {
+            items = items.saturating_add(1);
+            text_bytes = text_bytes.saturating_add(text.len());
         }
         for def in &self.class_defs {
             items = items.saturating_add(1 + def.styles.len());

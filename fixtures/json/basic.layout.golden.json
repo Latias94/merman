@@ -1,0 +1,195 @@
+{
+  "diagramType": "json",
+  "layout": {
+    "JsonDiagram": {
+      "boxes": [
+        {
+          "collapsed": false,
+          "height": 114.0,
+          "id": "#0",
+          "rows": [
+            {
+              "height": 28.5,
+              "key": "service",
+              "keyWidth": 43.0,
+              "kind": "string",
+              "lines": [
+                "merman"
+              ],
+              "yOffset": 0.0
+            },
+            {
+              "height": 28.5,
+              "key": "version",
+              "keyWidth": 43.0,
+              "kind": "string",
+              "lines": [
+                "0.13.0"
+              ],
+              "yOffset": 28.5
+            },
+            {
+              "height": 28.5,
+              "key": "features",
+              "keyWidth": 43.0,
+              "kind": "containerRef",
+              "lines": [
+                "[3 items]"
+              ],
+              "yOffset": 57.0
+            },
+            {
+              "height": 28.5,
+              "key": "limits",
+              "keyWidth": 43.0,
+              "kind": "containerRef",
+              "lines": [
+                "{2 keys}"
+              ],
+              "yOffset": 85.5
+            }
+          ],
+          "width": 125.75,
+          "x": 16.0,
+          "y": 64.25
+        },
+        {
+          "badge": "[3]",
+          "collapsed": false,
+          "header": "features",
+          "height": 111.5,
+          "id": "#1",
+          "rows": [
+            {
+              "height": 28.5,
+              "key": "[0]",
+              "keyWidth": 15.25,
+              "kind": "string",
+              "lines": [
+                "shoal"
+              ],
+              "yOffset": 26.0
+            },
+            {
+              "height": 28.5,
+              "key": "[1]",
+              "keyWidth": 15.25,
+              "kind": "string",
+              "lines": [
+                "compact"
+              ],
+              "yOffset": 54.5
+            },
+            {
+              "height": 28.5,
+              "key": "[2]",
+              "keyWidth": 15.25,
+              "kind": "string",
+              "lines": [
+                "json"
+              ],
+              "yOffset": 83.0
+            }
+          ],
+          "width": 91.25,
+          "x": 189.75,
+          "y": 16.0
+        },
+        {
+          "badge": "{2}",
+          "collapsed": false,
+          "header": "limits",
+          "height": 83.0,
+          "id": "#2",
+          "rows": [
+            {
+              "height": 28.5,
+              "key": "maxEdges",
+              "keyWidth": 68.625,
+              "kind": "number",
+              "lines": [
+                "5000"
+              ],
+              "yOffset": 26.0
+            },
+            {
+              "height": 28.5,
+              "key": "deterministic",
+              "keyWidth": 68.625,
+              "kind": "bool",
+              "lines": [
+                "true"
+              ],
+              "yOffset": 54.5
+            }
+          ],
+          "width": 130.625,
+          "x": 189.75,
+          "y": 143.5
+        }
+      ],
+      "direction": "LR",
+      "edges": [
+        {
+          "ctrl1": [
+            162.25,
+            135.5
+          ],
+          "ctrl2": [
+            162.25,
+            71.75
+          ],
+          "end": [
+            182.75,
+            71.75
+          ],
+          "fromBox": 0.0,
+          "fromRow": 2.0,
+          "start": [
+            141.75,
+            135.5
+          ],
+          "toBox": 1.0
+        },
+        {
+          "ctrl1": [
+            162.25,
+            164.0
+          ],
+          "ctrl2": [
+            162.25,
+            185.0
+          ],
+          "end": [
+            182.75,
+            185.0
+          ],
+          "fromBox": 0.0,
+          "fromRow": 3.0,
+          "start": [
+            141.75,
+            164.0
+          ],
+          "toBox": 2.0
+        }
+      ],
+      "height": 242.5,
+      "palette": {
+        "badgeColor": "#475569",
+        "boolColor": "#6b21a8",
+        "boxFill": "#ECECFF",
+        "boxStroke": "#9370DB",
+        "divider": "#e2e8f0",
+        "edgeColor": "#333333",
+        "headerFill": "#ffffde",
+        "keyColor": "#1e3a8a",
+        "nullColor": "#64748b",
+        "numberColor": "#9a3412",
+        "stringColor": "#166534",
+        "textColor": "#333"
+      },
+      "useMaxWidth": true,
+      "width": 336.375
+    }
+  }
+}

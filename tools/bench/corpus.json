@@ -2537,6 +2537,16 @@
       "quality": ["svg_sanity", "dom_compare"]
     },
     {
+      "name": "json_basic",
+      "family": "json",
+      "size": "small",
+      "category": "standard",
+      "source": "fixtures/json/basic.mmd",
+      "suites": ["cross_family"],
+      "features": ["nodes", "edges", "containers"],
+      "quality": ["svg_sanity"]
+    },
+    {
       "name": "frontmatter_basic",
       "family": "frontmatter",
       "size": "small",

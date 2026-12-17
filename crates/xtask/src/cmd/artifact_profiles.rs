@@ -1465,12 +1465,19 @@ mod tests {
                 "layout-cytoscape",
                 "layout-dagre",
                 "layout-elk",
+                "layout-shoal",
                 "svg"
             ])
         );
         assert_eq!(
             value["profiles"][index]["expected"]["capabilities"],
-            json!(["layout-cytoscape", "layout-dagre", "layout-elk", "svg"])
+            json!([
+                "layout-cytoscape",
+                "layout-dagre",
+                "layout-elk",
+                "layout-shoal",
+                "svg"
+            ])
         );
     }
 

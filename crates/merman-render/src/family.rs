@@ -2903,7 +2903,6 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                 | DiagramFamilyId::ARCHITECTURE
                 | DiagramFamilyId::FLOWCHART
                 | DiagramFamilyId::AGENTFLOW
-                | DiagramFamilyId::SWIMLANE
                 | DiagramFamilyId::REQUIREMENT,
                 Some(observation),
                 Some(width),

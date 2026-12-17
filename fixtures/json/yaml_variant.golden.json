@@ -1,0 +1,67 @@
+{
+  "diagramType": "json",
+  "model": {
+    "accDescr": null,
+    "accTitle": null,
+    "classDefs": [],
+    "direction": "LR",
+    "expanded": [],
+    "folded": [],
+    "root": {
+      "ast": "$",
+      "members": [
+        {
+          "key": "service",
+          "value": {
+            "ast": "service",
+            "path": "service",
+            "type": "string",
+            "value": "merman"
+          }
+        },
+        {
+          "key": "layout",
+          "value": {
+            "ast": "layout",
+            "path": "layout",
+            "type": "string",
+            "value": "shoal"
+          }
+        },
+        {
+          "key": "profiles",
+          "value": {
+            "ast": "profiles",
+            "items": [
+              {
+                "ast": "profiles[0]",
+                "path": "profiles[0]",
+                "type": "string",
+                "value": "native"
+              },
+              {
+                "ast": "profiles[1]",
+                "path": "profiles[1]",
+                "type": "string",
+                "value": "wasi"
+              },
+              {
+                "ast": "profiles[2]",
+                "path": "profiles[2]",
+                "type": "string",
+                "value": "web"
+              }
+            ],
+            "path": "profiles",
+            "type": "array"
+          }
+        }
+      ],
+      "path": "$",
+      "type": "object"
+    },
+    "styled": [],
+    "title": null,
+    "type": "json"
+  }
+}

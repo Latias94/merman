@@ -1501,6 +1501,7 @@ id1(Start)-->id2(Stop)
             let render = |layout: &str| {
                 let source = format!("---\nconfig:\n  layout: {layout}\n---\n{body}\n");
                 let parsed = MermaidEngine::new()
+                    .with_compatibility_policy(merman_model::config::CompatibilityPolicy::Mermaid12)
                     .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
                     .unwrap()
                     .unwrap()
@@ -1726,7 +1727,6 @@ id1(Start)-->id2(Stop)
                     RenderCapability::LayoutDagre
                 }),
             ),
-            ("sequenceDiagram\nA->>B: Hello", None),
             (
                 "swimlane-beta LR\nA --> B",
                 Some(RenderCapability::LayoutShoal),
@@ -1755,6 +1755,25 @@ id1(Start)-->id2(Stop)
                 "{source}"
             );
         }
+        // Under Mermaid13 (ADR-0107), explicit site `layout: shoal` fails closed on `sequence`.
+        let seq = engine
+            .parse_diagram_for_render_model_sync(
+                "sequenceDiagram\nA->>B: Hello",
+                ParseOptions::strict(),
+            )
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let seq_session = crate::environment::RenderEnvironment::deterministic()
+            .begin_session()
+            .unwrap();
+        assert!(matches!(
+            family::plan_render(&seq, &seq_session),
+            Err(Error::UnsupportedLayoutBackend {
+                backend: "shoal",
+                ref diagram_type,
+            }) if diagram_type == "sequence"
+        ));
     }
 
     #[cfg(feature = "layout-cytoscape")]

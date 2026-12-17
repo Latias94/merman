@@ -364,7 +364,7 @@ pub(crate) fn svg_request(
     diagram_id: Option<String>,
 ) -> merman::SvgRequest {
     merman::SvgRequest {
-        environment,
+        environment: environment.with_prefer_shoal_layout(false),
         layout,
         options: merman::svg::SvgRenderOptions {
             diagram_id,

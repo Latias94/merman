@@ -1,0 +1,132 @@
+{
+  "diagramType": "json",
+  "layout": {
+    "JsonDiagram": {
+      "boxes": [
+        {
+          "collapsed": false,
+          "height": 85.5,
+          "id": "#0",
+          "rows": [
+            {
+              "height": 28.5,
+              "key": "service",
+              "keyWidth": 39.25,
+              "kind": "string",
+              "lines": [
+                "merman"
+              ],
+              "yOffset": 0.0
+            },
+            {
+              "height": 28.5,
+              "key": "layout",
+              "keyWidth": 39.25,
+              "kind": "string",
+              "lines": [
+                "shoal"
+              ],
+              "yOffset": 28.5
+            },
+            {
+              "height": 28.5,
+              "key": "profiles",
+              "keyWidth": 39.25,
+              "kind": "containerRef",
+              "lines": [
+                "[3 items]"
+              ],
+              "yOffset": 57.0
+            }
+          ],
+          "width": 122.0,
+          "x": 16.0,
+          "y": 29.0
+        },
+        {
+          "badge": "[3]",
+          "collapsed": false,
+          "header": "profiles",
+          "height": 111.5,
+          "id": "#1",
+          "rows": [
+            {
+              "height": 28.5,
+              "key": "[0]",
+              "keyWidth": 15.25,
+              "kind": "string",
+              "lines": [
+                "native"
+              ],
+              "yOffset": 26.0
+            },
+            {
+              "height": 28.5,
+              "key": "[1]",
+              "keyWidth": 15.25,
+              "kind": "string",
+              "lines": [
+                "wasi"
+              ],
+              "yOffset": 54.5
+            },
+            {
+              "height": 28.5,
+              "key": "[2]",
+              "keyWidth": 15.25,
+              "kind": "string",
+              "lines": [
+                "web"
+              ],
+              "yOffset": 83.0
+            }
+          ],
+          "width": 86.5,
+          "x": 186.0,
+          "y": 16.0
+        }
+      ],
+      "direction": "LR",
+      "edges": [
+        {
+          "ctrl1": [
+            158.5,
+            100.25
+          ],
+          "ctrl2": [
+            158.5,
+            71.75
+          ],
+          "end": [
+            179.0,
+            71.75
+          ],
+          "fromBox": 0.0,
+          "fromRow": 2.0,
+          "start": [
+            138.0,
+            100.25
+          ],
+          "toBox": 1.0
+        }
+      ],
+      "height": 143.5,
+      "palette": {
+        "badgeColor": "#475569",
+        "boolColor": "#6b21a8",
+        "boxFill": "#ECECFF",
+        "boxStroke": "#9370DB",
+        "divider": "#e2e8f0",
+        "edgeColor": "#333333",
+        "headerFill": "#ffffde",
+        "keyColor": "#1e3a8a",
+        "nullColor": "#64748b",
+        "numberColor": "#9a3412",
+        "stringColor": "#166534",
+        "textColor": "#333"
+      },
+      "useMaxWidth": true,
+      "width": 288.5
+    }
+  }
+}

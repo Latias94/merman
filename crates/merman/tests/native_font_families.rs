@@ -399,7 +399,7 @@ fn timeline_wrap_probes_use_native_computed_length() {
 #[test]
 fn architecture_uses_native_canvas_advances() {
     let output = render(
-        "architecture-beta\nservice worker [Worker service with a long label]\n",
+        "---\nconfig:\n  layout: cose-bilkent\n---\narchitecture-beta\nservice worker [Worker service with a long label]\n",
         Some(font_context()),
     );
     assert_native_without_fallback(&output, "architecture");

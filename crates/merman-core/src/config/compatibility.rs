@@ -101,7 +101,7 @@ pub(crate) fn admits_root_overlay(key: &str, value: &Value) -> Option<bool> {
 pub(crate) fn admits_section_overlay(section: &str, key: &str, value: &Value) -> Option<bool> {
     if section == "json" {
         return Some(match key {
-            "maxValueWidth" => value.is_number(),
+            "maxValueWidth" | "useWidth" => value.is_number(),
             "collapseDepth" => value.is_u64() || value.is_i64(),
             "useMaxWidth" => value.is_boolean(),
             _ => false,

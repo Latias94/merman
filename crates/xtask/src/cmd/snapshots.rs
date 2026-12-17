@@ -226,6 +226,7 @@ pub(crate) fn update_layout_snapshots(args: Vec<String>) -> Result<(), XtaskErro
         ));
     let environment = layout_snapshot_environment().with_runtime_policy(runtime_policy.clone());
     let engine = merman::MermaidEngine::new()
+        .with_compatibility_policy(merman::CompatibilityPolicy::Mermaid12)
         .with_upstream_compat_site_config(layout_snapshot_site_config())
         .with_runtime_policy(runtime_policy);
     let layout_opts = merman_render::LayoutOptions::default();
@@ -243,6 +244,14 @@ pub(crate) fn update_layout_snapshots(args: Vec<String>) -> Result<(), XtaskErro
         let fixture_engine = match fixture_site_config_for_path(&mmd_path) {
             Some(site_config) => engine.clone().with_site_config(site_config),
             None => engine.clone(),
+        };
+        let fixture_engine = if mmd_path
+            .strip_prefix(crate::cmd::fixtures_root())
+            .is_ok_and(|rel| rel.starts_with("json"))
+        {
+            fixture_engine.with_compatibility_policy(merman::CompatibilityPolicy::Mermaid13)
+        } else {
+            fixture_engine
         };
         let parsed =
             match futures::executor::block_on(fixture_engine.parse_diagram_for_render_model(
@@ -843,6 +852,14 @@ pub(crate) fn update_snapshots(args: Vec<String>) -> Result<(), XtaskError> {
         let fixture_engine = match fixture_site_config_for_path(&mmd_path) {
             Some(site_config) => engine.clone().with_site_config(site_config),
             None => engine.clone(),
+        };
+        let fixture_engine = if mmd_path
+            .strip_prefix(crate::cmd::fixtures_root())
+            .is_ok_and(|rel| rel.starts_with("json"))
+        {
+            fixture_engine.with_compatibility_policy(merman::CompatibilityPolicy::Mermaid13)
+        } else {
+            fixture_engine
         };
 
         let parsed = match futures::executor::block_on(fixture_engine.parse_diagram(

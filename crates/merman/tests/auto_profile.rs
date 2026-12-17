@@ -208,13 +208,13 @@ mod compact {
         );
     }
 
-    #[cfg(all(feature = "diagram-sankey", feature = "diagram-mindmap"))]
+    #[cfg(all(feature = "diagram-sankey", feature = "diagram-ishikawa"))]
     #[test]
     fn unsupported_families_use_parity_without_compatible_default_projection() {
         let renderer = Renderer::new();
         for source in [
             "sankey-beta\nA,B,10\nB,C,6\n",
-            "mindmap\n root((Plan))\n  Ship",
+            "ishikawa-beta\n  Problem\n    Cause\n      Detail\n",
         ] {
             let automatic = render(&renderer, source, auto());
             let parity = render(&renderer, source, SvgRequest::default());
@@ -370,7 +370,9 @@ mod compact {
     #[cfg(feature = "diagram-mindmap")]
     #[test]
     fn auto_and_certified_output_preserve_mindmap_family_for_static_inline_contract() {
-        let source = "%%{init: {'layout':'tidy-tree'}}%%\nmindmap\n  root((Central))\n    Branch A\n      Leaf 1\n    Branch B\n";
+        // Use `theme: 'forest'` so Mindmap stays on Parity under Auto (v0.13 admits default
+        // Mindmap directly to NativeCompact) and exercises certified duplicate-ID handling.
+        let source = "%%{init: {'layout':'tidy-tree','theme':'forest'}}%%\nmindmap\n  root((Central))\n    Branch A\n      Leaf 1\n    Branch B\n";
         let renderer = Renderer::new();
         let session = merman::svg::RenderEnvironment::deterministic()
             .begin_session()

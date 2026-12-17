@@ -1458,6 +1458,41 @@
         "kind": "syntax",
         "claim": "Fixture demonstrates zenuml conditional flow."
       }
+    },
+    {
+      "diagramType": "json",
+      "id": "json-document",
+      "title": "JSON Document",
+      "category": "Data",
+      "order": 360,
+      "aliases": [
+        "json-beta",
+        "yaml",
+        "yaml-beta"
+      ],
+      "fixture": "fixtures/json/basic.mmd",
+      "evidence": {
+        "role": "family-baseline",
+        "claim": "Canonical json syntax and default rendering under Mermaid 13."
+      }
+    },
+    {
+      "diagramType": "json",
+      "id": "json-yaml-variant",
+      "title": "YAML Variant",
+      "category": "Data",
+      "order": 361,
+      "aliases": [
+        "yaml",
+        "yaml-beta",
+        "collapseDepth"
+      ],
+      "fixture": "fixtures/json/yaml_variant.mmd",
+      "evidence": {
+        "role": "variant",
+        "kind": "syntax",
+        "claim": "Fixture demonstrates the yaml header alias and collapseDepth config under the logical json family."
+      }
     }
   ]
 }

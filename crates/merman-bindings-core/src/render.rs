@@ -1415,21 +1415,37 @@ Missing ref: id2,after missing,1d
     #[cfg(all(feature = "draw-list", feature = "layout-dagre"))]
     #[test]
     fn draw_list_json_matches_prepared_source_for_supported_families() {
-        const CONFIG: &str = "---\nconfig:\n  layout: dagre\n  look: classic\n  theme: default\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n  class:\n    htmlLabels: false\n  state:\n    htmlLabels: false\n---\n";
+        const CONFIG_BODY: &str = "  look: classic\n  theme: default\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n  class:\n    htmlLabels: false\n  state:\n    htmlLabels: false\n---\n";
         let engine = crate::BindingEngine::new(b"").unwrap();
         let services = crate::BindingEngineServices::new();
-        for (family, diagram) in [
-            ("flowchart", "flowchart LR\nAlpha --> Beta"),
+        for (family, layout_line, diagram) in [
+            (
+                "flowchart",
+                "  layout: dagre\n",
+                "flowchart LR\nAlpha --> Beta",
+            ),
             #[cfg(feature = "diagram-sequence")]
-            ("sequence", "sequenceDiagram\nAlpha->>Beta: Ready"),
+            ("sequence", "", "sequenceDiagram\nAlpha->>Beta: Ready"),
             #[cfg(feature = "diagram-class")]
-            ("class", "classDiagram\nAlpha --> Beta : uses"),
+            (
+                "class",
+                "  layout: dagre\n",
+                "classDiagram\nAlpha --> Beta : uses",
+            ),
             #[cfg(feature = "diagram-state")]
-            ("state", "stateDiagram-v2\nAlpha --> Beta : next"),
+            (
+                "state",
+                "  layout: dagre\n",
+                "stateDiagram-v2\nAlpha --> Beta : next",
+            ),
             #[cfg(feature = "diagram-er")]
-            ("er", "erDiagram\nAlpha ||--o{ Beta : owns"),
+            (
+                "er",
+                "  layout: dagre\n",
+                "erDiagram\nAlpha ||--o{ Beta : owns",
+            ),
         ] {
-            let source = format!("{CONFIG}{diagram}");
+            let source = format!("---\nconfig:\n{layout_line}{CONFIG_BODY}{diagram}");
             let source = source.as_bytes();
             let prepared = engine
                 .prepare_source(source, crate::OperationControl::new())

@@ -428,7 +428,7 @@ block
 "#;
     let preset = Some((BuiltinPreset::Monograph, Appearance::Light));
     let (layout, svg) = render_with_preset(source, preset);
-    let (grid, _) = render_with_preset(&source.replace("layout: shoal", "layout: dagre"), preset);
+    let (grid, _) = render_with_preset(&source.replace("  layout: shoal\n", ""), preset);
     let doc = Document::parse(&svg).unwrap();
     assert!(layout["nodes"][1]["x"].as_f64() > grid["nodes"][1]["x"].as_f64());
     let mut captions: Vec<Rect> = Vec::new();
@@ -623,7 +623,7 @@ block
   style B fill:#123456,opacity:0.5
 "#;
     let (_, svg) = render_with_studio(source, Some(Appearance::Dark));
-    let dagre_source = source.replace("layout: shoal", "layout: dagre");
+    let dagre_source = source.replace("  layout: shoal\n", "");
     let (_, themed_dagre) = render_with_studio(&dagre_source, Some(Appearance::Dark));
     let (_, classic_dagre) = render_with_studio(&dagre_source, None);
     let doc = Document::parse(&svg).unwrap();
