@@ -237,6 +237,7 @@ fn assert_struck_title_overlay<'a>(
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn shoal_unavoidable_title_halo_uses_the_composite_fill_in_svg_and_resvg() {
     for (keyword, group_keyword) in [
         ("flowchart", "subgraph"),
@@ -282,6 +283,7 @@ fn shoal_unavoidable_title_halo_uses_the_composite_fill_in_svg_and_resvg() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn shoal_unavoidable_title_halo_matches_the_compatibility_cluster_fill() {
     for (keyword, group_keyword, fill) in [
         ("flowchart", "subgraph", "#F9F9FB"),
@@ -305,6 +307,7 @@ fn shoal_unavoidable_title_halo_matches_the_compatibility_cluster_fill() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn shoal_translucent_title_halo_samples_the_effective_canvas() {
     use crate::theme::Color;
 
@@ -362,6 +365,7 @@ style G fill:#FF000080
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn shoal_unavoidable_dark_title_halo_preserves_authored_text_color_in_resvg() {
     let rendered = render_struck_title(
         title_fixtures::DARK_CLUSTER,

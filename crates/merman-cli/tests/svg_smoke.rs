@@ -48,7 +48,11 @@ fn cli_renders_svg_from_stdin_to_stdout() {
     assert!(output.status.success(), "stderr: {:?}", output.stderr);
     let svg = String::from_utf8(output.stdout).expect("SVG should be UTF-8");
     assert!(svg.trim_start().starts_with("<svg"), "{svg}");
-    assert!(svg.contains("<foreignObject"), "{svg}");
+    if cfg!(feature = "draw-list") {
+        assert!(svg.contains("data-scene-role"), "{svg}");
+    } else {
+        assert!(svg.contains("<foreignObject"), "{svg}");
+    }
     let doc = roxmltree::Document::parse(&svg).expect("valid SVG");
     assert!(
         !doc.root_element()
@@ -334,6 +338,11 @@ fn native_svg_canvas_accepts_explicit_host_colors() {
             .find(|node| node.attribute("class") == Some("merman-theme-canvas"));
         let fill = canvas
             .and_then(|canvas| canvas.children().find(|node| node.has_tag_name("rect")))
+            .or_else(|| {
+                doc.root_element().children().find(|node| {
+                    node.has_tag_name("rect") && node.attribute("aria-hidden") == Some("true")
+                })
+            })
             .and_then(|rect| rect.attribute("fill"));
         assert_eq!(fill, expected, "{svg}");
     }

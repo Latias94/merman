@@ -3,11 +3,11 @@
 use super::super::SvgExecution;
 use crate::{DiagramFamilyId, Result};
 use merman_model::families::requirement::RequirementDiagramModel;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::{constrained_rough_edge_path, element_randomness};
 #[cfg(feature = "layout-shoal-flat")]
 use merman_render_core::{
     Bounds,
-    rough_svg::{constrained_rough_edge_path, element_randomness},
-    svg_bounds::svg_path_bounds_from_d,
     theme_svg::{marker::CanonicalMarkerSpec, viewport::ViewportSolver},
 };
 use merman_render_core::{root_svg, text::TextMeasurer};
@@ -19,7 +19,7 @@ fn paint_canonical_edge(
     edge: &crate::model::LayoutEdge,
     paint: RequirementRoutePaint,
     work_meter: &crate::resources::OperationWorkMeter,
-    sketch: Option<&roughr::core::RoughRandomness>,
+    sketch: Option<&merman_render_core::rough_svg::RoughRandomness>,
     centerline: &mut Option<String>,
 ) -> Result<(String, graph::RequirementCanonicalEdge)> {
     use crate::graph_layout::route_paint::RouteStyle;
@@ -30,34 +30,44 @@ fn paint_canonical_edge(
         .edge_style
         .map_or(RouteStyle::Curved, RouteStyle::from_theme);
     let geometry = routes.paint(edge, Vec2::ZERO, paint.stroke_outset, style, work_meter)?;
-    let (d, shaft) = if let Some(sketch) = sketch {
-        work_meter.charge_emit_work(edge.id.len())?;
-        let randomness = element_randomness(sketch, "requirement.edge", &edge.id);
-        let d = constrained_rough_edge_path(
-            &geometry.path.d,
-            geometry.markers,
-            work_meter,
-            &randomness,
-        )?;
-        work_meter.charge(d.len())?;
-        let bounds = svg_path_bounds_from_d(&d).ok_or_else(|| crate::Error::InvalidModel {
-            message: format!(
-                "Requirement edge `{}` has no hand-drawn paint bounds",
-                edge.id
-            ),
-        })?;
-        *centerline = Some(geometry.path.d);
-        (
-            d,
-            Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
-        )
-    } else {
-        let bounds = geometry.path.bounds;
-        (
-            geometry.path.d,
-            Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
-        )
-    };
+    let (d, shaft) =
+        if let Some(sketch) = sketch {
+            #[cfg(not(feature = "rough-svg"))]
+            {
+                let _ = (sketch, centerline);
+                return Err(crate::family::missing_rough_svg("requirement"));
+            }
+            #[cfg(feature = "rough-svg")]
+            {
+                work_meter.charge_emit_work(edge.id.len())?;
+                let randomness = element_randomness(sketch, "requirement.edge", &edge.id);
+                let d = constrained_rough_edge_path(
+                    &geometry.path.d,
+                    geometry.markers,
+                    work_meter,
+                    &randomness,
+                )?;
+                work_meter.charge(d.len())?;
+                let bounds = merman_render_core::svg_bounds::svg_path_bounds_from_d(&d)
+                    .ok_or_else(|| crate::Error::InvalidModel {
+                        message: format!(
+                            "Requirement edge `{}` has no hand-drawn paint bounds",
+                            edge.id
+                        ),
+                    })?;
+                *centerline = Some(geometry.path.d);
+                (
+                    d,
+                    Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
+                )
+            }
+        } else {
+            let bounds = geometry.path.bounds;
+            (
+                geometry.path.d,
+                Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
+            )
+        };
     let mut viewport = ViewportSolver::new(work_meter);
     viewport.include(
         Bounds {

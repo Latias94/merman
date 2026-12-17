@@ -456,6 +456,8 @@ fn native_batch_applies_the_selected_theme_preset() {
         temp.path(),
         &[
             "batch",
+            "--svg-profile",
+            "parity",
             "input.md",
             "--output-dir",
             "generated",
@@ -476,7 +478,15 @@ fn native_batch_applies_the_selected_theme_preset() {
     );
     let baseline = run_in(
         temp.path(),
-        &["batch", "input.md", "--output-dir", "baseline", "--quiet"],
+        &[
+            "batch",
+            "--svg-profile",
+            "parity",
+            "input.md",
+            "--output-dir",
+            "baseline",
+            "--quiet",
+        ],
     );
     assert_success(&baseline);
     let baseline = fs::read_to_string(temp.path().join("baseline/input-1.svg"))

@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 export const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION = 1 as const;
-export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:cdecab8e4f753b04070147b925d3707917ba1b254c8899879672d37dcc001983" as const;
+export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:1adeedc1fe979f2b31914679ea4987efb72e21d5ce46124a0ac2b2a42699326c" as const;
 
 export const TARGETS = [
   {
@@ -227,6 +227,19 @@ export const CAPABILITIES = [
     ]
   },
   {
+    "description": "Emit Mermaid v12 parity SVG and run its DOM postprocessing and validation pipeline.",
+    "id": "parity-svg",
+    "implications": [
+      "svg"
+    ],
+    "kind": "engine",
+    "targets": [
+      "native",
+      "typst",
+      "web"
+    ]
+  },
+  {
     "description": "Export rendered diagrams as PDF.",
     "id": "pdf",
     "implications": [],
@@ -242,6 +255,19 @@ export const CAPABILITIES = [
     "kind": "output",
     "targets": [
       "native"
+    ]
+  },
+  {
+    "description": "Render hand-drawn and sketch geometry using RoughJS-compatible paths.",
+    "id": "rough-svg",
+    "implications": [
+      "svg"
+    ],
+    "kind": "engine",
+    "targets": [
+      "native",
+      "typst",
+      "web"
     ]
   },
   {
@@ -670,8 +696,10 @@ export const CAPABILITY_IDS = [
   "network-icons",
   "outlined-svg",
   "parallel-markdown",
+  "parity-svg",
   "pdf",
   "png",
+  "rough-svg",
   "rustdoc",
   "shell-completions",
   "svg",

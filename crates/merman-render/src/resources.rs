@@ -12,7 +12,7 @@ pub use merman_render_core::resources::{
     WASM_RESVG_TREE_DEPTH_HARD_CAP, resource_limit_descriptors, resource_profile_descriptors,
 };
 
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 pub(crate) use merman_render_core::resources::OperationWorkError;
 #[cfg(not(any(
     feature = "native-compact",

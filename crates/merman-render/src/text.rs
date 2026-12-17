@@ -1,13 +1,13 @@
-#[cfg(all(test, feature = "parity-svg"))]
+#[cfg(all(test, feature = "svg-runtime"))]
 mod metrics;
 
 pub use line_break::split_html_br_lines;
 pub use merman_render_core::text::flowchart_html_line_height_px;
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 pub use merman_render_core::text::html_label_layout::flowchart_html_has_inline_style_tags;
-#[cfg(all(test, feature = "parity-svg"))]
+#[cfg(all(test, feature = "svg-runtime"))]
 use merman_render_core::text::inline_html::MermaidMarkdownWordType;
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 pub use merman_render_core::text::inline_html::measure_html_with_inline_styles;
 use merman_render_core::text::line_break;
 #[cfg(feature = "markdown-labels")]

@@ -125,7 +125,7 @@ impl SvgEnvironment {
     pub fn deterministic() -> Self {
         Self {
             #[cfg(feature = "svg")]
-            output_profile_selection: SvgOutputProfileSelection::Parity,
+            output_profile_selection: SvgOutputProfileSelection::default(),
             prefer_shoal_layout: default_prefer_shoal_layout(),
             #[cfg(feature = "svg")]
             export_pipeline_is_default: false,

@@ -232,6 +232,7 @@ fn referenced_marker<'a, 'input>(
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_flowchart_edge_strokes_and_double_points_keep_prepared_shafts() {
     let body = "flowchart LR\nA[Plan] --> B[Ship]\nB -.-> C[Check]\nC <==> D[Pack]\nD --- E[Done]";
     for (backend, config) in [
@@ -242,7 +243,13 @@ fn compact_flowchart_edge_strokes_and_double_points_keep_prepared_shafts() {
         #[cfg(feature = "layout-shoal")]
         ("Shoal", SHOAL_CONFIG),
     ] {
-        let parity = render_with_config(config, body, SvgRequest::default()).unwrap();
+        let parity = render_with_config(
+            config,
+            body,
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+        )
+        .unwrap();
         let compact = render_with_config(config, body, compact_request()).unwrap();
         let parity = roxmltree::Document::parse(&parity).unwrap();
         let compact = roxmltree::Document::parse(&compact).unwrap();
@@ -372,6 +379,7 @@ fn compact_flowchart_edge_strokes_mirror_the_native_open_start_marker() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn shoal_open_point_markers_share_shaft_width_and_contact_in_both_profiles() {
     let theme = ThemeCompiler::new()
         .compile_json(
@@ -700,6 +708,7 @@ fn compact_flowchart_rejects_rich_breaks_and_unprojected_declarations() {
 
 #[cfg(feature = "layout-dagre")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn renderer_builder_applies_compact_defaults_only_to_inherited_svg_requests() {
     let source = format!("{FLOWCHART_CONFIG}flowchart LR\nA[Plan] --> B[Ship]");
     let renderer = Renderer::builder()
@@ -717,16 +726,26 @@ fn renderer_builder_applies_compact_defaults_only_to_inherited_svg_requests() {
     assert!(!compact.svg().contains("<style"));
 
     let parity = renderer
-        .render_svg_with(&source, SvgRequest::default(), OperationControl::new())
+        .render_svg_with(
+            &source,
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+            OperationControl::new(),
+        )
         .unwrap();
     assert!(parity.svg().contains("<style"));
 }
 
 #[cfg(feature = "layout-dagre")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_flowchart_keeps_the_prepared_dagre_shafts() {
     let source = "flowchart TB\nA[Left lane] --> Z[Join here]\nB[Middle] --> Z\nC[Right] --> Z";
-    let parity = render(source, SvgRequest::default()).unwrap();
+    let parity = render(
+        source,
+        SvgRequest::default().with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+    )
+    .unwrap();
     let compact = render(source, compact_request()).unwrap();
     let parity = roxmltree::Document::parse(&parity).unwrap();
     let compact = roxmltree::Document::parse(&compact).unwrap();
@@ -756,6 +775,7 @@ fn compact_flowchart_keeps_the_prepared_dagre_shafts() {
 
 #[cfg(feature = "layout-dagre")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_flowchart_projects_common_node_contours_and_keeps_their_labels() {
     let body = "\
 flowchart LR
@@ -769,7 +789,12 @@ F --> G{{Prepare}}";
         "  flowchart:",
         "  themeVariables:\n    radius: 9\n  flowchart:",
     );
-    let parity = render_with_config(&config, body, SvgRequest::default()).unwrap();
+    let parity = render_with_config(
+        &config,
+        body,
+        SvgRequest::default().with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+    )
+    .unwrap();
     let compact = render_with_config(&config, body, compact_request()).unwrap();
     let parity = roxmltree::Document::parse(&parity).unwrap();
     let document = roxmltree::Document::parse(&compact).unwrap();
@@ -1025,13 +1050,19 @@ fn compact_flowchart_hard_shadows_follow_circle_diamond_and_cylinder_contours() 
 
 #[cfg(feature = "layout-dagre")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_flowchart_reuses_wrapped_literal_rows_and_charges_their_elements() {
     let config = FLOWCHART_CONFIG.replace(
         "    curve: linear",
         "    curve: linear\n    wrappingWidth: 72",
     );
     let source = "flowchart LR\nA[One two three four five six]";
-    let parity = render_with_config(&config, source, SvgRequest::default()).unwrap();
+    let parity = render_with_config(
+        &config,
+        source,
+        SvgRequest::default().with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+    )
+    .unwrap();
     let compact = render_with_config(&config, source, compact_request()).unwrap();
     let parity = roxmltree::Document::parse(&parity).unwrap();
     let compact_dom = roxmltree::Document::parse(&compact).unwrap();
@@ -1103,12 +1134,15 @@ fn compact_flowchart_reuses_wrapped_literal_rows_and_charges_their_elements() {
 
 #[cfg(feature = "layout-dagre")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_flowchart_keeps_the_native_label_weight() {
     let source = "flowchart LR\nA[Plan]";
     let theme = ThemeSelection::preset(BuiltinPreset::Monograph, None);
     let parity = render(
         source,
-        SvgRequest::default().with_native_theme(theme.clone()),
+        SvgRequest::default()
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+            .with_native_theme(theme.clone()),
     )
     .unwrap();
     let compact = render(source, compact_request().with_native_theme(theme)).unwrap();
@@ -1140,6 +1174,7 @@ fn assert_compact_unsupported(result: Result<String, RenderError>, expected: &st
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_flowchart_paints_collapsed_subgraphs_for_each_layout() {
     let body =
         "flowchart LR\nsubgraph Hidden[Hidden]\nA[Plan]\nend\nHidden@{view: collapsed}\nB[Ship]";
@@ -1152,7 +1187,13 @@ fn compact_flowchart_paints_collapsed_subgraphs_for_each_layout() {
         SHOAL_CONFIG,
     ];
     for config in configs {
-        let parity = render_with_config(config, body, SvgRequest::default()).unwrap();
+        let parity = render_with_config(
+            config,
+            body,
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+        )
+        .unwrap();
         let parity = roxmltree::Document::parse(&parity).unwrap();
         assert!(
             parity.descendants().any(|node| {
@@ -1324,6 +1365,7 @@ fn compact_flowchart_transparent_canvas_rejects_blurred_elevation() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_flowchart_places_caption_rows_at_the_parity_anchor() {
     let source = "flowchart LR\nA[Plan] -->|Review before<br/>ticket &amp; ship| B[Done]";
     let translate = |node: roxmltree::Node<'_, '_>| -> [f64; 2] {
@@ -1348,7 +1390,13 @@ fn compact_flowchart_places_caption_rows_at_the_parity_anchor() {
         #[cfg(feature = "layout-shoal")]
         SHOAL_CONFIG,
     ] {
-        let parity = render_with_config(config, source, SvgRequest::default()).unwrap();
+        let parity = render_with_config(
+            config,
+            source,
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+        )
+        .unwrap();
         let compact = render_with_config(config, source, compact_request()).unwrap();
         let parity = roxmltree::Document::parse(&parity).unwrap();
         let compact = roxmltree::Document::parse(&compact).unwrap();
@@ -1489,10 +1537,17 @@ fn compact_flowchart_checks_the_exact_svg_byte_boundary() {
 
 #[cfg(feature = "layout-elk")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_flowchart_elk_keeps_straight_shafts_and_marker_contacts() {
     for direction in ["LR", "TB", "RL", "BT"] {
         let body = format!("flowchart {direction}\nA[Plan] --> B[Ship] --- C[Done]");
-        let parity = render_with_config(ELK_CONFIG, &body, SvgRequest::default()).unwrap();
+        let parity = render_with_config(
+            ELK_CONFIG,
+            &body,
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+        )
+        .unwrap();
         let compact = render_with_config(ELK_CONFIG, &body, compact_request()).unwrap();
         let parity = roxmltree::Document::parse(&parity).unwrap();
         let compact = roxmltree::Document::parse(&compact).unwrap();
@@ -1614,6 +1669,7 @@ fn compact_flowchart_shoal_uses_prepared_radii_for_parallel_ports() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_flowchart_shoal_cuts_out_a_transparent_caption_with_exact_limits() {
     let source = "flowchart LR\nA[Plan] -->|Review| B[Check]\nB --> C[Ship]";
     let theme = ThemeCompiler::new()
@@ -1746,6 +1802,7 @@ fn compact_flowchart_shoal_uses_the_automatic_caption_plate_on_transparent_dark_
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn shoal_auto_caption_reserves_a_shaft_window_on_a_translucent_canvas() {
     let source = "flowchart LR\nA[Plan] -->|Review| B[Check]";
     for profile in [
@@ -1966,10 +2023,17 @@ fn compact_flowchart_elk_checks_exact_output_limits() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_flowchart_shoal_keeps_scoped_markers_and_viewport_in_all_directions() {
     for direction in ["LR", "TB", "RL", "BT"] {
         let body = format!("flowchart {direction}\nA[Plan] --> B[Ship] --- C[Done]");
-        let parity = render_with_config(SHOAL_CONFIG, &body, SvgRequest::default()).unwrap();
+        let parity = render_with_config(
+            SHOAL_CONFIG,
+            &body,
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+        )
+        .unwrap();
         let compact = render_with_config(SHOAL_CONFIG, &body, compact_request()).unwrap();
         let parity = roxmltree::Document::parse(&parity).unwrap();
         let compact = roxmltree::Document::parse(&compact).unwrap();
@@ -2094,6 +2158,8 @@ fn compact_flowchart_shoal_combines_wrapped_rows_and_hard_shadows() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn compact_flowchart_shoal_refuses_sketch_shafts_with_no_authored_curve() {
     let theme = ThemeSelection::compiled(
         ThemeCompiler::new()
@@ -2136,6 +2202,7 @@ fn compact_flowchart_shoal_refuses_sketch_shafts_with_no_authored_curve() {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_flowchart_shoal_reuses_cubic_and_rounded_shafts() {
     let body = "flowchart LR\nA[Plan] --> B[Ship]\nA --- B\nB --> C[Done]\nC --- A";
     let geometry = |root: roxmltree::Node<'_, '_>| {
@@ -2148,7 +2215,13 @@ fn compact_flowchart_shoal_reuses_cubic_and_rounded_shafts() {
     };
     for (curve, command) in [("basis", 'C'), ("rounded", 'A')] {
         let config = SHOAL_CONFIG.replace("curve: linear", &format!("curve: {curve}"));
-        let parity = render_with_config(&config, body, SvgRequest::default()).unwrap();
+        let parity = render_with_config(
+            &config,
+            body,
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+        )
+        .unwrap();
         let compact = render_with_config(&config, body, compact_request()).unwrap();
         let parity = roxmltree::Document::parse(&parity).unwrap();
         let compact = roxmltree::Document::parse(&compact).unwrap();

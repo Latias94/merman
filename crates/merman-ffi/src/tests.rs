@@ -1379,6 +1379,7 @@ fn service_constructor_is_strict_while_basic_construction_remains_service_free()
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn empty_service_constructor_uses_the_same_engine_contract() {
     let api = api_table();
     let config = native_services_config(native_config(), &[]);
@@ -2742,6 +2743,7 @@ fn specialized_statuses_always_use_their_matching_error_kind() {
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn semantic_operation_uses_tokenized_engine_and_owned_results() {
     let api = api_table();
     let mut config_result = native_result();

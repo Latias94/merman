@@ -133,9 +133,16 @@ fn render_mermaid_svg(
         root_background_color: Some(options.background.clone()),
         ..Default::default()
     };
-    let pipeline = match options.sanitize {
-        SanitizeMode::Strict => policy.pipeline().with_browser_inline_contract(diagram_id),
-        SanitizeMode::Off => policy.pipeline().with_rebased_ids(diagram_id),
+    let pipeline = if cfg!(all(feature = "native-compact", not(feature = "parity-svg")))
+        && options.background == "transparent"
+        && matches!(options.pipeline, PipelineMode::Parity)
+    {
+        None
+    } else {
+        Some(match options.sanitize {
+            SanitizeMode::Strict => policy.pipeline().with_browser_inline_contract(diagram_id),
+            SanitizeMode::Off => policy.pipeline().with_rebased_ids(diagram_id),
+        })
     };
     // Cargo can link optional services enabled by other consumers of the facade.
     let mut capability_policy = RenderCapabilityPolicy::unrestricted();
@@ -153,6 +160,8 @@ fn render_mermaid_svg(
             RenderCapability::LayoutShoal,
             cfg!(feature = "layout-shoal"),
         ),
+        (RenderCapability::ParitySvg, cfg!(feature = "parity-svg")),
+        (RenderCapability::RoughSvg, cfg!(feature = "rough-svg")),
         (RenderCapability::Math, cfg!(feature = "math")),
     ] {
         if !enabled {
@@ -163,12 +172,17 @@ fn render_mermaid_svg(
         environment: SvgEnvironment::deterministic()
             .with_capability_policy(capability_policy)
             .with_resource_policy(resources),
-        pipeline: Some(pipeline),
+        pipeline,
         options: merman::svg::SvgRenderOptions {
             diagram_id: Some(diagram_id.to_string()),
             ..Default::default()
         },
         ..Default::default()
+    };
+    let request = if cfg!(feature = "parity-svg") {
+        request.with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+    } else {
+        request
     };
     let rendered = Renderer::new()
         .with_presentation_engine(engine)
@@ -594,7 +608,11 @@ mod tests {
     #[test]
     #[cfg(all(
         feature = "diagram-flowchart",
-        any(feature = "layout-dagre", feature = "layout-elk")
+        any(
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal"
+        )
     ))]
     fn default_rustdoc_theme_renders_light_and_dark_svgs() {
         let source = "flowchart TD\nA[Plain source] --> B[Themed]";
@@ -670,7 +688,10 @@ mod tests {
     #[test]
     #[cfg(all(feature = "diagram-class", feature = "layout-elk"))]
     fn nested_class_diagram_uses_offline_defaults_and_respects_explicit_limits() {
-        let source = include_str!("../tests/fixtures/class_nested_namespaces.mmd");
+        let source = concat!(
+            "---\nconfig:\n  layout: elk\n---\n",
+            include_str!("../tests/fixtures/class_nested_namespaces.mmd")
+        );
         let strict = Options::parse(quote::quote! {
             resource_profile = "interactive", max_layout_work_units = 800_000
         })

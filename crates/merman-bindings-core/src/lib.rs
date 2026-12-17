@@ -322,6 +322,7 @@ mod tests {
         let err = render_svg(b"flowchart TD\nA", b"").unwrap_err();
         assert_missing_capability(&err, "svg");
 
+        #[cfg(feature = "diagram-flowchart")]
         assert!(!parse_json(b"flowchart TD\nA", b"").unwrap().is_empty());
 
         let err = layout_json(b"flowchart TD\nA", b"").unwrap_err();

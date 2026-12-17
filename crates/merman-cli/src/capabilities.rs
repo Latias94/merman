@@ -571,6 +571,8 @@ fn compiled_capability_ids() -> Vec<&'static str> {
     include_capability!("jpeg", "jpeg");
     include_capability!("layout-cytoscape", "layout-cytoscape");
     include_capability!("layout-dagre", "layout-dagre");
+    include_capability!("parity-svg", "parity-svg");
+    include_capability!("rough-svg", "rough-svg");
     include_capability!("layout-elk", "layout-elk");
     #[cfg(feature = "svg")]
     if layout_grid_available() {

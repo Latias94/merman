@@ -325,7 +325,8 @@ impl TypedSvgRenderer {
     fn new() -> Self {
         Self {
             renderer: Renderer::new(),
-            request: SvgRequest::default(),
+            request: SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
             parse_options: ParseOptions::default(),
         }
     }

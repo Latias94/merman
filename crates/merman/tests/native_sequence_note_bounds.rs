@@ -25,7 +25,8 @@ fn render_note(context: &NativeFontContext, placement: &str, label: &str, wrap: 
             .with_native_font_context(context.clone())
             .expect("native font environment"),
         ..Default::default()
-    };
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     match Renderer::new()
         .render(RenderRequest::svg(
             &source,
@@ -184,11 +185,13 @@ fn assert_note_placements(label: &str, wrap: bool, expected_rows: Option<usize>)
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_sequence_single_line_notes_contain_the_drawn_label() {
     assert_note_placements("Verify token before returning data", false, Some(1));
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_sequence_br_notes_contain_every_drawn_row() {
     assert_note_placements("Verify token<br/>Return data", false, Some(2));
 }

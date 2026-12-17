@@ -85,6 +85,7 @@ treemap-beta
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn treemap_honors_compact_draw_list_auto_and_document_contracts() {
         let renderer = Renderer::new();
         contracts::assert_standalone_compact_and_auto_supported(
@@ -191,6 +192,7 @@ gantt
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn gantt_honors_compact_draw_list_auto_and_document_contracts() {
         let renderer = Renderer::new();
         contracts::assert_standalone_compact_and_auto_supported(
@@ -289,6 +291,7 @@ timeline
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn timeline_honors_compact_draw_list_auto_and_document_contracts() {
         let renderer = Renderer::new();
         contracts::assert_standalone_compact_and_auto_supported(
@@ -402,6 +405,7 @@ gitGraph
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn gitgraph_honors_compact_draw_list_auto_and_document_contracts() {
         let renderer = Renderer::new();
         for source in [GITGRAPH_LR_TAGS, GITGRAPH_TB_PARALLEL] {
@@ -593,6 +597,7 @@ mod wave2_audit_regressions {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn wave2_edge_cases_match_parity_contracts() {
         let renderer = Renderer::new();
 

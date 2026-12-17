@@ -2,8 +2,9 @@ mod capability;
 pub(crate) mod native_typography;
 mod preparation;
 
-pub use capability::{RenderCapabilityPlan, plan_render, supports_diagram_type};
 #[doc(hidden)]
+pub use capability::parsed_render_requires_math;
+pub use capability::{RenderCapabilityPlan, plan_render, supports_diagram_type};
 pub use capability::{has_edge_geometry, plan_render_with_options, validate_layout_options};
 
 use crate::environment::{RenderSession, RenderSessionReport};
@@ -805,6 +806,7 @@ impl<'parsed> VennFamilyArtifact<'parsed> {
 pub(crate) struct BlockFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::block::BlockDiagramRenderModel, BlockDiagramLayout>,
     prepared_labels: crate::block::BlockPreparedLabels,
+    #[cfg_attr(not(feature = "parity-svg"), allow(dead_code))]
     node_bindings: crate::block::BlockNodeBindings,
     edge_routes: crate::block::BlockEdgeRoutes,
     typography_theme: crate::block::BlockTypographyThemePlan,
@@ -826,6 +828,7 @@ impl<'parsed> BlockFamilyArtifact<'parsed> {
         &self.typography_theme
     }
 
+    #[cfg(feature = "parity-svg")]
     pub(crate) const fn node_bindings(&self) -> &crate::block::BlockNodeBindings {
         &self.node_bindings
     }
@@ -885,6 +888,7 @@ impl<'parsed> RailroadFamilyArtifact<'parsed> {
 #[derive(Debug)]
 pub(crate) struct ErrorFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::error::ErrorDiagramModel, ErrorDiagramLayout>,
+    #[cfg_attr(not(feature = "parity-svg"), allow(dead_code))]
     typography_theme: crate::error::ErrorTypographyThemePlan,
 }
 
@@ -895,6 +899,7 @@ impl<'parsed> ErrorFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(feature = "parity-svg")]
     pub(crate) const fn typography_theme(&self) -> &crate::error::ErrorTypographyThemePlan {
         &self.typography_theme
     }
@@ -2989,6 +2994,26 @@ fn admit_rendered_svg_output(session: &RenderSession, svg: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(
+    not(feature = "rough-svg"),
+    feature = "layout-shoal-flat",
+    any(
+        feature = "diagram-c4",
+        feature = "diagram-class",
+        feature = "diagram-architecture",
+        feature = "diagram-usecase",
+        feature = "diagram-state",
+        feature = "diagram-er",
+        feature = "diagram-requirement"
+    )
+))]
+pub(crate) fn missing_rough_svg(diagram_type: &str) -> Error {
+    Error::MissingCapability {
+        capability: RenderCapability::RoughSvg,
+        diagram_type: diagram_type.to_owned(),
+    }
+}
+
 #[inline(never)]
 fn render_family_artifact_svg(
     artifact: &FamilyRenderArtifact,
@@ -2997,8 +3022,12 @@ fn render_family_artifact_svg(
     generation: crate::svg::SvgGeneration,
     output_profile: SvgOutputProfile,
 ) -> Result<(String, bool, Option<f64>)> {
-    let options = crate::svg::normalize_svg_render_options(request, artifact.context.session())?;
+    let session = artifact.context.session();
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
+    let options = crate::svg::normalize_svg_render_options(request, session)?;
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     let execution = artifact.context.execution();
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     let metadata = artifact.paint_metadata();
     if output_profile == SvgOutputProfile::NativeCompact {
         #[cfg(feature = "native-compact")]
@@ -3013,27 +3042,36 @@ fn render_family_artifact_svg(
         #[cfg(not(feature = "native-compact"))]
         return Err(compact_family_unavailable());
     }
-    #[cfg(all(
-        feature = "diagram-architecture",
-        any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
-    ))]
-    if let BuiltinFamilyArtifact::Architecture(architecture) = &artifact.family {
-        return crate::svg::render_architecture_family_artifact(
-            architecture,
+    #[cfg(feature = "parity-svg")]
+    if session.supports_capability(RenderCapability::ParitySvg) {
+        #[cfg(all(
+            feature = "diagram-architecture",
+            any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
+        ))]
+        if let BuiltinFamilyArtifact::Architecture(architecture) = &artifact.family {
+            return crate::svg::render_architecture_family_artifact(
+                architecture,
+                metadata,
+                execution,
+                &options,
+                debug,
+            );
+        }
+        return crate::svg::render_builtin_family_artifact(
+            &artifact.family,
             metadata,
             execution,
             &options,
             debug,
+            generation,
         );
     }
-    crate::svg::render_builtin_family_artifact(
-        &artifact.family,
-        metadata,
-        execution,
-        &options,
-        debug,
-        generation,
-    )
+    #[cfg(not(feature = "parity-svg"))]
+    let _ = (session, request, debug, generation);
+    Err(Error::MissingCapability {
+        capability: RenderCapability::ParitySvg,
+        diagram_type: artifact.family_id().as_str().to_owned(),
+    })
 }
 
 #[cfg(feature = "diagram-agentflow")]
@@ -3149,14 +3187,22 @@ fn prepare_for_with_config<'parsed>(
     preparation: FamilyPreparation,
     config: Option<merman_model::presentation::PresentationConfig>,
 ) -> Result<FamilyRenderArtifact<'parsed>> {
-    let (plan, adaptation) = capability::plan_render_request_with_config(
-        parsed,
-        Some(options),
-        &session,
-        config
-            .as_ref()
-            .unwrap_or(&parsed.metadata().effective_config),
-    )?;
+    let effective = config
+        .as_ref()
+        .unwrap_or(&parsed.metadata().effective_config);
+    if (matches!(effective.get_str("look"), Some("handDrawn" | "sketch"))
+        || session.native_theme().is_some_and(|theme| {
+            theme.resolved().form().edge_style == merman_theme_contract::v2::EdgeStyle::Sketch
+        }))
+        && !session.supports_capability(RenderCapability::RoughSvg)
+    {
+        return Err(Error::MissingCapability {
+            capability: RenderCapability::RoughSvg,
+            diagram_type: parsed.metadata().diagram_type.to_owned(),
+        });
+    }
+    let (plan, adaptation) =
+        capability::plan_render_request_with_config(parsed, Some(options), &session, effective)?;
     plan.ensure_available()?;
     let resolved;
     let options = if adaptation == options.adaptation {

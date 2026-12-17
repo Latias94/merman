@@ -13,6 +13,7 @@ use roxmltree::{Document, Node};
 use std::collections::HashMap;
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn er_shoal_preserves_table_routes_and_both_cardinality_terminals() {
     for look in ["classic", "neo"] {
         let source = format!(
@@ -42,6 +43,7 @@ erDiagram
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn er_shoal_keeps_marker_clearance_at_a_mixed_group_with_a_self_relation() {
     for look in ["classic", "neo"] {
         let source = format!(

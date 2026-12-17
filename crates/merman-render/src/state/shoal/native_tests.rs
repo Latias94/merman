@@ -103,6 +103,7 @@ fn native_concurrent_regions_pack_across_the_flow_at_natural_width() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_concurrent_regions_capture_and_replay_preview_frames() {
     let parsed = parse(
         "  state: {minNodeWidth: 120}\n",
@@ -237,6 +238,7 @@ fn native_shoal_fit_width_preserves_authored_composite_padding() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_shoal_explicit_state_label_floor_sizes_rect_and_note() {
     for floor in [0, 64, 120] {
         let parsed = parse(

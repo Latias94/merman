@@ -14,6 +14,7 @@ use roxmltree::Document;
 use std::collections::HashMap;
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn requirement_shoal_preserves_relation_labels_and_both_marker_kinds() {
     for look in ["classic", "neo"] {
         let source = format!(

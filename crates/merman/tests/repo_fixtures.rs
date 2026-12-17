@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 //! Consolidated repository-fixture integration test harness for `merman` (excluded from crates.io package).
 
 #[path = "mindmap_br_variants_031.rs"]

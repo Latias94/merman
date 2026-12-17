@@ -237,6 +237,8 @@ fn assert_unsupported(diagram: &str, request: SvgRequest) {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn graph_families_reject_hand_drawn_and_gradient_canvases() {
     let gradient = ThemeCompiler::new()
         .compile_json(
@@ -278,9 +280,13 @@ fn class_rejects_unvectorized_math() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn graph_families_preserve_mermaid_parity_svg_structure() {
     for &(family, body, label) in FAMILIES {
-        let svg = Renderer::new()
+        let svg = Renderer::builder()
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+            .build()
+            .unwrap()
             .render_svg(&source(BACKENDS[0], "classic", body))
             .unwrap();
         let document = roxmltree::Document::parse(svg.svg()).unwrap();

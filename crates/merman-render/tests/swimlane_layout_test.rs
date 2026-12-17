@@ -12,8 +12,7 @@ use merman_render::model::{SwimlaneDirection, SwimlaneLayout};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-#[path = "support/generated_graphs.rs"]
-mod generated_graphs;
+use super::generated_graphs;
 
 const EPSILON: f64 = 1.0e-6;
 

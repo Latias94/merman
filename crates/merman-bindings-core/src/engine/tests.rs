@@ -142,9 +142,18 @@ fn diagram_id_overrides_keep_the_full_projection_for_wrapped_constructors() {
     let spec = ArtifactContractSpec::new(TargetKey::Native, BindingTransportKey::Rust)
         .with_operations(&[OperationKey::Svg]);
     let contract = if cfg!(feature = "layout-elk") {
-        spec.with_supplemental_capabilities(&[CapabilityKey::LayoutDagre, CapabilityKey::LayoutElk])
+        spec.with_supplemental_capabilities(&[
+            #[cfg(feature = "parity-svg")]
+            CapabilityKey::ParitySvg,
+            CapabilityKey::LayoutDagre,
+            CapabilityKey::LayoutElk,
+        ])
     } else {
-        spec.with_supplemental_capabilities(&[CapabilityKey::LayoutDagre])
+        spec.with_supplemental_capabilities(&[
+            #[cfg(feature = "parity-svg")]
+            CapabilityKey::ParitySvg,
+            CapabilityKey::LayoutDagre,
+        ])
     }
     .materialize();
 

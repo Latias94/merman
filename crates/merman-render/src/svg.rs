@@ -16,6 +16,14 @@
     )
 )]
 mod icon_registry;
+#[cfg_attr(
+    not(feature = "parity-svg"),
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "Layout and compact output share a subset of the family adapters."
+    )
+)]
 pub(crate) mod parity;
 #[cfg(all(feature = "diagram-class", feature = "layout-shoal-flat"))]
 pub(crate) use parity::class_canonical_marker;
@@ -34,14 +42,19 @@ pub use icon_registry::{
     IconRegistryBuilder, IconRegistryResourceLimitDescriptor, IconRegistryResourceLimitId,
     icon_registry_resource_limit_descriptors,
 };
+#[cfg(feature = "parity-svg")]
 pub use merman_render_core::svg_fallback::foreign_object_label_fallback_svg_text;
 pub use merman_render_core::svg_output::SvgOutputProfile;
 pub use merman_render_core::svg_xml::extract_svg_root_metadata;
+pub(crate) use parity::edge_geometry_family_artifact;
 #[cfg(all(
     feature = "diagram-architecture",
     any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
 ))]
+#[cfg(feature = "parity-svg")]
 pub(crate) use parity::render_architecture_family_artifact;
+#[cfg(feature = "parity-svg")]
+pub(crate) use parity::render_builtin_family_artifact;
 #[cfg(any(feature = "diagram-radar", feature = "diagram-treemap"))]
 pub(crate) use parity::theme as render_theme;
 pub use parity::*;
@@ -51,7 +64,6 @@ pub use parity::*;
     feature = "diagram-agentflow"
 ))]
 pub(crate) use parity::{FlowchartEdgeStylePlan, FlowchartNodeLayoutView};
-pub(crate) use parity::{edge_geometry_family_artifact, render_builtin_family_artifact};
 pub(crate) use pipeline::SvgPostprocessExecution;
 pub use pipeline::{
     CssOverridePolicy, CssOverridePostprocessor, ForeignObjectFallbackPostprocessor,

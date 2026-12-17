@@ -1,11 +1,12 @@
 use super::*;
-use kurbo::{Rect, Shape, Vec2};
+#[cfg(feature = "rough-svg")]
+use kurbo::Shape;
+use kurbo::{Rect, Vec2};
 use merman_model::OperationPhase;
-use merman_render_core::{
-    resources::ResourceLimitPhase,
-    rough_svg::{
-        RoughCenterlineAttribute, constrained_rough_edge_with_geometry, element_randomness,
-    },
+use merman_render_core::resources::ResourceLimitPhase;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::{
+    RoughCenterlineAttribute, constrained_rough_edge_with_geometry, element_randomness,
 };
 use merman_render_graph::usecase::UsecasePaintedEdge;
 use serde_json::Value;
@@ -42,16 +43,24 @@ pub(super) fn prepare_edges(
         meter.charge(edge.points.len())?;
         let geometry = routes.paint(edge, Vec2::ZERO, stroke_radius, style, meter)?;
         let (path, path_bounds, rough_centerline) = if let Some(randomness) = &randomness {
-            meter.charge(geometry.path.d.len())?;
-            let randomness =
-                element_randomness(randomness, "usecase.edge", (index as u64).to_le_bytes());
-            let (path, outline) = constrained_rough_edge_with_geometry(
-                &geometry.path.d,
-                geometry.markers,
-                meter,
-                &randomness,
-            )?;
-            (path, outline.bounding_box(), Some(geometry.path.d))
+            #[cfg(not(feature = "rough-svg"))]
+            {
+                let _ = (index, randomness);
+                return Err(crate::family::missing_rough_svg("usecase"));
+            }
+            #[cfg(feature = "rough-svg")]
+            {
+                meter.charge(geometry.path.d.len())?;
+                let randomness =
+                    element_randomness(randomness, "usecase.edge", (index as u64).to_le_bytes());
+                let (path, outline) = constrained_rough_edge_with_geometry(
+                    &geometry.path.d,
+                    geometry.markers,
+                    meter,
+                    &randomness,
+                )?;
+                (path, outline.bounding_box(), Some(geometry.path.d))
+            }
         } else {
             let bounds = geometry.path.bounds;
             (
@@ -61,6 +70,9 @@ pub(super) fn prepare_edges(
             )
         };
         // These serialized paths are retained together until the root viewport is known.
+        #[cfg(not(feature = "rough-svg"))]
+        let metadata = 0;
+        #[cfg(feature = "rough-svg")]
         let metadata = RoughCenterlineAttribute(rough_centerline.as_deref()).serialized_len();
         path_bytes = path_bytes
             .checked_add(path.len())

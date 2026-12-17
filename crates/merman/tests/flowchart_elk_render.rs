@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(all(feature = "svg", feature = "layout-elk"))]
 
 use merman::svg::SvgRenderOptions;
@@ -14,7 +15,8 @@ fn render_svg(diagram_id: &str, source: &str) -> String {
                     ..Default::default()
                 },
                 ..Default::default()
-            },
+            }
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .expect("render should succeed");
     let RenderOutput::Svg(Some(svg)) = output else {

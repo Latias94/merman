@@ -188,6 +188,7 @@ mod packet_contracts {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn packet_honors_per_output_target_svg_and_document_contracts() {
         let renderer = Renderer::new();
         contracts::assert_standalone_compact_and_auto_supported(

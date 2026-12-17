@@ -430,6 +430,7 @@ fn text_element<'a, 'input>(group: Node<'a, 'input>) -> Option<Node<'a, 'input>>
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn collapsed_agentflow_preserves_semantic_endpoints_and_reference_marker() {
     let drawing = draw(AGENT_REFERENCE);
     let doc = Document::parse(&drawing.svg).unwrap();
@@ -489,6 +490,7 @@ fn collapsed_agentflow_preserves_semantic_endpoints_and_reference_marker() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn own_member_empty_group_and_duplicate_public_edge_ids_keep_their_occurrences() {
     let drawing = draw(EMPTY_OWN);
     let doc = Document::parse(&drawing.svg).unwrap();
@@ -516,6 +518,7 @@ fn own_member_empty_group_and_duplicate_public_edge_ids_keep_their_occurrences()
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn sibling_crossings_stay_in_their_separate_aligned_lanes_between_faces() {
     use kurbo::{Line, ParamCurveExtrema};
     let drawing = draw(SIBLING_CROSS_EDGES);
@@ -808,6 +811,7 @@ pub(super) fn aesthetic_witnesses() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn moving_only_painted_geometry_exposes_title_collision_and_disconnected_border() {
     let drawing = draw(
         "%%{init: {\"htmlLabels\": false}}%%\nflowchart LR\nsubgraph one[One]\n a{A}\nend\nsubgraph two[Two]\n b((B))\nend\nsubgraph three[Three]\n c[C]\nend\na --> b",

@@ -89,6 +89,8 @@ fn assert_family_compact_contract(
 
 #[cfg(feature = "diagram-info")]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn info_compact_and_draw_list_contract() {
     let source = "info\n";
     let hand_drawn = "---\nconfig:\n  look: handDrawn\n---\ninfo\n";
@@ -97,6 +99,8 @@ fn info_compact_and_draw_list_contract() {
 
 #[cfg(feature = "diagram-cynefin")]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn cynefin_compact_and_draw_list_contract() {
     let source = "\
 cynefin-beta
@@ -126,6 +130,8 @@ cynefin-beta
 
 #[cfg(feature = "diagram-event-modeling")]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn eventmodeling_compact_and_draw_list_contract() {
     let source = "\
 eventmodeling
@@ -151,6 +157,8 @@ tf 01 ui CartScreen
 
 #[cfg(feature = "diagram-ishikawa")]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn ishikawa_compact_and_draw_list_contract() {
     let source = "\
 ishikawa-beta
@@ -178,6 +186,8 @@ ishikawa-beta
 
 #[cfg(feature = "diagram-sankey")]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn sankey_compact_and_draw_list_contract() {
     let source = "\
 ---
@@ -212,6 +222,8 @@ Source,Target,10
 
 #[cfg(feature = "diagram-wardley")]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn wardley_compact_and_draw_list_contract() {
     let source = "\
 wardley-beta
@@ -238,6 +250,8 @@ User -> Cup
 
 #[cfg(feature = "diagram-venn")]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn venn_compact_and_draw_list_contract() {
     let source = "\
 ---
@@ -290,6 +304,8 @@ venn-beta
 
 #[cfg(feature = "diagram-zenuml")]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn zenuml_compact_and_draw_list_contract() {
     let source = "\
 zenuml

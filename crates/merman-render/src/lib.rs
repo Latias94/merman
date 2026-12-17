@@ -25,7 +25,7 @@ pub mod block;
 pub mod c4;
 #[cfg(feature = "diagram-class")]
 pub mod class;
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 use merman_render_core::config;
 #[cfg(feature = "diagram-cynefin")]
 pub mod cynefin;
@@ -42,11 +42,11 @@ mod elk_options;
 pub mod environment;
 #[cfg(feature = "diagram-er")]
 pub mod er;
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 pub mod error;
 #[cfg(feature = "diagram-event-modeling")]
 pub mod eventmodeling;
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 pub mod family;
 #[cfg(any(
     feature = "diagram-flowchart",
@@ -56,7 +56,7 @@ pub mod family;
 pub mod flowchart;
 #[cfg(feature = "diagram-gantt")]
 pub mod gantt;
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 pub mod geom;
 #[cfg(feature = "diagram-git-graph")]
 pub mod gitgraph;
@@ -108,7 +108,7 @@ pub mod kanban;
         reason = "Shared rendering utilities have different callers in each diagram selection."
     )
 )]
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 mod layout_backend;
 mod layout_frame;
 pub use layout_frame::ShoalLayoutFrame;
@@ -121,7 +121,7 @@ pub use layout_frame::ShoalLayoutFrame;
         reason = "Shared rendering utilities have different callers in each diagram selection."
     )
 )]
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 mod layout_work;
 #[cfg_attr(
     not(feature = "all-diagrams"),
@@ -137,8 +137,10 @@ pub mod mindmap;
 pub mod model;
 #[cfg(feature = "diagram-packet")]
 pub mod packet {
+    #[cfg(feature = "parity-svg")]
+    pub(crate) use merman_render_structured::packet::render_packet_svg;
     pub(crate) use merman_render_structured::packet::{
-        PacketStyle, layout_packet_diagram_typed_controlled, render_packet_svg,
+        PacketStyle, layout_packet_diagram_typed_controlled,
     };
 }
 #[cfg(feature = "diagram-pie")]
@@ -154,9 +156,9 @@ pub mod requirement;
 pub mod resources;
 #[cfg(feature = "diagram-state")]
 pub mod state;
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 pub mod svg;
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 pub use merman_render_core::svg_security;
 #[cfg(feature = "diagram-json")]
 pub mod json;
@@ -215,7 +217,7 @@ pub use native_compact::render_lean_draw_list;
 #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
 pub use native_compact::with_lean_family_scene;
 #[cfg(any(
-    feature = "parity-svg",
+    feature = "svg-runtime",
     feature = "lean-draw-list",
     feature = "lean-compact-svg"
 ))]
@@ -228,7 +230,7 @@ pub use scene_options::SvgRenderOptions;
 ///
 /// Bounded facade and actual-output projections may evolve independently of the public renderer API.
 #[doc(hidden)]
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 pub mod __private {
     pub use crate::family::native_typography::{
         unsupported_native_html_style, unsupported_native_html_style_with_config,
@@ -362,9 +364,9 @@ pub const fn math_available() -> bool {
 
 #[cfg(all(test, feature = "layout-elk", feature = "all-diagrams"))]
 use crate::environment::RenderSession;
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 use crate::environment::{RoutedTextMeasurer, TextMeasurementPhase};
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 use merman_model::OperationPhase;
 #[cfg(any(
     feature = "diagram-flowchart",
@@ -557,7 +559,7 @@ impl LayoutOptions {
         reason = "Shared operation support has different consumers in each diagram selection."
     )
 )]
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 pub(crate) struct LayoutExecution<'a> {
     request: &'a LayoutOptions,
     family: crate::family::FamilyExecutionView<'a>,
@@ -573,7 +575,7 @@ pub(crate) struct LayoutExecution<'a> {
         reason = "Shared operation support has different consumers in each diagram selection."
     )
 )]
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 impl<'a> LayoutExecution<'a> {
     pub(crate) fn new(
         request: &'a LayoutOptions,
@@ -679,7 +681,7 @@ impl<'a> LayoutExecution<'a> {
     }
 }
 
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 impl std::ops::Deref for LayoutExecution<'_> {
     type Target = LayoutOptions;
 
@@ -1875,6 +1877,7 @@ id1(Start)-->id2(Stop)
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn render_model_dispatch_renders_cynefin_svg() {
         let source = r#"cynefin-beta
   title Team Practices
@@ -1939,6 +1942,7 @@ id1(Start)-->id2(Stop)
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn render_model_dispatch_keeps_whitespace_cynefin_transition_labels() {
         let source = r#"cynefin-beta
   complex
@@ -1961,6 +1965,7 @@ id1(Start)-->id2(Stop)
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn render_model_dispatch_renders_railroad_svg() {
         let source = r#"railroad-beta
 accTitle: Railroad grammar
@@ -2063,20 +2068,5 @@ pub use resources::SequenceComplexity;
 #[cfg(feature = "diagram-zenuml")]
 pub use resources::ZenumlComplexity;
 
-#[cfg(all(
-    test,
-    any(
-        feature = "diagram-agentflow",
-        feature = "diagram-flowchart",
-        feature = "diagram-swimlane",
-        feature = "diagram-mindmap",
-        feature = "diagram-wardley",
-        feature = "diagram-xychart",
-        all(feature = "diagram-class", feature = "layout-dagre"),
-        all(
-            feature = "diagram-requirement",
-            any(feature = "layout-dagre", feature = "layout-shoal-flat"),
-        ),
-    ),
-))]
+#[cfg(all(test, feature = "svg-runtime"))]
 mod test_support;

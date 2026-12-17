@@ -1456,7 +1456,11 @@ mod tests {
             crate::BindingTransportKey::Web,
         )
         .with_operations(&[crate::OperationKey::Svg, crate::OperationKey::SvgPlanJson])
-        .with_supplemental_capabilities(&[crate::CapabilityKey::LayoutShoal])
+        .with_supplemental_capabilities(&[
+            #[cfg(feature = "parity-svg")]
+            crate::CapabilityKey::ParitySvg,
+            crate::CapabilityKey::LayoutShoal,
+        ])
         .materialize();
         let config = RenderOperationConfig::compile(
             &BindingOptions::default(),

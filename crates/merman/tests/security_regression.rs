@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(feature = "svg")]
 
 use merman::svg::{RenderResourcePolicy, SvgPipeline};
@@ -21,7 +22,8 @@ impl TypedSvgRenderer {
     fn new() -> Self {
         Self {
             renderer: Renderer::new(),
-            request: SvgRequest::default(),
+            request: SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
             parse_options: ParseOptions::default(),
             input_resources: merman::model::resources::InputResourcePolicy::default(),
         }
@@ -38,7 +40,10 @@ impl TypedSvgRenderer {
     }
 
     fn with_environment(mut self, environment: SvgEnvironment) -> Self {
-        self.request.environment = environment;
+        self.request = self
+            .request
+            .with_environment(environment)
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
         self
     }
 

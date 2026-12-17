@@ -12,6 +12,7 @@ fn svg_request(id: &str) -> SvgRequest {
         },
         ..Default::default()
     }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
 }
 
 fn render_svg(renderer: &Renderer, source: &str, request: SvgRequest) -> merman::SvgOutput {
@@ -50,7 +51,10 @@ fn presentation_artifact_preserves_full_json_before_target_layout() {
     assert_eq!(compatibility["type"], "info");
 
     let layout = semantic
-        .render(merman::RenderTarget::LayoutSnapshot(SvgRequest::default()))
+        .render(merman::RenderTarget::LayoutSnapshot(
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+        ))
         .expect("layout target succeeds");
     let RenderOutput::LayoutJson(Some(layout)) = layout else {
         panic!("expected layout output");
@@ -90,7 +94,8 @@ fn flowchart_ellipse_preserves_parser_semantics_but_rejects_svg_rendering() {
         .render(RenderRequest::svg(
             "graph TD\nA(-this is an ellipse-)-->B\n",
             OperationControl::new(),
-            SvgRequest::default(),
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .expect_err("the unsupported ellipse shape must fail during SVG rendering");
     assert!(
@@ -136,6 +141,7 @@ Second: second,after first,2ms
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn separate_requests_capture_their_own_runtime_evidence() {
     let source = r#"gantt
 dateFormat x
@@ -168,7 +174,11 @@ fn renderer_is_the_only_runtime_policy_owner() {
     let renderer = Renderer::new().with_runtime_policy(
         merman::model::runtime::RuntimePolicy::deterministic().with_fixed_unix_millis(42),
     );
-    let output = render_svg(&renderer, "info", SvgRequest::default());
+    let output = render_svg(
+        &renderer,
+        "info",
+        SvgRequest::default().with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+    );
 
     assert_eq!(output.evidence().unix_millis(), 42);
 }
@@ -178,7 +188,12 @@ fn cancellation_error_display_is_not_double_wrapped() {
     let control = OperationControl::new();
     control.cancel();
     let error = Renderer::new()
-        .render(RenderRequest::svg("info", control, SvgRequest::default()))
+        .render(RenderRequest::svg(
+            "info",
+            control,
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+        ))
         .expect_err("pre-cancelled operations must stop at admission");
 
     assert_eq!(

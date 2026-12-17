@@ -107,6 +107,9 @@ pub mod svg_fallback;
 #[cfg(feature = "svg-profile")]
 #[doc(hidden)]
 pub mod svg_output;
+#[cfg(feature = "svg-parse")]
+#[doc(hidden)]
+pub mod svg_report;
 #[cfg(feature = "svg-safety")]
 #[doc(hidden)]
 pub mod svg_safety;

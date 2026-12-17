@@ -114,6 +114,8 @@ fn assert_family_compact_contract(
 
 #[cfg(feature = "diagram-mindmap")]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn mindmap_compact_and_draw_list_contract() {
     let source = "\
 ---
@@ -143,6 +145,8 @@ mindmap
 
 #[cfg(all(feature = "diagram-architecture", feature = "layout-shoal"))]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn architecture_compact_and_draw_list_contract() {
     let source = "\
 ---
@@ -180,6 +184,8 @@ api:R --> L:db
     )
 ))]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn requirement_compact_and_draw_list_contract() {
     let source = "\
 ---
@@ -226,6 +232,8 @@ requirementDiagram
     )
 ))]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn usecase_compact_and_draw_list_contract() {
     let source = "\
 ---
@@ -256,6 +264,8 @@ User --> A
 
 #[cfg(feature = "diagram-swimlane")]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn swimlane_compact_and_draw_list_contract() {
     let source = "\
 ---
@@ -355,6 +365,8 @@ Request --> Answer
 
 #[cfg(feature = "diagram-block")]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn block_compact_and_draw_list_contract() {
     let source = "\
 ---
@@ -385,6 +397,8 @@ A --> B
 
 #[cfg(feature = "diagram-json")]
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn json_compact_and_draw_list_contract() {
     let source = "\
 ---

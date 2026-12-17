@@ -4,7 +4,7 @@
   "capability_authority": {
     "path": "capabilities/feature-surface-v1.json",
     "schema_version": 1,
-    "digest": "sha256:cdecab8e4f753b04070147b925d3707917ba1b254c8899879672d37dcc001983"
+    "digest": "sha256:1adeedc1fe979f2b31914679ea4987efb72e21d5ce46124a0ac2b2a42699326c"
   },
   "profiles": [
     {
@@ -16,7 +16,7 @@
         "manifest": "crates/merman-android-jni/Cargo.toml",
         "profile": "native-distribution",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "target": {
           "name": "merman_android_jni",
           "kinds": ["cdylib"],
@@ -33,8 +33,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
-        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
+        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "outputs": ["ascii", "draw-list-json", "svg"]
       }
     },
@@ -47,7 +47,7 @@
         "manifest": "crates/merman-uniffi/Cargo.toml",
         "profile": "native-sdk",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "target": {
           "name": "merman_uniffi",
           "kinds": ["cdylib", "rlib", "staticlib"],
@@ -67,8 +67,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
-        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
+        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "outputs": ["ascii", "draw-list-json", "svg"]
       }
     },
@@ -81,7 +81,7 @@
         "manifest": "crates/merman-ffi/Cargo.toml",
         "profile": "native-sdk",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-runtime", "outlined-svg", "pdf", "png", "svg", "system-fonts"],
+        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-runtime", "outlined-svg", "parity-svg", "pdf", "png", "rough-svg", "svg", "system-fonts"],
         "target": {
           "name": "merman_ffi",
           "kinds": ["cdylib", "rlib", "staticlib"],
@@ -92,8 +92,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone"],
-        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone"],
+        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "parity-svg", "pdf", "png", "rough-svg", "svg", "system-clock", "system-random", "system-timezone"],
+        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "parity-svg", "pdf", "png", "rough-svg", "svg", "system-clock", "system-random", "system-timezone"],
         "outputs": ["ascii", "draw-list-json", "jpeg", "pdf", "png", "svg"]
       }
     },
@@ -137,7 +137,7 @@
         "manifest": "crates/merman-cli/Cargo.toml",
         "profile": "release",
         "default_features": false,
-        "features": ["diagram-flowchart", "layout-dagre", "native-fonts"],
+        "features": ["diagram-flowchart", "layout-dagre", "native-fonts", "parity-svg", "rough-svg"],
         "target": {
           "name": "merman-cli",
           "kinds": ["bin"],
@@ -148,8 +148,8 @@
       },
       "expected": {
         "diagram_families": ["flowchart"],
-        "capabilities": ["layout-dagre", "native-fonts", "svg"],
-        "runtime_ids": ["layout-dagre", "native-fonts", "svg"],
+        "capabilities": ["layout-dagre", "native-fonts", "parity-svg", "rough-svg", "svg"],
+        "runtime_ids": ["layout-dagre", "native-fonts", "parity-svg", "rough-svg", "svg"],
         "outputs": ["svg"]
       }
     },
@@ -162,7 +162,7 @@
         "manifest": "crates/merman-cli/Cargo.toml",
         "profile": "dist",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "icons", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "markdown", "math", "native-fonts", "network-icons", "outlined-svg", "parallel-markdown", "pdf", "platform-system-font-default", "png", "rustdoc", "shell-completions", "svg", "system-clock", "system-fonts", "system-random", "system-timezone", "system-timing"],
+        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "icons", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "markdown", "math", "native-fonts", "network-icons", "outlined-svg", "parallel-markdown", "parity-svg", "pdf", "platform-system-font-default", "png", "rough-svg", "rustdoc", "shell-completions", "svg", "system-clock", "system-fonts", "system-random", "system-timezone", "system-timing"],
         "target": {
           "name": "merman-cli",
           "kinds": ["bin"],
@@ -179,8 +179,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "icons", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "markdown", "math", "native-fonts", "network-icons", "outlined-svg", "parallel-markdown", "pdf", "png", "rustdoc", "shell-completions", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
-        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "icons", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "markdown", "math", "native-fonts", "network-icons", "outlined-svg", "parallel-markdown", "pdf", "png", "rustdoc", "shell-completions", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
+        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "icons", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "markdown", "math", "native-fonts", "network-icons", "outlined-svg", "parallel-markdown", "parity-svg", "pdf", "png", "rough-svg", "rustdoc", "shell-completions", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
+        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "icons", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "markdown", "math", "native-fonts", "network-icons", "outlined-svg", "parallel-markdown", "parity-svg", "pdf", "png", "rough-svg", "rustdoc", "shell-completions", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
         "outputs": ["ascii", "draw-list-json", "jpeg", "pdf", "png", "svg"]
       }
     },
@@ -193,7 +193,7 @@
         "manifest": "crates/merman-ffi/Cargo.toml",
         "profile": "native-distribution",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "target": {
           "name": "merman_ffi",
           "kinds": ["cdylib", "rlib", "staticlib"],
@@ -211,8 +211,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
-        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
+        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "outputs": ["ascii", "draw-list-json", "svg"]
       }
     },
@@ -225,7 +225,7 @@
         "manifest": "crates/merman-ffi/Cargo.toml",
         "profile": "native-distribution",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "target": {
           "name": "merman_ffi",
           "kinds": ["cdylib", "rlib", "staticlib"],
@@ -245,8 +245,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
-        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
+        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "outputs": ["ascii", "draw-list-json", "svg"]
       }
     },
@@ -259,7 +259,7 @@
         "manifest": "crates/merman-ffi/Cargo.toml",
         "profile": "native-distribution",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "target": {
           "name": "merman_ffi",
           "kinds": ["cdylib", "rlib", "staticlib"],
@@ -277,8 +277,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
-        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
+        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "outputs": ["ascii", "draw-list-json", "svg"]
       }
     },
@@ -347,7 +347,7 @@
         "manifest": "crates/merman-uniffi/Cargo.toml",
         "profile": "native-distribution",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "target": {
           "name": "merman_uniffi",
           "kinds": ["cdylib", "rlib", "staticlib"],
@@ -367,8 +367,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
-        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
+        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "outputs": ["ascii", "draw-list-json", "svg"]
       }
     },
@@ -381,7 +381,7 @@
         "manifest": "crates/merman/Cargo.toml",
         "profile": "release",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "ascii", "editor", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "pdf", "png", "svg", "system-clock", "system-fonts", "system-random", "system-timezone", "system-timing"],
+        "features": ["all-diagrams", "analysis", "ascii", "editor", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "pdf", "png", "rough-svg", "svg", "system-clock", "system-fonts", "system-random", "system-timezone", "system-timing"],
         "target": {
           "name": "merman",
           "kinds": ["lib"],
@@ -392,8 +392,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "ascii", "editor", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
-        "runtime_ids": ["analysis", "ascii", "editor", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
+        "capabilities": ["analysis", "ascii", "editor", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "parity-svg", "pdf", "png", "rough-svg", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
+        "runtime_ids": ["analysis", "ascii", "editor", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "parity-svg", "pdf", "png", "rough-svg", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
         "outputs": ["ascii", "jpeg", "pdf", "png", "svg"]
       }
     },
@@ -456,7 +456,7 @@
         "manifest": "crates/merman-bindings-core/Cargo.toml",
         "profile": "release",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-runtime", "outlined-svg", "pdf", "png", "svg", "system-fonts"],
+        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-runtime", "outlined-svg", "parity-svg", "pdf", "png", "rough-svg", "svg", "system-fonts"],
         "target": {
           "name": "merman_bindings_core",
           "kinds": ["lib"],
@@ -467,8 +467,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone"],
-        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone"],
+        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "parity-svg", "pdf", "png", "rough-svg", "svg", "system-clock", "system-random", "system-timezone"],
+        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "parity-svg", "pdf", "png", "rough-svg", "svg", "system-clock", "system-random", "system-timezone"],
         "outputs": ["ascii", "draw-list-json", "jpeg", "pdf", "png", "svg"]
       }
     },
@@ -913,7 +913,7 @@
         "manifest": "crates/merman/Cargo.toml",
         "profile": "release",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "ascii", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "pdf", "png", "svg", "system-clock", "system-fonts", "system-random", "system-timezone"],
+        "features": ["all-diagrams", "analysis", "ascii", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "pdf", "png", "rough-svg", "svg", "system-clock", "system-fonts", "system-random", "system-timezone"],
         "target": {
           "name": "merman",
           "kinds": ["lib"],
@@ -924,8 +924,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "ascii", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone"],
-        "runtime_ids": ["analysis", "ascii", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "pdf", "png", "svg", "system-clock", "system-random", "system-timezone"],
+        "capabilities": ["analysis", "ascii", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "parity-svg", "pdf", "png", "rough-svg", "svg", "system-clock", "system-random", "system-timezone"],
+        "runtime_ids": ["analysis", "ascii", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "parity-svg", "pdf", "png", "rough-svg", "svg", "system-clock", "system-random", "system-timezone"],
         "outputs": ["ascii", "jpeg", "pdf", "png", "svg"]
       }
     },
@@ -938,7 +938,7 @@
         "manifest": "crates/merman/Cargo.toml",
         "profile": "release",
         "default_features": false,
-        "features": ["all-diagrams", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
+        "features": ["all-diagrams", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "parity-svg", "rough-svg", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
         "target": {
           "name": "merman",
           "kinds": ["lib"],
@@ -949,14 +949,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": [
-          "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg", "system-clock", "system-random",
-          "system-timezone", "system-timing"
-        ],
-        "runtime_ids": [
-          "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg", "system-clock", "system-random",
-          "system-timezone", "system-timing"
-        ],
+        "capabilities": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "parity-svg", "rough-svg", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
+        "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "parity-svg", "rough-svg", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
         "outputs": ["svg"]
       }
     },
@@ -969,7 +963,7 @@
         "manifest": "crates/merman-render/Cargo.toml",
         "profile": "release",
         "default_features": false,
-        "features": ["all-diagrams", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "system-clock", "system-random", "system-timezone", "system-timing"],
+        "features": ["all-diagrams", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "parity-svg", "rough-svg", "system-clock", "system-random", "system-timezone", "system-timing"],
         "target": {
           "name": "merman_render",
           "kinds": ["lib"],
@@ -980,14 +974,8 @@
       },
       "expected": {
         "diagram_families": [],
-        "capabilities": [
-          "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg", "system-clock", "system-random",
-          "system-timezone", "system-timing"
-        ],
-        "runtime_ids": [
-          "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg", "system-clock", "system-random",
-          "system-timezone", "system-timing"
-        ],
+        "capabilities": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "parity-svg", "rough-svg", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
+        "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "parity-svg", "rough-svg", "svg", "system-clock", "system-random", "system-timezone", "system-timing"],
         "outputs": ["svg"]
       }
     },
@@ -1000,7 +988,7 @@
         "manifest": "crates/merman/Cargo.toml",
         "profile": "release",
         "default_features": false,
-        "features": ["all-diagrams", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg"],
+        "features": ["all-diagrams", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "parity-svg", "rough-svg", "svg"],
         "target": {
           "name": "merman",
           "kinds": ["lib"],
@@ -1011,8 +999,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg"],
-        "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg"],
+        "capabilities": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "parity-svg", "rough-svg", "svg"],
+        "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "parity-svg", "rough-svg", "svg"],
         "outputs": ["svg"]
       }
     },
@@ -1025,7 +1013,7 @@
         "manifest": "crates/merman/Cargo.toml",
         "profile": "release",
         "default_features": false,
-        "features": ["all-diagrams", "svg"],
+        "features": ["all-diagrams", "parity-svg", "svg"],
         "target": {
           "name": "merman",
           "kinds": ["lib"],
@@ -1036,8 +1024,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["svg"],
-        "runtime_ids": ["svg"],
+        "capabilities": ["parity-svg", "svg"],
+        "runtime_ids": ["parity-svg", "svg"],
         "outputs": ["svg"]
       }
     },
@@ -1050,7 +1038,7 @@
         "manifest": "crates/merman-rustdoc/Cargo.toml",
         "profile": "release",
         "default_features": false,
-        "features": ["all-diagrams", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg"],
+        "features": ["all-diagrams", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "parity-svg", "rough-svg", "svg"],
         "target": {
           "name": "merman_rustdoc",
           "kinds": ["proc-macro"],
@@ -1061,8 +1049,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg"],
-        "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg"],
+        "capabilities": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "parity-svg", "rough-svg", "svg"],
+        "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "parity-svg", "rough-svg", "svg"],
         "outputs": ["svg"]
       }
     },
@@ -1075,7 +1063,7 @@
         "manifest": "crates/merman-ffi/Cargo.toml",
         "profile": "native-sdk",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "ascii", "bundled-fonts", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg"],
+        "features": ["all-diagrams", "analysis", "ascii", "bundled-fonts", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "parity-svg", "pdf", "png", "rough-svg", "svg"],
         "target": {
           "name": "merman_ffi",
           "kinds": ["cdylib", "rlib", "staticlib"],
@@ -1089,8 +1077,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg"],
-        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg"],
+        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "parity-svg", "pdf", "png", "rough-svg", "svg"],
+        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "outlined-svg", "parity-svg", "pdf", "png", "rough-svg", "svg"],
         "outputs": ["ascii", "draw-list-json", "jpeg", "pdf", "png", "svg"]
       }
     },
@@ -1103,7 +1091,7 @@
         "manifest": "crates/merman-ffi/Cargo.toml",
         "profile": "native-sdk",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "ascii", "bundled-fonts", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg"],
+        "features": ["all-diagrams", "analysis", "ascii", "bundled-fonts", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "outlined-svg", "parity-svg", "pdf", "png", "rough-svg", "svg"],
         "target": {
           "name": "merman_ffi",
           "kinds": ["cdylib", "rlib", "staticlib"],
@@ -1117,8 +1105,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg"],
-        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "outlined-svg", "pdf", "png", "svg"],
+        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "outlined-svg", "parity-svg", "pdf", "png", "rough-svg", "svg"],
+        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "outlined-svg", "parity-svg", "pdf", "png", "rough-svg", "svg"],
         "outputs": ["ascii", "draw-list-json", "jpeg", "pdf", "png", "svg"]
       }
     },
@@ -1131,7 +1119,7 @@
         "manifest": "crates/merman-ffi/Cargo.toml",
         "profile": "native-sdk",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "ascii", "bundled-fonts", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "outlined-svg", "pdf", "png", "svg"],
+        "features": ["all-diagrams", "analysis", "ascii", "bundled-fonts", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "outlined-svg", "parity-svg", "pdf", "png", "rough-svg", "svg"],
         "target": {
           "name": "merman_ffi",
           "kinds": ["cdylib", "rlib", "staticlib"],
@@ -1145,8 +1133,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "outlined-svg", "pdf", "png", "svg"],
-        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "outlined-svg", "pdf", "png", "svg"],
+        "capabilities": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "outlined-svg", "parity-svg", "pdf", "png", "rough-svg", "svg"],
+        "runtime_ids": ["analysis", "ascii", "draw-list", "fixes", "jpeg", "layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "outlined-svg", "parity-svg", "pdf", "png", "rough-svg", "svg"],
         "outputs": ["ascii", "draw-list-json", "jpeg", "pdf", "png", "svg"]
       }
     },
@@ -1159,7 +1147,7 @@
         "manifest": "crates/merman-wasi/Cargo.toml",
         "profile": "wasm-size",
         "default_features": false,
-        "features": ["all-diagrams", "bundled-fonts", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "png", "svg"],
+        "features": ["all-diagrams", "bundled-fonts", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "parity-svg", "png", "rough-svg", "svg"],
         "target": {
           "name": "merman_wasi",
           "kinds": ["cdylib", "rlib"],
@@ -1173,8 +1161,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "png", "svg"],
-        "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "png", "svg"],
+        "capabilities": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "parity-svg", "png", "rough-svg", "svg"],
+        "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-fonts", "parity-svg", "png", "rough-svg", "svg"],
         "outputs": ["png", "svg"]
       }
     },
@@ -1187,7 +1175,7 @@
         "manifest": "crates/merman-wasi/Cargo.toml",
         "profile": "wasm-size",
         "default_features": false,
-        "features": ["all-diagrams", "bundled-fonts", "layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "png", "svg"],
+        "features": ["all-diagrams", "bundled-fonts", "layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "parity-svg", "png", "rough-svg", "svg"],
         "target": {
           "name": "merman_wasi",
           "kinds": ["cdylib", "rlib"],
@@ -1201,8 +1189,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "png", "svg"],
-        "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "png", "svg"],
+        "capabilities": ["layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "parity-svg", "png", "rough-svg", "svg"],
+        "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-shoal", "math", "native-fonts", "parity-svg", "png", "rough-svg", "svg"],
         "outputs": ["png", "svg"]
       }
     },
@@ -1215,7 +1203,7 @@
         "manifest": "crates/merman-wasi/Cargo.toml",
         "profile": "wasm-size",
         "default_features": false,
-        "features": ["all-diagrams", "bundled-fonts", "layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "png", "svg"],
+        "features": ["all-diagrams", "bundled-fonts", "layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "parity-svg", "png", "rough-svg", "svg"],
         "target": {
           "name": "merman_wasi",
           "kinds": ["cdylib", "rlib"],
@@ -1229,8 +1217,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "png", "svg"],
-        "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "png", "svg"],
+        "capabilities": ["layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "parity-svg", "png", "rough-svg", "svg"],
+        "runtime_ids": ["layout-cytoscape", "layout-dagre", "layout-shoal", "native-fonts", "parity-svg", "png", "rough-svg", "svg"],
         "outputs": ["png", "svg"]
       }
     },
@@ -1243,7 +1231,7 @@
         "manifest": "crates/merman-typst-plugin/Cargo.toml",
         "profile": "wasm-size",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "layout-cytoscape", "layout-dagre", "layout-shoal", "svg"],
+        "features": ["all-diagrams", "analysis", "layout-cytoscape", "layout-dagre", "layout-shoal", "parity-svg", "rough-svg", "svg"],
         "target": {
           "name": "merman_typst_plugin",
           "kinds": ["cdylib", "rlib"],
@@ -1257,10 +1245,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "layout-cytoscape", "layout-dagre", "layout-shoal", "svg"],
-        "runtime_ids": [
-          "analysis", "layout-cytoscape", "layout-dagre", "layout-shoal", "svg"
-        ],
+        "capabilities": ["analysis", "layout-cytoscape", "layout-dagre", "layout-shoal", "parity-svg", "rough-svg", "svg"],
+        "runtime_ids": ["analysis", "layout-cytoscape", "layout-dagre", "layout-shoal", "parity-svg", "rough-svg", "svg"],
         "outputs": ["svg"]
       }
     },
@@ -1357,7 +1343,7 @@
         "manifest": "crates/merman-wasm/Cargo.toml",
         "profile": "wasm-size",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "features": ["all-diagrams", "analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "target": {
           "name": "merman_wasm",
           "kinds": ["cdylib", "rlib"],
@@ -1371,8 +1357,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
-        "runtime_ids": ["analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "capabilities": ["analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
+        "runtime_ids": ["analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "outputs": ["ascii", "draw-list-json", "svg"]
       }
     },
@@ -1385,7 +1371,7 @@
         "manifest": "crates/merman-wasm/Cargo.toml",
         "profile": "wasm-size",
         "default_features": false,
-        "features": ["all-diagrams", "draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "features": ["all-diagrams", "draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "target": {
           "name": "merman_wasm",
           "kinds": ["cdylib", "rlib"],
@@ -1399,8 +1385,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
-        "runtime_ids": ["draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+        "capabilities": ["draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
+        "runtime_ids": ["draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         "outputs": ["draw-list-json", "svg"]
       }
     },

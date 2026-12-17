@@ -58,6 +58,7 @@ mod pie_wave1 {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn pie_honors_compact_draw_list_auto_and_document_contracts() {
         let renderer = Renderer::new();
         for source in [PIE_MULTI, PIE_FULL_DONUT] {
@@ -213,6 +214,7 @@ mod radar_wave1 {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn radar_honors_compact_draw_list_auto_and_document_contracts() {
         let renderer = Renderer::new();
         for source in [RADAR_CURVED, RADAR_POLYGON_MISMATCH] {
@@ -301,6 +303,7 @@ mod railroad_wave1 {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn railroad_honors_compact_draw_list_auto_and_document_contracts() {
         let renderer = Renderer::new();
         contracts::assert_standalone_compact_and_auto_supported(
@@ -334,6 +337,7 @@ mod railroad_wave1 {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn railroad_compact_emit_does_not_remeasure_prepared_text() {
         use std::sync::{
             Arc,
@@ -482,6 +486,7 @@ mod tree_view_wave1 {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn tree_view_honors_compact_draw_list_auto_and_icon_whitespace_gates() {
         let renderer = Renderer::new();
         contracts::assert_standalone_compact_and_auto_supported(

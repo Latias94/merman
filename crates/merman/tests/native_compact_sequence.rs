@@ -124,6 +124,7 @@ sequenceDiagram
 "#;
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn sequence_carbon_copy_margin_rule_keeps_its_one_pixel_pen() {
     use merman::theme::{BuiltinPreset, ThemeSelection};
 
@@ -150,6 +151,7 @@ fn sequence_carbon_copy_margin_rule_keeps_its_one_pixel_pen() {
 
 #[cfg(feature = "native-compact")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn sequence_typography_is_admitted_by_both_inline_contracts() {
     use merman::svg::SvgPipeline;
     use merman::theme::{BuiltinPreset, ThemeSelection};
@@ -327,16 +329,26 @@ fn compact_unsupported(error: RenderError) -> &'static str {
 }
 
 #[test]
-fn default_sequence_svg_matches_explicit_mermaid_parity() {
+#[cfg(any(feature = "native-compact", feature = "parity-svg"))]
+fn default_sequence_svg_matches_auto_selection() {
     for source in [SEQUENCE, STANDARD_FRAMES, SELF_MESSAGES] {
         let default = standalone(source, SvgRequest::default()).unwrap();
-        let parity = standalone(
-            source,
-            SvgRequest::default().with_output_profile(SvgOutputProfile::MermaidV12Parity),
-        )
-        .unwrap();
-        assert_eq!(default.svg(), parity.svg());
-        assert!(parity.svg().contains("<style"));
+        #[cfg(feature = "native-compact")]
+        let profile = SvgOutputProfile::NativeCompact;
+        #[cfg(not(feature = "native-compact"))]
+        let profile = SvgOutputProfile::MermaidV12Parity;
+        let explicit =
+            standalone(source, SvgRequest::default().with_output_profile(profile)).unwrap();
+        assert_eq!(default.svg(), explicit.svg());
+        #[cfg(feature = "parity-svg")]
+        {
+            let parity = standalone(
+                source,
+                SvgRequest::default().with_output_profile(SvgOutputProfile::MermaidV12Parity),
+            )
+            .unwrap();
+            assert!(parity.svg().contains("<style"));
+        }
     }
 }
 
@@ -361,6 +373,7 @@ fn positive_attribute(node: roxmltree::Node<'_, '_>, name: &str) -> bool {
 
 #[cfg(feature = "native-compact")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_sequence_projects_visible_title_separately_from_accessibility_metadata() {
     use merman::theme::{Color, ThemeCompiler, ThemeSelection};
 
@@ -385,7 +398,8 @@ fn compact_sequence_projects_visible_title_separately_from_accessibility_metadat
         (source_title.as_str(), "In-source title", Some(native)),
     ] {
         let mut compact_request = compact_request();
-        let mut parity_request = SvgRequest::default();
+        let mut parity_request = SvgRequest::default()
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
         if let Some(theme) = &native {
             compact_request = compact_request
                 .with_native_theme(theme.clone())
@@ -449,6 +463,7 @@ fn compact_sequence_projects_visible_title_separately_from_accessibility_metadat
 
 #[cfg(feature = "native-compact")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_sequence_badges_keep_parity_counter_positions_and_paint() {
     use merman::theme::{Color, ThemeCompiler, ThemeSelection};
 
@@ -520,7 +535,8 @@ fn compact_sequence_badges_keep_parity_counter_positions_and_paint() {
         ),
     ] {
         let mut compact_request = compact_request();
-        let mut parity_request = SvgRequest::default();
+        let mut parity_request = SvgRequest::default()
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
         if let Some(theme) = &native {
             compact_request = compact_request
                 .with_native_theme(theme.clone())
@@ -740,9 +756,14 @@ fn compact_sequence_has_visible_svg_and_locally_scoped_markers() {
 
 #[cfg(feature = "native-compact")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_sequence_projects_standard_frames_in_close_order() {
     let compact = standalone(STANDARD_FRAMES, compact_request()).unwrap();
-    let parity = standalone(STANDARD_FRAMES, SvgRequest::default()).unwrap();
+    let parity = standalone(
+        STANDARD_FRAMES,
+        SvgRequest::default().with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+    )
+    .unwrap();
     let compact = roxmltree::Document::parse(compact.svg()).unwrap();
     let parity = roxmltree::Document::parse(parity.svg()).unwrap();
     let root = compact.root_element();
@@ -804,6 +825,7 @@ fn compact_sequence_projects_standard_frames_in_close_order() {
 
 #[cfg(feature = "native-compact")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_sequence_paints_rects_and_native_frames_beneath_the_actors() {
     use merman::theme::{Color, ThemeCompiler, ThemeSelection};
 
@@ -829,7 +851,8 @@ fn compact_sequence_paints_rects_and_native_frames_beneath_the_actors() {
 
     for native in [None, Some(theme)] {
         let mut compact_request = compact_request();
-        let mut parity_request = SvgRequest::default();
+        let mut parity_request = SvgRequest::default()
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
         if let Some(theme) = &native {
             compact_request = compact_request
                 .with_native_theme(theme.clone())
@@ -948,6 +971,7 @@ fn compact_sequence_paints_rects_and_native_frames_beneath_the_actors() {
 
 #[cfg(feature = "native-compact")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_sequence_rejects_unresolved_rect_paint_without_falling_back() {
     use merman::svg::{RenderResourcePolicy, ResourceLimitId};
 
@@ -1285,6 +1309,7 @@ sequenceDiagram
 
 #[cfg(feature = "native-compact")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_sequence_self_messages_keep_prepared_geometry_and_badges() {
     use merman::theme::Color;
 
@@ -1293,7 +1318,8 @@ fn compact_sequence_self_messages_keep_prepared_geometry_and_badges() {
     for source in [SELF_MESSAGES, orthogonal.as_str()] {
         for native in [None, Some(&native)] {
             let mut compact_request = compact_request();
-            let mut parity_request = SvgRequest::default();
+            let mut parity_request = SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
             if let Some(theme) = native {
                 compact_request = compact_request
                     .with_native_theme(theme.clone())

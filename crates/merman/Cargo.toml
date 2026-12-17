@@ -25,6 +25,8 @@ autotests = false
 features = [
     "all-diagrams",
     "svg",
+    "parity-svg",
+    "rough-svg",
     "analysis",
     "editor",
     "ascii",
@@ -400,7 +402,9 @@ presentation = ["lean-presentation", "directive-config", "merman-core/presentati
 lean-presentation = ["merman-core/lean-presentation", "dep:merman-markup"]
 compat-json = ["presentation", "merman-core/compat-json"]
 editor-facts = ["merman-core/editor-facts"]
-svg = ["presentation", "dep:merman-render", "merman-render/parity-svg", "merman-render/presets", "dep:merman-theme-contract", "merman-theme-contract/presets"]
+parity-svg = ["svg", "merman-render/parity-svg"]
+rough-svg = ["svg", "merman-render/rough-svg"]
+svg = ["presentation", "dep:merman-render", "merman-render/svg-runtime", "merman-render/presets", "dep:merman-theme-contract", "merman-theme-contract/presets"]
 lean-flowchart = ["lean-presentation", "merman-model/diagram-flowchart", "merman-core/lean-flowchart", "dep:merman-render", "merman-render/lean-flowchart"]
 lean-sequence = ["lean-presentation", "merman-model/diagram-sequence", "merman-core/lean-sequence", "dep:merman-render", "merman-render/lean-sequence"]
 lean-draw-list = ["lean-presentation", "dep:merman-render", "merman-render/lean-draw-list"]

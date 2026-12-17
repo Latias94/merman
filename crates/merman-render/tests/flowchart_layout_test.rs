@@ -11,8 +11,7 @@ use merman_render::model::FlowchartLayout;
 use merman_render::text::{TextMeasurer, WrapMode};
 use std::path::PathBuf;
 
-#[path = "support/generated_graphs.rs"]
-mod generated_graphs;
+use super::generated_graphs;
 
 fn flowchart_model(parsed: &PresentationDiagram) -> &FlowchartModel {
     let RenderSemanticModel::Flowchart(model) = parsed.model() else {

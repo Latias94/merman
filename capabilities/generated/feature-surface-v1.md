@@ -2,7 +2,7 @@
 
 # Capability Surface v1
 
-Semantic digest: `sha256:cdecab8e4f753b04070147b925d3707917ba1b254c8899879672d37dcc001983`
+Semantic digest: `sha256:1adeedc1fe979f2b31914679ea4987efb72e21d5ce46124a0ac2b2a42699326c`
 
 ## Public Leaves
 
@@ -27,8 +27,10 @@ Semantic digest: `sha256:cdecab8e4f753b04070147b925d3707917ba1b254c8899879672d37
 | `network-icons` | `Tool` | `native` | none | Compile CLI network icon loading commands. |
 | `outlined-svg` | `Engine` | `native` | `svg` | Convert SVG text to outlines using the same native fonts as diagram layout. |
 | `parallel-markdown` | `Tool` | `native` | none | Compile parallel CLI Markdown batch processing. |
+| `parity-svg` | `Engine` | `native`, `web`, `typst` | `svg` | Emit Mermaid v12 parity SVG and run its DOM postprocessing and validation pipeline. |
 | `pdf` | `Output` | `native` | none | Export rendered diagrams as PDF. |
 | `png` | `Output` | `native` | none | Export rendered diagrams as PNG. |
+| `rough-svg` | `Engine` | `native`, `web`, `typst` | `svg` | Render hand-drawn and sketch geometry using RoughJS-compatible paths. |
 | `rustdoc` | `Tool` | `native` | `layout-cytoscape`, `markdown` | Compile checked static Mermaid fragment generation for Rustdoc. |
 | `shell-completions` | `Tool` | `native` | none | Compile CLI shell completion generation. |
 | `svg` | `Output` | `native`, `web`, `typst` | none | Render Mermaid input as SVG through the standard SVG API. The lean-compact-svg Cargo entry point independently exposes the direct Compact SVG writer. |

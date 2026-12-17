@@ -502,7 +502,10 @@ pub mod inherited {
 #[test]
 fn rustdoc_layout_budgets_are_configurable_inherited_and_per_diagram() {
     let temp = TempDir::new().expect("create unique test directory");
-    let diagram = include_str!("fixtures/class_nested_namespaces.mmd");
+    let diagram = concat!(
+        "---\nconfig:\n  layout: elk\n---\n",
+        include_str!("fixtures/class_nested_namespaces.mmd")
+    );
     let documentation = format!("```mermaid\n{diagram}\n```");
     let default_output = rustdoc(
         temp.path(),

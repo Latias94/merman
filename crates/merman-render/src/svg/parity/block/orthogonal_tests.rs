@@ -140,6 +140,7 @@ fn paths_cross(path: &BezPath, other: &BezPath) -> bool {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn shoal_composite_reserves_a_title_band_above_its_children() {
     for preset in [None, Some((BuiltinPreset::Studio, Appearance::Light))] {
         let source = concat!(
@@ -176,6 +177,7 @@ fn shoal_composite_reserves_a_title_band_above_its_children() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn enabled_block_grid_routes_around_a_drawn_box_through_its_composite_shell() {
     let source =
         "block\n  columns 3\n  block:zone:2\n    columns 3\n    A space X\n  end\n  B\n  A --> B\n";
@@ -226,6 +228,7 @@ fn enabled_block_grid_routes_around_a_drawn_box_through_its_composite_shell() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn enabled_block_grid_keeps_the_drawn_cross_marker_clear() {
     let source = "block\n  columns 5\n  space:2 C space:2\n  space:5\n  A space X space B\n  C --x X\n  A --> B\n";
     let (_, marked) = render(source, true);
@@ -273,6 +276,7 @@ fn enabled_block_grid_keeps_the_drawn_cross_marker_clear() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn enabled_block_grid_keeps_a_label_attached_and_routes_the_other_edge_around_it() {
     let source = "block\n  columns 5\n  space:2 C space:2\n  A space:3 B\n  space:2 D space:2\n  C --\"Route label\"--> D\n  A --> B\n";
     let (placed, legacy) = render(source, false);
@@ -311,6 +315,7 @@ fn enabled_block_grid_keeps_a_label_attached_and_routes_the_other_edge_around_it
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn enabled_block_grid_reseats_a_blocked_caption_on_its_own_clear_route() {
     let source = "block\n  columns 5\n  A space X space B\n  A --\"Over X\"--> B\n";
     let (layout, svg) = render(source, true);
@@ -341,6 +346,7 @@ fn enabled_block_grid_reseats_a_blocked_caption_on_its_own_clear_route() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn enabled_block_grid_recovers_wide_parallel_captions_without_crossing_a_block() {
     let source = r#"---
 config:
@@ -411,6 +417,7 @@ block
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn enabled_block_grid_reserves_room_for_five_parallel_captions() {
     let source = r#"---
 config:
@@ -455,6 +462,7 @@ block
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn enabled_block_grid_spreads_nested_storage_branches_and_caps_free_bends() {
     let source = r#"---
 config:
@@ -533,6 +541,7 @@ block
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn enabled_block_grid_uses_other_faces_when_a_face_cannot_fit_parallel_markers() {
     let source = format!(
         "---\nconfig:\n  layout: shoal\n---\nblock\n  columns 2\n  A B\n{}",
@@ -553,6 +562,7 @@ fn enabled_block_grid_uses_other_faces_when_a_face_cannot_fit_parallel_markers()
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn zero_padding_parallel_edges_clear_both_captions_and_keep_distinct_shafts() {
     let source = r#"---
 config: {layout: shoal, block: {padding: 0}}
@@ -596,6 +606,7 @@ block
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn enabled_block_grid_keeps_sketch_fanout_clear_of_peer_labels() {
     let source = r#"---
 config:

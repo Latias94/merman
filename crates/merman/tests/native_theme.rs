@@ -59,6 +59,7 @@ fn direct_png_uses_the_matte_to_pair_automatic_ink_with_translucent_pie_slices()
 
 #[cfg(all(feature = "svg", feature = "diagram-info"))]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_svg_theme_obeys_source_precedence_and_survives_prepared_source_reuse() {
     use merman::theme::{BuiltinPreset, ThemePrecedence, ThemeSelection};
     use merman::{OperationControl, PrepareSourceRequest, RenderRequest, Renderer, SvgRequest};
@@ -207,6 +208,7 @@ fn native_theme_reaches_a_truecolor_terminal_render() {
 
 #[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_flowchart_title_uses_theme_ink_and_title_typography() {
     use merman::theme::{ThemeCompiler, ThemeSelection};
     use merman::{OperationControl, RenderRequest, Renderer, SvgRequest};
@@ -257,6 +259,7 @@ fn native_flowchart_title_uses_theme_ink_and_title_typography() {
 
 #[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_flowchart_preserves_local_style_and_paints_container_edge_labels() {
     use merman::theme::{Appearance, BuiltinPreset, Color, ThemeMode, ThemeSelection};
     use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
@@ -290,6 +293,7 @@ fn native_flowchart_preserves_local_style_and_paints_container_edge_labels() {
 
 #[cfg(all(feature = "svg", feature = "diagram-xychart"))]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_xychart_uses_chart_polish_and_the_shared_canvas() {
     use merman::theme::{BuiltinPreset, Color, ThemeSelection};
     use merman::{OperationControl, RenderRequest, Renderer, SvgRequest};
@@ -348,6 +352,7 @@ fn native_xychart_uses_chart_polish_and_the_shared_canvas() {
 
 #[cfg(all(feature = "svg", feature = "diagram-state"))]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_state_draws_depth_and_preserves_authored_node_paint() {
     use merman::theme::{BuiltinPreset, ThemeSelection};
     use merman::{OperationControl, RenderRequest, Renderer, SvgRequest};

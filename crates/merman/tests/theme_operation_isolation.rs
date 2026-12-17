@@ -92,6 +92,7 @@ fn document(renderer: &Renderer, source: &str, family: &str) -> RenderedDocument
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn source_theme_layers_do_not_leak_between_families_or_render_targets() {
     let reused = renderer();
     for &(family, body) in FAMILIES {

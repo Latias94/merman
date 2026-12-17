@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(all(feature = "svg", feature = "diagram-flowchart"))]
 
 use merman::svg::{SvgGeneration, SvgPipeline, SvgPostprocessContext, SvgPostprocessor};
@@ -85,14 +86,21 @@ fn assert_projection(full: &str, optimized: &str, expected: &[(&str, usize)]) {
 
 fn render_projection(source: &str, expected: &[(&str, usize)]) -> String {
     let renderer = renderer();
-    let full = render_svg(&renderer, source, SvgRequest::default()).unwrap();
+    let full = render_svg(
+        &renderer,
+        source,
+        SvgRequest::default().with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+    )
+    .unwrap();
     let optimized = render_svg(
         &renderer,
         source,
         SvgRequest {
             pipeline: Some(static_pipeline()),
             ..SvgRequest::default()
-        },
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+        }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
     )
     .unwrap();
     assert_projection(&full, &optimized, expected);
@@ -209,7 +217,9 @@ fn static_generation_keeps_the_full_draft_for_opaque_postprocessors() {
         SvgRequest {
             pipeline: Some(static_pipeline().with_postprocessor(ReassignSlot)),
             ..SvgRequest::default()
-        },
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+        }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
     )
     .unwrap();
     assert!(stylesheet(&svg).2.contains(r#"data-color-id="color-3""#));
@@ -225,8 +235,9 @@ fn static_generation_keeps_registry_and_browser_inline_styles_complete() {
     let source = "flowchart LR\nA@{icon: \"test:square\", label: \"A\"}\nA --> B\n";
     let request = SvgRequest {
         environment: SvgEnvironment::deterministic().with_icon_registry(registry),
-        ..SvgRequest::default()
-    };
+        ..SvgRequest::default().with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     let full = render_svg(&renderer, source, request.clone()).unwrap();
     let optimized = render_svg(
         &renderer,
@@ -234,7 +245,8 @@ fn static_generation_keeps_registry_and_browser_inline_styles_complete() {
         SvgRequest {
             pipeline: Some(static_pipeline()),
             ..request
-        },
+        }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
     )
     .unwrap();
     assert!(full.contains("M0 0H16V16H0z"));
@@ -247,7 +259,9 @@ fn static_generation_keeps_registry_and_browser_inline_styles_complete() {
             SvgRequest {
                 pipeline: Some(pipeline.with_browser_inline_contract("browser")),
                 ..SvgRequest::default()
-            },
+                    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+            }
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         )
         .unwrap()
     };
@@ -271,8 +285,9 @@ fn static_svg_admits_the_requested_serialized_bytes() {
     let source = "flowchart LR\nsubgraph Group\nA --> B\nend\n";
     let request = SvgRequest {
         pipeline: Some(static_pipeline()),
-        ..SvgRequest::default()
-    };
+        ..SvgRequest::default().with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     let len = render_svg(&renderer, source, request.clone())
         .unwrap()
         .len();
@@ -286,7 +301,8 @@ fn static_svg_admits_the_requested_serialized_bytes() {
     let exact = SvgRequest {
         environment: environment(len),
         ..request.clone()
-    };
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     assert_eq!(
         render_svg(&renderer, source, exact.clone()).unwrap().len(),
         len
@@ -295,11 +311,13 @@ fn static_svg_admits_the_requested_serialized_bytes() {
         SvgRequest {
             pipeline: None,
             ..exact
-        },
+        }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         SvgRequest {
             environment: environment(len - 1),
             ..request
-        },
+        }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
     ] {
         let error = render_svg(&renderer, source, request).unwrap_err();
         assert!(
@@ -316,9 +334,13 @@ fn encoded_rust_targets_default_to_static_generation() {
 
     let renderer = renderer();
     let source = "flowchart LR\nA --> B\n";
-    let full_len = render_svg(&renderer, source, SvgRequest::default())
-        .unwrap()
-        .len();
+    let full_len = render_svg(
+        &renderer,
+        source,
+        SvgRequest::default().with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+    )
+    .unwrap()
+    .len();
     let environment = SvgEnvironment::deterministic().with_resource_policy(
         RenderResourcePolicy::interactive()
             .with_limit(ResourceLimitId::MaxSvgBytes, full_len - 1)
@@ -351,11 +373,15 @@ fn encoded_rust_targets_default_to_static_generation() {
         let render = |pipeline| {
             renderer.render(RenderRequest::new(
                 source,
-                target(SvgRequest {
-                    environment: environment.clone(),
-                    pipeline,
-                    ..SvgRequest::default()
-                }),
+                target(
+                    SvgRequest {
+                        environment: environment.clone(),
+                        pipeline,
+                        ..SvgRequest::default()
+                            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+                    }
+                    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+                ),
                 OperationControl::new(),
             ))
         };

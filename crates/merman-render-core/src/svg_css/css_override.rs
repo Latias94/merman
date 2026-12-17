@@ -16,13 +16,6 @@ use std::ops::Range;
 
 const CSS_NESTING_HARD_LIMIT: u8 = 64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum CssOverridePolicy {
-    #[default]
-    Preserve,
-    StripExistingImportant,
-}
-
 /// Removes valid CSS declaration priorities while retaining the original XML spelling.
 pub fn strip_css_important<'a>(
     svg: Cow<'a, str>,

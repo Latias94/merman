@@ -6,9 +6,10 @@ use merman_model::family::DiagramFamilyId;
 use merman_model::presentation::PresentationConfig;
 
 #[allow(unused_imports, reason = "Used by enabled diagram families.")]
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 pub(crate) use merman_render_core::mermaid_style::font_family_css;
 
+#[cfg(feature = "svg-runtime")]
 #[cfg(feature = "parity-svg")]
 pub(crate) use merman_render_core::theme_svg::canvas as canvas_svg;
 
@@ -25,7 +26,7 @@ pub struct NativeRenderConfig(Arc<NativeRenderConfigParts>);
 
 #[derive(Debug)]
 struct NativeRenderConfigParts {
-    #[cfg(feature = "parity-svg")]
+    #[cfg(feature = "svg-runtime")]
     source: PresentationConfig,
     render: PresentationConfig,
 }
@@ -38,7 +39,7 @@ impl NativeRenderConfig {
         let render = Self::project(config, control)?;
         Ok(render.map(|render| {
             Self(Arc::new(NativeRenderConfigParts {
-                #[cfg(feature = "parity-svg")]
+                #[cfg(feature = "svg-runtime")]
                 source: config.clone(),
                 render,
             }))
@@ -65,7 +66,7 @@ impl NativeRenderConfig {
         &self.0.render
     }
 
-    #[cfg(feature = "parity-svg")]
+    #[cfg(feature = "svg-runtime")]
     fn is_for(&self, source: &PresentationConfig) -> bool {
         let original = &self.0.source;
         original.as_config().shares_storage_with(source.as_config())
@@ -146,7 +147,7 @@ impl NativeTheme {
         self
     }
 
-    #[cfg(feature = "parity-svg")]
+    #[cfg(feature = "svg-runtime")]
     pub(crate) fn render_config_for(
         &self,
         source: &PresentationConfig,
@@ -164,7 +165,7 @@ impl NativeTheme {
 
 use ThemeCapabilityFlags as Cap;
 
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 macro_rules! caps {
     ($first:ident $(| $rest:ident)*) => {
         Cap::$first$(.union(Cap::$rest))*
@@ -456,7 +457,7 @@ pub fn family_capabilities(family: crate::DiagramFamilyId) -> ThemeCapabilityFla
                 | PATTERN_ENCODING
                 | TYPOGRAPHY
         ),
-        #[cfg(feature = "parity-svg")]
+        #[cfg(feature = "svg-runtime")]
         _ if crate::family::supports_diagram_type(family.as_str()) => caps!(CANVAS),
         _ => Cap::default(),
     }

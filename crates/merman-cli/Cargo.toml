@@ -44,9 +44,11 @@ features = [
     "network-icons",
     "outlined-svg",
     "parallel-markdown",
+    "parity-svg",
     "pdf",
     "platform-system-font-default",
     "png",
+    "rough-svg",
     "rustdoc",
     "shell-completions",
     "svg",
@@ -272,6 +274,8 @@ default = [
     "rustdoc",
     "shell-completions",
     "svg",
+    "parity-svg",
+    "rough-svg",
     "system-clock",
     "system-fonts",
     "system-random",
@@ -282,6 +286,8 @@ default = [
 # Public leaves describe observable CLI capabilities. Keep them additive: exact
 # absence claims belong to a `default-features = false` artifact profile.
 analysis = ["dep:merman-analysis"]
+parity-svg = ["svg", "merman/parity-svg"]
+rough-svg = ["svg", "merman/rough-svg"]
 svg = [
     "dep:ctrlc",
     "dep:merman-fs-tx",

@@ -152,7 +152,8 @@ fn mindmap_requires_math(model: &diagrams::mindmap::MindmapDiagramRenderModel) -
         .any(crate::math::contains_delimited_math)
 }
 
-pub(super) fn parsed_render_requires_math(parsed: &PresentationDiagram) -> bool {
+#[doc(hidden)]
+pub fn parsed_render_requires_math(parsed: &PresentationDiagram) -> bool {
     match parsed.model() {
         #[cfg(feature = "diagram-usecase")]
         RenderSemanticModel::Usecase(model) => {

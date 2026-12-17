@@ -328,6 +328,28 @@
         "error_id": "missing-capability",
         "contract": "Draw list requests return a typed missing-capability error when draw list output is not compiled."
       }
+    },
+    {
+      "id": "parity-svg",
+      "kind": "engine",
+      "description": "Emit Mermaid v12 parity SVG and run its DOM postprocessing and validation pipeline.",
+      "targets": ["native", "web", "typst"],
+      "implications": ["svg"],
+      "absence": {
+        "error_id": "missing-capability",
+        "contract": "Explicit parity output and requests requiring parity fallback return a missing-capability error."
+      }
+    },
+    {
+      "id": "rough-svg",
+      "kind": "engine",
+      "description": "Render hand-drawn and sketch geometry using RoughJS-compatible paths.",
+      "targets": ["native", "web", "typst"],
+      "implications": ["svg"],
+      "absence": {
+        "error_id": "missing-capability",
+        "contract": "Hand-drawn and sketch requests return a missing-capability error."
+      }
     }
   ],
   "outputs": [

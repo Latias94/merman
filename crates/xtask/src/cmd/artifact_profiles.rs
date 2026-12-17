@@ -545,7 +545,7 @@ fn validate_capability_feature_closure(
     if enabled.contains(NATIVE_RUNTIME_FEATURE) {
         enabled_feature_capabilities.extend(NATIVE_RUNTIME_CAPABILITIES);
     }
-    if package.name == "merman-render" && enabled.contains("parity-svg") {
+    if package.name == "merman-render" && enabled.contains("svg-runtime") {
         enabled_feature_capabilities.insert("svg");
     }
     let actual = fixed
@@ -1466,6 +1466,8 @@ mod tests {
                 "layout-dagre",
                 "layout-elk",
                 "layout-shoal",
+                "parity-svg",
+                "rough-svg",
                 "svg"
             ])
         );
@@ -1476,6 +1478,8 @@ mod tests {
                 "layout-dagre",
                 "layout-elk",
                 "layout-shoal",
+                "parity-svg",
+                "rough-svg",
                 "svg"
             ])
         );

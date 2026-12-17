@@ -7,6 +7,7 @@ use merman_render_core::svg_scan::{
     CssXmlLocation, SvgTagScanner, XmlCssSource, checkpoint_loop,
     next_svg_quoted_attr_with_checkpoints, start_tag_name,
 };
+#[cfg(feature = "parity-svg")]
 use merman_render_core::svg_validation::SvgValidation;
 use merman_render_core::svg_xml::SVG_NAMESPACE;
 
@@ -198,6 +199,7 @@ pub(crate) struct SvgPostprocessExecution<'a> {
     session: &'a RenderSession,
 }
 
+#[cfg_attr(not(feature = "parity-svg"), allow(dead_code))]
 impl<'a> SvgPostprocessExecution<'a> {
     pub(crate) const fn new(session: &'a RenderSession) -> Self {
         Self { session }
@@ -222,6 +224,7 @@ impl<'a> SvgPostprocessExecution<'a> {
             .map_err(Into::into)
     }
 
+    #[cfg(feature = "parity-svg")]
     pub(crate) fn validation(self) -> SvgValidation<'a> {
         SvgValidation::new(self.work_meter())
     }
@@ -253,6 +256,7 @@ impl<'a> SvgPostprocessExecution<'a> {
 }
 
 #[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "parity-svg"), allow(dead_code))]
 pub struct SvgPostprocessContext<'a> {
     preset: SvgPipelinePreset,
     pass_index: usize,
@@ -273,6 +277,7 @@ impl std::fmt::Debug for SvgPostprocessContext<'_> {
     }
 }
 
+#[cfg_attr(not(feature = "parity-svg"), allow(dead_code))]
 impl<'a> SvgPostprocessContext<'a> {
     pub(crate) fn new(
         preset: SvgPipelinePreset,
@@ -374,6 +379,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn metadata_scopes_css_using_the_qualified_root_id() {
         let root = concat!(
             r#"<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns:t="http://www.w3.org/2000/svg" "#,

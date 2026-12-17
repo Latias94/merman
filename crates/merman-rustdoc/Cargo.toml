@@ -92,7 +92,10 @@ diagram-venn = ["merman?/diagram-venn"]
 diagram-wardley = ["merman?/diagram-wardley"]
 diagram-xychart = ["merman?/diagram-xychart"]
 diagram-zenuml = ["merman?/diagram-zenuml"]
-default = ["all-diagrams", "svg", "layout-shoal"]
+default = ["all-diagrams", "svg", "layout-shoal", "native-compact"]
+native-compact = ["svg", "merman/native-compact"]
+parity-svg = ["svg", "merman/parity-svg"]
+rough-svg = ["svg", "merman/rough-svg"]
 svg = [
     "dep:merman",
     "dep:proc-macro2",

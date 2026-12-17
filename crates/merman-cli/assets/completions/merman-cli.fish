@@ -147,7 +147,9 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l layout 
 elk\t''
 shoal\t''
 cose-bilkent\t''
-tidy-tree\t''"
+tidy-tree\t''
+grid\t''
+layered\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l compat -d 'Input compatibility policy. Mermaid 12 also selects parity SVG and disables Shoal preference' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l svg-pipeline -d 'SVG consumer: parity (default), static for fixed markup, or resvg-safe for resvg/usvg' -r -f -a "parity\t'Default for browsers and Webviews; preserves Mermaid HTML labels and styles'
 static\t'Generates SVG for fixed markup, emitting only the container palette slots it uses'
@@ -274,7 +276,9 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l layout -
 elk\t''
 shoal\t''
 cose-bilkent\t''
-tidy-tree\t''"
+tidy-tree\t''
+grid\t''
+layered\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l compat -d 'Input compatibility policy. Mermaid 12 also selects parity SVG and disables Shoal preference' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l svg-pipeline -d 'SVG consumer: parity (default), static for fixed markup, or resvg-safe for resvg/usvg' -r -f -a "parity\t'Default for browsers and Webviews; preserves Mermaid HTML labels and styles'
 static\t'Generates SVG for fixed markup, emitting only the container palette slots it uses'

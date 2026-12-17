@@ -950,6 +950,8 @@ mod tests {
                 "layout-elk",
                 "layout-shoal",
                 "math",
+                "parity-svg",
+                "rough-svg",
                 "svg"
             ]
         );
@@ -1076,6 +1078,8 @@ mod tests {
                 "layout-elk",
                 "layout-shoal",
                 "math",
+                "parity-svg",
+                "rough-svg",
                 "svg"
             ]
         );
@@ -1090,6 +1094,8 @@ mod tests {
             "layout-elk",
             "layout-shoal",
             "math",
+            "parity-svg",
+            "rough-svg",
             "svg",
         ];
         assert_eq!(string_values(&full.capabilities), full_capabilities);
@@ -1111,6 +1117,8 @@ mod tests {
             "layout-elk",
             "layout-shoal",
             "math",
+            "parity-svg",
+            "rough-svg",
             "svg",
         ];
         let render_capabilities = vec![
@@ -1120,6 +1128,8 @@ mod tests {
             "layout-elk",
             "layout-shoal",
             "math",
+            "parity-svg",
+            "rough-svg",
             "svg",
         ];
         assert_eq!(string_values(&render.features), render_features);
@@ -1147,6 +1157,8 @@ mod tests {
                 "layout-cytoscape",
                 "layout-dagre",
                 "layout-shoal",
+                "parity-svg",
+                "rough-svg",
                 "svg"
             ]
         );

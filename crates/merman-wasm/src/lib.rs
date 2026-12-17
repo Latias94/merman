@@ -129,6 +129,10 @@ const WASM_OPERATIONS: &[OperationKey] = &[
 const WASM_SUPPLEMENTAL_CAPABILITIES: &[CapabilityKey] = merman_bindings_core::mermaid_layout_capabilities![
     #[cfg(feature = "fixes")]
     CapabilityKey::Fixes,
+    #[cfg(feature = "parity-svg")]
+    CapabilityKey::ParitySvg,
+    #[cfg(feature = "rough-svg")]
+    CapabilityKey::RoughSvg,
     #[cfg(feature = "layout-cytoscape")]
     CapabilityKey::LayoutCytoscape,
     #[cfg(feature = "layout-dagre")]

@@ -141,7 +141,7 @@ fn default_svg_entry_points_render_every_family() {
         ] {
             let output = output.unwrap_or_else(|error| panic!("{family}: {error}"));
             assert_eq!(output.evidence().family_id().as_str(), *family);
-            assert_eq!(output.output_profile(), SvgOutputProfile::MermaidV12Parity);
+            assert_eq!(output.output_profile(), SvgOutputProfile::NativeCompact);
             assert!(output.svg().starts_with("<svg"), "{family}");
         }
     }
@@ -216,15 +216,28 @@ fn graphical_targets_share_the_implicit_shoal_layout() {
         serde_json::to_value(geometry).unwrap()
     };
     assert_eq!(edge_geometry(FLOWCHART), edge_geometry(&explicit));
-    let RenderOutput::Document(Some(document)) =
-        render(FLOWCHART, RenderTarget::Document(request.clone()))
-    else {
-        panic!("expected a rendered document");
-    };
-    assert_eq!(
-        document.evidence().required_capabilities(),
-        [RenderCapability::LayoutShoal]
-    );
+    let document = renderer.render(RenderRequest::new(
+        FLOWCHART,
+        RenderTarget::Document(request.clone()),
+        OperationControl::new(),
+    ));
+    if cfg!(feature = "parity-svg") {
+        let RenderOutput::Document(Some(document)) = document.unwrap() else {
+            panic!("expected a rendered document");
+        };
+        assert_eq!(
+            document.evidence().required_capabilities(),
+            [RenderCapability::LayoutShoal]
+        );
+    } else {
+        assert!(matches!(
+            document,
+            Err(RenderError::Svg(Error::MissingCapability {
+                capability: RenderCapability::ParitySvg,
+                ..
+            }))
+        ));
+    }
     let output = renderer.render_svg(FLOWCHART).unwrap();
     assert_eq!(
         output.evidence().required_capabilities(),
@@ -360,7 +373,7 @@ fn explicit_unavailable_backends_fail_closed() {
 }
 
 #[test]
-fn shoal_preference_can_be_disabled_and_fast_is_explicit() {
+fn shoal_preference_can_be_disabled_and_fast_uses_auto() {
     let renderer = Renderer::new();
     let legacy = Renderer::builder()
         .with_prefer_shoal_layout(false)
@@ -394,7 +407,7 @@ fn shoal_preference_can_be_disabled_and_fast_is_explicit() {
     }
     assert_eq!(
         renderer.render_svg(FLOWCHART).unwrap().output_profile(),
-        SvgOutputProfile::MermaidV12Parity
+        SvgOutputProfile::NativeCompact
     );
     let fast = Renderer::fast();
     assert_eq!(
@@ -417,10 +430,7 @@ fn shoal_preference_can_be_disabled_and_fast_is_explicit() {
     );
     let gradient =
         "---\nconfig:\n  sankey:\n    linkColor: gradient\n---\nsankey-beta\nSource,Target,5";
-    assert_eq!(
-        fast.render_svg(gradient).unwrap().output_profile(),
-        SvgOutputProfile::MermaidV12Parity
-    );
+    assert_parity_result(fast.render_svg(gradient));
     assert!(matches!(
         renderer.render_svg_with(
             gradient,
@@ -440,13 +450,56 @@ fn shoal_preference_can_be_disabled_and_fast_is_explicit() {
         SvgOutputProfile::NativeCompact
     );
     let request = request.with_output_profile(SvgOutputProfile::MermaidV12Parity);
-    assert_eq!(
-        renderer
-            .render_svg_with(FLOWCHART, request, OperationControl::new())
-            .unwrap()
-            .output_profile(),
-        SvgOutputProfile::MermaidV12Parity
-    );
+    assert_parity_result(renderer.render_svg_with(FLOWCHART, request, OperationControl::new()));
+    assert_parity_result(parity.render_svg("sequenceDiagram\nA->>B: hello"));
+}
+
+fn assert_parity_result(result: Result<merman::SvgOutput, RenderError>) {
+    if cfg!(feature = "parity-svg") {
+        assert_eq!(
+            result.unwrap().output_profile(),
+            SvgOutputProfile::MermaidV12Parity
+        );
+    } else {
+        assert!(matches!(
+            result,
+            Err(RenderError::Svg(Error::MissingCapability {
+                capability: RenderCapability::ParitySvg,
+                ..
+            }))
+        ));
+    }
+}
+
+#[cfg(all(feature = "png", not(feature = "parity-svg")))]
+#[test]
+fn sealed_export_requires_parity() {
+    let gradient =
+        "---\nconfig:\n  sankey:\n    linkColor: gradient\n---\nsankey-beta\nSource,Target,5";
+    assert!(matches!(
+        Renderer::new().render_png(gradient),
+        Err(RenderError::Svg(Error::MissingCapability {
+            capability: RenderCapability::ParitySvg,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn hand_drawn_requires_rough_svg() {
+    let source = FLOWCHART.replace("look: classic", "look: handDrawn");
+    let result = Renderer::new().render_svg(&source);
+    if cfg!(feature = "rough-svg") && cfg!(feature = "parity-svg") {
+        assert!(result.unwrap().svg().contains("<path"));
+    } else if !cfg!(feature = "rough-svg") {
+        assert!(matches!(
+            result,
+            Err(RenderError::Svg(Error::MissingCapability {
+                capability: RenderCapability::RoughSvg,
+                ..
+            }))
+        ));
+    }
 }
 
 #[test]
@@ -521,7 +574,10 @@ fn json_and_yaml_family_semantics_and_compat_policy() {
         raw_svg.svg()
     );
     assert!(
-        raw_svg.svg().contains("&lt;div id=1&gt;"),
+        roxmltree::Document::parse(raw_svg.svg())
+            .unwrap()
+            .descendants()
+            .any(|node| node.is_text() && node.text() == Some("<div id=1>")),
         "HTML must remain escaped literal: {}",
         raw_svg.svg()
     );
@@ -596,7 +652,10 @@ fn json_and_yaml_family_semantics_and_compat_policy() {
         "%%{init: {\n  \"theme\": \"default\"\n}}%%\njson\n{\"html\": \"<a href=\\\"x\\\">\"}\n";
     let ml_svg = renderer.render_svg(multiline_dir).unwrap();
     assert!(
-        ml_svg.svg().contains("&lt;a href=&quot;x&quot;&gt;"),
+        roxmltree::Document::parse(ml_svg.svg())
+            .unwrap()
+            .descendants()
+            .any(|node| node.is_text() && node.text() == Some(r#"<a href="x">"#)),
         "{}",
         ml_svg.svg()
     );
@@ -612,11 +671,15 @@ fn json_and_yaml_family_semantics_and_compat_policy() {
         "json\nstyle name FILL:rgb(219, 234, 254),color:#1d4ed8\n{\"name\": \"merman\"}\n";
     let rs_svg = renderer.render_svg(row_styled).unwrap();
     assert!(
-        rs_svg.svg().contains("rgb(219, 234, 254)"),
+        rs_svg.svg().contains(r##"fill="#DBEAFE""##),
         "{}",
         rs_svg.svg()
     );
-    assert!(rs_svg.svg().contains("#1d4ed8"), "{}", rs_svg.svg());
+    assert!(
+        rs_svg.svg().contains(r##"fill="#1D4ED8""##),
+        "{}",
+        rs_svg.svg()
+    );
 }
 
 #[test]

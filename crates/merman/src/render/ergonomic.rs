@@ -243,7 +243,7 @@ impl Default for RendererBuilder {
             ))]
             background: None,
             #[cfg(feature = "svg")]
-            svg_output_profile: SvgOutputProfileSelection::Parity,
+            svg_output_profile: SvgOutputProfileSelection::default(),
             #[cfg(any(
                 feature = "svg",
                 feature = "lean-draw-list",
@@ -321,7 +321,7 @@ impl ErgonomicDefaults {
         #[cfg(feature = "svg")]
         let configured = configured
             || self.svg_pipeline.is_some()
-            || self.svg_output_profile != SvgOutputProfileSelection::Parity;
+            || self.svg_output_profile != SvgOutputProfileSelection::default();
         #[cfg(feature = "ascii")]
         let configured = configured || self.ascii.is_some();
         configured.then(|| Arc::new(self))
@@ -426,7 +426,7 @@ impl RendererBuilder {
 
     /// Selects the profile used by [`Renderer::render_svg`] and its default request.
     ///
-    /// The one-argument Outlined SVG, PNG, JPEG, and PDF helpers keep the Mermaid parity profile.
+    /// Outlined SVG, PNG, JPEG, and PDF helpers use the same producer preference.
     #[cfg(feature = "svg")]
     pub fn with_output_profile(mut self, profile: SvgOutputProfile) -> Self {
         self.svg_output_profile = profile.into();
@@ -791,12 +791,18 @@ impl Renderer {
         request.pipeline = defaults
             .and_then(|defaults| defaults.svg_pipeline.as_ref())
             .map(|pipeline| pipeline.0.clone());
-        if defaults
-            .is_some_and(|defaults| defaults.svg_output_profile == SvgOutputProfileSelection::Auto)
+        match defaults
+            .map(|defaults| defaults.svg_output_profile)
+            .unwrap_or_default()
         {
-            request = request.with_auto_output_profile();
+            SvgOutputProfileSelection::Auto => request.with_auto_output_profile(),
+            SvgOutputProfileSelection::Parity => {
+                request.with_output_profile(SvgOutputProfile::MermaidV12Parity)
+            }
+            SvgOutputProfileSelection::Compact => {
+                request.with_output_profile(SvgOutputProfile::NativeCompact)
+            }
         }
-        request
     }
 
     /// Copies the graphical environment configured on the renderer builder.
@@ -835,21 +841,7 @@ impl Renderer {
     /// [`Self::render_svg_with`]. For raster or PDF requests, use [`SvgOutputProfile::MermaidV12Parity`].
     #[cfg(feature = "svg")]
     pub fn default_svg_request(&self) -> SvgRequest {
-        let profile = self
-            .ergonomic_defaults
-            .as_deref()
-            .map(|defaults| defaults.svg_output_profile)
-            .unwrap_or_default();
-        let request = self.default_graphical_request();
-        match profile {
-            SvgOutputProfileSelection::Auto => request,
-            SvgOutputProfileSelection::Parity => {
-                request.with_output_profile(SvgOutputProfile::MermaidV12Parity)
-            }
-            SvgOutputProfileSelection::Compact => {
-                request.with_output_profile(SvgOutputProfile::NativeCompact)
-            }
-        }
+        self.default_graphical_request()
     }
 
     /// Renders SVG with bounded defaults. Missing diagrams return [`RenderError::NoDiagram`].

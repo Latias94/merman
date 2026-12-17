@@ -1,10 +1,12 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(all(feature = "native-fonts", feature = "diagram-swimlane"))]
 
 use merman::svg::export::NativeFontOptions;
 use merman::{OperationControl, RenderRequest, RenderTarget, Renderer, SvgEnvironment, SvgRequest};
 
 fn request(native: bool) -> SvgRequest {
-    let mut request = SvgRequest::default();
+    let mut request =
+        SvgRequest::default().with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     if native {
         let context = NativeFontOptions::default()
             .with_font_file(
@@ -13,9 +15,11 @@ fn request(native: bool) -> SvgRequest {
             )
             .load(&OperationControl::new())
             .unwrap();
-        request.environment = SvgEnvironment::deterministic()
-            .with_native_font_context(context)
-            .unwrap();
+        request = request.with_environment(
+            SvgEnvironment::deterministic()
+                .with_native_font_context(context)
+                .unwrap(),
+        );
     }
     request
 }

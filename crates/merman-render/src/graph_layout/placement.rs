@@ -241,6 +241,7 @@ impl From<Direction> for FrameDirection {
 
 #[cfg(all(test, feature = "diagram-flowchart"))]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn flat_preview_reuses_scratch_only_from_its_in_memory_frame() {
     use crate::environment::RenderEnvironment;
     use crate::{LayoutOptions, RenderResourcePolicy, ResourceLimitId};

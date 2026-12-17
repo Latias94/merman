@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(feature = "svg")]
 
 use merman::model::resources::InputResourcePolicy;
@@ -8,7 +9,8 @@ fn render(source: &str) -> String {
         .render(RenderRequest::svg(
             source,
             OperationControl::new(),
-            SvgRequest::default(),
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .expect("ZenUML render must succeed");
     let RenderOutput::Svg(Some(svg)) = output else {
@@ -54,7 +56,10 @@ fn advanced_zenuml_is_a_first_class_typed_render() {
         Some(merman::model::family::DiagramFamilyId::ZENUML)
     );
     let output = semantic
-        .render(merman::RenderTarget::Svg(SvgRequest::default()))
+        .render(merman::RenderTarget::Svg(
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+        ))
         .expect("ZenUML SVG must render");
     let RenderOutput::Svg(Some(svg)) = output else {
         panic!("ZenUML must produce SVG");
@@ -74,7 +79,7 @@ fn invalid_zenuml_does_not_poison_the_next_render() {
     let invalid = renderer.render(RenderRequest::svg(
         "zenuml\n@Starter(A)\nif( {\n",
         OperationControl::new(),
-        SvgRequest::default(),
+        SvgRequest::default().with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
     ));
     assert!(
         invalid.is_err(),
@@ -84,7 +89,8 @@ fn invalid_zenuml_does_not_poison_the_next_render() {
         .render(RenderRequest::svg(
             "zenuml\nA->B: hello\n",
             OperationControl::new(),
-            SvgRequest::default(),
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .expect("next render must not inherit parser state");
     let RenderOutput::Svg(Some(valid)) = valid else {
@@ -117,7 +123,8 @@ fn zenuml_honors_the_shared_label_resource_budget_before_layout() {
             RenderRequest::svg(
                 "zenuml\nA->B: a label beyond the budget\n",
                 OperationControl::new(),
-                SvgRequest::default(),
+                SvgRequest::default()
+                    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
             )
             .with_resource_policy(resources),
         )
@@ -144,7 +151,8 @@ fn zenuml_honors_its_structural_resource_budget_before_layout() {
             RenderRequest::svg(
                 "zenuml\nA.call()\nB.call()\n",
                 OperationControl::new(),
-                SvgRequest::default(),
+                SvgRequest::default()
+                    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
             )
             .with_resource_policy(resources),
         )

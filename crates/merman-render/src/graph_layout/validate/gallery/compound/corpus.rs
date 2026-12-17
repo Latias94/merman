@@ -284,6 +284,7 @@ fn run(paths: &[PathBuf], focused: bool) {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn replay_compound_examples() {
     run(&FOCUSED.iter().map(PathBuf::from).collect::<Vec<_>>(), true);
 }

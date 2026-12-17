@@ -29,7 +29,15 @@ mod root_background;
 mod scoped_css;
 
 #[cfg(feature = "svg-css-postprocess")]
-pub use css_override::{CssOverridePolicy, strip_css_important};
+pub use css_override::strip_css_important;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CssOverridePolicy {
+    #[default]
+    Preserve,
+    StripExistingImportant,
+}
+
 #[cfg(feature = "css-style")]
 pub use id::available_local_svg_id;
 pub use id::{

@@ -57,6 +57,7 @@ fn render_with_options(
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_replays_saved_order_by_service_id() {
     let render = |source, previous| {
         let parsed = MermaidEngine::new()
@@ -85,6 +86,7 @@ fn architecture_shoal_replays_saved_order_by_service_id() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_view_box_contains_the_exterior_stroke_and_resolves_gradient() {
     let source = r#"---
 config:
@@ -133,6 +135,7 @@ a:T -- T:b
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_view_box_contains_neo_stroke_and_shadow_at_zero_padding() {
     let source = r#"---
 config:
@@ -164,6 +167,7 @@ service api(server) in network
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_view_box_uses_translated_icon_viewports() {
     use crate::svg::{IconPack, IconRegistry};
 
@@ -234,6 +238,7 @@ service authored "Ops" in fleet
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_places_diagram_title_above_exterior_edge_ink() {
     use crate::environment::TextMeasurementPhase;
     use merman_render_core::text::{
@@ -337,6 +342,7 @@ a:T -- T:b
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_fit_width_wraps_body_and_frontmatter_titles() {
     let title = "Public gateway and the internal service network from the client & the load \
                  balancer to the regional data store and its asynchronous workers";
@@ -397,6 +403,7 @@ fn architecture_shoal_fit_width_wraps_body_and_frontmatter_titles() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_fit_width_reserves_theme_canvas_padding_for_title() {
     let title = "Public gateway and the internal service network from the client and the load \
                  balancer to the regional data store and its asynchronous workers";
@@ -448,6 +455,7 @@ fn architecture_shoal_fit_width_reserves_theme_canvas_padding_for_title() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_renders_a_title_without_services() {
     for (source, title) in [
         (
@@ -659,6 +667,7 @@ fn check_arrow(arrow: Node<'_, '_>, tip: Point, base: Point) {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_separates_perpendicular_junction_markers() {
     let (layout, svg) = render(
         "architecture-beta\n\
@@ -697,6 +706,7 @@ fn architecture_shoal_separates_perpendicular_junction_markers() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_separates_large_markers_on_the_same_junction_face() {
     let (_, svg) = render_configured(
         "---\nconfig:\n  layout: shoal\n  architecture:\n    iconSize: 240\n---\n\
@@ -742,6 +752,7 @@ fn architecture_shoal_separates_large_markers_on_the_same_junction_face() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_shows_four_way_splits_and_marked_elbows() {
     let (_, svg) = render(
         "architecture-beta\n\
@@ -793,6 +804,7 @@ fn architecture_shoal_shows_four_way_splits_and_marked_elbows() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_fit_width_turns_a_continuous_point_junction_chain() {
     let source = "---\nconfig: {layout: shoal}\n---\n\
         architecture-beta\n\
@@ -855,6 +867,7 @@ fn architecture_shoal_fit_width_turns_a_continuous_point_junction_chain() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_emits_authored_endpoints_for_painted_junction_wires() {
     let (_, svg) = render(
         "architecture-beta\n\
@@ -875,6 +888,7 @@ fn architecture_shoal_emits_authored_endpoints_for_painted_junction_wires() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_keeps_the_top_corridor_level_past_a_taller_service_caption() {
     let (_, svg) = render_configured(
         "---\nconfig:\n  layout: shoal\n  theme: dark\n---\n\
@@ -909,6 +923,7 @@ fn architecture_shoal_keeps_the_top_corridor_level_past_a_taller_service_caption
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_packs_the_empty_group_against_its_own_scope() {
     let (_, svg) = render(
         "architecture-beta\n\
@@ -942,6 +957,7 @@ fn architecture_shoal_packs_the_empty_group_against_its_own_scope() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_mermaid_neo_dark_paints_group_and_service_surfaces() {
     let source = "---\nconfig:\n  layout: shoal\n  theme: neo-dark\n  htmlLabels: false\n---\n\
          architecture-beta\n\
@@ -1029,6 +1045,7 @@ fn architecture_shoal_mermaid_neo_dark_paints_group_and_service_surfaces() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_paints_a_shared_crossbar_with_a_marked_leaf() {
     let (_, svg) = render(
         "architecture-beta\n\
@@ -1142,6 +1159,7 @@ fn architecture_shoal_paints_a_shared_crossbar_with_a_marked_leaf() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_edge_ids_count_occurrences_per_ordered_pair() {
     let (_, svg) = render(
         "architecture-beta\nservice a(server)\nservice b(server)\n\
@@ -1159,6 +1177,7 @@ fn architecture_shoal_edge_ids_count_occurrences_per_ordered_pair() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_paints_full_routes_and_true_double_arrow_contacts() {
     let (layout, svg) = render(
         "architecture-beta\n\
@@ -1233,6 +1252,7 @@ fn architecture_shoal_paints_full_routes_and_true_double_arrow_contacts() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_open_markers_keep_canonical_contacts_under_theme_v2() {
     let source = "architecture-beta\n\
         group root[Network]\n\
@@ -1317,6 +1337,7 @@ fn architecture_shoal_open_markers_keep_canonical_contacts_under_theme_v2() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_honors_row_column_and_declared_order_in_a_wired_group() {
     let (layout, svg) = render(
         "architecture-beta\n\
@@ -1357,6 +1378,7 @@ fn architecture_shoal_honors_row_column_and_declared_order_in_a_wired_group() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_studio_keeps_bounded_rounded_corners() {
     let source = "architecture-beta\n\
         group edge(cloud)[Edge]\n\
@@ -1405,6 +1427,7 @@ fn architecture_shoal_studio_keeps_bounded_rounded_corners() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_studio_keeps_aligned_trunks_straight_without_overshoot() {
     let source = "architecture-beta\n\
         group edge(cloud)[Edge Layer]\n\
@@ -1460,6 +1483,7 @@ fn architecture_shoal_studio_keeps_aligned_trunks_straight_without_overshoot() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_title_rows_stay_clear_of_a_two_level_top_crossing() {
     let (_, svg) = render(
         "architecture-beta\n\
@@ -1508,6 +1532,7 @@ fn architecture_shoal_title_rows_stay_clear_of_a_two_level_top_crossing() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_shoal_struck_group_title_cuts_only_the_crossing_shaft() {
     use kurbo::Shape;
 

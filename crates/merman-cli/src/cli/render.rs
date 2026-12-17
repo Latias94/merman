@@ -1073,20 +1073,16 @@ pub(crate) struct SvgProfileCliArgs {
 #[cfg(feature = "svg")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum SvgProfileKind {
-    #[default]
     Parity,
     Compact,
+    #[default]
     Auto,
 }
 
 #[cfg(feature = "svg")]
 impl SvgProfileCliArgs {
     pub(crate) fn selection(&self) -> SvgProfileKind {
-        self.svg_profile.unwrap_or(if self.fast {
-            SvgProfileKind::Auto
-        } else {
-            SvgProfileKind::Parity
-        })
+        self.svg_profile.unwrap_or_default()
     }
 }
 

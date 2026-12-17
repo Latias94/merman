@@ -55,6 +55,7 @@ mod label_tests;
 #[cfg(all(test, feature = "diagram-flowchart", feature = "layout-dagre"))]
 mod paint_tests;
 #[cfg(all(test, feature = "diagram-flowchart"))]
+#[cfg(feature = "rough-svg")]
 mod rough_geometry_tests;
 #[cfg(all(test, feature = "diagram-swimlane"))]
 mod swimlane_points_tests;

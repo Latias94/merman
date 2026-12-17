@@ -866,6 +866,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn er_native_min_entity_height_floors_the_prepared_box_and_painted_table() {
         let theme = studio();
         let source = |floor: &str| {
@@ -926,6 +927,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn er_self_loop_separates_unequal_markers_on_the_usable_face() {
         let theme = studio();
         for direction in ["TB", "RL"] {
@@ -956,6 +958,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn er_native_rank_gap_leaves_caption_clear_of_both_markers() {
         let source = "---\nconfig: {layout: shoal, htmlLabels: false, look: neo}\n---\n\
                       erDiagram\nA ||--o{ B : relates\n";

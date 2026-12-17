@@ -793,7 +793,11 @@ fn descriptor_implications_are_closed_automatically() {
     assert!(CONTRACT.exposes_capability(CapabilityKey::LayoutElk));
 }
 
-#[cfg(all(feature = "layout-dagre", feature = "diagram-flowchart"))]
+#[cfg(all(
+    feature = "parity-svg",
+    feature = "layout-dagre",
+    feature = "diagram-flowchart"
+))]
 #[test]
 fn compiled_dagre_requires_an_artifact_declaration() {
     const SVG_ARTIFACT: ArtifactContractSpec =
@@ -803,9 +807,11 @@ fn compiled_dagre_requires_an_artifact_declaration() {
                 OperationKey::Svg,
                 OperationKey::SvgPlanJson,
             ]);
-    const OMITTED: ValidatedArtifactContract = SVG_ARTIFACT.materialize();
+    const OMITTED: ValidatedArtifactContract = SVG_ARTIFACT
+        .with_supplemental_capabilities(&[CapabilityKey::ParitySvg])
+        .materialize();
     const DECLARED: ValidatedArtifactContract = SVG_ARTIFACT
-        .with_supplemental_capabilities(&[CapabilityKey::LayoutDagre])
+        .with_supplemental_capabilities(&[CapabilityKey::LayoutDagre, CapabilityKey::ParitySvg])
         .materialize();
     let omitted = OMITTED.create_engine(b"").unwrap();
     let declared = DECLARED.create_engine(b"").unwrap();
@@ -850,7 +856,10 @@ fn compiled_dagre_requires_an_artifact_declaration() {
     }
 }
 
-#[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
+#[cfg(all(
+    feature = "parity-svg",
+    any(feature = "layout-grid", feature = "layout-layered")
+))]
 #[test]
 fn mermaid_layouts_require_artifact_admission() {
     const SVG_ARTIFACT: ArtifactContractSpec =
@@ -861,9 +870,13 @@ fn mermaid_layouts_require_artifact_admission() {
                 OperationKey::SvgPlanJson,
             ]);
     const LAYOUTS: &[CapabilityKey] = crate::mermaid_layout_capabilities![];
-    const OMITTED: ValidatedArtifactContract = SVG_ARTIFACT.materialize();
+    const OMITTED: ValidatedArtifactContract = SVG_ARTIFACT
+        .with_supplemental_capabilities(&[CapabilityKey::ParitySvg])
+        .materialize();
     const SELECTED: ValidatedArtifactContract = SVG_ARTIFACT
-        .with_supplemental_capabilities(LAYOUTS)
+        .with_supplemental_capabilities(crate::mermaid_layout_capabilities![
+            CapabilityKey::ParitySvg
+        ])
         .materialize();
     const DIAGRAMS: &[(&str, &str, &[u8])] = &[
         #[cfg(feature = "diagram-flowchart")]
@@ -963,13 +976,17 @@ fn mermaid_layouts_require_artifact_admission() {
     }
 }
 
-#[cfg(all(feature = "layout-dagre", feature = "diagram-flowchart"))]
+#[cfg(all(
+    feature = "parity-svg",
+    feature = "layout-dagre",
+    feature = "diagram-flowchart"
+))]
 #[test]
 fn resource_free_font_stack_remains_available_without_embedded_fonts() {
     const CONTRACT: ValidatedArtifactContract =
         ArtifactContractSpec::new(TargetKey::Native, crate::BindingTransportKey::Rust)
             .with_operations(&[OperationKey::Svg])
-            .with_supplemental_capabilities(&[CapabilityKey::LayoutDagre])
+            .with_supplemental_capabilities(&[CapabilityKey::LayoutDagre, CapabilityKey::ParitySvg])
             .materialize();
     let options = br#"{"site_config":{"layout":"dagre"},"theme":{"schema_version":2,"extends":"studio","typography":{"sans":["Example Host Font","sans-serif"]}}}"#;
     let engine = CONTRACT

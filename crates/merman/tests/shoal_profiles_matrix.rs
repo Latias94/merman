@@ -142,6 +142,8 @@ fn view_box(root: roxmltree::Node<'_, '_>, case: &str) -> [f64; 4] {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn sketch_fit_width_is_resvg_safe_in_both_appearances() {
     #[cfg(feature = "all-diagrams")]
     assert_eq!(FAMILIES.len(), 11);
@@ -202,6 +204,7 @@ fn sketch_fit_width_is_resvg_safe_in_both_appearances() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn shoal_frames_capture_and_replay_across_families() {
     let renderer = Renderer::new();
     for &(family, body) in FAMILIES {
@@ -485,6 +488,7 @@ G --> H
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn flowchart_draw_list_v1_matches_compact_and_parity_geometry() {
         let renderer = Renderer::new();
         let theme = ThemeSelection::compiled(ThemeCompiler::new().compile_json(

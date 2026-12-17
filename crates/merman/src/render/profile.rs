@@ -16,9 +16,9 @@ use serde_json::json;
 #[cfg(feature = "svg")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum SvgOutputProfileSelection {
-    #[default]
     Parity,
     Compact,
+    #[default]
     Auto,
 }
 
@@ -108,10 +108,45 @@ fn admit_svg_profile(
     document: bool,
     encoded: bool,
 ) -> Result<bool, RenderError> {
-    let selection = request.profile_selection();
-    if selection == SvgOutputProfileSelection::Parity {
-        return Ok(false);
+    let metadata = semantic.metadata();
+    if matches!(
+        metadata.effective_config.get_str("look"),
+        Some("handDrawn" | "sketch")
+    ) && (!cfg!(feature = "rough-svg")
+        || !request
+            .environment
+            .capability_policy()
+            .allows(RenderCapability::RoughSvg))
+    {
+        return Err(Error::MissingCapability {
+            capability: RenderCapability::RoughSvg,
+            diagram_type: metadata.diagram_type.to_owned(),
+        }
+        .into());
     }
+    if metadata
+        .effective_config
+        .compatibility_policy()
+        .is_mermaid_12()
+    {
+        request.environment.prefer_shoal_layout = false;
+        request.environment.output_profile_selection = SvgOutputProfileSelection::Parity;
+        request.output_profile = SvgOutputProfile::MermaidV12Parity;
+    }
+    if family::parsed_render_requires_math(semantic.parsed())
+        && (!cfg!(feature = "math")
+            || !request
+                .environment
+                .capability_policy()
+                .allows(RenderCapability::Math))
+    {
+        return Err(Error::MissingCapability {
+            capability: RenderCapability::Math,
+            diagram_type: metadata.diagram_type.to_owned(),
+        }
+        .into());
+    }
+    let selection = request.profile_selection();
     let phase = if document {
         OperationPhase::Export
     } else {
@@ -165,6 +200,20 @@ fn admit_svg_profile(
         if !auto {
             request.environment.output_profile_selection = SvgOutputProfileSelection::Parity;
         }
+    }
+    if !auto
+        && selection != SvgOutputProfileSelection::Compact
+        && (!cfg!(feature = "parity-svg")
+            || !request
+                .environment
+                .capability_policy()
+                .allows(RenderCapability::ParitySvg))
+    {
+        return Err(Error::MissingCapability {
+            capability: RenderCapability::ParitySvg,
+            diagram_type: metadata.diagram_type.to_owned(),
+        }
+        .into());
     }
     Ok(auto)
 }
@@ -332,4 +381,30 @@ fn supports_shoal_layout(family_id: DiagramFamilyId, diagram_type: &str) -> bool
     #[cfg(not(feature = "svg"))]
     return family_id == DiagramFamilyId::FLOWCHART
         && matches!(diagram_type, "flowchart" | "flowchart-v2");
+}
+
+#[cfg(all(
+    test,
+    feature = "diagram-flowchart",
+    feature = "layout-shoal",
+    feature = "svg",
+    not(feature = "native-compact")
+))]
+#[test]
+fn auto_without_compact_requires_parity() {
+    let result = crate::Renderer::new().render_svg("flowchart LR\nA --> B");
+    if cfg!(feature = "parity-svg") {
+        assert_eq!(
+            result.unwrap().output_profile(),
+            SvgOutputProfile::MermaidV12Parity
+        );
+    } else {
+        assert!(matches!(
+            result,
+            Err(RenderError::Svg(Error::MissingCapability {
+                capability: RenderCapability::ParitySvg,
+                ..
+            }))
+        ));
+    }
 }

@@ -540,6 +540,7 @@ fn batch_measurement_budget_applies_to_each_diagram() {
         &font,
         "--font-system=off",
         "--font-max-measurements=8",
+        "--svg-profile=parity",
     ];
     #[cfg(feature = "parallel-markdown")]
     args.extend(["--jobs", "2"]);
@@ -628,6 +629,8 @@ fn native_cli_title_contains_selected_font_metric_and_ink_where_default_overflow
     let legacy = svg(
         &[
             "mmdc",
+            "--svg-profile",
+            "parity",
             "-i",
             "-",
             "-o",
@@ -642,6 +645,8 @@ fn native_cli_title_contains_selected_font_metric_and_ink_where_default_overflow
     let native = svg(
         &[
             "mmdc",
+            "--svg-profile",
+            "parity",
             "-i",
             "-",
             "-o",
@@ -680,6 +685,7 @@ fn native_cli_sizes_node_text_without_a_title() {
             "-",
             "--svgId",
             "native-node",
+            "--svg-profile=parity",
             "--font-measurement",
             "deterministic",
         ],
@@ -694,6 +700,7 @@ fn native_cli_sizes_node_text_without_a_title() {
             "-",
             "--svgId",
             "native-node",
+            "--svg-profile=parity",
             "--font-file",
             &font(),
             "--font-system",
@@ -2495,6 +2502,8 @@ fn native_mermaid_binary_exports_paint_with_the_font_used_for_layout() {
         let output = run_with_stdin(
             &[
                 "render",
+                "--svg-profile",
+                "parity",
                 "--format",
                 format,
                 "--svg-id",

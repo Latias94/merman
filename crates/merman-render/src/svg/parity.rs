@@ -72,6 +72,7 @@ pub(crate) mod requirement;
         feature = "diagram-usecase"
     )
 ))]
+#[cfg(feature = "rough-svg")]
 mod roughjs_common;
 #[cfg(feature = "diagram-sequence")]
 pub(crate) mod sequence;
@@ -361,7 +362,7 @@ impl<'a> SvgExecution<'a> {
         &self,
         configured_seed: f64,
         owner_domain: &str,
-    ) -> roughr::core::RoughRandomness {
+    ) -> merman_render_core::rough_svg::RoughRandomness {
         merman_render_core::rough_svg::operation_randomness(
             self.family.session().operation_context(),
             configured_seed,
@@ -464,6 +465,7 @@ pub(crate) fn edge_geometry_family_artifact(
     }
 }
 
+#[cfg(feature = "parity-svg")]
 pub(crate) fn render_builtin_family_artifact(
     family: &crate::family::BuiltinFamilyArtifact,
     metadata: &merman_model::presentation::PresentationMetadata,
@@ -483,6 +485,7 @@ pub(crate) fn render_builtin_family_artifact(
     any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
 ))]
 #[inline(never)]
+#[cfg(feature = "parity-svg")]
 pub(crate) fn render_architecture_family_artifact(
     artifact: &crate::family::ArchitectureFamilyArtifact,
     metadata: &merman_model::presentation::PresentationMetadata,
@@ -497,6 +500,7 @@ pub(crate) fn render_architecture_family_artifact(
     finish_family_svg(rooted_svg, &execution, &metadata.effective_config)
 }
 
+#[cfg(feature = "parity-svg")]
 fn finish_family_svg(
     rooted_svg: Result<root_svg::RootedSvg>,
     execution: &SvgExecution<'_>,
@@ -542,6 +546,7 @@ fn finish_family_svg(
     Ok((svg, output_mutated, viewport_width))
 }
 
+#[cfg(feature = "parity-svg")]
 fn apply_root_canvas(
     rooted_svg: root_svg::RootedSvg,
     paint: &merman_theme_contract::v2::Paint,
@@ -573,6 +578,7 @@ fn apply_root_canvas(
     unused_variables,
     reason = "Dispatch inputs depend on the selected diagram families."
 )]
+#[cfg(feature = "parity-svg")]
 fn render_builtin_family_artifact_raw(
     family: &crate::family::BuiltinFamilyArtifact,
     metadata: &merman_model::presentation::PresentationMetadata,
@@ -1044,6 +1050,7 @@ fn render_builtin_family_artifact_raw(
     }
 }
 
+#[cfg(feature = "parity-svg")]
 fn apply_theme_css(
     svg: String,
     effective_config: &(impl crate::config::ConfigLookup + ?Sized),
@@ -1113,6 +1120,7 @@ mod operation_time_tests {
         feature = "diagram-usecase"
     )
 ))]
+#[cfg(feature = "rough-svg")]
 mod operation_rough_seed_tests {
     use super::*;
 

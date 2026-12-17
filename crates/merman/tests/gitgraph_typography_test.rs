@@ -36,6 +36,7 @@ fn request(context: &NativeFontContext) -> SvgRequest {
         },
         ..Default::default()
     }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
 }
 
 fn svg(output: RenderOutput) -> SvgOutput {
@@ -192,6 +193,7 @@ fn native_gitgraph_invalid_role_sizes_inherit_the_actual_base_font() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_gitgraph_space_only_tags_guard_raw_svg_geometry() {
     let context = context();
     let render = |tag: &str, size: &str| {

@@ -78,6 +78,7 @@ mod graphical {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn renderer_builder_svg_matches_the_expert_request_without_decorating_explicit_targets() {
         let renderer = builder()
             .with_theme_preset(BuiltinPreset::Studio, Some(Appearance::Dark))
@@ -137,6 +138,7 @@ mod graphical {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn renderer_builder_accepts_a_compiled_theme() {
         let compiled = ThemeCompiler::new()
             .compile_preset(BuiltinPreset::Studio, Some(Appearance::Dark))

@@ -6,6 +6,7 @@ use merman::theme::{ThemeCompiler, ThemeSelection};
 use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_open_markers_share_the_same_stroke_contract() {
     let renderer = Renderer::new();
     let theme = ThemeSelection::compiled(

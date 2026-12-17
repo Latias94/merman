@@ -40,8 +40,12 @@ fn render_resvg_safe(source: &str) -> merman::svg::ResvgCompatibleSvg {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn huge_mermaid_dimensions_remain_compact_vector_svg() {
-    let svg = render_svg(HUGE_VECTOR_SOURCE, SvgRequest::default());
+    let svg = render_svg(
+        HUGE_VECTOR_SOURCE,
+        SvgRequest::default().with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+    );
     let document = roxmltree::Document::parse(&svg).expect("SVG should remain valid XML");
     let root = document.root_element();
 

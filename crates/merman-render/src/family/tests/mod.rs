@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn shoal_fit_width_matches_the_svg_with_node_strokes_and_viewport_padding() {
     use crate::LayoutAdaptation;
     use crate::environment::RenderEnvironment;
@@ -1053,6 +1054,7 @@ A self-loop-edge@-->|self loop semantic owner keeps wrapped label rows through t
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn prepared_swimlane_edge_label_is_consumed_by_the_real_svg_renderer() {
     let source = r#"---
 config:
@@ -1652,6 +1654,7 @@ impl crate::math::MathRenderer for SwimlanePreparedMathRenderer {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn swimlane_group_title_reuses_prepared_label_for_terminal_emission() {
     let source = r#"swimlane-beta LR
 subgraph Lane["$$x^2$$"]
@@ -1822,6 +1825,7 @@ D --> P
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn swimlane_family_renderer_reuses_the_original_semantic_edge_owner() {
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(
@@ -3341,6 +3345,7 @@ mindmap
 
 #[cfg(feature = "diagram-mindmap")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn mindmap_svg_text_does_not_require_a_math_renderer() {
     let source = "---\nconfig:\n  layout: tidy-tree\n  htmlLabels: false\n---\nmindmap\nRoot\n  formula[\"$$x^2$$\"]\n";
     let parsed = MermaidEngine::new()
@@ -3397,6 +3402,7 @@ impl crate::math::MathRenderer for MindmapMathRenderer {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn mindmap_math_label_is_consumed_by_the_math_renderer() {
     let source = r#"---
 config:
@@ -3718,6 +3724,7 @@ fn custom_render_overlay_cannot_masquerade_as_a_builtin_family() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn gantt_time_axis_diagnostics_invert_rendered_x_without_exposing_layout() {
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(
@@ -3759,6 +3766,7 @@ Second: second,after first,2ms
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn suppressed_parse_failure_uses_the_typed_error_artifact_and_renderer() {
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync("flowchart TD\nA -->", ParseOptions::lenient())
@@ -4152,6 +4160,7 @@ fn final_svg_resource_terminal_replays_before_later_cancellation() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn requested_diagram_id_fanout_is_admitted_per_output_occurrence() {
     let diagram_id = "d".repeat(256);
     let maximum = diagram_id.len() * 4;
@@ -4193,6 +4202,7 @@ fn requested_diagram_id_fanout_is_admitted_per_output_occurrence() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn renderer_owned_metadata_scan_observes_the_artifact_session_control() {
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync("info", ParseOptions::strict())
@@ -4353,6 +4363,7 @@ fn preparation_borrows_the_canonical_models_metadata_and_flowchart_context() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn edge_geometry_json_family_cases_match_actual_svg_coordinates() {
     let cases = [
         #[cfg(feature = "layout-dagre")]

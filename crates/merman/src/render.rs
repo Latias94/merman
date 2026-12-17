@@ -896,7 +896,7 @@ pub struct SvgRequest {
     pub pipeline: Option<SvgPipeline>,
     /// Selects the standalone SVG producer or the preferred terminal export projection.
     ///
-    /// After [`Self::with_auto_output_profile`], use [`Self::with_output_profile`] to
+    /// Auto is the default. Direct assignment selects strict compact only. Use [`Self::with_output_profile`] to
     /// select parity explicitly. Directly assigning `MermaidV12Parity` leaves Auto enabled.
     pub output_profile: SvgOutputProfile,
 }

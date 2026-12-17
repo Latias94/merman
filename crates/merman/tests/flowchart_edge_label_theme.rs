@@ -28,6 +28,7 @@ fn edge_label_text_content(svg: &str) -> Vec<String> {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn unthemed_edge_labels_keep_the_legacy_svg_path() {
     let RenderOutput::Svg(Some(output)) = Renderer::new()
         .render(RenderRequest::svg(
@@ -41,7 +42,8 @@ flowchart LR
 A -->|legacy edge label| B
 "#,
             OperationControl::new(),
-            SvgRequest::default(),
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .expect("unthemed Flowchart should render")
     else {

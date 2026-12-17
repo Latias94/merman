@@ -1,3 +1,6 @@
+#[cfg(feature = "rough-svg")]
+use crate::Error;
+use crate::Result;
 use crate::er::ErCssBinding;
 use crate::graph_layout::{
     canonical::{CanonicalPaintScratch, CanonicalRoutes},
@@ -5,15 +8,13 @@ use crate::graph_layout::{
 };
 use crate::model::{LayoutEdge, LayoutPoint};
 use crate::resources::OperationWorkMeter;
-use crate::{Error, Result};
 use kurbo::{Rect, Vec2};
-use merman_render_core::{
-    rough_svg::constrained_rough_edge_path,
-    svg_bounds::{SvgPathBounds, svg_path_bounds_from_d},
-};
+use merman_render_core::rough_svg::RoughRandomness;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::constrained_rough_edge_path;
+use merman_render_core::svg_bounds::SvgPathBounds;
 use merman_render_graph::er::er_marker_paint_bounds;
 use merman_theme_contract::v2::EdgeStyle;
-use roughr::core::RoughRandomness;
 
 pub(super) struct PaintedEdge<'points> {
     pub(super) d: String,
@@ -50,12 +51,23 @@ pub(super) fn paint_edge<'points>(
     let path = geometry.path;
     let sketch = native.is_some_and(|theme| theme.edge_style == EdgeStyle::Sketch);
     let (d, path_bounds, centerline) = if sketch || look == "handDrawn" {
-        work_meter.charge(path.d.len().max(1))?;
-        let d = constrained_rough_edge_path(&path.d, geometry.markers, work_meter, randomness)?;
-        let bounds = svg_path_bounds_from_d(&d).ok_or_else(|| Error::InvalidModel {
-            message: format!("ER edge `{}` has no hand-drawn paint bounds", edge.id),
-        })?;
-        (d, bounds, Some(path.d))
+        #[cfg(not(feature = "rough-svg"))]
+        {
+            let _ = randomness;
+            return Err(crate::family::missing_rough_svg("er"));
+        }
+        #[cfg(feature = "rough-svg")]
+        {
+            work_meter.charge(path.d.len().max(1))?;
+            let d = constrained_rough_edge_path(&path.d, geometry.markers, work_meter, randomness)?;
+            let bounds =
+                merman_render_core::svg_bounds::svg_path_bounds_from_d(&d).ok_or_else(|| {
+                    Error::InvalidModel {
+                        message: format!("ER edge `{}` has no hand-drawn paint bounds", edge.id),
+                    }
+                })?;
+            (d, bounds, Some(path.d))
+        }
     } else {
         let bounds = path.bounds;
         (

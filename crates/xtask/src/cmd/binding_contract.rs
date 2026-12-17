@@ -44,6 +44,8 @@ const NODE_STATIC_SVG_SUPPLEMENTAL_CAPABILITIES: &[CapabilityKey] = &[
     CapabilityKey::LayoutElk,
     CapabilityKey::LayoutShoal,
     CapabilityKey::Math,
+    CapabilityKey::ParitySvg,
+    CapabilityKey::RoughSvg,
 ];
 const DEFAULT_NATIVE_PREBUILT_OPERATIONS: &[OperationKey] = &[
     OperationKey::AnalysisFactsJson,
@@ -68,6 +70,8 @@ const DEFAULT_NATIVE_PREBUILT_SUPPLEMENTAL_CAPABILITIES: &[CapabilityKey] = &[
     CapabilityKey::LayoutElk,
     CapabilityKey::LayoutShoal,
     CapabilityKey::Math,
+    CapabilityKey::ParitySvg,
+    CapabilityKey::RoughSvg,
 ];
 const DEFAULT_NATIVE_PREBUILT_CONSTRUCTOR_SERVICES: &[ConstructorServiceKey] = &[
     ConstructorServiceKey::HostTextMeasurement,

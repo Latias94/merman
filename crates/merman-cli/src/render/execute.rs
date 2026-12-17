@@ -1227,7 +1227,7 @@ mod profile_tests {
     }
 
     #[test]
-    fn defaults_explicit_svg_pipeline_and_ineligible_scenes_use_sealed_svg() {
+    fn explicit_svg_pipeline_and_ineligible_scenes_use_sealed_svg() {
         let cwd = tempfile::tempdir().unwrap();
         let config = cwd.path().join("theme.json");
         std::fs::write(&config, r#"{"themeCSS":".node rect { fill: red; }"}"#).unwrap();
@@ -1235,10 +1235,15 @@ mod profile_tests {
         std::fs::write(&css, ".node rect { fill: blue; }").unwrap();
         let html = CLASSIC_FLOWCHART.replace("htmlLabels: false", "htmlLabels: true");
         for (source, overrides) in [
-            (CLASSIC_FLOWCHART, vec![]),
             (CLASSIC_FLOWCHART, vec!["--svg-profile", "parity"]),
-            ("sankey-beta\nA,B,10", vec!["--svg-profile", "auto"]),
-            ("sankey-beta\nA,B,10", vec!["--svg-profile", "compact"]),
+            (
+                "---\nconfig:\n  sankey:\n    linkColor: gradient\n---\nsankey-beta\nA,B,10",
+                vec!["--svg-profile", "auto"],
+            ),
+            (
+                "---\nconfig:\n  sankey:\n    linkColor: gradient\n---\nsankey-beta\nA,B,10",
+                vec!["--svg-profile", "compact"],
+            ),
             (html.as_str(), vec!["--svg-profile", "auto"]),
             (
                 CLASSIC_FLOWCHART,
@@ -1326,7 +1331,15 @@ mod profile_tests {
     fn mmdc_fast_uses_the_default_opaque_matte_for_direct_paint() {
         let cwd = tempfile::tempdir().unwrap();
         let opts = ["mmdc", "-i", "-", "-e", "png", "-o", "-"];
-        let parity = render(cwd.path(), &opts, FLOWCHART).unwrap();
+        let parity_args: Vec<_> = opts
+            .into_iter()
+            .chain(["--svg-profile", "parity"])
+            .collect();
+        let parity = render(cwd.path(), &parity_args, FLOWCHART).unwrap();
+        assert_eq!(
+            render(cwd.path(), &opts, FLOWCHART).unwrap().tree_source,
+            Some(DirectPaint)
+        );
         assert_eq!(parity.tree_source, Some(SealedSvg));
 
         let args: Vec<_> = opts.into_iter().chain(["--fast"]).collect();

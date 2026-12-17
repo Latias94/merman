@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(all(
     feature = "svg",
     feature = "diagram-flowchart",
@@ -10,11 +11,12 @@ use merman::{OperationControl, Renderer};
 const FLOWCHART: &str = "flowchart LR\nA[Plan] --> B[Ship]";
 
 #[test]
-fn fast_is_opt_in_and_explicit_requests_can_override_it() {
+fn fast_matches_auto_and_explicit_requests_can_override_it() {
     let renderer = Renderer::fast();
     let default = Renderer::new().render_svg(FLOWCHART).unwrap();
-    assert_eq!(default.output_profile(), MermaidV12Parity);
+
     let fast = renderer.render_svg(FLOWCHART).unwrap();
+    assert_eq!(default.svg(), fast.svg());
     assert_eq!(
         fast.output_profile(),
         if cfg!(feature = "native-compact") {
@@ -243,7 +245,11 @@ mod compact {
             .unwrap();
         let environment = merman::SvgEnvironment::deterministic().with_trusted_theme_css(true);
         let request = SvgRequest::default().with_environment(environment.clone());
-        let parity = render(&renderer, &source, request.clone());
+        let parity = render(
+            &renderer,
+            &source,
+            request.clone().with_output_profile(MermaidV12Parity),
+        );
         let automatic = render(
             &renderer,
             &source,
@@ -268,7 +274,11 @@ mod compact {
         let request = request.with_environment(environment.with_resource_policy(policy));
         assert!(
             renderer
-                .render_svg_with(&source, request.clone(), OperationControl::new())
+                .render_svg_with(
+                    &source,
+                    request.clone().with_output_profile(MermaidV12Parity),
+                    OperationControl::new()
+                )
                 .is_ok()
         );
         let control = OperationControl::new();
@@ -434,7 +444,11 @@ mod compact {
     line [5000, 6000, 7500, 8200, 9500, 10500, 11000, 10200, 9200, 8500, 7000, 6000]
 "#;
         let renderer = Renderer::new();
-        let parity = render(&renderer, source, SvgRequest::default());
+        let parity = render(
+            &renderer,
+            source,
+            SvgRequest::default().with_output_profile(MermaidV12Parity),
+        );
         let compact = render(&renderer, source, auto());
         assert_eq!(compact.output_profile(), NativeCompact);
         let clip_count = compact.svg().matches("<clipPath").count();

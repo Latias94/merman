@@ -11,6 +11,8 @@
       "layout-elk",
       "layout-shoal",
       "math",
+      "parity-svg",
+      "rough-svg",
       "svg"
     ]
   },

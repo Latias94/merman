@@ -122,15 +122,17 @@ internal val MERMAN_BINDING_CAPABILITY_SPECS: Map<String, MermanBindingCapabilit
     MermanBindingCapabilitySpec("layout-elk", listOf("svg")),
     MermanBindingCapabilitySpec("layout-grid", listOf("svg")),
     MermanBindingCapabilitySpec("layout-layered", listOf("svg")),
-    MermanBindingCapabilitySpec("layout-shoal", listOf("svg")),
+    MermanBindingCapabilitySpec("layout-shoal", listOf()),
     MermanBindingCapabilitySpec("markdown", listOf()),
     MermanBindingCapabilitySpec("math", listOf("svg")),
     MermanBindingCapabilitySpec("native-fonts", listOf()),
     MermanBindingCapabilitySpec("network-icons", listOf()),
     MermanBindingCapabilitySpec("outlined-svg", listOf("svg")),
     MermanBindingCapabilitySpec("parallel-markdown", listOf()),
+    MermanBindingCapabilitySpec("parity-svg", listOf("svg")),
     MermanBindingCapabilitySpec("pdf", listOf()),
     MermanBindingCapabilitySpec("png", listOf()),
+    MermanBindingCapabilitySpec("rough-svg", listOf("svg")),
     MermanBindingCapabilitySpec("rustdoc", listOf("layout-cytoscape", "markdown")),
     MermanBindingCapabilitySpec("shell-completions", listOf()),
     MermanBindingCapabilitySpec("svg", listOf()),
@@ -216,7 +218,7 @@ internal val MERMAN_BINDING_OPERATION_EXPECTATIONS: List<MermanBindingOperationE
 )
 
 internal val MERMAN_ANDROID_ARTIFACT_EXPECTATION = MermanBindingArtifactExpectation(
-    capabilityIds = listOf("analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"),
+    capabilityIds = listOf("analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"),
     outputIds = listOf("ascii", "draw-list-json", "svg"),
     systemAdapterIds = listOf(),
     operationIds = listOf("analysis-facts-json", "analysis-json", "ascii", "document-analysis-facts-json", "document-analysis-json", "draw-list-json", "edge-geometry-json", "export-theme-preset", "layout-json", "resolve-theme", "semantic-json", "svg", "svg-plan-json", "validation-json"),

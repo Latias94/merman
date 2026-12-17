@@ -317,6 +317,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn gitgraph_branch_label_text_uses_rect_center_baseline() {
         let svg = r#"<svg id="g"><g><rect class="branchLabelBkg label0" rx="4" ry="4" x="-69" y="-1.5" width="53" height="21" transform="translate(-19, -8.5)"/><g class="branchLabel"><g class="label branch-label0" transform="translate(-79, -9.5)"><text><tspan xml:space="preserve" dy="1em" x="0" class="row">main</tspan></text></g></g></g></svg>"#;
         let metadata =
@@ -338,6 +339,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn gitgraph_multiline_branch_label_centering_is_idempotent_with_empty_rows() {
         let svg = r#"<svg id="g"><g><rect class="branchLabelBkg label0" y="0" height="40"/><g class="label branch-label0"><text><tspan dy="1em"></tspan><tspan dy="1em">first</tspan><tspan dy="1em"></tspan><tspan dy="1em">last</tspan><tspan dy="1em"></tspan></text></g></g></svg>"#;
         let metadata =
@@ -358,6 +360,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn gitgraph_branch_label_uses_real_nested_group_and_tspan_boundaries() {
         let svg = concat!(
             r#"<svg><!-- <rect class='branchLabelBkg label0' y='0' height='100'/> -->"#,
@@ -389,6 +392,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn gitgraph_branch_label_postprocessor_ignores_other_diagrams() {
         let svg = r#"<svg id="g"><g><rect class="branchLabelBkg label0" y="-1.5" height="21"/><g class="label branch-label0"><text><tspan dy="1em">main</tspan></text></g></g></svg>"#;
         let metadata =
@@ -404,6 +408,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn gitgraph_branch_label_uses_shared_quoted_attr_scanner() {
         let svg = r#"<svg id="g"><g><rect class = 'branchLabelBkg label0' rx="4" ry="4" x="-69" y='-1.5' width="53" height='21' transform = 'translate(-19, -8.5)'/><g class="branchLabel"><g class = 'label branch-label0' transform = 'translate(-79, -9.5)'><text y='0'><tspan xml:space="preserve" dy='1em' x="0" class="row">main</tspan></text></g></g></g></svg>"#;
         let metadata =

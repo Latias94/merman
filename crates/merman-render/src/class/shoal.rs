@@ -336,6 +336,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn class_shoal_fit_width_port_refinement_avoids_redundant_multi_orientation_solves() {
         // Three labeled parallel relations trigger `ports::parallel_ports` and dense terminal
         // multiplicity labels trigger `ports::reserve_terminal_faces`, exercising the Solve 3

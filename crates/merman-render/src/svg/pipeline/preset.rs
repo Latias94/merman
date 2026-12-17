@@ -1,4 +1,6 @@
+#[cfg(feature = "parity-svg")]
 use super::SvgStructureMetrics;
+#[cfg(feature = "parity-svg")]
 use super::builtin::{
     css_sanitize::apply_rewrite_style_elements,
     foreign_object::{
@@ -8,11 +10,17 @@ use super::builtin::{
     quadrant_resvg_fallback::resolve_quadrant_resvg_fallbacks_with_checkpoints,
     timeline_marker::resolve_timeline_marker_references,
 };
+#[cfg(feature = "parity-svg")]
 use super::context::{SvgPostprocessExecution, SvgPostprocessMetadata};
+#[cfg(feature = "parity-svg")]
 use crate::Result;
+#[cfg(feature = "parity-svg")]
 use crate::environment::TextMeasurementPhase;
+#[cfg(feature = "parity-svg")]
 use crate::math::{PreparedMathEvidenceLease, project_prepared_math_with_checkpoints};
+#[cfg(feature = "parity-svg")]
 use merman_render_core::svg_safety::sanitize_element_attributes_cow_with_checkpoints;
+#[cfg(feature = "parity-svg")]
 use std::borrow::Cow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,6 +50,7 @@ pub enum SvgPipelinePreset {
     ResvgSafe,
 }
 
+#[cfg(feature = "parity-svg")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BuiltinSvgStage {
     ResolveTimelineMarkerReferences,
@@ -57,6 +66,7 @@ pub(crate) enum BuiltinSvgStage {
     SanitizeAttributes,
 }
 
+#[cfg(feature = "parity-svg")]
 impl BuiltinSvgStage {
     pub(super) fn apply<'a>(
         self,
@@ -142,6 +152,7 @@ impl BuiltinSvgStage {
 }
 
 // Family-specific compatibility stages use renderer-issued IDs before host postprocessors run.
+#[cfg(feature = "parity-svg")]
 pub(crate) fn builtin_stages_before_postprocessors(
     preset: SvgPipelinePreset,
 ) -> &'static [BuiltinSvgStage] {
@@ -155,6 +166,7 @@ pub(crate) fn builtin_stages_before_postprocessors(
     }
 }
 
+#[cfg(feature = "parity-svg")]
 pub(crate) fn builtin_stages_for_preset(preset: SvgPipelinePreset) -> &'static [BuiltinSvgStage] {
     match preset {
         SvgPipelinePreset::Parity => &[],
@@ -172,6 +184,7 @@ pub(crate) fn builtin_stages_for_preset(preset: SvgPipelinePreset) -> &'static [
     }
 }
 
+#[cfg(feature = "parity-svg")]
 pub(crate) fn apply_preset_cow<'a>(
     preset: SvgPipelinePreset,
     mut current: Cow<'a, str>,
@@ -207,6 +220,7 @@ pub(crate) fn apply_preset_cow<'a>(
 }
 
 #[cfg(test)]
+#[cfg(feature = "parity-svg")]
 mod tests {
     use super::*;
 

@@ -74,6 +74,16 @@ const fn compiled_mermaid_layout_capability_bits() -> u64 {
 
 #[cfg(feature = "svg-slim")]
 const COMPILED_SVG_CAPABILITY_BITS: u64 = CapabilityKey::Svg.compact_bit()
+    | if cfg!(feature = "parity-svg") {
+        CapabilityKey::ParitySvg.compact_bit()
+    } else {
+        0
+    }
+    | if cfg!(feature = "rough-svg") {
+        CapabilityKey::RoughSvg.compact_bit()
+    } else {
+        0
+    }
     | compiled_mermaid_layout_capability_bits()
     | if merman::svg::layout_cytoscape_available() {
         CapabilityKey::LayoutCytoscape.compact_bit()

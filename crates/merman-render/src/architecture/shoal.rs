@@ -1277,6 +1277,7 @@ mod compact_spacing_tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn g09_nested_groups_spacing_is_compact_and_overlap_free() {
         let source = include_str!(
             "../../../../fixtures/_verification/shoal-stress/mmd/G09_arch_nested_groups_4way_junc.mmd"

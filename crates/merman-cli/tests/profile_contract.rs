@@ -56,8 +56,10 @@ const DEFAULT_CAPABILITIES: &[&str] = &[
     "native-fonts",
     "outlined-svg",
     "parallel-markdown",
+    "parity-svg",
     "pdf",
     "png",
+    "rough-svg",
     "rustdoc",
     "shell-completions",
     "svg",
@@ -284,10 +286,14 @@ fn compiled_capabilities_for_auto_detection() -> Vec<&'static str> {
         "outlined-svg",
         #[cfg(feature = "parallel-markdown")]
         "parallel-markdown",
+        #[cfg(feature = "parity-svg")]
+        "parity-svg",
         #[cfg(feature = "pdf")]
         "pdf",
         #[cfg(feature = "png")]
         "png",
+        #[cfg(feature = "rough-svg")]
+        "rough-svg",
         #[cfg(feature = "rustdoc")]
         "rustdoc",
         #[cfg(feature = "shell-completions")]

@@ -46,6 +46,7 @@ fn view_box(svg: &str) -> svgtypes::ViewBox {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn classic_zero_padding_leaves_a_turn_aisle_for_a_marked_same_side_edge() {
     let (layout, _) = render_with_theme(
         "---\nconfig:\n  layout: shoal\n  architecture: {padding: 0}\n---\n\
@@ -73,6 +74,7 @@ fn classic_zero_padding_leaves_a_turn_aisle_for_a_marked_same_side_edge() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn explicit_zero_node_separation_uses_the_grid_minimum() {
     let gap = |separation| {
         let (layout, _) = render_with_theme(
@@ -93,6 +95,7 @@ fn explicit_zero_node_separation_uses_the_grid_minimum() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn tall_intra_group_caption_stays_inside_its_group_and_ancestors() {
     let caption = "wrapped label words ".repeat(40);
     let (layout, _) = render(
@@ -119,6 +122,7 @@ fn tall_intra_group_caption_stays_inside_its_group_and_ancestors() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn stacked_tall_self_loop_backplates_stay_inside_zero_padding_owner_and_ancestors() {
     let theme = NativeTheme::new(
         ThemeCompiler::new()
@@ -189,6 +193,7 @@ fn stacked_tall_self_loop_backplates_stay_inside_zero_padding_owner_and_ancestor
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn asymmetric_titles_keep_service_centers_and_horizontal_ports_aligned() {
     let (layout, _) = render(
         "architecture-beta\n\
@@ -216,6 +221,7 @@ fn asymmetric_titles_keep_service_centers_and_horizontal_ports_aligned() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn marked_junction_fan_in_paints_a_slim_face_with_separate_contacts() {
     let (layout, svg) = render(
         "architecture-beta\n\
@@ -281,6 +287,7 @@ fn junction_size_stays_bounded_and_reserves_the_correct_axis() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn fit_width_reserves_both_sides_of_the_emitted_viewport() {
     // Two compact side-by-side services span 185.5px (265.5px with 40px viewport padding on both
     // sides). At 260px, reserving only one side (220px >= 185.5px) would let them stay side-by-side
@@ -299,6 +306,7 @@ fn fit_width_reserves_both_sides_of_the_emitted_viewport() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn classic_fit_width_wraps_for_the_painted_iconless_service_stroke() {
     let source = "\
 ---
@@ -328,6 +336,7 @@ service b
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn classic_fit_width_reserves_the_painted_outer_edge_stroke() {
     let source = "\
 ---
@@ -358,6 +367,7 @@ b:R -- R:b
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn paper_cut_fit_width_wraps_when_painted_services_exceed_the_viewport() {
     let theme = NativeTheme::new(
         ThemeCompiler::new()
@@ -384,6 +394,7 @@ fn paper_cut_fit_width_wraps_when_painted_services_exceed_the_viewport() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_fit_width_keeps_the_compact_row_and_preserves_authored_size_and_padding() {
     let theme = NativeTheme::new(
         ThemeCompiler::new()
@@ -442,6 +453,7 @@ fn native_fit_width_keeps_the_compact_row_and_preserves_authored_size_and_paddin
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn zero_edge_fit_width_is_independent_of_native_connector_width() {
     let source = "---\nconfig:\n  layout: shoal\n  architecture: {padding: 0, iconSize: 80}\n---\n\
                   architecture-beta\nservice first(server)\nservice second(server)\n";
@@ -472,6 +484,7 @@ fn zero_edge_fit_width_is_independent_of_native_connector_width() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn architecture_declared_alignments_hold_across_unequal_group_spans() {
     let (layout, _) = render(
         "architecture-beta\n\
@@ -504,6 +517,7 @@ fn architecture_declared_alignments_hold_across_unequal_group_spans() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn fit_width_preserves_the_junction_spine_and_side_by_side_shelves() {
     let theme = NativeTheme::new(
         ThemeCompiler::new()
@@ -555,11 +569,13 @@ fn fit_width_preserves_the_junction_spine_and_side_by_side_shelves() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn stacked_top_self_loops_stay_inside_group_with_vertical_chain() {
     assert_stacked_vertical_loop_backplates_inside_ancestors('T');
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn stacked_opposite_side_self_loops_stay_inside_group_with_vertical_chain() {
     assert_stacked_vertical_loop_backplates_inside_ancestors('B');
 }

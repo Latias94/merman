@@ -1,3 +1,4 @@
+#![cfg(feature = "diagram-flowchart")]
 use libloading::Library;
 use serde_json::Value;
 use std::mem::{MaybeUninit, align_of, offset_of, size_of};

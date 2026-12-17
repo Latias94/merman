@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(all(feature = "native-fonts", feature = "diagram-flowchart"))]
 
 use merman::svg::SvgPipeline;
@@ -87,7 +88,8 @@ fn render_label(
             .unwrap(),
         pipeline: safe.then(SvgPipeline::resvg_safe),
         ..Default::default()
-    };
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     match Renderer::new()
         .render(RenderRequest::svg(
             &source,

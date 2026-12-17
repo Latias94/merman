@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(feature = "svg")]
 
 use merman::svg::{LayoutOptions, RenderResourcePolicy, SvgRenderOptions};
@@ -25,6 +26,7 @@ fn svg_request(diagram_id: &str) -> SvgRequest {
         },
         ..Default::default()
     }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
 }
 
 fn try_render_swimlane(source: &str, diagram_id: &str) -> Result<String, String> {
@@ -119,7 +121,8 @@ fn line_hop_work_budget_is_reported_by_the_typed_render_operation() {
                 environment: merman::SvgEnvironment::deterministic()
                     .with_resource_policy(resources),
                 ..Default::default()
-            };
+            }
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
             match Renderer::new().render(RenderRequest::svg(
                 &without_line_hops,
                 OperationControl::new(),
@@ -143,7 +146,8 @@ fn line_hop_work_budget_is_reported_by_the_typed_render_operation() {
                 .unwrap(),
         ),
         ..Default::default()
-    };
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     let error = Renderer::new()
         .render(RenderRequest::svg(
             DOCS_BASIC,
@@ -166,7 +170,8 @@ fn line_hop_work_budget_is_reported_by_the_typed_render_operation() {
                 .unwrap(),
         ),
         ..Default::default()
-    };
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     Renderer::new()
         .render(RenderRequest::svg(
             &without_line_hops,
@@ -601,6 +606,7 @@ fn line_hops_use_rendered_endpoints_without_mutating_data_points() {
 }
 
 #[test]
+#[cfg(feature = "rough-svg")]
 fn line_hops_run_after_neo_and_hand_drawn_edge_construction() {
     let neo = rendered_edges(&render_swimlane(
         &car_sales_with("arc", Some("neo")),

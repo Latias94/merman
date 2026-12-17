@@ -1,10 +1,14 @@
 use crate::Result;
+#[cfg(feature = "parity-svg")]
 use crate::environment::TextMeasurementPhase;
-use crate::svg::pipeline::{
-    SvgPostprocessContext, SvgPostprocessExecution, SvgPostprocessor, SvgStructureMetrics,
-};
+use crate::svg::pipeline::{SvgPostprocessContext, SvgPostprocessor};
+#[cfg(feature = "parity-svg")]
+use crate::svg::pipeline::{SvgPostprocessExecution, SvgStructureMetrics};
+#[cfg(feature = "parity-svg")]
 use crate::text::TextMeasurer;
+#[cfg(feature = "parity-svg")]
 use merman_render_core::svg_fallback;
+#[cfg(feature = "parity-svg")]
 use merman_render_core::svg_scan::find_with_checkpoints;
 use std::borrow::Cow;
 
@@ -21,12 +25,21 @@ impl SvgPostprocessor for ForeignObjectFallbackPostprocessor {
         svg: Cow<'a, str>,
         ctx: &SvgPostprocessContext<'_>,
     ) -> Result<Cow<'a, str>> {
-        let measurer = ctx.controlled_text_measurer(TextMeasurementPhase::Wrap);
-        let structure = ctx.execution().validation().validate_xml(&svg)?;
-        apply_foreign_object_fallback(svg, &measurer, ctx.execution(), structure)
+        #[cfg(not(feature = "parity-svg"))]
+        {
+            let _ = svg;
+            Err(super::super::missing_parity(ctx.diagram_type()))
+        }
+        #[cfg(feature = "parity-svg")]
+        {
+            let measurer = ctx.controlled_text_measurer(TextMeasurementPhase::Wrap);
+            let structure = ctx.execution().validation().validate_xml(&svg)?;
+            apply_foreign_object_fallback(svg, &measurer, ctx.execution(), structure)
+        }
     }
 }
 
+#[cfg(feature = "parity-svg")]
 pub(crate) fn apply_foreign_object_fallback<'a>(
     svg: Cow<'a, str>,
     text_measurer: &dyn TextMeasurer,
@@ -37,6 +50,7 @@ pub(crate) fn apply_foreign_object_fallback<'a>(
         .map(|(svg, _changed)| svg)
 }
 
+#[cfg(feature = "parity-svg")]
 pub(crate) fn apply_foreign_object_fallback_with_outcome<'a>(
     svg: Cow<'a, str>,
     text_measurer: &dyn TextMeasurer,
@@ -69,10 +83,19 @@ impl SvgPostprocessor for StripForeignObjectPostprocessor {
         svg: Cow<'a, str>,
         ctx: &SvgPostprocessContext<'_>,
     ) -> Result<Cow<'a, str>> {
-        apply_strip_foreign_objects(svg, ctx.execution())
+        #[cfg(not(feature = "parity-svg"))]
+        {
+            let _ = svg;
+            Err(super::super::missing_parity(ctx.diagram_type()))
+        }
+        #[cfg(feature = "parity-svg")]
+        {
+            apply_strip_foreign_objects(svg, ctx.execution())
+        }
     }
 }
 
+#[cfg(feature = "parity-svg")]
 pub(crate) fn apply_strip_foreign_objects<'a>(
     svg: Cow<'a, str>,
     execution: SvgPostprocessExecution<'_>,
@@ -80,6 +103,7 @@ pub(crate) fn apply_strip_foreign_objects<'a>(
     svg_fallback::strip_foreign_objects(svg, execution.work_meter())
 }
 
+#[cfg(feature = "parity-svg")]
 pub(crate) fn apply_drop_switch_native_fallbacks<'a>(
     svg: Cow<'a, str>,
     execution: SvgPostprocessExecution<'_>,
@@ -87,15 +111,15 @@ pub(crate) fn apply_drop_switch_native_fallbacks<'a>(
     svg_fallback::drop_switch_native_fallbacks(svg, execution.work_meter())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "parity-svg"))]
 use crate::svg::foreign_object_label_fallback_svg_text;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "parity-svg"))]
 pub(crate) fn foreign_object_fallback_svg(svg: &str, text_measurer: &dyn TextMeasurer) -> String {
     foreign_object_label_fallback_svg_text(svg, text_measurer)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "parity-svg"))]
 pub(crate) fn drop_switch_native_fallbacks(svg: &str) -> String {
     let session = crate::environment::RenderEnvironment::deterministic()
         .begin_session()
@@ -105,7 +129,7 @@ pub(crate) fn drop_switch_native_fallbacks(svg: &str) -> String {
         .into_owned()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "parity-svg"))]
 pub(crate) fn strip_foreign_objects(svg: &str) -> String {
     let session = crate::environment::RenderEnvironment::deterministic()
         .begin_session()
@@ -115,12 +139,12 @@ pub(crate) fn strip_foreign_objects(svg: &str) -> String {
         .into_owned()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "parity-svg"))]
 pub(crate) fn drop_native_duplicate_fallbacks(svg: &str) -> String {
     drop_switch_native_fallbacks(svg)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "parity-svg"))]
 fn text_tag_is_fallback(tag: &str) -> bool {
     merman_render_core::svg_scan::extract_quoted_attr(tag, "class").is_some_and(|classes| {
         classes
@@ -129,7 +153,7 @@ fn text_tag_is_fallback(tag: &str) -> bool {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "parity-svg"))]
 mod tests {
     use super::*;
     use crate::environment::{

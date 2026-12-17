@@ -3166,6 +3166,7 @@ fn proper_crossings(layout: &BlockDiagramLayout) -> usize {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn congested_three_column_parallel_edges_keep_all_captions_clear_of_middle_node() {
     use crate::{environment::RenderEnvironment, svg::SvgRenderOptions};
 
@@ -3666,6 +3667,7 @@ fn composite_ancestry_shared_enclosure_is_metered_and_fast_for_top_level_blocks(
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn classic_parallel_thick_edges_across_middle_block_have_positive_ink_clearance() {
     use crate::{environment::RenderEnvironment, svg::SvgRenderOptions};
 

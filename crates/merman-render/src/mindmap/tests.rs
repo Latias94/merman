@@ -82,6 +82,7 @@ fn mindmap_model_admission_rejects_multiple_incoming_edges() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn mindmap_model_admission_accepts_tree_with_repeated_authored_names_and_labels() {
     let parsed = independent_tidy_tree_presentation(&[(0, 1), (0, 2), (1, 3)]);
     let session = crate::environment::RenderEnvironment::deterministic()
@@ -159,6 +160,7 @@ fn mindmap_declined_math_measurement_keeps_markdown_fallback() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn mindmap_swimlane_keeps_its_routes_and_lane_without_an_optional_backend() {
     let parsed = merman_core::MermaidEngine::new()
         .parse_diagram_for_render_model_sync(
@@ -169,7 +171,10 @@ fn mindmap_swimlane_keeps_its_routes_and_lane_without_an_optional_backend() {
         .unwrap()
         .into_presentation();
     let session = crate::environment::RenderEnvironment::deterministic()
-        .with_capability_policy(crate::RenderCapabilityPolicy::deny_all())
+        .with_capability_policy(
+            crate::RenderCapabilityPolicy::deny_all()
+                .with_allowed(crate::RenderCapability::ParitySvg),
+        )
         .begin_session()
         .unwrap();
     let plan = crate::family::plan_render(&parsed, &session).unwrap();

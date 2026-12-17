@@ -116,7 +116,8 @@ fn width_callback_controls_emitted_svg_rows_and_node_bounds() {
                 environment: merman::SvgEnvironment::deterministic()
                     .with_text_measurement_policy(policy.clone()),
                 ..Default::default()
-            };
+            }
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
             let output = Renderer::parity_v12()
                 .render(RenderRequest::svg(
                     &source,
@@ -178,6 +179,7 @@ fn width_callback_controls_emitted_svg_rows_and_node_bounds() {
 
 #[test]
 #[cfg(feature = "layout-dagre")]
+#[cfg(feature = "parity-svg")]
 fn resvg_safe_keeps_long_path_rows_inside_measured_flowchart_nodes() {
     use merman::svg::{
         DeterministicTextMeasurer, MeasurementProfileId, SvgPipeline, TextMeasurementPolicy,
@@ -203,7 +205,8 @@ flowchart TD
                 .with_text_measurement_policy(policy.clone()),
             pipeline: Some(pipeline),
             ..Default::default()
-        };
+        }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
         let output = Renderer::new()
             .render(RenderRequest::svg(source, OperationControl::new(), request))
             .expect("long path diagram renders");

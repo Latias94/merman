@@ -21,6 +21,7 @@ use roxmltree::{Document, Node};
 use std::collections::HashMap;
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn usecase_shoal_keeps_actor_oval_contours_and_boundary_stitches() {
     for look in ["classic", "neo"] {
         let source = format!(
@@ -57,6 +58,7 @@ Reviewer --> Archive
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn usecase_shoal_anchors_actor_links_and_loops_in_physical_axes() {
     for (direction, look) in [
         ("TB", "classic"),
@@ -97,6 +99,7 @@ A <-- repeat -- A
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn usecase_shoal_hand_drawn_edges_advance_a_repeatable_random_stream() {
     let render = |seed| {
         let source = format!(

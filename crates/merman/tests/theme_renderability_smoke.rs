@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(feature = "svg")]
 
 use merman::{
@@ -39,7 +40,8 @@ fn render_svg_with_renderer(name: &str, source: &str, renderer: &Renderer) -> St
             ..Default::default()
         },
         ..renderer.default_svg_request()
-    };
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     let output = renderer
         .render(
             RenderRequest::svg(source, OperationControl::new(), request)

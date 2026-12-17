@@ -129,17 +129,16 @@ mod canonical {
         graph_layout::route_paint::RouteStyle,
     };
     use merman_render_core::{
-        Bounds, LayoutEdge, LayoutLabel, LayoutPoint,
-        resources::OperationWorkMeter,
-        rough_svg::{RoughRandomness, constrained_rough_edge_with_geometry},
-        route_paint::{CanonicalPaintScratch, PaintedRoute},
-        route_types::Marker,
+        Bounds, LayoutEdge, LayoutLabel, LayoutPoint, resources::OperationWorkMeter,
+        rough_svg::RoughRandomness, route_paint::CanonicalPaintScratch,
     };
     use merman_render_graph::architecture::{
         ArchitectureCanonicalEdge, ArchitectureCanonicalGroup, ArchitectureCanonicalSvg,
         ArchitecturePlacedText,
     };
 
+    #[cfg(feature = "rough-svg")]
+    use merman_render_core::{route_paint::PaintedRoute, route_types::Marker};
     impl ArchitectureCanonicalSvg for ArchitectureShoalGeometry {
         fn group_count(&self) -> usize {
             self.groups.len()
@@ -234,7 +233,16 @@ mod canonical {
                 work_meter,
                 scratch,
             )?;
-            let mut path = painted.path;
+            let path = painted.path;
+            #[cfg(feature = "rough-svg")]
+            let mut path = path;
+            #[cfg(not(feature = "rough-svg"))]
+            let sketch = if randomness.is_some() {
+                return Err(crate::family::missing_rough_svg("architecture"));
+            } else {
+                None
+            };
+            #[cfg(feature = "rough-svg")]
             let sketch = randomness
                 .map(|randomness| sketch_route(&mut path, painted.markers, work_meter, randomness))
                 .transpose()?;
@@ -248,6 +256,7 @@ mod canonical {
         }
     }
 
+    #[cfg(feature = "rough-svg")]
     fn sketch_route(
         path: &mut PaintedRoute,
         markers: (Marker, Marker),
@@ -262,12 +271,13 @@ mod canonical {
         // Only the first subpath is the exterior shaft. The remaining subpaths are junction wires.
         while let Some(start) = starts.next() {
             let end = starts.peek().copied().unwrap_or(path.d.len());
-            let (rough, subpath) = constrained_rough_edge_with_geometry(
-                &path.d[start..end],
-                markers,
-                work,
-                randomness,
-            )?;
+            let (rough, subpath) =
+                merman_render_core::rough_svg::constrained_rough_edge_with_geometry(
+                    &path.d[start..end],
+                    markers,
+                    work,
+                    randomness,
+                )?;
             markers = Default::default();
             work.charge_emit_work(subpath.elements().len())?;
             geometry.extend(subpath);

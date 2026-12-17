@@ -4,6 +4,7 @@ use merman::theme::{BuiltinPreset, Color, ThemeCompiler, ThemeSelection};
 use merman::{OperationControl, RenderRequest, Renderer, SvgRequest};
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn editable_preset_reproduces_the_canvas_and_honors_background_overrides() {
     let renderer = Renderer::new();
     let source = "flowchart LR\nA[Explore] --> B[Record]";
@@ -56,6 +57,7 @@ fn editable_preset_reproduces_the_canvas_and_honors_background_overrides() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn canvas_texture_guide_combines_its_alpha_with_texture_opacity() {
     let theme = ThemeCompiler::new()
         .compile_json(

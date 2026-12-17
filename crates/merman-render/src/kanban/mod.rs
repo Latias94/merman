@@ -1,8 +1,8 @@
 //! Kanban layout types remain available through [`crate::model`].
 
-pub(crate) use merman_render_structured::kanban::{
-    KanbanPreparedArtifact, KanbanSvgContext, prepare_kanban_diagram, render_kanban_diagram_svg,
-};
+pub(crate) use merman_render_structured::kanban::{KanbanPreparedArtifact, prepare_kanban_diagram};
+#[cfg(feature = "parity-svg")]
+pub(crate) use merman_render_structured::kanban::{KanbanSvgContext, render_kanban_diagram_svg};
 
 // The prepared-text budget uses the artifact's inline size. The provider stores the same
 // two widths without depending on the host observation type.

@@ -114,6 +114,7 @@ mod renderer_ergonomics;
 #[path = "resvg_producer_paint.rs"]
 mod resvg_producer_paint;
 
+#[cfg(feature = "parity-svg")]
 #[path = "resvg_safe_typography.rs"]
 mod resvg_safe_typography;
 

@@ -317,6 +317,8 @@ fn renderer_from_config(
             cfg!(feature = "layout-dagre"),
         ),
         (RenderCapability::LayoutElk, cfg!(feature = "layout-elk")),
+        (RenderCapability::ParitySvg, cfg!(feature = "parity-svg")),
+        (RenderCapability::RoughSvg, cfg!(feature = "rough-svg")),
         (
             RenderCapability::LayoutGrid,
             crate::capabilities::layout_grid_available(),
@@ -394,7 +396,9 @@ fn renderer_from_config(
         output_profile: Default::default(),
     };
     let svg_request = match render.svg_profile {
-        crate::cli::SvgProfileKind::Parity => svg_request,
+        crate::cli::SvgProfileKind::Parity => {
+            svg_request.with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+        }
         crate::cli::SvgProfileKind::Compact => {
             svg_request.with_output_profile(merman::svg::SvgOutputProfile::NativeCompact)
         }
