@@ -28,6 +28,7 @@ owners rather than being duplicated across Markdown files.
 | Render terminal diagrams or inspect ASCII support and tradeoffs | [ASCII and Unicode rendering](rendering/ascii/README.md) and [support matrix](rendering/ASCII_SUPPORT_MATRIX.md) |
 | Understand current architecture | [model/source ownership](adr/0099-model-and-source-boundaries.md), [family/operation contract](adr/0073-family-owned-diagram-architecture.md), and [Shoal aesthetic core](adr/0106-shoal-aesthetic-core.md) |
 | Follow workspace crate boundaries and facade design | [Vertical workspace ownership](adr/0103-vertical-workspace-crate-boundaries.md), [paint scenes and SVG profiles](adr/0104-paint-scene-ir-and-dual-output-profiles.md), and [Rust features and safe facade](adr/0105-ergonomic-feature-tiers-and-safe-facade-api.md) |
+| Review v0.13 defaults and compatibility | [ADR-0107 — Mermaid 13 alignment and Shoal by default](adr/0107-mermaid-13-alignment-and-shoal-default.md) |
 | Review dependency selection or CI ownership | [Dependency policy](DEPENDENCY_POLICY.md) and [CI guide](development/CI.md) |
 | Read renderer benchmarks or investigate performance | [Reader-facing results](performance/reports/README.md), [benchmark contract](performance/BENCHMARKING.md), and [runbook](performance/RUNBOOK.md) |
 | Prepare, operate, or expand a release | [Release operator guide](release/RELEASING.md), [CLI release contract](release/CLI.md), and [adding a surface](release/ADDING_SURFACE.md) |

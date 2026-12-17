@@ -92,6 +92,9 @@ cargo run -p xtask -- verify-mermaid-reference --materialized
 
 ## Explicit upgrade admission
 
+The [Mermaid 13 differential oracle](mermaid-v13-oracle/) runs `mermaid@13.0.0` in DOM-free Node.
+The standing bundle continues to govern `12.4.1` parity.
+
 Candidate discovery, future-major evaluation, official signature verification, behavior
 comparison, and browser security probes are manual upgrade work. They are not inputs to ordinary
 CI, Pages, or release verification, and completed candidate/deferred evidence is not kept as a

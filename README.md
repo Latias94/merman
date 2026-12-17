@@ -20,7 +20,7 @@ Not sure whether you need Mermaid v12 SVG parity? Pick by what consumes Merman's
 
 - **Blogs, docs, servers, AI chat, PDF/PNG** — Start with **Auto fast mode** (`Renderer::fast()`,
   `--svg-profile auto`, or `@mermanjs/web/slim`): compact or direct-paint fast path whenever
-  possible (**793.1 KiB** Slim Flowchart Brotli, **-85.6%** SVG bytes), with automatic Mermaid v12
+  possible (**799.7 KiB** Slim Flowchart Brotli, **-85.6%** SVG bytes), with automatic Mermaid v12
   Parity fallback for all 34 families and HTML labels.
 - **Native GPU or vector UI** (GPUI, egui, iced, Winc) — Replay [DrawList v1] directly with no SVG
   DOM (**34 runtime crates** for lean flat Flowchart, Core 9 in `T2b`, or **20 native families** in `T2c`).

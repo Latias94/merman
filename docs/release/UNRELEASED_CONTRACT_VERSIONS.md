@@ -1,30 +1,46 @@
 # Unreleased contract version audit
 
-This page tracks unreleased public contract changes on `main` relative to the latest published
-workspace release (`v0.11.0`). Earlier release baselines and historical `0.8.0` / `0.10.0` audit
-notes are retained in Git history at tags `v0.10.0` and `v0.11.0`.
+The baseline is published [v0.12.5](../../CHANGELOG.md#0125---2026-12-16) (2026-12-16).
+The 0.12 patch releases preserve the wire contracts introduced in 0.12.0. Deploy generated
+wrappers and native or WASM artifacts from the same revision.
+
+## Published v0.12.5 baseline
+
+| Surface | Version |
+| --- | --- |
+| Mermaid reference / parser | `12.4.1` / `@mermaid-js/parser@2.0.1` |
+| Theme v2 documents and catalog | Schema `2` |
+| Binding Options JSON | Schema `4` |
+| CLI discovery and commands | Contract `9` |
+| Web / Node.js transports | API `12` / API `3` |
+| Native C / Flutter | ABI `4` |
+| UniFFI (Python / Swift) | API `8` |
+| Android JNI | Transport `2` |
+| WASI | ABI `1` |
+| Typst plugin | ABI `4` (wrapper `0.7.0` follows its own release track) |
+| Analysis facts / diagnostics | Schema `3` / schema `1` |
+| ASCII output / DrawList | Schema `4` / schema `1` |
+
+The [mmdc compatibility contract](../alignment/CLI_COMPATIBILITY.md) follows `mmdc@11.16.0`.
+The [reference bundle](../../tools/upstreams/MERMAID_REFERENCE_BUNDLE.json) selects CLI
+`12.2.0` for upstream verification. See [publish order](PUBLISH_ORDER.md) for independent
+channels, including Typst.
+
+## Unreleased v0.13.0 changes
+
+[ADR-0107](../adr/0107-mermaid-13-alignment-and-shoal-default.md) defines the planned input,
+feature, layout and SVG defaults. The [Mermaid 13 oracle](../../tools/upstreams/mermaid-v13-oracle/)
+uses the JavaScript API of `mermaid@13.0.0`, which also ships its own `mermaid` CLI.
+
+Version assignments are pending. Record each public contract change here with its published
+version, new version, reason and migration action when the implementation lands.
 
 ## Theme v2 follow-up
 
-Changes since published `v0.11.0` (Options JSON schema `3`, CLI contract `8`, Web transport `11`,
-Node transport `2`, Native C ABI `3`, UniFFI API `8`, ASCII output schema `4`):
-
-| Surface | Published `v0.11.0` | Current `main` | Reason |
-| --- | --- | --- | --- |
-| Theme documents and catalog | Schema `1` | Schema `2` | Native Theme v2 documents (21 presets / 31 Light & Dark appearances, `overrides[].data`), unified contrast grading/auto-fix, and `theme_outcome` render metadata. |
-| Binding Options JSON | Schema `3` | Schema `4` | Carries the Theme v2 `theme` grammar (`export-theme-preset`, `resolve-theme`, `theme-catalog`), `draw_list.expand_markers`, `svg.outlines`, and `svg.native_math_fallback`. |
-| CLI contract | `8` | `9` | `merman-cli theme list --json`, `theme export`, and `theme check` return schema-2 catalogs and documents; adds `--format draw-list-json` / `--draw-list-expand-markers`, `--svg-outlines`, and `--native-math-fallback`; `cli-release` and default source builds now bundle `layout-shoal`. |
-| Web transport | `11` | `12` | Exposes Theme v2 exports, `drawListJson` / `drawListJsonWithTextMeasurer`, and native render `theme_outcome` / `native_math_fallback` metadata; `web-full` and `web-render` now bundle `layout-shoal`. |
-| Node transport | `2` | `3` | Replacement Theme v2 operation IDs, catalog shape, `drawListJson` / `drawListJsonSync`, object `options` on `MermanOperationRequest`, and `theme_outcome` / `native_math_fallback` metadata; `@mermanjs/node` and `@mermanjs/node-wasm` now bundle `layout-shoal`. |
-| Native C ABI | `3` | `4` | Reserves retired Theme v1 operation codes, assigns new codes to Theme v2 operations, and adds `MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON` (code `20`). |
-| Typst plugin ABI (wrapper `0.7.0`) | `3` (wrapper `0.6.0`) | `4` | Theme v2 selection and authoring with the same export signatures as `0.6.0`. |
-| UniFFI API (Python / Swift) | `8` | `8` | Continues generic operation dispatch and adds `draw_list_json` / `drawListJson`; update wrappers, native libraries, and Options JSON schema `4` together. |
-| Android JNI | `2` | `2` | Continues generic operation dispatch and adds `drawListJson`; upgrade the AAR and Options JSON schema `4` together. |
-| Rust `ExportError` (`merman-export` / `merman::svg::export`) | Unit variants (`SvgParse`, `PngEncode`, `JpegEncode`, `PdfConvert`) | Tuple variants carrying sanitized cause `String` (`SvgParse(String)`, `PngEncode(String)`, `JpegEncode(String)`, `PdfConvert(String)`) | Preserves underlying SVG/PNG/JPEG/PDF backend diagnostic causes instead of discarding them. Pattern-matching callers migrate `ExportError::SvgParse` -> `ExportError::SvgParse(_)` (and likewise for `PngEncode`, `JpegEncode`, `PdfConvert`). |
-
-Deploy generated wrappers with native or WASM artifacts built from the same revision.
-See the [Theme v2 guide](../rendering/custom-diagram-themes.md) and
-[Binding Options JSON](../bindings/OPTIONS_JSON.md#diagram-theme).
+The [0.11.0 to 0.12.0 upgrade guide](V0110_TO_V0120_UPGRADE_GUIDE.md) covers the shipped
+Theme v2, binding, CLI and Rust `ExportError` migrations. See the
+[Theme v2 guide](../rendering/custom-diagram-themes.md) and
+[Binding Options JSON](../bindings/OPTIONS_JSON.md#diagram-theme) for authoring and selection.
 
 ## Source appearance and render-evidence follow-up
 

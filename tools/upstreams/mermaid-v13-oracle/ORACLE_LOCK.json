@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "repository": "https://github.com/mermaid-js/mermaid.git",
+  "tag": "mermaid@13.0.0",
+  "version": "13.0.0",
+  "commit": "4a8460282dc6802e8c818d04d4be116b79d7d48a",
+  "package": "mermaid",
+  "integrity": "sha512-0Uk8PJOpT+swi1Pl+tuja0rpeBFNpC8KXNQwFqyBvggxR3ywmM6fA4JJDSJCTjFvPHSjlly7dsuedjHZR4GGIQ==",
+  "role": "parallel-dom-free-differential-oracle",
+  "note": "Does not replace the standing Mermaid 12.4.1 reference bundle in tools/upstreams/MERMAID_REFERENCE_BUNDLE.json."
+}
