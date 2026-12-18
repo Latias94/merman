@@ -837,14 +837,25 @@ class SdkLibraryStagingTests(unittest.TestCase):
                 else:
                     run.assert_not_called()
 
-    def test_windows_static_dynamic_and_import_libraries_are_byte_identical(self):
+    def test_windows_stages_static_library_and_preserves_dynamic_and_import_libraries(self):
         target = "x86_64-pc-windows-msvc"
         names = self.libraries(target)
-        with mock.patch.object(sdk_qualify.subprocess, "run") as process:
+
+        def clean(source, destination, target):
+            destination.write_bytes(b"cleaned windows static library")
+
+        with mock.patch.object(sdk_qualify, "stage_static_library", side_effect=clean) as stage, \
+                mock.patch.object(sdk_qualify, "run") as run:
             sdk_qualify.stage_libraries(self.built, self.artifact, target, repo_root=self.root)
-        process.assert_not_called()
-        for name in names.values():
+        stage.assert_called_once_with(
+            self.built / names["static"], self.artifact / names["static"], target,
+        )
+        run.assert_not_called()
+        self.assertEqual((self.artifact / names["static"]).read_bytes(), b"cleaned windows static library")
+        for kind in ("dynamic", "import"):
+            name = names[kind]
             self.assertEqual((self.artifact / name).read_bytes(), b"original " + name.encode())
+        for name in names.values():
             self.assertEqual((self.built / name).read_bytes(), b"original " + name.encode())
 
     def test_wasi_bypasses_native_static_cleanup(self):

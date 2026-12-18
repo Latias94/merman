@@ -827,32 +827,81 @@ fn compiled_dagre_requires_an_artifact_declaration() {
             .runtime_capabilities()
             .has_capability("layout-dagre")
     );
-    for layout in ["dagre", "elk"] {
-        if layout == "elk" && merman::svg::layout_elk_available() {
-            continue;
+    let dagre_source = b"---\nconfig:\n  layout: dagre\n---\nflowchart TD\nA --> B";
+    let plan: serde_json::Value =
+        serde_json::from_slice(&omitted.svg_plan_json(dagre_source).unwrap()).unwrap();
+    assert_eq!(
+        plan["required_capability_ids"],
+        serde_json::json!(["layout-dagre"])
+    );
+    assert_eq!(
+        plan["missing_capability_ids"],
+        serde_json::json!(["layout-dagre"])
+    );
+    assert_eq!(plan["ready"], false);
+    for error in [
+        omitted.render_svg(dagre_source).unwrap_err(),
+        omitted.layout_json(dagre_source).unwrap_err(),
+    ] {
+        assert_eq!(error.kind(), crate::BindingErrorKind::MissingCapability);
+        assert_eq!(error.capability_id(), Some("layout-dagre"));
+    }
+    assert!(declared.render_svg(dagre_source).is_ok());
+    assert!(declared.layout_json(dagre_source).is_ok());
+
+    if !merman::svg::layout_elk_available() {
+        let elk_source = b"---\nconfig:\n  layout: elk\n---\nflowchart TD\nA --> B";
+        // Under Mermaid 13 (default), explicit `layout: elk` requires `layout-elk`
+        // and does not fall back to `layout-dagre`.
+        for engine in [&omitted, &declared] {
+            let plan: serde_json::Value =
+                serde_json::from_slice(&engine.svg_plan_json(elk_source).unwrap()).unwrap();
+            assert_eq!(
+                plan["required_capability_ids"],
+                serde_json::json!(["layout-elk"])
+            );
+            assert_eq!(
+                plan["missing_capability_ids"],
+                serde_json::json!(["layout-elk"])
+            );
+            assert_eq!(plan["ready"], false);
+            for error in [
+                engine.render_svg(elk_source).unwrap_err(),
+                engine.layout_json(elk_source).unwrap_err(),
+            ] {
+                assert_eq!(error.kind(), crate::BindingErrorKind::MissingCapability);
+                assert_eq!(error.capability_id(), Some("layout-elk"));
+            }
         }
-        let source = format!("---\nconfig:\n  layout: {layout}\n---\nflowchart TD\nA --> B");
-        let source = source.as_bytes();
-        let plan: serde_json::Value =
-            serde_json::from_slice(&omitted.svg_plan_json(source).unwrap()).unwrap();
+
+        // Under `compatibility: "mermaid-12"`, `layout: elk` falls back to `layout-dagre`
+        // when `layout-elk` is not compiled, and still requires `layout-dagre` admission.
+        let omitted_v12 = OMITTED
+            .create_engine(br#"{"compatibility":"mermaid-12"}"#)
+            .unwrap();
+        let declared_v12 = DECLARED
+            .create_engine(br#"{"compatibility":"mermaid-12"}"#)
+            .unwrap();
+        let plan_v12: serde_json::Value =
+            serde_json::from_slice(&omitted_v12.svg_plan_json(elk_source).unwrap()).unwrap();
         assert_eq!(
-            plan["required_capability_ids"],
+            plan_v12["required_capability_ids"],
             serde_json::json!(["layout-dagre"])
         );
         assert_eq!(
-            plan["missing_capability_ids"],
+            plan_v12["missing_capability_ids"],
             serde_json::json!(["layout-dagre"])
         );
-        assert_eq!(plan["ready"], false);
+        assert_eq!(plan_v12["ready"], false);
         for error in [
-            omitted.render_svg(source).unwrap_err(),
-            omitted.layout_json(source).unwrap_err(),
+            omitted_v12.render_svg(elk_source).unwrap_err(),
+            omitted_v12.layout_json(elk_source).unwrap_err(),
         ] {
             assert_eq!(error.kind(), crate::BindingErrorKind::MissingCapability);
             assert_eq!(error.capability_id(), Some("layout-dagre"));
         }
-        assert!(declared.render_svg(source).is_ok());
-        assert!(declared.layout_json(source).is_ok());
+        assert!(declared_v12.render_svg(elk_source).is_ok());
+        assert!(declared_v12.layout_json(elk_source).is_ok());
     }
 }
 

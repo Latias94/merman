@@ -44,11 +44,13 @@ Font acquisition, text measurement and output encoding remain separate concerns.
 supply the existing text-measurement callback. They do not acquire the native C/WASI memory-font
 service through a recipe change. No transport ABI or ownership protocol changes are required.
 
-Clean only distribution copies of Mach-O/ELF static libraries with the active pinned Rust
-toolchain's LLVM object tool. Retain original build outputs and optimization/LTO settings. Preserve
-Windows COFF archives byte for byte: the pinned tool cannot process required short import members,
-and an unmeasured download benefit does not justify an archive parser/reassembler. Compare complete
-same-source Apple payloads and linked consumers separately; an archive size is not an app size.
+Clean only distribution copies of Mach-O/ELF/COFF static libraries with the active pinned Rust
+toolchain's LLVM object tools. Retain original build outputs and optimization/LTO settings. For
+Windows COFF archives, strip `.llvmbc` and `.llvmcmd` from regular COFF object members with
+`rust-objcopy` and reassemble them alongside verbatim short import members via `rust-lld -flavor
+link /lib` so distribution static libraries stay within archive size budgets without weakening
+extraction limits. Compare complete same-source Apple payloads and linked consumers separately; an
+archive size is not an app size.
 
 The Apple producer emits a complete local Swift package containing the matching generated facade,
 resource declarations, XCFramework, manifest and legal material. Consumers can use `.package(path:)`
