@@ -117,8 +117,16 @@ fn visual(
     let resources = execution.new_resource_context(merman_model::OperationPhase::Layout);
     let lanes = lanes(model, &resources)?;
     let natural = lanes.len().saturating_mul(29).saturating_sub(1).min(115);
-    let available = execution.max_width().unwrap_or(natural).min(natural).max(8);
-    execution.admit_primary_extent(available, 1, options.terminal_width_profile)?;
+    // The lane frame and padded card each use four columns. Leave two for a wide glyph.
+    let minimum = if lanes.iter().any(|lane| !lane.cards.is_empty()) {
+        10
+    } else {
+        8
+    };
+    let available = execution
+        .max_width()
+        .unwrap_or(natural)
+        .clamp(minimum, natural);
     let grid = Grid::new(lanes.len(), 18, available, 1, None, &resources)?;
     let mut columns = Vec::new();
     let mut height = 0;
@@ -154,6 +162,7 @@ fn visual(
         }
         height = resources.checked_grid_add(bottom, 1)?;
     }
+    execution.admit_primary_extent(grid.width, height - 1, options.terminal_width_profile)?;
     let mut canvas = Canvas::try_with_controlled_resources(
         grid.width,
         height - 1,

@@ -2,6 +2,7 @@
 
 mod adapter;
 mod json_table;
+pub use json_table::visit_json_rows;
 mod validation;
 
 #[cfg(test)]

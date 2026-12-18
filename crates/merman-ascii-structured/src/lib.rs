@@ -79,7 +79,9 @@ pub mod xychart;
 
 #[cfg(feature = "diagram-gantt")]
 #[doc(hidden)]
-pub use gantt::{format_date as format_gantt_date, render_gantt_overview};
+pub use gantt::{
+    ScheduleRow, format_date as format_gantt_date, render_gantt_overview, visit_schedule,
+};
 #[cfg(feature = "diagram-git-graph")]
 #[doc(hidden)]
 pub use git_graph::{

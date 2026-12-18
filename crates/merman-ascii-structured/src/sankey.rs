@@ -192,10 +192,12 @@ pub(super) fn render_sankey_diagram(
             }
         }
     }
-    resources.charge_layout_work_product(width, height)?;
+    let full_height = resources.checked_grid_add(height, returns.len())?;
+    resources.grid_extent(width, full_height)?;
+    resources.charge_layout_work_product(width, full_height)?;
     let mut canvas = Canvas::try_with_controlled_resources(
         width,
-        height + returns.len(),
+        full_height,
         options.terminal_width_profile,
         &resources,
     )?;

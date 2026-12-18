@@ -11,9 +11,11 @@ pub fn render_primary(
     model: &merman_model::families::info::InfoDiagramModel,
     ctx: FamilyContext<'_>,
 ) -> crate::Result<RenderedPrimary> {
-    let mut doc = ctx.reading(ctx.execution.max_width().unwrap_or(80))?;
-    doc.line(&version(model))?;
-    RenderedPrimary::reading(doc)
+    ctx.reading_primary(80, |width| {
+        let mut doc = ctx.reading(width)?;
+        doc.line(&version(model))?;
+        Ok(doc)
+    })
 }
 
 pub fn render_fallback(

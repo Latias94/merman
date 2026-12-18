@@ -92,7 +92,7 @@ pub use er::render_er_diagram_with_execution;
 pub use requirement::{Identities as RequirementIdentities, render_requirement_overview};
 #[cfg(feature = "diagram-usecase")]
 #[doc(hidden)]
-pub use usecase::render_usecase_diagram_with_execution;
+pub use usecase::{render_usecase_diagram_with_execution, visit_json_rows};
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 use merman_model::families::flowchart::FlowchartModel;

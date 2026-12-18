@@ -113,7 +113,14 @@ fn visual(
         }
         previous = Some((index, lane));
     }
+    // The last card has no following gutter to carry a self-loop.
     width -= 5;
+    if edges
+        .iter()
+        .any(|&(source, target, _)| source == target && target + 1 == cards.len())
+    {
+        width = resources.checked_grid_add(width, 1)?;
+    }
     let title = if let Some(title) = &model.title {
         label::wrap(title, width, options, &resources)?
     } else {
@@ -160,7 +167,13 @@ fn visual(
         let end = starts[to] + 1;
         let bend = right - 3;
         let role = Role::EdgeLine;
-        resources.charge_layout_work(right.abs_diff(x) + y.abs_diff(end))?;
+        let charge_route = |first: usize, last: usize, route: usize| -> Result<()> {
+            // Each inclusive leg writes its own endpoints, including both corners.
+            for length in [first.abs_diff(last), y.abs_diff(route), end.abs_diff(route)] {
+                resources.charge_layout_work(resources.checked_work_add(length, 1)?)?;
+            }
+            Ok(())
+        };
         let dash = if dashed {
             if glyphs.horizontal == '-' { '.' } else { '┄' }
         } else {
@@ -176,6 +189,8 @@ fn visual(
             };
             let turn = if source == target { start } else { finish + 1 };
             let exit = if source == target { x } else { start };
+            charge_route(turn, exit, route)?;
+            resources.charge_layout_work(1)?; // arrow
             for col in turn..=exit {
                 canvas.try_set_role(col, route, dash, role)?;
             }
@@ -197,6 +212,8 @@ fn visual(
             continue;
         }
         if target == source + 1 {
+            resources.charge_layout_work(right - x)?;
+            resources.charge_layout_work(y.abs_diff(end))?;
             for col in x..bend {
                 canvas.try_set_role(col, y, dash, role)?;
             }
@@ -217,6 +234,8 @@ fn visual(
         } else {
             let row = starts[from] + heights[from];
             let route = if from == 2 { starts[2] - 1 } else { row };
+            charge_route(x + 1, bend, route)?;
+            resources.charge_layout_work(3)?; // source stub, target stub and arrow
             for col in x + 1..=bend {
                 canvas.try_set_role(col, route, dash, role)?;
             }

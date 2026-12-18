@@ -25,13 +25,11 @@ pub(crate) fn render_primary(
             return Ok(RenderedPrimary::diagrammatic(text));
         }
     }
-    let mut doc = ctx.reading(ctx.execution.max_width().unwrap_or(100))?;
-    describe(model, &mut doc)?;
-    let mut primary = RenderedPrimary::reading(doc)?;
-    if options.color_mode == crate::AsciiColorMode::Html {
-        primary.text = crate::safe_text::encode_safe_html_document(&primary.text, &resources)?;
-    }
-    Ok(primary)
+    ctx.reading_primary(100, |width| {
+        let mut doc = ctx.reading(width)?;
+        describe(model, &mut doc)?;
+        Ok(doc)
+    })
 }
 use super::AsciiDiagram;
 use super::Result;

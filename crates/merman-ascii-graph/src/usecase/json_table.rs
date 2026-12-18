@@ -17,6 +17,18 @@ pub(super) struct TableText {
     pub(super) body: String,
 }
 
+/// Visits the same ordered, decoded leaf paths as the diagram table.
+pub fn visit_json_rows(
+    node: &UsecaseJsonNode,
+    resources: &ResourceContext,
+    mut emit: impl FnMut(&str, &str) -> Result<()>,
+) -> Result<()> {
+    for row in Rows::new(node, resources)?.collect()? {
+        emit(&row.path, &row.value)?;
+    }
+    Ok(())
+}
+
 pub(super) fn prepare(
     nodes: &[UsecaseJsonNode],
     profile: TerminalWidthProfile,

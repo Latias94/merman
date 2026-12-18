@@ -1,3 +1,6 @@
+mod label {
+    include!("../pie/label.rs");
+}
 mod reading {
     include!("../pie/reading.rs");
 }
@@ -17,24 +20,19 @@ pub fn render_primary(
     if !has_samples(model, &resources)? {
         let view = XyChartView::new(model, display);
         render::validate_xychart_model(&view)?;
-        let ascii = if options.charset == crate::AsciiCharset::Ascii {
-            render::ascii_model(&view, options, &resources)?
-        } else {
-            None
-        };
-        let model = ascii.as_ref().unwrap_or(model);
-        let mut doc = ctx.reading(ctx.execution.max_width().unwrap_or(80))?;
-        if display.show_title
-            && let Some(title) = model.title.as_deref().or(ctx.source.title)
-        {
-            doc.title(title)?;
-        }
-        empty_body(model, &resources, |line| doc.line(line))?;
-        let mut primary = RenderedPrimary::reading(doc)?;
-        if options.color_mode == merman_ascii_core::AsciiColorMode::Html {
-            primary.text = crate::safe_text::encode_safe_html_document(&primary.text, &resources)?;
-        }
-        return Ok(primary);
+        let title = model.title.as_deref().or(ctx.source.title);
+        return ctx.reading_primary(80, |width| {
+            let mut doc = ctx.reading(width)?;
+            if display.show_title
+                && let Some(title) = title
+            {
+                doc.title(label::label(title, options, &resources)?.as_str())?;
+            }
+            empty_body(model, &resources, |line| {
+                doc.line(label::label(line, options, &resources)?.as_str())
+            })?;
+            Ok(doc)
+        });
     }
     crate::render_xychart_model(
         model,

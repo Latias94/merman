@@ -403,8 +403,11 @@ impl ValueRange {
         bar_height(0.0, self, cells - 1).clamp(1, cells - 2)
     }
     fn signed_cell(self, value: f64, cells: usize) -> usize {
+        if cells < 3 {
+            return bar_height(value, self, cells.saturating_sub(1));
+        }
         let zero = self.zero_cell(cells);
-        if value == 0.0 || cells < 3 {
+        if value == 0.0 {
             return zero;
         }
         if value.is_sign_positive() == self.max.is_sign_positive() {

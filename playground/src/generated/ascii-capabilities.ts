@@ -66,7 +66,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "terminal roles and frames approximate browser geometry; icons and authored metadata remain records"
+      "terminal frames approximate service shapes and omit graphical icons"
     ]
   },
   {
@@ -128,7 +128,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "terminal role rectangles approximate browser C4 shapes; icons and authored styles remain records"
+      "terminal rectangles approximate C4 shapes and omit browser styling"
     ]
   },
   {
@@ -348,7 +348,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "parallel commits and ambiguous or non-tip routes use complete record primaries"
+      "parallel commits and ambiguous or non-tip routes use a text summary"
     ]
   },
   {
@@ -752,7 +752,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "flow widths use discrete terminal cells"
+      "shared routes can overlap at terminal resolution"
     ]
   },
   {
@@ -882,7 +882,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "milestone spacing follows label widths"
+      "LR tracks stack vertically when their labels exceed the viewport"
     ]
   },
   {
@@ -1068,7 +1068,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "empty charts use a text summary; plotted values are quantized to terminal cells"
+      "empty charts use a structured text summary"
     ]
   },
   {
@@ -1099,7 +1099,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "missing references, duplicate identities, invalid groups, and invalid lifecycles use complete StructuredText primaries"
+      "invalid references, groups, identities, or lifecycles can produce a structured text view"
     ]
   }
 ];

@@ -1,6 +1,4 @@
-mod label {
-    include!("../pie/label.rs");
-}
+use super::label;
 mod disclosure;
 mod empty;
 

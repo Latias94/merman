@@ -452,7 +452,19 @@ pub(crate) fn build_family_fallback(
             family: render,
             max_width,
         },
-    )?;
+    )
+    .map_err(|error| match error {
+        AsciiError::WidthOverflow { actual_width, .. }
+            if policy.overflow == OverflowPolicy::Fallback =>
+        {
+            AsciiError::FallbackUnavailable {
+                diagram_type: family.to_string(),
+                max_width,
+                actual_width,
+            }
+        }
+        other => other,
+    })?;
     let lossiness = if reading.is_some() {
         Lossiness::None
     } else {

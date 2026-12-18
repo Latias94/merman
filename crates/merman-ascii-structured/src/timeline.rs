@@ -116,7 +116,7 @@ fn visual(
             continue;
         }
         let span = span - 3;
-        if span <= max {
+        if model.direction == TimelineDirection::LeftToRight && span <= max {
             width = width.max(span);
             axes.push((top + 1, span));
             let mut x = 0;

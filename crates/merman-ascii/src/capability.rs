@@ -457,7 +457,7 @@ mod tests {
         assert!(
             class
                 .supported_semantics
-                .contains(&"length-framed namespace facade member identity")
+                .contains(&"member labels on routes that cross namespace boundaries")
         );
         assert!(
             class
@@ -688,9 +688,9 @@ mod tests {
 
         assert!(xychart.structured_text_fallback);
         assert!(
-            xychart
-                .supported_semantics
-                .contains(&"compact series values and axis ranges")
+            xychart.supported_semantics.contains(
+                &"values beside bars or in series rows when show_data_label is enabled or point_labels are supplied"
+            )
         );
         assert!(
             xychart

@@ -6,6 +6,9 @@ mod support;
 #[path = "audit.rs"]
 mod audit;
 
+#[path = "audit_regressions.rs"]
+mod audit_regressions;
+
 #[path = "auto_layout.rs"]
 mod auto_layout;
 

@@ -43,15 +43,7 @@ pub(crate) fn render_primary(
         }
         return Ok(RenderedPrimary::diagrammatic(text));
     }
-    let doc = reading(model, ctx, ctx.execution.max_width().unwrap_or(80))?;
-    let mut primary = RenderedPrimary::reading(doc)?;
-    if options.color_mode == crate::AsciiColorMode::Html {
-        let resources = ctx
-            .execution
-            .new_resource_context(merman_model::OperationPhase::Emit);
-        primary.text = crate::safe_text::encode_safe_html_document(&primary.text, &resources)?;
-    }
-    Ok(primary)
+    ctx.reading_primary(80, |width| reading(model, ctx, width))
 }
 
 pub(crate) fn render_fallback(

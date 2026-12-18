@@ -258,6 +258,26 @@ pub struct FallbackContext<'a> {
 }
 
 impl<'a> FamilyContext<'a> {
+    /// Keep the primary measurable even when one grapheme exceeds the viewport.
+    /// Only the selected fallback must wrap strictly to the requested width.
+    pub fn reading_primary(
+        self,
+        default_width: usize,
+        build: impl Fn(usize) -> Result<crate::reading::ReadingDoc<'a>>,
+    ) -> Result<RenderedPrimary> {
+        let resources = self.execution.new_resource_context(OperationPhase::Emit);
+        let width = self.execution.max_width().unwrap_or(default_width);
+        let doc = match resources.transaction_preserving_layout_work(|_| build(width)) {
+            Err(AsciiError::WidthOverflow { .. }) => build(usize::MAX)?,
+            result => result?,
+        };
+        let mut primary = RenderedPrimary::reading(doc)?;
+        if self.policies.options.color_mode == AsciiColorMode::Html {
+            primary.text = crate::safe_text::encode_safe_html_document(&primary.text, &resources)?;
+        }
+        Ok(primary)
+    }
+
     pub fn reading(self, max_width: usize) -> Result<crate::reading::ReadingDoc<'a>> {
         let resources = self
             .execution

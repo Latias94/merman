@@ -5,8 +5,11 @@ pub fn render_primary(
     ctx: FamilyContext<'_>,
 ) -> crate::Result<RenderedPrimary> {
     let options = &ctx.policies.options;
-    let collapse_depth = ctx
-        .source
+    visual(model, collapse_depth(ctx), options, ctx.execution).map(RenderedPrimary::diagrammatic)
+}
+
+fn collapse_depth(ctx: FamilyContext<'_>) -> Option<usize> {
+    ctx.source
         .semantic_config
         .get_path(&["json", "collapseDepth"])
         .and_then(|value| {
@@ -14,8 +17,7 @@ pub fn render_primary(
                 .as_u64()
                 .or_else(|| value.as_i64().filter(|n| *n >= 0).map(|n| n as u64))
         })
-        .map(|depth| usize::try_from(depth).unwrap_or(usize::MAX));
-    visual(model, collapse_depth, options, ctx.execution).map(RenderedPrimary::diagrammatic)
+        .map(|depth| usize::try_from(depth).unwrap_or(usize::MAX))
 }
 
 pub fn render_fallback(
@@ -23,10 +25,6 @@ pub fn render_fallback(
     ctx: FallbackContext<'_>,
 ) -> crate::Result<String> {
     let mut doc = ctx.reading()?;
-    let resources = ctx
-        .family
-        .execution
-        .new_resource_context(merman_model::OperationPhase::Semantic);
     if let Some(title) = &model.title {
         doc.title(title)?;
     }
@@ -34,49 +32,45 @@ pub fn render_fallback(
         doc.line("(empty)")?;
         return doc.finish();
     };
-    let mut stack = vec![(NodeLabel::Root, root, 0usize)];
-    while let Some((label, value, depth)) = stack.pop() {
-        resources.check_nesting_depth(depth)?;
-        let key = match label {
-            NodeLabel::Root => "$".into(),
-            NodeLabel::Index(index) => format!("[{index}]"),
-            NodeLabel::Key(key) => {
-                resources.charge_layout_work(key.len())?;
-                format!("{key:?}")
+    let mut resources = ctx
+        .family
+        .execution
+        .new_resource_context(merman_model::OperationPhase::Semantic);
+    visit_tree(
+        model,
+        root,
+        collapse_depth(ctx.family),
+        &mut resources,
+        |event, resources| {
+            let TreeEvent::Node {
+                label,
+                value,
+                depth,
+                ..
+            } = event
+            else {
+                return Ok(None);
+            };
+            let key = match label {
+                NodeLabel::Root => "$".into(),
+                NodeLabel::Index(index) => format!("[{index}]"),
+                NodeLabel::Key(key) => {
+                    resources.charge_layout_work(key.len())?;
+                    format!("{key:?}")
+                }
+            };
+            if let JsonValue::String { value: text, .. } | JsonValue::Number { text } = value {
+                resources.charge_layout_work(text.len())?;
             }
-        };
-        match value {
-            JsonValue::Object { members } => {
-                resources.charge_layout_work(members.len())?;
-                stack.extend(
-                    members
-                        .iter()
-                        .rev()
-                        .map(|member| (NodeLabel::Key(&member.key), &member.value, depth + 1)),
-                );
-            }
-            JsonValue::Array { items } => {
-                resources.charge_layout_work(items.len())?;
-                stack.extend(
-                    items
-                        .iter()
-                        .enumerate()
-                        .rev()
-                        .map(|(index, item)| (NodeLabel::Index(index), item, depth + 1)),
-                );
-            }
-            JsonValue::String { value: text, .. } | JsonValue::Number { text } => {
-                resources.charge_layout_work(text.len())?
-            }
-            _ => {}
-        }
-        let separator = if depth == 0 && is_container_value(value) {
-            " "
-        } else {
-            ": "
-        };
-        doc.indented(depth, &format!("{key}{separator}{}", summary(value)))?;
-    }
+            let separator = if depth == 0 && is_container_value(value) {
+                " "
+            } else {
+                ": "
+            };
+            doc.indented(depth, &format!("{key}{separator}{}", summary(value)))?;
+            Ok(None)
+        },
+    )?;
     doc.finish()
 }
 
@@ -386,31 +380,6 @@ pub(super) fn render_json_diagram(
     let mut document = BudgetedTextDocument::from_resources(layout_resources, options);
     let chars = TreeOutlineChars::from_options(options);
 
-    let mut folded: HashSet<&str> = HashSet::new();
-    if !model.folded.is_empty() {
-        document
-            .resources_mut()
-            .charge_layout_work(model.folded.len())?;
-        folded
-            .try_reserve(model.folded.len())
-            .map_err(|_| layout_allocation_error())?;
-        for path in &model.folded {
-            folded.insert(path.as_str());
-        }
-    }
-    let mut expanded: HashSet<&str> = HashSet::new();
-    if !model.expanded.is_empty() {
-        document
-            .resources_mut()
-            .charge_layout_work(model.expanded.len())?;
-        expanded
-            .try_reserve(model.expanded.len())
-            .map_err(|_| layout_allocation_error())?;
-        for path in &model.expanded {
-            expanded.insert(path.as_str());
-        }
-    }
-
     execution.rebind_resource_context(document.resources_mut(), merman_model::OperationPhase::Emit);
     if let Some(title) = &model.title {
         document.push_line(title)?;
@@ -422,6 +391,97 @@ pub(super) fn render_json_diagram(
         return document.finish_with_execution(execution);
     };
 
+    let mut outline = TreeOutlineBuffers::new();
+    let mut resources = document.resources_mut().clone();
+    visit_tree(
+        model,
+        root,
+        collapse_depth,
+        &mut resources,
+        |event, resources| {
+            match event {
+                TreeEvent::Exit(prefix) => outline.truncate_prefix(prefix),
+                TreeEvent::Node {
+                    label,
+                    value,
+                    is_last,
+                    folded,
+                    descend,
+                    ..
+                } => {
+                    let root = matches!(label, NodeLabel::Root);
+                    let branch = if root {
+                        None
+                    } else if is_last {
+                        Some(chars.last_branch)
+                    } else {
+                        Some(chars.branch)
+                    };
+                    outline.push_wrapped_line(branch, &mut document, options, |line, _| {
+                        write_node_line(line, &label, value, folded)
+                    })?;
+                    if descend && !root {
+                        let prefix = outline.prefix_len();
+                        outline.push_segment(
+                            if is_last {
+                                chars.child_empty
+                            } else {
+                                chars.child_continue
+                            },
+                            resources,
+                        )?;
+                        return Ok(Some(prefix));
+                    }
+                }
+            }
+            Ok(None)
+        },
+    )?;
+    document.finish_with_execution(execution)
+}
+
+enum TreeEvent<'a> {
+    Node {
+        label: NodeLabel<'a>,
+        value: &'a JsonValue,
+        depth: usize,
+        is_last: bool,
+        folded: bool,
+        descend: bool,
+    },
+    Exit(usize),
+}
+
+// Both projections share selector paths, duplicate-key suffixes and expansion inheritance.
+// The outline returns a prefix to restore on exit. Reading documents need no exit frames.
+fn visit_tree<'a>(
+    model: &'a JsonDiagramModel,
+    root: &'a JsonValue,
+    collapse_depth: Option<usize>,
+    resources: &mut ResourceContext,
+    mut visit: impl FnMut(TreeEvent<'a>, &ResourceContext) -> Result<Option<usize>>,
+) -> Result<()> {
+    let mut folded: HashSet<&str> = HashSet::new();
+    if !model.folded.is_empty() {
+        resources.charge_layout_work(model.folded.len())?;
+        folded
+            .try_reserve(model.folded.len())
+            .map_err(|_| layout_allocation_error())?;
+        for path in &model.folded {
+            folded.insert(path.as_str());
+        }
+    }
+    let mut expanded: HashSet<&str> = HashSet::new();
+    if !model.expanded.is_empty() {
+        resources.charge_layout_work(model.expanded.len())?;
+        expanded
+            .try_reserve(model.expanded.len())
+            .map_err(|_| layout_allocation_error())?;
+        for path in &model.expanded {
+            expanded.insert(path.as_str());
+        }
+    }
+
     let max_selector_len = folded
         .iter()
         .chain(expanded.iter())
@@ -429,7 +489,6 @@ pub(super) fn render_json_diagram(
         .max()
         .unwrap_or(0);
 
-    let mut outline = TreeOutlineBuffers::new();
     let mut stack = Vec::new();
     push_enter_frame(
         &mut stack,
@@ -441,16 +500,16 @@ pub(super) fn render_json_diagram(
             is_last: true,
             depth: 0,
         },
-        document.resources_mut(),
+        resources,
     )?;
 
     while let Some(frame) = stack.pop() {
         match frame {
             JsonFrame::Exit(prev_prefix_len) => {
-                outline.truncate_prefix(prev_prefix_len);
+                visit(TreeEvent::Exit(prev_prefix_len), resources)?;
             }
             JsonFrame::Enter(frame) => {
-                execution.checkpoint(merman_model::OperationPhase::Emit)?;
+                resources.checkpoint()?;
                 let JsonEnterFrame {
                     label,
                     value,
@@ -470,40 +529,31 @@ pub(super) fn render_json_diagram(
                     && (ast_id.as_deref().is_some_and(|a| folded.contains(a))
                         || (!is_explicit_expanded
                             && collapse_depth.is_some_and(|limit| depth >= limit)));
-                let branch = if matches!(label, NodeLabel::Root) {
-                    None
-                } else if is_last {
-                    Some(chars.last_branch)
-                } else {
-                    Some(chars.branch)
-                };
-                outline.push_wrapped_line(branch, &mut document, options, |line, _| {
-                    write_node_line(line, &label, value, is_folded)
-                })?;
-
-                if !has_children || is_folded {
+                let descend = has_children && !is_folded;
+                let prefix = visit(
+                    TreeEvent::Node {
+                        label,
+                        value,
+                        depth,
+                        is_last,
+                        folded: is_folded,
+                        descend,
+                    },
+                    resources,
+                )?;
+                if !descend {
                     continue;
                 }
 
                 let child_depth = depth.checked_add(1).ok_or_else(|| {
-                    document
-                        .resources_mut()
+                    resources
                         .policy()
                         .overflow(AsciiResourceLimitId::MaxNestingDepth)
                 })?;
-                document.resources_mut().check_nesting_depth(child_depth)?;
+                resources.check_nesting_depth(child_depth)?;
 
-                if !matches!(label, NodeLabel::Root) {
-                    let prev_prefix_len = outline.prefix_len();
-                    outline.push_segment(
-                        if is_last {
-                            chars.child_empty
-                        } else {
-                            chars.child_continue
-                        },
-                        document.resources_mut(),
-                    )?;
-                    push_exit_frame(&mut stack, prev_prefix_len, document.resources_mut())?;
+                if let Some(prefix) = prefix {
+                    push_exit_frame(&mut stack, prefix, resources)?;
                 }
 
                 match value {
@@ -514,7 +564,7 @@ pub(super) fn render_json_diagram(
                         let mut seen: HashMap<&str, usize> = HashMap::new();
                         let mut child_ids: Vec<Option<String>> = Vec::new();
                         if track_ast {
-                            document.resources_mut().charge_layout_work(members.len())?;
+                            resources.charge_layout_work(members.len())?;
                             child_ids
                                 .try_reserve(members.len())
                                 .map_err(|_| layout_allocation_error())?;
@@ -535,8 +585,7 @@ pub(super) fn render_json_diagram(
                                     format!("{base}@{}", *count)
                                 };
                                 if candidate.len() <= max_selector_len {
-                                    document
-                                        .resources_mut()
+                                    resources
                                         .charge_layout_work(candidate.len().div_ceil(16).max(1))?;
                                     child_ids.push(Some(candidate));
                                 } else {
@@ -545,7 +594,7 @@ pub(super) fn render_json_diagram(
                             }
                         }
                         for index in (0..members.len()).rev() {
-                            execution.checkpoint(merman_model::OperationPhase::Emit)?;
+                            resources.checkpoint()?;
                             let member = &members[index];
                             let child_ast = if track_ast {
                                 child_ids[index].take()
@@ -562,7 +611,7 @@ pub(super) fn render_json_diagram(
                                     is_last: index + 1 == members.len(),
                                     depth: child_depth,
                                 },
-                                document.resources_mut(),
+                                resources,
                             )?;
                         }
                     }
@@ -571,12 +620,11 @@ pub(super) fn render_json_diagram(
                         let track_ast =
                             parent_ref.is_some_and(|p| p == "$" || p.len() < max_selector_len);
                         for (index, item) in items.iter().enumerate().rev() {
-                            execution.checkpoint(merman_model::OperationPhase::Emit)?;
+                            resources.checkpoint()?;
                             let child_ast = if track_ast && is_container_value(item) {
                                 let candidate = child_index_path(parent_ref.unwrap(), index);
                                 if candidate.len() <= max_selector_len {
-                                    document
-                                        .resources_mut()
+                                    resources
                                         .charge_layout_work(candidate.len().div_ceil(16).max(1))?;
                                     Some(candidate)
                                 } else {
@@ -595,7 +643,7 @@ pub(super) fn render_json_diagram(
                                     is_last: index + 1 == items.len(),
                                     depth: child_depth,
                                 },
-                                document.resources_mut(),
+                                resources,
                             )?;
                         }
                     }
@@ -605,7 +653,7 @@ pub(super) fn render_json_diagram(
         }
     }
 
-    document.finish_with_execution(execution)
+    Ok(())
 }
 
 fn is_container_value(value: &JsonValue) -> bool {

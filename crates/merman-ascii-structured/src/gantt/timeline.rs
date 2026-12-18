@@ -1,4 +1,4 @@
-use super::{GanttSectionKey, GanttTaskIndex, format_resolved_date};
+use super::{GanttTaskIndex, ScheduleRow, format_resolved_date};
 use crate::{
     AsciiColorRole as Role, AsciiRenderOptions, Result, canvas::Canvas, operation::AsciiExecution,
     resource::ResourceContext,
@@ -22,30 +22,21 @@ pub(super) fn domain(
     resources: &ResourceContext,
 ) -> Result<Option<Domain>> {
     resources.checkpoint()?;
-    if let Some(index) = index {
-        // Group frames may not reorder authored task rows. Detached models can assign sections
-        // backwards even while their order fields appear canonical; preserve those as records.
-        let mut expected = 0;
-        for section in (0..model.metadata().sections.len())
-            .map(GanttSectionKey::Declared)
-            .chain(
-                index
-                    .orphan_section_order
-                    .iter()
-                    .copied()
-                    .map(GanttSectionKey::Orphan),
-            )
-        {
+    // A detached schedule whose sections reorder tasks needs a reading document.
+    if index.is_some() {
+        let mut expected = model.tasks();
+        let mut canonical = true;
+        super::visit_rows(model, index, |row| {
             resources.charge_layout_work(1)?;
-            if let Some(tasks) = index.tasks_by_section.get(&section) {
-                for &task in tasks {
-                    resources.charge_layout_work(1)?;
-                    if task != expected {
-                        return Ok(None);
-                    }
-                    expected += 1;
-                }
+            if let ScheduleRow::Task(task) = row {
+                canonical &= expected
+                    .next()
+                    .is_some_and(|next| next.semantic.id == task.semantic.id);
             }
+            Ok(())
+        })?;
+        if !canonical {
+            return Ok(None);
         }
     }
     let mut domain: Option<Domain> = None;
@@ -101,6 +92,7 @@ impl Axis {
 pub(super) fn write(
     model: GanttTerminalView<'_>,
     domain: Domain,
+    index: Option<&GanttTaskIndex<'_>>,
     zone: &LocalTimeZone,
     options: &AsciiRenderOptions,
     execution: AsciiExecution<'_>,
@@ -116,25 +108,15 @@ pub(super) fn write(
     let mut names = 0;
     let mut ranges = 0;
     let mut rows = Vec::new();
-    let mut previous = None;
-    let mut next_section = 0;
-    for view in model.tasks() {
-        let task = view.semantic;
-        let section = (task.section_index, task.section.as_str());
-        if let Some(index) = task.section_index.filter(|&index| {
-            meta.sections
-                .get(index)
-                .is_some_and(|name| name == &task.section)
-        }) {
-            while next_section <= index {
-                let name = &meta.sections[next_section];
+    super::visit_rows(model, index, |row| {
+        let view = match row {
+            ScheduleRow::Section(name) => {
                 rows.push((label(name, options, resources)?, None));
-                next_section += 1;
+                return Ok(());
             }
-        } else if previous != Some(section) && !task.section.is_empty() {
-            rows.push((label(&task.section, options, resources)?, None));
-        }
-        previous = Some(section);
+            ScheduleRow::Task(view) => view,
+        };
+        let task = view.semantic;
         let flags = [
             (task.done, "done"),
             (task.active, "active"),
@@ -169,10 +151,8 @@ pub(super) fn write(
         };
         ranges = ranges.max(range.len());
         rows.push((name, Some((view, range))));
-    }
-    for name in &meta.sections[next_section..] {
-        rows.push((label(name, options, resources)?, None));
-    }
+        Ok(())
+    })?;
     let left = (names + 2).max(6);
     let fixed = left + ranges + 2;
     // Keep both endpoint labels when status badges leave a narrow plotting area.
@@ -220,10 +200,7 @@ pub(super) fn write(
         canvas.try_set_role(left + col, header + 1, glyphs.tees[1], Role::ChartAxis)?;
         previous_end = start + date.len() + 1;
     }
-    let today = merman_model::runtime::RuntimePolicy::deterministic()
-        .begin_operation()
-        .ok()
-        .map(|clock| clock.unix_millis());
+    let today = execution.unix_millis();
     if let Some(instant) = today.filter(|instant| {
         meta.today_marker != "off" && (domain.start..=domain.end).contains(instant)
     }) {

@@ -15,9 +15,11 @@ pub(crate) fn render_primary(
     )? {
         return Ok(RenderedPrimary::diagrammatic(text));
     }
-    let mut doc = ctx.reading(ctx.execution.max_width().unwrap_or(80))?;
-    read_schedule(model, ctx, &mut doc)?;
-    RenderedPrimary::reading(doc)
+    ctx.reading_primary(80, |width| {
+        let mut doc = ctx.reading(width)?;
+        read_schedule(model, ctx, &mut doc)?;
+        Ok(doc)
+    })
 }
 pub(crate) fn render_fallback(
     model: GanttTerminalView<'_>,
@@ -54,26 +56,17 @@ fn read_schedule(
     if let Some(title) = meta.title.as_deref().or(ctx.source.title) {
         doc.title(&authored(title)?)?;
     }
-    let mut next_section = 0;
-    let mut previous = None;
     let date = |ms| merman_ascii_structured::format_gantt_date(ms, ctx.local_time_zone);
-    for view in model.tasks() {
-        let task = view.semantic;
-        let section = (task.section_index, task.section.as_str());
-        if let Some(index) = task.section_index.filter(|&index| {
-            meta.sections
-                .get(index)
-                .is_some_and(|name| name == &task.section)
-        }) {
-            while next_section <= index {
-                let name = &meta.sections[next_section];
+    use merman_ascii_structured::ScheduleRow;
+    merman_ascii_structured::visit_schedule(model, ctx.execution, |row| {
+        let view = match row {
+            ScheduleRow::Section(name) => {
                 doc.section(&authored(name)?)?;
-                next_section += 1;
+                return Ok(());
             }
-        } else if previous != Some(section) && !task.section.is_empty() {
-            doc.section(&authored(&task.section)?)?;
-        }
-        previous = Some(section);
+            ScheduleRow::Task(view) => view,
+        };
+        let task = view.semantic;
         doc.line(&format!(
             "{} ({})",
             authored(&task.task)?,
@@ -120,10 +113,8 @@ fn read_schedule(
             End::Duration { value } => doc.indented(1, &authored(value)?)?,
             _ => {}
         }
-    }
-    for name in &meta.sections[next_section..] {
-        doc.section(&authored(name)?)?;
-    }
+        Ok(())
+    })?;
     if model.tasks().len() == 0 {
         doc.line("No tasks")?;
     }
