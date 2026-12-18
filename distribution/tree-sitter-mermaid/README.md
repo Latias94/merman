@@ -34,10 +34,9 @@ The grammar has its own version line, independent of Merman. Its npm and Cargo a
 grammar version, but their registry names differ: the npm package is scoped under `@mermanjs`, while
 the Rust crate and C library retain the standard `tree-sitter-mermaid` name.
 
-Version `0.3.6` aligns frontmatter fences and editor queries, updates grammar/query coverage for
-Mermaid 12.4.1 (including both Agentflow headers, mixed quoted/plain Flowchart labels, and class
-shorthand before node metadata), and pairs with Tree-sitter `0.27.2`. The installation examples
-below use the published `0.3.5` packages. Check [Publish Order](https://github.com/Latias94/merman/blob/main/docs/release/PUBLISH_ORDER.md)
+Version `0.3.7` adds grammar and editor query support for the `json` / `yaml` diagram family on top
+of `0.3.6` (Mermaid 12.4.1 grammar/query updates and Tree-sitter `0.27.2`). The installation examples
+below use the published `0.3.6` packages. Check [Publish Order](https://github.com/Latias94/merman/blob/main/docs/release/PUBLISH_ORDER.md)
 for registry availability.
 Portable queries, Mermaid/ZenUML baselines, language ABI 15, runtime versions, and the Rust
 `cc` minimum of `1.10.0` remain unchanged. See [CHANGELOG.md](https://github.com/Latias94/merman/blob/main/distribution/tree-sitter-mermaid/CHANGELOG.md) for package changes.
@@ -48,7 +47,7 @@ documentation. Custom query consumers should review the
 ## Node.js
 
 ```console
-npm install tree-sitter@0.25.1 @mermanjs/tree-sitter-mermaid@0.3.5
+npm install tree-sitter@0.25.1 @mermanjs/tree-sitter-mermaid@0.3.6
 ```
 
 With npm 12 or later, review and approve the native install scripts, then rebuild:
@@ -85,7 +84,7 @@ import Mermaid from '@mermanjs/tree-sitter-mermaid';
 ## Browser and Workers
 
 ```console
-npm install web-tree-sitter@0.27.2 @mermanjs/tree-sitter-mermaid@0.3.5
+npm install web-tree-sitter@0.27.2 @mermanjs/tree-sitter-mermaid@0.3.6
 ```
 
 The package exports `@mermanjs/tree-sitter-mermaid/tree-sitter-mermaid.wasm`. Copy that asset to a
@@ -106,7 +105,7 @@ A no-build browser prototype can pin the exact grammar version on jsDelivr:
 
 ```js
 const language = await Language.load(
-  'https://cdn.jsdelivr.net/npm/@mermanjs/tree-sitter-mermaid@0.3.5/tree-sitter-mermaid.wasm',
+  'https://cdn.jsdelivr.net/npm/@mermanjs/tree-sitter-mermaid@0.3.6/tree-sitter-mermaid.wasm',
 );
 ```
 
@@ -118,7 +117,7 @@ diagnostics, completion, navigation, and rename.
 ## Rust
 
 ```console
-cargo add tree-sitter@=0.27.2 tree-sitter-mermaid@=0.3.5
+cargo add tree-sitter@=0.27.2 tree-sitter-mermaid@=0.3.6
 ```
 
 ```rust

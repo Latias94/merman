@@ -1,4 +1,4 @@
-# merman-krilla 0.8.3
+# merman-krilla 0.8.4
 
 The runtime source and ICC profiles come from the crates.io `krilla` 0.8.2
 archive with SHA-256 `27da593198b20eeba65caeb73c2bbeec3e53ab08fa549898312ce81c4fce5e33`.
@@ -27,3 +27,5 @@ name fails activation, breaking every `cargo auditable` build of `merman-cli` th
 the CLI's `png` feature. Enabling `merman-krilla/png` only activates the `png` dependency
 (which `raster-images` enables anyway in the CLI closure) and keeps raster decoding behind
 `raster-images`. `xtask verify-architecture` enforces the workspace-wide invariant.
+
+`0.8.4` also replaces `chunks_exact` calls in `src/graphics/image.rs` with `as_chunks` to keep the vendored crate clippy-clean on Rust 1.94+.
