@@ -14,10 +14,12 @@ use crate::{Result, SourcePresentationMetadata};
 #[cfg(feature = "editor-facts")]
 pub(crate) use merman_core_flow::agentflow::is_valid_editor_node_id;
 #[cfg(feature = "editor-facts")]
+use merman_core_flow::agentflow::parse_agentflow_source_with_policy_and_observer_controlled;
+#[cfg(any(not(feature = "editor-facts"), feature = "lean-presentation"))]
+use merman_core_flow::agentflow::parse_agentflow_source_with_policy_controlled;
+#[cfg(feature = "editor-facts")]
 use merman_core_flow::agentflow::{AgentflowIdentifierKind, AgentflowObservation};
-use merman_core_flow::agentflow::{
-    AgentflowSyntaxIssue, ParsedAgentflow, parse_agentflow_source_with_policy_controlled,
-};
+use merman_core_flow::agentflow::{AgentflowSyntaxIssue, ParsedAgentflow};
 #[cfg(test)]
 use merman_core_flow::agentflow::{
     agentflow_syntax_construction_count, reset_agentflow_syntax_construction_count,
@@ -138,8 +140,6 @@ pub(crate) fn parse_agentflow_model_for_render_controlled(
             meta.effective_config.as_config(),
             meta.title.as_deref(),
             meta.effective_config.compatibility_policy(),
-            #[cfg(feature = "editor-facts")]
-            None,
             true,
             control,
         )?,
@@ -219,13 +219,22 @@ fn construct_source(
             .get_or_insert_with(AgentflowEditorFacts::new)
             .observe(observation);
     };
+    #[cfg(feature = "editor-facts")]
+    let result = parse_agentflow_source_with_policy_and_observer_controlled(
+        code,
+        config,
+        title,
+        compatibility_policy,
+        editor_demand.captures_rich().then_some(&mut observe),
+        false,
+        control,
+    )?;
+    #[cfg(not(feature = "editor-facts"))]
     let result = parse_agentflow_source_with_policy_controlled(
         code,
         config,
         title,
         compatibility_policy,
-        #[cfg(feature = "editor-facts")]
-        editor_demand.captures_rich().then_some(&mut observe),
         false,
         control,
     )?;

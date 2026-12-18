@@ -397,7 +397,7 @@ if (hasCapability("svg") || hasCapability("ascii")) {
     assert.equal(preset.swatches.length, 6);
     for (const color of preset.swatches) assert.match(color, /^#[0-9a-f]{6}([0-9a-f]{2})?$/i);
   }
-  assert.equal(themeCatalog.families.length, 34);
+  assert.equal(themeCatalog.families.length, 35);
   assert.ok(themeCatalog.families.every(({ capabilities }) => Number.isSafeInteger(capabilities)));
 } else {
   assert.deepEqual(themeCatalog.presets, []);

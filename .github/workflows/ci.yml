@@ -1006,7 +1006,7 @@ jobs:
       - name: Test native theme consumers
         run: |
           cargo nextest run --locked -p merman \
-            --no-default-features --features all-diagrams,svg,native-compact,parity-svg,rough-svg,ascii,png,pdf,layout-shoal,layout-mermaid-legacy,system-fonts,compat-json \
+            --no-default-features --features all-diagrams,svg,native-compact,parity-svg,rough-svg,ascii,png,pdf,layout-shoal,layout-cytoscape,layout-dagre,layout-elk,system-fonts,compat-json \
             --test native_theme --test render_operation --test prepared_source --cargo-quiet
 
   svg-parity:
@@ -1364,7 +1364,7 @@ jobs:
         run: |
           cargo nextest run --locked -p merman-typst-plugin --no-default-features
           cargo nextest run --locked -p merman-typst-plugin --no-default-features \
-            --features all-diagrams,analysis,layout-cytoscape,layout-dagre,layout-shoal,parity-svg,rough-svg,svg
+            --features all-diagrams,analysis,layout-shoal,parity-svg,rough-svg,svg
 
       - name: Prefetch locked dependencies for offline metadata
         # Metadata loads cross-platform packages even with --filter-platform.

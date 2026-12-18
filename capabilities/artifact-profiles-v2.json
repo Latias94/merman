@@ -1224,14 +1224,14 @@
     },
     {
       "id": "typst-wasm",
-      "description": "Published Typst WASM build for SVG, canonical analysis, and theme authoring with Cytoscape, Dagre, and Shoal layouts, excluding ELK, RaTeX math, and uncallable binary-export closures.",
+      "description": "Published Typst WASM build for SVG, canonical analysis, and complete Theme v2 authoring across all 35 diagram families with Shoal layout, excluding legacy Dagre, Cytoscape, and ELK layouts, RaTeX math, and uncallable binary-export closures to stay comfortably below Typst Universe's 15 MiB package ceiling.",
       "semantic_target": "typst",
       "cargo": {
         "package": "merman-typst-plugin",
         "manifest": "crates/merman-typst-plugin/Cargo.toml",
         "profile": "wasm-size",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "layout-cytoscape", "layout-dagre", "layout-shoal", "parity-svg", "rough-svg", "svg"],
+        "features": ["all-diagrams", "analysis", "layout-shoal", "parity-svg", "rough-svg", "svg"],
         "target": {
           "name": "merman_typst_plugin",
           "kinds": ["cdylib", "rlib"],
@@ -1245,8 +1245,8 @@
       },
       "expected": {
         "diagram_families": ["agentflow", "architecture", "block", "c4", "class", "cynefin", "er", "eventmodeling", "flowchart", "gantt", "gitGraph", "info", "ishikawa", "journey", "json", "kanban", "mindmap", "packet", "pie", "quadrantChart", "radar", "railroad", "requirement", "sankey", "sequence", "state", "swimlane", "timeline", "treeView", "treemap", "usecase", "venn", "wardley", "xychart", "zenuml"],
-        "capabilities": ["analysis", "layout-cytoscape", "layout-dagre", "layout-shoal", "parity-svg", "rough-svg", "svg"],
-        "runtime_ids": ["analysis", "layout-cytoscape", "layout-dagre", "layout-shoal", "parity-svg", "rough-svg", "svg"],
+        "capabilities": ["analysis", "layout-shoal", "parity-svg", "rough-svg", "svg"],
+        "runtime_ids": ["analysis", "layout-shoal", "parity-svg", "rough-svg", "svg"],
         "outputs": ["svg"]
       }
     },

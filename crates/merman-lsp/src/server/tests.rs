@@ -21,11 +21,14 @@ use tower::{Service, ServiceExt};
 use tower_lsp_server::LanguageServer;
 use tower_lsp_server::jsonrpc::Request;
 use tower_lsp_server::ls_types::SemanticTokensResult;
+#[cfg(feature = "fixes")]
 use tower_lsp_server::ls_types::{
-    CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams, CompletionParams,
-    CompletionResponse, Diagnostic, DidChangeConfigurationParams, DidChangeTextDocumentParams,
-    DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
-    DocumentChanges, DocumentDiagnosticParams, DocumentDiagnosticReport,
+    CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams,
+};
+use tower_lsp_server::ls_types::{
+    CompletionParams, CompletionResponse, Diagnostic, DidChangeConfigurationParams,
+    DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
+    DidSaveTextDocumentParams, DocumentChanges, DocumentDiagnosticParams, DocumentDiagnosticReport,
     DocumentDiagnosticReportResult, DocumentSymbolResponse, FoldingRangeParams,
     FoldingRangeProviderCapability, GotoDefinitionResponse, HoverContents, HoverParams,
     InitializeParams, LogMessageParams, MessageType, NumberOrString, Position,

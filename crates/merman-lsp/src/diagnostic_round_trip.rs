@@ -441,9 +441,11 @@ mod tests {
     use merman_editor_core::analysis_diagnostic_to_editor;
     use serde_json::json;
     use std::str::FromStr;
+    #[cfg(feature = "fixes")]
+    use tower_lsp_server::ls_types::NumberOrString;
     use tower_lsp_server::ls_types::{
-        CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams, NumberOrString,
-        Range, TextDocumentIdentifier, Uri,
+        CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams, Range,
+        TextDocumentIdentifier, Uri,
     };
 
     const DOCUMENT_VERSION: i32 = 7;
@@ -912,6 +914,7 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "fixes")]
     fn direction_diagnostic(
         round_trip: &DiagnosticRoundTrip,
         profile: &ClientProtocolProfile,
@@ -957,6 +960,7 @@ mod tests {
             .to_string()
     }
 
+    #[cfg(feature = "fixes")]
     fn first_edit_text(action: &tower_lsp_server::ls_types::CodeAction) -> &str {
         let Some(tower_lsp_server::ls_types::DocumentChanges::Edits(document_edits)) = action
             .edit

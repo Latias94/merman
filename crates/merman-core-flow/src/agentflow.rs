@@ -96,8 +96,6 @@ pub fn parse_agentflow_source_controlled(
         config,
         title,
         CompatibilityPolicy::Mermaid12,
-        #[cfg(feature = "editor-facts")]
-        None,
         false,
         control,
     )
@@ -112,7 +110,7 @@ pub fn parse_agentflow_source_with_observer_controlled(
     observe: &mut dyn FnMut(AgentflowObservation<'_>),
     control: &OperationControl,
 ) -> OperationControlResult<Result<ParsedAgentflow, AgentflowSyntaxIssue>> {
-    parse_agentflow_source_with_policy_controlled(
+    parse_agentflow_source_with_policy_and_observer_controlled(
         code,
         config,
         title,
@@ -136,8 +134,6 @@ pub fn parse_agentflow_source_for_render_controlled(
         config,
         title,
         CompatibilityPolicy::Mermaid12,
-        #[cfg(feature = "editor-facts")]
-        None,
         true,
         control,
     )
@@ -146,6 +142,49 @@ pub fn parse_agentflow_source_for_render_controlled(
 /// Parses Agentflow with a selected input compatibility contract.
 #[doc(hidden)]
 pub fn parse_agentflow_source_with_policy_controlled(
+    code: &str,
+    config: &MermaidConfig,
+    title: Option<&str>,
+    compatibility_policy: CompatibilityPolicy,
+    capture_visuals: bool,
+    control: &OperationControl,
+) -> OperationControlResult<Result<ParsedAgentflow, AgentflowSyntaxIssue>> {
+    parse_agentflow_source_with_policy_internal(
+        code,
+        config,
+        title,
+        compatibility_policy,
+        #[cfg(feature = "editor-facts")]
+        None,
+        capture_visuals,
+        control,
+    )
+}
+
+/// Parses Agentflow with a selected input compatibility contract and optional editor observer.
+#[cfg(feature = "editor-facts")]
+#[doc(hidden)]
+pub fn parse_agentflow_source_with_policy_and_observer_controlled(
+    code: &str,
+    config: &MermaidConfig,
+    title: Option<&str>,
+    compatibility_policy: CompatibilityPolicy,
+    observe: Option<&mut dyn FnMut(AgentflowObservation<'_>)>,
+    capture_visuals: bool,
+    control: &OperationControl,
+) -> OperationControlResult<Result<ParsedAgentflow, AgentflowSyntaxIssue>> {
+    parse_agentflow_source_with_policy_internal(
+        code,
+        config,
+        title,
+        compatibility_policy,
+        observe,
+        capture_visuals,
+        control,
+    )
+}
+
+fn parse_agentflow_source_with_policy_internal(
     code: &str,
     config: &MermaidConfig,
     title: Option<&str>,

@@ -27,9 +27,13 @@ render = [
     "parse",
     "svg",
     "merman/svg",
+    "merman/native-compact",
+    "merman/parity-svg",
+    "merman/rough-svg",
     "merman/layout-cytoscape",
     "merman/layout-dagre",
     "merman/layout-elk",
+    "merman/layout-shoal",
     "merman/math",
 ]
 svg = ["dep:merman-render", "merman-render/parity-svg", "dep:roxmltree"]
@@ -40,7 +44,7 @@ tree-sitter = ["dep:tree-sitter", "dep:tree-sitter-mermaid"]
 libfuzzer-sys = "0.4"
 merman = { path = "../crates/merman", default-features = false, optional = true }
 merman-model = { path = "../crates/merman-model", default-features = false, optional = true }
-merman-ffi = { path = "../crates/merman-ffi", default-features = false, optional = true, features = ["all-diagrams", "analysis", "fixes", "ascii", "svg", "png", "jpeg", "pdf", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "native-runtime"] }
+merman-ffi = { path = "../crates/merman-ffi", default-features = false, optional = true, features = ["all-diagrams", "analysis", "fixes", "ascii", "svg", "parity-svg", "rough-svg", "png", "jpeg", "pdf", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "native-runtime"] }
 merman-render = { path = "../crates/merman-render", default-features = false, optional = true }
 roxmltree = { version = "0.21.2", optional = true }
 tree-sitter = { version = "=0.27.2", optional = true }

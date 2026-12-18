@@ -215,7 +215,7 @@ Each file is a runnable document:
 | [figure.typ](examples/figure.typ) | Typst figures and reusable figure defaults. |
 | [profile.typ](examples/profile.typ) | Shared settings for direct calls and raw blocks. |
 | [document-context.typ](examples/document-context.typ) | Opt-in document typography and layout width. |
-| [dagre.typ](examples/dagre.typ), [shoal.typ](examples/shoal.typ) | Explicit layout selection. |
+| [shoal.typ](examples/shoal.typ) | Explicit Shoal layout selection and reusable profiles. |
 | [print.typ](examples/print.typ), [presentation.typ](examples/presentation.typ) | White-background print output and a dark slide. |
 | [options.typ](examples/options.typ) | Themes, stable IDs, result handling, and placeholder errors. |
 | [svg-export.typ](examples/svg-export.typ) | SVG strings and structured render payloads. |
@@ -386,25 +386,24 @@ The 20,000,000-unit override illustrates raising the allowance; it is not a meas
 
 ### Choose a Layout
 
-Cytoscape, Dagre, and Shoal are bundled in the published Typst Universe plugin. To keep the distributed WebAssembly module within Typst Universe size limits, the published package omits ELK (`layout-elk`). Flowchart, State, Class, ER, Requirement, Usecase, and Agentflow therefore default to Dagre (including Mermaid diagrams that omit `layout` or specify `layout: elk` in frontmatter), while Architecture and Mindmap retain Cytoscape and other families keep their own layout behavior. `flowchart LR` chooses a direction, not an algorithm.
+**Shoal** is the bundled layout engine in the published Typst Universe plugin. To keep the distributed WebAssembly module comfortably below Typst Universe's 15 MiB package limit while retaining all 35 diagram families and all 21 Theme v2 presets, the published package omits legacy Dagre (`layout-dagre`), Cytoscape (`layout-cytoscape`), and ELK (`layout-elk`). Flowchart, State, Class, ER, Architecture, Requirement, Usecase, Agentflow, Block, C4, and Swimlane use Shoal by default, Mindmap uses its native tidy-tree layout, and chart/sequence/structured families keep their native layouts. `flowchart LR` chooses a direction, not an algorithm.
 
-Select Shoal or Dagre explicitly with Mermaid site configuration or a reusable profile:
+Select Shoal explicitly with Mermaid site configuration or a reusable profile:
 
 ```typst
 #import "@preview/merman:0.7.0": mermaid, mermaid-profile
 
 #let source = "flowchart LR\n  Source --> Layout\n  Layout --> SVG"
 #mermaid(source, site-config: (layout: "shoal"))
-#mermaid(source, site-config: (layout: "dagre"))
 
 #let diagrams = mermaid-profile(site-config: (layout: "shoal"))
 #mermaid(source, profile: diagrams)
 ```
 
-Use the same profile in a raw-block handler for a document-wide Shoal or Dagre choice. A direct `site-config` replaces the profile's entire dictionary, so include `layout` there to retain it. To request the earlier theme and look too, use `site-config: (layout: "dagre", theme: "default", look: "classic")`; this does not promise identical historical output.
+Use the same profile in a raw-block handler for a document-wide layout choice. A direct `site-config` replaces the profile's entire dictionary, so include `layout` there to retain it. Requesting uncompiled legacy backends such as `"dagre"`, `"cose-bilkent"`, or `"elk"` returns a structured `missing-capability` error.
 
 To opt into Compact when using a custom `merman-typst-plugin` build with `native-compact`
-enabled (and safely fall back to Parity on the size-capped default Typst Universe plugin), pass
+enabled (and safely fall back to Parity on the default Typst Universe plugin), pass
 `svg-profile: "auto"` with `pipeline: "parity"`. A direct `svg-profile` setting overrides the
 value from `mermaid-profile` for that call.
 
@@ -412,7 +411,7 @@ value from `mermaid-profile` for that call.
 #mermaid("flowchart LR\nA --> B", svg-profile: "auto", pipeline: "parity")
 ```
 
-The wrapper's top-level `layout` controls container geometry; use `site-config.layout` to select `"shoal"` or `"dagre"`. Custom source builds of `merman-typst-plugin` can still opt into `layout-elk` if ELK layout is required.
+The wrapper's top-level `layout` controls container geometry; use `site-config.layout` to select `"shoal"`. Custom source builds of `merman-typst-plugin` can still opt into `layout-dagre`, `layout-cytoscape`, or `layout-elk` if a legacy layout engine is required.
 
 ## Upgrading
 
@@ -514,7 +513,7 @@ Source fixtures cover API, options, themes, environments, context, errors, figur
 
 The builder verifies artifact-recipe provenance in its private build directory, stages only the runtime wrapper, WASM, examples, and legal materials, then snapshots and verifies their complete file shape and contents. It rechecks live source identity before atomically replacing the version directory. Build receipts are not published.
 
-The sole package profile, `publish`, includes SVG rendering, analysis, the complete Mermaid language catalog, and the Cytoscape, Dagre, and Shoal layout engines (excluding ELK and RaTeX to stay within Typst Universe size budgets). There are no alternate bridge-only or SVG-only profiles. ASCII, PNG, JPEG, and PDF operations are not compiled because this wrapper exposes none of them. Maintainer experiments use direct Cargo features without creating another package identity or release recipe.
+The sole package profile, `publish`, includes SVG rendering (`parity-svg`, `rough-svg`), analysis, the complete 35-family Mermaid language catalog, all 21 Theme v2 presets, and the pure-Rust Shoal layout engine (excluding legacy Dagre, Cytoscape, ELK, and RaTeX to stay comfortably below Typst Universe's 15 MiB size limit). There are no alternate bridge-only or SVG-only profiles. ASCII, PNG, JPEG, and PDF operations are not compiled because this wrapper exposes none of them. Maintainer experiments use direct Cargo features without creating another package identity or release recipe.
 
 ## License
 

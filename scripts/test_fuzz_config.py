@@ -280,8 +280,9 @@ class FuzzConfigTests(unittest.TestCase):
         })
         self.assertEqual(features["editor-facts"], ["merman?/editor-facts"])
         self.assertEqual(set(features["render"]), {
-            "parse", "svg", "merman/svg", "merman/layout-cytoscape",
-            "merman/layout-dagre", "merman/layout-elk", "merman/math",
+            "parse", "svg", "merman/svg", "merman/native-compact", "merman/parity-svg",
+            "merman/rough-svg", "merman/layout-cytoscape", "merman/layout-dagre",
+            "merman/layout-elk", "merman/layout-shoal", "merman/math",
         })
         self.assertEqual(features["ffi"], ["dep:merman-ffi"])
         dependencies = manifest["dependencies"]
@@ -293,8 +294,9 @@ class FuzzConfigTests(unittest.TestCase):
             self.assertFalse(dependencies[name]["default-features"])
             self.assertEqual(dependencies[name].get("features", []), [])
         self.assertEqual(set(dependencies["merman-ffi"]["features"]), {
-            "all-diagrams", "analysis", "fixes", "ascii", "svg", "png", "jpeg",
-            "pdf", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "native-runtime",
+            "all-diagrams", "analysis", "fixes", "ascii", "svg", "parity-svg", "rough-svg",
+            "png", "jpeg", "pdf", "layout-cytoscape", "layout-dagre", "layout-elk",
+            "layout-shoal", "math", "native-runtime",
         })
 
     def test_matrix_checks_and_sanitizer_runs_use_the_same_recipe(self) -> None:

@@ -21,6 +21,7 @@ Merman 0.13.0 adopts Mermaid 13.0.0 input semantics and keeps Mermaid 12.4.1 as 
 - Shoal now handles 11 families by default, including C4. Mindmap defaults to `tidy-tree`, and explicit unavailable layouts raise typed errors under Mermaid 13.
 - **CLI** default and distribution builds include Parity and Rough. Use `--layout` to select an engine, `--svg-profile parity` for v12 markup or `--compat mermaid12` for v12 replay.
 - **Bindings** retain Parity when `svg.profile` is omitted on capable artifacts. Compact-only builds use Auto and reject explicit `"parity"`.
+- **Typst WASM** now ships Shoal-only (`all-diagrams`, `analysis`, `layout-shoal`, `parity-svg`, `rough-svg`, `svg`), dropping legacy Dagre and Cytoscape to keep the Typst Universe package comfortably under its 15 MiB limit while retaining all 35 diagram families and all 21 Theme v2 presets.
 - Set `compatibility` and `layout.prefer_shoal` in Options JSON v4 to control input and layout separately. Standard and math native/WASI SDKs include Shoal without ELK.
 - Lean Flowchart with full Shoal and either Compact SVG or DrawList now resolves 41 normal packages on Windows x64, down from 107. Both Shoal variants build independently of SVG.
 - `ascii-diagrams` now aliases `all-diagrams`. Add `ascii` for terminal rendering.

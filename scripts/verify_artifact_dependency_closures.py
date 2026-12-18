@@ -531,8 +531,11 @@ SEMANTIC_CLAIMS = (
         forbidden_packages=(
             "chrono",
             "console_error_panic_hook",
+            "dugong",
+            "dugong-graphlib",
             "getrandom",
             "js-sys",
+            "manatee",
             "merman-elk-layered",
             "merman-layout-elk",
             "pest",
@@ -546,10 +549,22 @@ SEMANTIC_CLAIMS = (
             "web-time",
         ),
         forbidden_features=(
-            PackageFeatureExclusion("merman-typst-plugin", ("layout-elk",)),
-            PackageFeatureExclusion("merman-bindings-core", ("layout-elk",)),
-            PackageFeatureExclusion("merman", ("layout-elk",)),
-            PackageFeatureExclusion("merman-render", ("layout-elk",)),
+            PackageFeatureExclusion(
+                "merman-typst-plugin",
+                ("layout-cytoscape", "layout-dagre", "layout-elk"),
+            ),
+            PackageFeatureExclusion(
+                "merman-bindings-core",
+                ("layout-cytoscape", "layout-dagre", "layout-elk"),
+            ),
+            PackageFeatureExclusion(
+                "merman",
+                ("layout-cytoscape", "layout-dagre", "layout-elk"),
+            ),
+            PackageFeatureExclusion(
+                "merman-render",
+                ("layout-cytoscape", "layout-dagre", "layout-elk"),
+            ),
         ),
     ),
 ) + FONTTIDE_CLAIMS + tuple(_sdk_claim(kind, variant)

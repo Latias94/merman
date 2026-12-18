@@ -268,7 +268,7 @@ jobs:
         run: |
           cargo test --locked -p merman --test v013_shoal_default_smoke
           cargo test --locked -p merman --no-default-features \
-            --features svg,native-compact,parity-svg,rough-svg,all-diagrams,ascii,png,pdf,layout-shoal,layout-mermaid-legacy,system-fonts,compat-json \
+            --features svg,native-compact,parity-svg,rough-svg,all-diagrams,ascii,png,pdf,layout-shoal,layout-cytoscape,layout-dagre,layout-elk,system-fonts,compat-json \
             --test native_theme --test render_operation --test prepared_source
 
       - name: Verify native theme preset colors

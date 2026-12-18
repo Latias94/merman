@@ -1225,11 +1225,14 @@ fn compact_flowchart_paints_collapsed_subgraphs_for_each_layout() {
 #[test]
 fn compact_flowchart_dagre_refuses_empty_subgraphs() {
     let body = "flowchart LR\nsubgraph Empty[Empty]\nend\nB[Ship]";
-    let parity = render(body, SvgRequest::default()).unwrap();
-    let parity = roxmltree::Document::parse(&parity).unwrap();
-    assert!(parity.descendants().any(|node| {
-        node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some("Empty")
-    }));
+    #[cfg(feature = "parity-svg")]
+    {
+        let parity = render(body, SvgRequest::default()).unwrap();
+        let parity = roxmltree::Document::parse(&parity).unwrap();
+        assert!(parity.descendants().any(|node| {
+            node.attribute("data-et") == Some("node") && node.attribute("data-id") == Some("Empty")
+        }));
+    }
     assert_compact_unsupported(render(body, compact_request()), "flowchart-empty-cluster");
 }
 
@@ -1253,12 +1256,15 @@ fn compact_flowchart_refuses_native_canvas_gradients() {
             .unwrap(),
     );
     let source = "flowchart LR\nA[Plan] --> B[Ship]";
-    let parity = render(
-        source,
-        SvgRequest::default().with_native_theme(theme.clone()),
-    )
-    .unwrap();
-    assert!(parity.contains("-merman-canvas-base"));
+    #[cfg(feature = "parity-svg")]
+    {
+        let parity = render(
+            source,
+            SvgRequest::default().with_native_theme(theme.clone()),
+        )
+        .unwrap();
+        assert!(parity.contains("-merman-canvas-base"));
+    }
     assert_compact_unsupported(
         render(source, compact_request().with_native_theme(theme)),
         "flowchart-canvas-paint",
@@ -1491,8 +1497,11 @@ fn compact_flowchart_places_caption_rows_at_the_parity_anchor() {
 #[test]
 fn compact_flowchart_refuses_a_markdown_edge_label_without_falling_back() {
     let source = concat!("flowchart LR\nA[Plan] -->", r#"|"`**Review**`"| B[Ship]"#);
-    let parity = render(source, SvgRequest::default()).unwrap();
-    assert!(parity.contains("Review"));
+    #[cfg(feature = "parity-svg")]
+    {
+        let parity = render(source, SvgRequest::default()).unwrap();
+        assert!(parity.contains("Review"));
+    }
     assert_compact_unsupported(
         render(source, compact_request()),
         "flowchart-edge-label-text",
@@ -1604,13 +1613,16 @@ fn compact_flowchart_elk_explicit_rounded_keeps_the_default_shaft() {
 fn compact_flowchart_elk_refuses_rounded_bends_and_line_hops() {
     let line_hops = ELK_CONFIG.replace("lineHops: false", "lineHops: true");
     let bent = "flowchart TB\nA[Plan] --> Z[Ship]\nB[Check] --> Z\nC[Read] --> Z\nlinkStyle 0 interpolate rounded";
-    let parity = render_with_config(ELK_CONFIG, bent, SvgRequest::default()).unwrap();
-    let parity = roxmltree::Document::parse(&parity).unwrap();
-    assert!(shaft_nodes(parity.root_element()).any(|shaft| {
-        shaft
-            .attribute("d")
-            .is_some_and(|path| path_segments(path).iter().any(|(op, _)| *op == 'Q'))
-    }));
+    #[cfg(feature = "parity-svg")]
+    {
+        let parity = render_with_config(ELK_CONFIG, bent, SvgRequest::default()).unwrap();
+        let parity = roxmltree::Document::parse(&parity).unwrap();
+        assert!(shaft_nodes(parity.root_element()).any(|shaft| {
+            shaft
+                .attribute("d")
+                .is_some_and(|path| path_segments(path).iter().any(|(op, _)| *op == 'Q'))
+        }));
+    }
     for (config, body, expected) in [
         (ELK_CONFIG, bent, "flowchart-elk-straight-painted-route"),
         (
@@ -1651,20 +1663,25 @@ fn compact_flowchart_shoal_uses_prepared_radii_for_parallel_ports() {
     render_with_config(&config, single, compact.clone()).unwrap();
 
     let parallel = format!("{single}\nA --- B\nA --- B\nA --- B\nA --- B\nA --- B");
-    let parity = render_with_config(
-        &config,
-        &parallel,
-        SvgRequest::default()
-            .with_native_theme(theme)
-            .with_background(Color::TRANSPARENT),
-    )
-    .unwrap();
     let compact = render_with_config(&config, &parallel, compact).unwrap();
-    let parity = roxmltree::Document::parse(&parity).unwrap();
     let compact = roxmltree::Document::parse(&compact).unwrap();
-    let parity_shafts = shafts(parity.root_element());
-    assert_eq!(parity_shafts.len(), 6);
-    assert_eq!(shafts(compact.root_element()), parity_shafts);
+    let compact_shafts = shafts(compact.root_element());
+    assert_eq!(compact_shafts.len(), 6);
+    #[cfg(feature = "parity-svg")]
+    {
+        let parity = render_with_config(
+            &config,
+            &parallel,
+            SvgRequest::default()
+                .with_native_theme(theme)
+                .with_background(Color::TRANSPARENT),
+        )
+        .unwrap();
+        let parity = roxmltree::Document::parse(&parity).unwrap();
+        assert_eq!(compact_shafts, shafts(parity.root_element()));
+    }
+    #[cfg(not(feature = "parity-svg"))]
+    let _ = theme;
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -2112,17 +2129,20 @@ fn compact_flowchart_shoal_combines_wrapped_rows_and_hard_shadows() {
             .with_native_theme(ThemeSelection::preset(BuiltinPreset::Cyberpunk, None))
             .with_background(Color::TRANSPARENT)
     };
-    let parity = render_with_config(&config, body, themed(SvgRequest::default())).unwrap();
     let compact = render_with_config(&config, body, themed(compact_request())).unwrap();
-    let parity = roxmltree::Document::parse(&parity).unwrap();
     let compact_dom = roxmltree::Document::parse(&compact).unwrap();
     let root = compact_dom.root_element();
     paint::assert_transparent_scene(root);
     paint::assert_cyberpunk_shadows(root, 3);
     assert_path(paint::endpoint_glyph(root), "M0 1 L10 5 L0 9 L2.5 5 Z");
-    let parity_shafts = shafts(parity.root_element());
-    assert_eq!(parity_shafts.len(), 2);
-    assert_eq!(shafts(root), parity_shafts);
+    let compact_shafts = shafts(root);
+    assert_eq!(compact_shafts.len(), 2);
+    #[cfg(feature = "parity-svg")]
+    {
+        let parity = render_with_config(&config, body, themed(SvgRequest::default())).unwrap();
+        let parity = roxmltree::Document::parse(&parity).unwrap();
+        assert_eq!(compact_shafts, shafts(parity.root_element()));
+    }
 
     let rows: Vec<_> = root
         .descendants()

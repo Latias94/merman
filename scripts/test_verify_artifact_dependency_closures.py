@@ -829,7 +829,7 @@ class DescriptorTests(unittest.TestCase):
         self.assertCountEqual(
             loaded.features,
             (default_features - {"native-compact"})
-            | {"layout-cytoscape", "layout-dagre", "layout-elk"},
+            | {"layout-cytoscape", "layout-dagre", "layout-elk", "parity-svg", "rough-svg"},
         )
 
     def test_reference_profiles_are_default_empty_exact_recipes(self) -> None:
@@ -838,7 +838,7 @@ class DescriptorTests(unittest.TestCase):
             "rust-export-jpeg": ("merman-export", ("jpeg", "system-fonts")),
             "rust-export-pdf": ("merman-export", ("pdf", "system-fonts")),
             "rust-export-png": ("merman-export", ("png", "system-fonts")),
-            "rust-svg-basic": ("merman", ("all-diagrams", "svg")),
+            "rust-svg-basic": ("merman", ("all-diagrams", "parity-svg", "svg")),
         }
         for profile_id, (package, features) in expected.items():
             with self.subTest(profile_id=profile_id):
@@ -1290,7 +1290,6 @@ class ClaimTests(unittest.TestCase):
     def test_typst_wasm_rejects_a_closure_without_shoal(self) -> None:
         current = next(case for case in load_verification_cases() if case.recipe.profile_id == "typst-wasm")
         packages = dict.fromkeys(current.claim.required_packages, ())
-        packages.update(DAGRE_SVG_FIXTURE_PACKAGES)
         packages.pop("merman-layout-shoal", None)
         closure = parse_fixture_metadata(
             metadata_document(current.recipe.package, packages), root_package=current.recipe.package,
@@ -1298,21 +1297,27 @@ class ClaimTests(unittest.TestCase):
 
         self.assertEqual(check_case(current, closure)[0], ["required packages missing: merman-layout-shoal"])
 
-    def test_typst_wasm_rejects_elk_packages_and_feature(self) -> None:
+    def test_typst_wasm_rejects_legacy_layout_packages_and_features(self) -> None:
         current = next(case for case in load_verification_cases() if case.recipe.profile_id == "typst-wasm")
         packages = dict.fromkeys(current.claim.required_packages, ())
-        packages.update(DAGRE_SVG_FIXTURE_PACKAGES)
         packages["merman-layout-shoal"] = ()
+        packages["dugong"] = ()
+        packages["dugong-graphlib"] = ()
+        packages["manatee"] = ()
         packages["merman-elk-layered"] = ()
         packages["merman-layout-elk"] = ()
-        packages["merman-render"] = ("layout-elk",)
+        packages["merman-render"] = ("layout-cytoscape", "layout-dagre", "layout-elk")
         closure = parse_fixture_metadata(
             metadata_document(current.recipe.package, packages), root_package=current.recipe.package,
         )
 
         failures = check_case(current, closure)[0]
-        self.assertIn("forbidden packages present: merman-elk-layered, merman-layout-elk", failures)
-        self.assertTrue(any("merman-render" in item and "layout-elk" in item for item in failures))
+        self.assertIn(
+            "forbidden packages present: dugong, dugong-graphlib, manatee, merman-elk-layered, merman-layout-elk",
+            failures,
+        )
+        for feature in ("layout-cytoscape", "layout-dagre", "layout-elk"):
+            self.assertTrue(any("merman-render" in item and feature in item for item in failures), feature)
 
     def test_native_binding_claim_rejects_tooling_and_application_dependencies(
         self,

@@ -174,7 +174,12 @@ fn assert_gantt_fold_identity(runtime_policy: RuntimePolicy) {
         .expect("ASCII options should validate")
         .render_model_report(
             &ascii_model,
-            merman_ascii::AsciiSourceContext::default(),
+            merman_ascii::AsciiSourceContext {
+                diagram_type: "gantt",
+                config: &config,
+                semantic_config: &config,
+                title: None,
+            },
             merman::ascii::AsciiViewportPolicy::with_max_width(40)
                 .overflow(merman::ascii::OverflowPolicy::Fallback),
             &OperationControl::new(),
