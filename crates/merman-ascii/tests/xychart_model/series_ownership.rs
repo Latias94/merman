@@ -86,7 +86,7 @@ fn xychart_shared_line_cells_preserve_exclusive_point_colors() {
                 for profile in [TerminalWidthProfile::Unicode, TerminalWidthProfile::Cjk] {
                     let unicode = base.charset == AsciiCharset::Unicode
                         && profile == TerminalWidthProfile::Unicode;
-                    let markers = if unicode { ['●', '○'] } else { ['*', 'o'] };
+                    let markers = if unicode { ['•', '○'] } else { ['*', 'o'] };
                     let marker = markers[dense_owner].to_string();
                     for mode in [AsciiColorMode::Html, AsciiColorMode::TrueColor] {
                         let options = base
@@ -134,7 +134,6 @@ fn xychart_shared_line_cells_preserve_exclusive_point_colors() {
                         };
                         let actual_rows = rendered
                             .lines()
-                            .skip(1)
                             .take(expected_rows.len())
                             .map(str::to_string)
                             .collect::<Vec<_>>();
@@ -193,14 +192,15 @@ fn xychart_seven_line_markers_cycle_by_kind_with_interleaved_bars() {
                 let unicode = base.charset == AsciiCharset::Unicode
                     && profile == TerminalWidthProfile::Unicode;
                 let markers = if unicode {
-                    ['●', '○', '□', '▲', '◆', '▼', '●']
+                    ['•', '○', '□', '▲', '◆', '▼', '•']
                 } else {
                     ['*', 'o', 's', '^', 'd', 'v', '*']
                 };
                 let bar = if unicode { '█' } else { '#' };
+                let second_bar = if unicode { '▓' } else { '=' };
                 let series_markers = [
-                    bar, markers[0], markers[1], bar, markers[2], markers[3], bar, markers[4],
-                    markers[5], markers[6],
+                    bar, markers[0], markers[1], second_bar, markers[2], markers[3], bar,
+                    markers[4], markers[5], markers[6],
                 ];
                 let options = base
                     .with_terminal_width_profile(profile)
@@ -212,17 +212,23 @@ fn xychart_seven_line_markers_cycle_by_kind_with_interleaved_bars() {
                 let expected_legend = series
                     .iter()
                     .zip(series_markers)
-                    .map(|((_, title, _), marker)| format!("{marker} {title}"))
+                    .map(|((_, title, _), marker)| {
+                        if base.charset == AsciiCharset::Ascii {
+                            format!("{marker} {}", title.escape_default())
+                        } else {
+                            format!("{marker} {title}")
+                        }
+                    })
                     .collect::<Vec<_>>()
                     .join("  ")
                     + "  X shared samples";
-                assert_eq!(rendered.lines().next(), Some(expected_legend.as_str()));
+                assert_eq!(rendered.lines().last(), Some(expected_legend.as_str()));
 
                 // Vertical bars fill three lanes before line points overwrite the middle
                 // lane. Horizontal bars occupy three rows, followed by the line anchor row.
                 let expected_plot = if orientation == "vertical" {
                     vec![
-                        bar.to_string().repeat(3),
+                        format!("{bar}{second_bar}{bar}"),
                         format!("{bar}{}{bar}", markers[6]),
                         format!("{bar}{}{bar}", markers[5]),
                         format!("{bar}{}{bar}", markers[4]),
@@ -234,14 +240,13 @@ fn xychart_seven_line_markers_cycle_by_kind_with_interleaved_bars() {
                 } else {
                     vec![
                         bar.to_string().repeat(8),
-                        bar.to_string().repeat(8),
+                        second_bar.to_string().repeat(8),
                         bar.to_string().repeat(8),
                         markers.iter().collect::<String>(),
                     ]
                 };
                 let actual_plot = rendered
                     .lines()
-                    .skip(1)
                     .take(expected_plot.len())
                     .map(str::to_string)
                     .collect::<Vec<_>>();
@@ -251,28 +256,7 @@ fn xychart_seven_line_markers_cycle_by_kind_with_interleaved_bars() {
                     base.charset
                 );
 
-                let expected_headers = series
-                    .iter()
-                    .zip(series_markers)
-                    .enumerate()
-                    .map(|(index, ((plot_type, title, _), marker))| {
-                        let kind = match plot_type {
-                            XyChartPlotType::Bar => "bar",
-                            XyChartPlotType::Line => "line",
-                        };
-                        format!(
-                            "values: {marker} series={index} type={kind} \
-                             title(bytes={})=\"{title}\" samples=[",
-                            title.len()
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                let actual_headers = rendered
-                    .lines()
-                    .filter(|line| line.starts_with("values: ") && line.ends_with(" samples=["))
-                    .map(str::to_string)
-                    .collect::<Vec<_>>();
-                assert_eq!(actual_headers, expected_headers, "{rendered}");
+                assert!(!rendered.contains("values:"));
             }
         }
     }

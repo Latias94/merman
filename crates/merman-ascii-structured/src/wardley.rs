@@ -1,529 +1,280 @@
-use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
-
-pub fn render_primary(
-    model: &merman_model::families::wardley::WardleyDiagramModel,
-    ctx: FamilyContext<'_>,
-) -> crate::Result<RenderedPrimary> {
-    let options = &ctx.policies.options;
-
-    crate::render_wardley_model(model, options, &ctx.execution).map(RenderedPrimary::structured)
+mod reading {
+    include!("pie/reading.rs");
 }
-
-pub fn render_fallback(
-    _model: &merman_model::families::wardley::WardleyDiagramModel,
-    ctx: FallbackContext<'_>,
-) -> crate::Result<String> {
-    (ctx.legacy)()
+mod points {
+    include!("quadrant_chart/points.rs");
 }
-
-use crate::Result;
-use crate::operation::AsciiExecution;
-use crate::options::AsciiRenderOptions;
-use crate::safe_text::{
-    BudgetedTextDocument, BudgetedWrappedText, push_optional_document_field, push_wrapped_field,
-    push_wrapped_list,
+use points::Points;
+mod label {
+    include!("pie/label.rs");
+}
+use crate::{
+    AsciiColorRole as Role, AsciiRenderOptions, Result, canvas::Canvas, operation::AsciiExecution,
 };
-use merman_model::OperationPhase;
-use merman_model::families::wardley::{
-    WardleyAnnotation, WardleyAxes, WardleyDiagramModel, WardleyFlowDirection, WardleyLink,
-    WardleyNode, WardleyPoint, WardleySourceStrategy,
+use label::label;
+use merman_ascii_core::{
+    output::{FallbackContext, FamilyContext, RenderedPrimary},
+    primitives::{CellPoint, CellRect, Glyphs},
 };
-
-const SUMMARY_WRAP_WIDTH: usize = 80;
-
+use merman_model::{OperationPhase, families::wardley::WardleyDiagramModel as Model};
+pub fn render_primary(model: &Model, ctx: FamilyContext<'_>) -> Result<RenderedPrimary> {
+    crate::render_wardley_model(model, &ctx.policies.options, &ctx.execution)
+        .map(RenderedPrimary::diagrammatic)
+}
+pub fn render_fallback(model: &Model, ctx: FallbackContext<'_>) -> Result<String> {
+    let mut doc = ctx.reading()?;
+    if let Some(title) = model.title.as_deref().or(ctx.family.source.title) {
+        doc.title(title)?;
+    }
+    for node in &model.nodes {
+        doc.line(&format!(
+            "{}  ({}%, {}%){}",
+            node.label,
+            node.x,
+            node.y,
+            if node.inertia == Some(true) {
+                "  inertia"
+            } else {
+                ""
+            }
+        ))?;
+    }
+    for link in &model.links {
+        doc.line(&format!(
+            "{} -> {} {}",
+            link.source,
+            link.target,
+            link.label.as_deref().unwrap_or_default()
+        ))?;
+    }
+    for trend in &model.trends {
+        doc.line(&format!("{} evolves to {}%", trend.node_id, trend.target_x))?;
+    }
+    for note in &model.notes {
+        doc.line(&note.text)?;
+    }
+    for annotation in &model.annotations {
+        if let Some(note) = &annotation.text {
+            doc.line(note)?;
+        }
+    }
+    reading::finish(doc, ctx.family, ctx.max_width)
+}
 pub(super) fn render_wardley_diagram(
-    model: &WardleyDiagramModel,
+    model: &Model,
     options: &AsciiRenderOptions,
     execution: AsciiExecution<'_>,
 ) -> Result<String> {
-    let layout_resources = execution.new_resource_context(OperationPhase::Layout);
-    let mut document = BudgetedTextDocument::from_resources(layout_resources, options);
-    execution.rebind_resource_context(document.resources_mut(), OperationPhase::Emit);
-
-    push_optional_document_field(&mut document, "title", model.title.as_deref())?;
-    push_optional_document_field(&mut document, "accTitle", model.acc_title.as_deref())?;
-    push_optional_document_field(&mut document, "accDescr", model.acc_descr.as_deref())?;
-    execution.checkpoint(OperationPhase::Emit)?;
-
-    if let Some(size) = model.size {
-        document.resources_mut().charge_layout_work(1)?;
-        document.push_wrapped_prefixed_line_with("size ", "  ", SUMMARY_WRAP_WIDTH, |line| {
-            write_f64_field(line, "", "width", size.width)?;
-            write_f64_field(line, " ", "height", size.height)
-        })?;
+    let resources = execution.new_resource_context(OperationPhase::Layout);
+    let title = label(
+        model.title.as_deref().unwrap_or_default(),
+        options,
+        &resources,
+    )?;
+    let header = usize::from(title.width() > 0);
+    let glyphs = Glyphs::new(options);
+    let ascii = glyphs.horizontal == '-';
+    let measure = |text: &str| label(text, options, &resources);
+    let stages = ["Genesis", "Custom", "Product", "Commodity"];
+    let mut headings = Vec::new();
+    let mut stage_width = (execution.max_width().unwrap_or(73).clamp(45, 121) - 1) / 4;
+    for (index, default) in stages.iter().enumerate() {
+        let name = measure(
+            model
+                .axes
+                .stages
+                .get(index)
+                .map_or(*default, String::as_str),
+        )?;
+        stage_width = stage_width.max(name.width() + 1);
+        headings.push(name);
     }
-
-    push_axes(&mut document, &model.axes, execution)?;
-
-    if !model.nodes.is_empty() {
-        document.push_line("nodes:")?;
-        for node in &model.nodes {
-            push_node(&mut document, node, execution)?;
+    let axis = measure(
+        model
+            .axes
+            .y_label
+            .as_deref()
+            .unwrap_or("Value Chain / Visibility"),
+    )?;
+    let edge = stage_width * 4;
+    let top = header + 1;
+    let bottom = top + 14;
+    let mut points = Points::new(CellRect::new(1, top, edge - 1, bottom - top));
+    let mut positions = std::collections::HashMap::new();
+    let mut occupied = Vec::new();
+    let mut inertia = Vec::new();
+    for (index, node) in model.nodes.iter().enumerate() {
+        let position = points.project(node.x / 100.0, node.y / 100.0);
+        resources.charge_layout_work(node.id.len() + 1)?;
+        positions.insert(node.id.as_str(), position);
+        if node.inertia == Some(true) {
+            let column = position.x + 1;
+            occupied.push(CellRect::new(column, position.y, 1, 1));
+            inertia.push((column, position.y));
+        }
+        let role = if node.class_name.as_deref() == Some("anchor") {
+            Role::Section
+        } else {
+            Role::ChartSeries(index)
+        };
+        points.add(measure(&node.label)?, node.x / 100.0, node.y / 100.0, role);
+    }
+    let mut notes = Vec::new();
+    for note in &model.notes {
+        points.add(
+            measure(&note.text)?,
+            note.x / 100.0,
+            note.y / 100.0,
+            Role::MutedText,
+        );
+    }
+    for annotation in &model.annotations {
+        let key = format!("[{}]", annotation.number);
+        for coord in &annotation.coordinates {
+            points.add(
+                measure(&key)?,
+                coord.x / 100.0,
+                coord.y / 100.0,
+                Role::EdgeLabel,
+            );
+        }
+        if let Some(text) = &annotation.text {
+            notes.push(measure(&format!("{key} {text}"))?);
         }
     }
-
-    if !model.links.is_empty() {
-        document.push_line("links:")?;
-        for link in &model.links {
-            push_link(&mut document, link, execution)?;
+    let mut trends = Vec::new();
+    for trend in &model.trends {
+        resources.charge_layout_work(trend.node_id.len() + 1)?;
+        if let Some(&origin) = positions.get(trend.node_id.as_str()) {
+            let end = points.project(trend.target_x / 100.0, trend.target_y / 100.0);
+            occupied.push(CellRect::new(
+                origin.x.min(end.x),
+                origin.y,
+                origin.x.abs_diff(end.x) + 1,
+                1,
+            ));
+            trends.push((origin, end));
         }
     }
-
-    if !model.trends.is_empty() {
-        document.push_line("trends:")?;
-        for trend in &model.trends {
-            execution.checkpoint(OperationPhase::Emit)?;
-            document.resources_mut().charge_layout_work(1)?;
-            document.push_wrapped_prefixed_line_with(
-                "  - ",
-                "    ",
-                SUMMARY_WRAP_WIDTH,
-                |line| {
-                    push_wrapped_field(line, "", "nodeId", &trend.node_id)?;
-                    write_f64_field(line, " ", "targetX", trend.target_x)?;
-                    write_f64_field(line, " ", "targetY", trend.target_y)
+    for link in &model.links {
+        if let Some(text) = &link.label {
+            notes.push(measure(&format!(
+                "{} -> {}  {text}",
+                link.source, link.target
+            ))?);
+        }
+    }
+    points.arrange(glyphs.markers[0], occupied, &resources)?;
+    let width = (edge + 1)
+        .max(title.width())
+        .max(axis.width())
+        .max(points.legend.iter().map(String::len).max().unwrap_or(0))
+        .max(notes.iter().map(|note| note.width()).max().unwrap_or(0));
+    let height = bottom + 2 + points.legend.len() + notes.len();
+    resources.charge_layout_work_product(width, height)?;
+    let mut canvas = Canvas::try_with_controlled_resources(
+        width,
+        height,
+        options.terminal_width_profile,
+        &resources,
+    )?;
+    canvas.write_text_role(0, 0, title.as_str(), Role::Title)?;
+    canvas.write_text_role(0, header, axis.as_str(), Role::ChartAxis)?;
+    for col in 0..=edge {
+        canvas.try_set_role(col, bottom, glyphs.horizontal, Role::ChartAxis)?;
+    }
+    for (index, name) in headings.iter().enumerate() {
+        let col = index * stage_width;
+        for row in top..bottom {
+            canvas.try_set_role(
+                col,
+                row,
+                glyphs.vertical,
+                if index == 0 {
+                    Role::ChartAxis
+                } else {
+                    Role::MutedText
                 },
             )?;
         }
-    }
-
-    if !model.pipelines.is_empty() {
-        document.push_line("pipelines:")?;
-        for pipeline in &model.pipelines {
-            execution.checkpoint(OperationPhase::Emit)?;
-            document.resources_mut().charge_layout_work(1)?;
-            document.push_wrapped_prefixed_line_with(
-                "  - ",
-                "    ",
-                SUMMARY_WRAP_WIDTH,
-                |line| {
-                    push_wrapped_field(line, "", "nodeId", &pipeline.node_id)?;
-                    push_wrapped_list(
-                        line,
-                        " ",
-                        "componentIds",
-                        pipeline.component_ids.iter().map(String::as_str),
-                    )
-                },
-            )?;
-        }
-    }
-
-    if !model.annotations.is_empty() {
-        document.push_line("annotations:")?;
-        for annotation in &model.annotations {
-            push_annotation(&mut document, annotation, execution)?;
-        }
-    }
-
-    if let Some(point) = model.annotations_box {
-        execution.checkpoint(OperationPhase::Emit)?;
-        document.resources_mut().charge_layout_work(1)?;
-        document.push_wrapped_prefixed_line_with(
-            "annotationsBox ",
-            "  ",
-            SUMMARY_WRAP_WIDTH,
-            |line| {
-                write_f64_field(line, "", "x", point.x)?;
-                write_f64_field(line, " ", "y", point.y)
+        canvas.try_set_role(
+            col,
+            bottom,
+            if index == 0 {
+                glyphs.sharp[2]
+            } else {
+                glyphs.tees[3]
             },
+            Role::ChartAxis,
+        )?;
+        canvas.write_text_role(
+            col + (stage_width - name.width()).div_ceil(2),
+            bottom + 1,
+            name.as_str(),
+            Role::Section,
         )?;
     }
-
-    if !model.notes.is_empty() {
-        document.push_line("notes:")?;
-        for note in &model.notes {
-            push_labeled_point(&mut document, "text", &note.text, note.x, note.y, execution)?;
-        }
-    }
-
-    if !model.accelerators.is_empty() {
-        document.push_line("accelerators:")?;
-        for accelerator in &model.accelerators {
-            push_labeled_point(
-                &mut document,
-                "name",
-                &accelerator.name,
-                accelerator.x,
-                accelerator.y,
-                execution,
-            )?;
-        }
-    }
-
-    if !model.deaccelerators.is_empty() {
-        document.push_line("deaccelerators:")?;
-        for deaccelerator in &model.deaccelerators {
-            push_labeled_point(
-                &mut document,
-                "name",
-                &deaccelerator.name,
-                deaccelerator.x,
-                deaccelerator.y,
-                execution,
-            )?;
-        }
-    }
-
-    document.finish_with_execution(execution)
-}
-
-fn push_axes(
-    document: &mut BudgetedTextDocument,
-    axes: &WardleyAxes,
-    execution: AsciiExecution<'_>,
-) -> Result<()> {
-    if axes.x_label.is_none()
-        && axes.y_label.is_none()
-        && axes.stages.is_empty()
-        && axes.stage_boundaries.is_empty()
-    {
-        return Ok(());
-    }
-    execution.checkpoint(OperationPhase::Emit)?;
-    document.resources_mut().charge_layout_work(1)?;
-    document.push_wrapped_prefixed_line_with("axes ", "  ", SUMMARY_WRAP_WIDTH, |line| {
-        let mut has_field = false;
-        if let Some(x_label) = axes.x_label.as_deref() {
-            push_wrapped_field(line, "", "xLabel", x_label)?;
-            has_field = true;
-        }
-        if let Some(y_label) = axes.y_label.as_deref() {
-            push_wrapped_field(line, field_sep(has_field), "yLabel", y_label)?;
-            has_field = true;
-        }
-        if !axes.stages.is_empty() {
-            push_wrapped_list(
-                line,
-                field_sep(has_field),
-                "stages",
-                axes.stages.iter().map(String::as_str),
-            )?;
-            has_field = true;
-        }
-        if !axes.stage_boundaries.is_empty() {
-            line.push_str(field_sep(has_field))?;
-            line.push_str("stageBoundaries=[")?;
-            for (index, &boundary) in axes.stage_boundaries.iter().enumerate() {
-                execution.checkpoint(OperationPhase::Emit)?;
-                if index > 0 {
-                    line.push_str(", ")?;
-                }
-                write_f64(line, boundary)?;
-            }
-            line.push_str("]")?;
-        }
-        Ok(())
-    })
-}
-
-fn push_node(
-    document: &mut BudgetedTextDocument,
-    node: &WardleyNode,
-    execution: AsciiExecution<'_>,
-) -> Result<()> {
-    execution.checkpoint(OperationPhase::Emit)?;
-    document.resources_mut().charge_layout_work(1)?;
-    document.push_wrapped_prefixed_line_with("  - ", "    ", SUMMARY_WRAP_WIDTH, |line| {
-        push_wrapped_field(line, "", "id", &node.id)?;
-        push_wrapped_field(line, " ", "label", &node.label)?;
-        write_f64_field(line, " ", "x", node.x)?;
-        write_f64_field(line, " ", "y", node.y)?;
-        if let Some(class_name) = node.class_name.as_deref() {
-            push_wrapped_field(line, " ", "className", class_name)?;
-        }
-        if node.in_pipeline {
-            line.push_str(" inPipeline=true")?;
-        }
-        if node.is_pipeline_parent {
-            line.push_str(" isPipelineParent=true")?;
-        }
-        if let Some(inertia) = node.inertia {
-            line.write_fmt(format_args!(" inertia={inertia}"))?;
-        }
-        if let Some(strategy) = node.source_strategy {
-            line.push_str(" sourceStrategy=")?;
-            line.push_str(source_strategy_str(strategy))?;
-        }
-        if let Some(offset_x) = node.label_offset_x {
-            write_f64_field(line, " ", "labelOffsetX", offset_x)?;
-        }
-        if let Some(offset_y) = node.label_offset_y {
-            write_f64_field(line, " ", "labelOffsetY", offset_y)?;
-        }
-        Ok(())
-    })
-}
-
-fn push_link(
-    document: &mut BudgetedTextDocument,
-    link: &WardleyLink,
-    execution: AsciiExecution<'_>,
-) -> Result<()> {
-    execution.checkpoint(OperationPhase::Emit)?;
-    document.resources_mut().charge_layout_work(1)?;
-    document.push_wrapped_prefixed_line_with("  - ", "    ", SUMMARY_WRAP_WIDTH, |line| {
-        push_wrapped_field(line, "", "source", &link.source)?;
-        push_wrapped_field(line, " ", "target", &link.target)?;
-        line.write_fmt(format_args!(" dashed={}", link.dashed))?;
-        if let Some(flow) = link.flow {
-            line.push_str(" flow=")?;
-            line.push_str(flow_direction_str(flow))?;
-        }
-        if let Some(label) = link.label.as_deref() {
-            push_wrapped_field(line, " ", "label", label)?;
-        }
-        Ok(())
-    })
-}
-
-fn push_annotation(
-    document: &mut BudgetedTextDocument,
-    annotation: &WardleyAnnotation,
-    execution: AsciiExecution<'_>,
-) -> Result<()> {
-    execution.checkpoint(OperationPhase::Emit)?;
-    document.resources_mut().charge_layout_work(1)?;
-    document.push_wrapped_prefixed_line_with("  - ", "    ", SUMMARY_WRAP_WIDTH, |line| {
-        write_f64_field(line, "", "number", annotation.number)?;
-        line.push_str(" coordinates=[")?;
-        for (index, &point) in annotation.coordinates.iter().enumerate() {
-            execution.checkpoint(OperationPhase::Emit)?;
-            if index > 0 {
-                line.push_str(", ")?;
-            }
-            write_point(line, point)?;
-        }
-        line.push_str("]")?;
-        if let Some(text) = annotation.text.as_deref() {
-            push_wrapped_field(line, " ", "text", text)?;
-        }
-        Ok(())
-    })
-}
-
-fn push_labeled_point(
-    document: &mut BudgetedTextDocument,
-    key: &str,
-    value: &str,
-    x: f64,
-    y: f64,
-    execution: AsciiExecution<'_>,
-) -> Result<()> {
-    execution.checkpoint(OperationPhase::Emit)?;
-    document.resources_mut().charge_layout_work(1)?;
-    document.push_wrapped_prefixed_line_with("  - ", "    ", SUMMARY_WRAP_WIDTH, |line| {
-        push_wrapped_field(line, "", key, value)?;
-        write_f64_field(line, " ", "x", x)?;
-        write_f64_field(line, " ", "y", y)
-    })
-}
-
-fn source_strategy_str(strategy: WardleySourceStrategy) -> &'static str {
-    match strategy {
-        WardleySourceStrategy::Build => "build",
-        WardleySourceStrategy::Buy => "buy",
-        WardleySourceStrategy::Outsource => "outsource",
-        WardleySourceStrategy::Market => "market",
-    }
-}
-
-fn flow_direction_str(flow: WardleyFlowDirection) -> &'static str {
-    match flow {
-        WardleyFlowDirection::Forward => "forward",
-        WardleyFlowDirection::Backward => "backward",
-        WardleyFlowDirection::Bidirectional => "bidirectional",
-    }
-}
-
-fn field_sep(has_field: bool) -> &'static str {
-    if has_field { " " } else { "" }
-}
-
-fn write_point(line: &mut BudgetedWrappedText<'_>, point: WardleyPoint) -> Result<()> {
-    line.push_str("(")?;
-    write_f64(line, point.x)?;
-    line.push_str(", ")?;
-    write_f64(line, point.y)?;
-    line.push_str(")")
-}
-
-fn write_f64_field(
-    line: &mut BudgetedWrappedText<'_>,
-    separator: &str,
-    key: &str,
-    value: f64,
-) -> Result<()> {
-    line.write_fmt(format_args!("{separator}{key}="))?;
-    write_f64(line, value)
-}
-
-fn write_f64(line: &mut BudgetedWrappedText<'_>, value: f64) -> Result<()> {
-    if value.is_nan() {
-        line.push_str("NaN")
-    } else if value.is_infinite() {
-        line.push_str(if value.is_sign_negative() {
-            "-Infinity"
-        } else {
-            "Infinity"
-        })
-    } else {
-        line.write_fmt(format_args!("{value}"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::resource::AsciiResourcePolicy;
-    use merman_model::families::wardley::{
-        WardleyAccelerator, WardleyDeaccelerator, WardleyNote, WardleyPipeline, WardleySize,
-        WardleyTrend,
-    };
-
-    #[test]
-    fn renders_full_wardley_map_sections() {
-        let model = WardleyDiagramModel {
-            title: Some("Tea Shop".to_string()),
-            acc_title: Some("Tea Map".to_string()),
-            acc_descr: Some("Value chain".to_string()),
-            size: Some(WardleySize {
-                width: 800.0,
-                height: 600.0,
-            }),
-            axes: WardleyAxes {
-                x_label: Some("Evolution".to_string()),
-                y_label: Some("Value Chain".to_string()),
-                stages: vec!["Genesis".to_string(), "Commodity".to_string()],
-                stage_boundaries: vec![0.25, 0.75],
-            },
-            nodes: vec![
-                WardleyNode {
-                    id: "kettle".to_string(),
-                    label: "Kettle".to_string(),
-                    x: 0.45,
-                    y: 0.6,
-                    class_name: Some("appliance".to_string()),
-                    label_offset_x: Some(5.0),
-                    label_offset_y: Some(-2.0),
-                    in_pipeline: true,
-                    is_pipeline_parent: true,
-                    inertia: Some(true),
-                    source_strategy: Some(WardleySourceStrategy::Buy),
-                },
-                WardleyNode {
-                    id: "power".to_string(),
-                    label: "Power".to_string(),
-                    x: 0.9,
-                    y: 0.1,
-                    class_name: None,
-                    label_offset_x: None,
-                    label_offset_y: None,
-                    in_pipeline: false,
-                    is_pipeline_parent: false,
-                    inertia: None,
-                    source_strategy: None,
-                },
-            ],
-            links: vec![WardleyLink {
-                source: "kettle".to_string(),
-                target: "power".to_string(),
-                dashed: true,
-                label: Some("uses".to_string()),
-                flow: Some(WardleyFlowDirection::Forward),
-            }],
-            trends: vec![WardleyTrend {
-                node_id: "kettle".to_string(),
-                target_x: 0.7,
-                target_y: 0.6,
-            }],
-            pipelines: vec![WardleyPipeline {
-                node_id: "kettle".to_string(),
-                component_ids: vec!["power".to_string()],
-            }],
-            annotations: vec![WardleyAnnotation {
-                number: 1.0,
-                coordinates: vec![WardleyPoint { x: 0.45, y: 0.6 }],
-                text: Some("Standardize".to_string()),
-            }],
-            annotations_box: Some(WardleyPoint { x: 0.2, y: 0.8 }),
-            notes: vec![WardleyNote {
-                text: "Key asset".to_string(),
-                x: 0.5,
-                y: 0.5,
-            }],
-            accelerators: vec![WardleyAccelerator {
-                name: "OpenSpec".to_string(),
-                x: 0.6,
-                y: 0.3,
-            }],
-            deaccelerators: vec![WardleyDeaccelerator {
-                name: "Regulation".to_string(),
-                x: 0.3,
-                y: 0.4,
-            }],
+    canvas.try_set_role(edge, bottom, glyphs.arrows[2], Role::ChartAxis)?;
+    for link in &model.links {
+        resources.charge_layout_work(link.source.len() + link.target.len() + 1)?;
+        let (Some(&origin), Some(&end)) = (
+            positions.get(link.source.as_str()),
+            positions.get(link.target.as_str()),
+        ) else {
+            continue;
         };
-
-        let options = AsciiRenderOptions::ascii();
-        let policy = AsciiResourcePolicy::default();
-        let rendered = render_wardley_diagram(&model, &options, AsciiExecution::for_test(&policy))
-            .expect("wardley diagram should render");
-
-        assert!(rendered.contains("title(bytes=8)=\"Tea Shop\""));
-        assert!(rendered.contains("size width=800 height=600"));
-        assert!(rendered.contains("xLabel(bytes=9)=\"Evolution\""));
-        assert!(rendered.contains("yLabel(bytes=11)=\"Value Chain\""));
-        assert!(rendered.contains("stageBoundaries=[0.25, 0.75]"));
-        assert!(rendered.contains("nodes:"));
-        assert!(rendered.contains("className(bytes=9)=\"appliance\""));
-        assert_eq!(rendered.matches("inPipeline=true").count(), 1);
-        assert_eq!(rendered.matches("isPipelineParent=true").count(), 1);
-        assert!(rendered.contains("inertia=true"));
-        assert!(rendered.contains("sourceStrategy=buy"));
-        assert!(rendered.contains("labelOffsetX=5"));
-        assert!(rendered.contains("labelOffsetY=-2"));
-        assert!(rendered.contains("links:"));
-        assert!(rendered.contains("dashed=true"));
-        assert!(rendered.contains("flow=forward"));
-        assert!(rendered.contains("trends:"));
-        assert!(rendered.contains("targetX=0.7"));
-        assert!(rendered.contains("pipelines:"));
-        assert!(rendered.contains("componentIds=["));
-        assert!(rendered.contains("annotations:"));
-        assert!(rendered.contains("number=1"));
-        assert!(rendered.contains("annotationsBox x=0.2 y=0.8"));
-        assert!(rendered.contains("notes:"));
-        assert!(rendered.contains("accelerators:"));
-        assert!(rendered.contains("deaccelerators:"));
+        let bend = origin.y.midpoint(end.y);
+        resources.charge_layout_work(origin.y.abs_diff(end.y) + origin.x.abs_diff(end.x))?;
+        for row in origin.y.min(end.y)..=origin.y.max(end.y) {
+            let col = if (origin.y.min(bend)..=origin.y.max(bend)).contains(&row) {
+                origin.x
+            } else {
+                end.x
+            };
+            canvas.try_set_role(col, row, glyphs.vertical, Role::EdgeLine)?;
+        }
+        if origin.x != end.x {
+            for col in origin.x.min(end.x)..=origin.x.max(end.x) {
+                let mark = if col == origin.x || col == end.x {
+                    let up = if col == origin.x {
+                        origin.y < bend
+                    } else {
+                        end.y < bend
+                    };
+                    glyphs.sharp[usize::from(up) * 2 + usize::from(col == origin.x.max(end.x))]
+                } else if link.dashed && col % 2 == 0 {
+                    ' '
+                } else {
+                    glyphs.horizontal
+                };
+                canvas.try_set_role(col, bend, mark, Role::EdgeLine)?;
+            }
+        }
     }
-
-    #[test]
-    fn renders_empty_model_and_nonfinite_numbers() {
-        let options = AsciiRenderOptions::ascii();
-        let policy = AsciiResourcePolicy::default();
-        let empty = render_wardley_diagram(
-            &WardleyDiagramModel::default(),
-            &options,
-            AsciiExecution::for_test(&policy),
-        )
-        .expect("empty wardley diagram should render");
-        assert!(empty.is_empty());
-
-        let nonfinite = WardleyDiagramModel {
-            annotations: vec![WardleyAnnotation {
-                number: f64::INFINITY,
-                coordinates: vec![WardleyPoint {
-                    x: f64::NAN,
-                    y: f64::NEG_INFINITY,
-                }],
-                text: None,
-            }],
-            ..Default::default()
+    for (origin, end) in trends {
+        resources.charge_layout_work(origin.x.abs_diff(end.x) + 1)?;
+        for col in origin.x.min(end.x)..=origin.x.max(end.x) {
+            canvas.try_set_role(col, origin.y, glyphs.horizontal, Role::StatusEmphasis)?;
+        }
+        let arrow = match (end.x >= origin.x, ascii) {
+            (true, true) => '>',
+            (true, false) => '►',
+            (false, true) => '<',
+            (false, false) => '◄',
         };
-        let rendered =
-            render_wardley_diagram(&nonfinite, &options, AsciiExecution::for_test(&policy))
-                .expect("nonfinite numbers should render");
-        assert!(rendered.contains("number=Infinity"));
-        assert!(rendered.contains("(NaN, -Infinity)"));
+        canvas.try_set_role(end.x, origin.y, arrow, Role::EdgeArrow)?;
     }
+    for (col, row) in inertia {
+        canvas.try_set_role(col, row, if ascii { '|' } else { '║' }, Role::Diagnostic)?;
+    }
+    points.draw(&mut canvas, bottom + 2)?;
+    for (index, note) in notes.iter().enumerate() {
+        canvas.write_text_role(
+            0,
+            bottom + 2 + points.legend.len() + index,
+            note.as_str(),
+            Role::MutedText,
+        )?;
+    }
+    canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
 }

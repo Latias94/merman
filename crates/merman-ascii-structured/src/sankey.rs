@@ -1,345 +1,226 @@
-use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
-
-pub fn render_primary(
-    model: &merman_model::families::sankey::SankeyDiagramModel,
-    ctx: FamilyContext<'_>,
-) -> crate::Result<RenderedPrimary> {
-    let options = &ctx.policies.options;
-
-    crate::render_sankey_model(model, options, &ctx.execution).map(RenderedPrimary::structured)
+mod reading {
+    include!("pie/reading.rs");
 }
-
-pub fn render_fallback(
-    _model: &merman_model::families::sankey::SankeyDiagramModel,
-    ctx: FallbackContext<'_>,
-) -> crate::Result<String> {
-    (ctx.legacy)()
+mod label {
+    include!("pie/label.rs");
 }
-
-use crate::Result;
-use crate::error::AsciiError;
-use crate::json_util::{format_managed_json, layout_allocation_error};
-use crate::operation::AsciiExecution;
-use crate::options::AsciiRenderOptions;
-use crate::resource::AsciiResourceLimitId;
-use crate::safe_text::{
-    BudgetedTextDocument, BudgetedWrappedText, push_line_list, push_wrapped_field,
+use crate::{
+    AsciiColorRole as Role, AsciiRenderOptions, Result, canvas::Canvas, operation::AsciiExecution,
 };
-use merman_model::families::sankey::SankeyDiagramModel;
-use merman_model::{ManagedJson, OperationPhase};
-
-const SUMMARY_WRAP_WIDTH: usize = 80;
-
+use label::label;
+use merman_ascii_core::{
+    output::{FallbackContext, FamilyContext, RenderedPrimary},
+    primitives::{Glyphs, format_value},
+};
+use merman_model::{OperationPhase, families::sankey::SankeyDiagramModel as Model};
+pub fn render_primary(model: &Model, ctx: FamilyContext<'_>) -> Result<RenderedPrimary> {
+    crate::render_sankey_model(model, &ctx.policies.options, &ctx.execution)
+        .map(RenderedPrimary::diagrammatic)
+}
+pub fn render_fallback(model: &Model, ctx: FallbackContext<'_>) -> Result<String> {
+    let mut doc = ctx.reading()?;
+    if let Some(title) = ctx.family.source.title {
+        doc.title(title)?;
+    }
+    for link in &model.graph.links {
+        doc.line(&format!(
+            "{} -> {}  {}",
+            link.source,
+            link.target,
+            amount(link)
+        ))?;
+    }
+    if model.graph.links.is_empty() {
+        for node in &model.graph.nodes {
+            doc.line(&node.id)?;
+        }
+    }
+    reading::finish(doc, ctx.family, ctx.max_width)
+}
 pub(super) fn render_sankey_diagram(
-    model: &SankeyDiagramModel,
+    model: &Model,
     options: &AsciiRenderOptions,
     execution: AsciiExecution<'_>,
 ) -> Result<String> {
-    let layout_resources = execution.new_resource_context(OperationPhase::Layout);
-    let mut document = BudgetedTextDocument::from_resources(layout_resources, options);
-    execution.checkpoint(OperationPhase::Layout)?;
-    execution.rebind_resource_context(document.resources_mut(), OperationPhase::Emit);
+    let resources = execution.new_resource_context(OperationPhase::Layout);
 
-    if model.graph.nodes.is_empty() && model.graph.links.is_empty() {
-        document.push_line("sankey empty")?;
-        return document.finish_with_execution(execution);
-    }
-
-    for _ in &model.graph.nodes {
-        execution.checkpoint(OperationPhase::Emit)?;
-        document.resources_mut().charge_layout_work(1)?;
-    }
-    document.push_line_with(|line| {
-        push_line_list(
-            line,
-            "",
-            "nodes",
-            model.graph.nodes.iter().map(|node| node.id.as_str()),
-        )
-    })?;
-
-    if !model.graph.links.is_empty() {
-        document.push_line("links")?;
-        for link in &model.graph.links {
-            execution.checkpoint(OperationPhase::Emit)?;
-            document.resources_mut().charge_layout_work(1)?;
-            let compound_value = if link.value.is_array() || link.value.is_object() {
-                let resources = document.resources_mut();
-                let mut stack = Vec::new();
-                resources.charge_layout_work(1)?;
-                stack
-                    .try_reserve(1)
-                    .map_err(|_| layout_allocation_error())?;
-                stack.push((&link.value, 0usize));
-                let mut estimated_bytes = 0usize;
-                while let Some((current, depth)) = stack.pop() {
-                    execution.checkpoint(OperationPhase::Emit)?;
-                    resources.charge_layout_work(1)?;
-                    if let Some(text) = current.as_str() {
-                        resources.charge_layout_work(text.len().div_ceil(32))?;
-                        estimated_bytes = estimated_bytes
-                            .checked_add(text.len())
-                            .and_then(|n| n.checked_add(2))
-                            .ok_or_else(|| {
-                                resources.overflow(AsciiResourceLimitId::MaxOutputBytes)
-                            })?;
-                        resources.check(AsciiResourceLimitId::MaxOutputBytes, estimated_bytes)?;
-                    } else if let Some(items) = current.as_array() {
-                        estimated_bytes = estimated_bytes.checked_add(2).ok_or_else(|| {
-                            resources.overflow(AsciiResourceLimitId::MaxOutputBytes)
-                        })?;
-                        resources.check(AsciiResourceLimitId::MaxOutputBytes, estimated_bytes)?;
-                        if !items.is_empty() {
-                            let child_depth = depth
-                                .checked_add(1)
-                                .ok_or_else(|| resources.nesting_overflow())?;
-                            resources.check_nesting_depth(child_depth)?;
-                            for item in items.iter().rev() {
-                                execution.checkpoint(OperationPhase::Emit)?;
-                                resources.charge_layout_work(1)?;
-                                stack
-                                    .try_reserve(1)
-                                    .map_err(|_| layout_allocation_error())?;
-                                stack.push((item, child_depth));
-                            }
-                        }
-                    } else if let Some(entries) = current.as_object() {
-                        estimated_bytes = estimated_bytes.checked_add(2).ok_or_else(|| {
-                            resources.overflow(AsciiResourceLimitId::MaxOutputBytes)
-                        })?;
-                        resources.check(AsciiResourceLimitId::MaxOutputBytes, estimated_bytes)?;
-                        if !entries.is_empty() {
-                            let child_depth = depth
-                                .checked_add(1)
-                                .ok_or_else(|| resources.nesting_overflow())?;
-                            resources.check_nesting_depth(child_depth)?;
-                            for (key, item) in entries.iter().rev() {
-                                execution.checkpoint(OperationPhase::Emit)?;
-                                resources.charge_layout_work(1 + key.len().div_ceil(32))?;
-                                estimated_bytes = estimated_bytes
-                                    .checked_add(key.len())
-                                    .and_then(|n| n.checked_add(3))
-                                    .ok_or_else(|| {
-                                        resources.overflow(AsciiResourceLimitId::MaxOutputBytes)
-                                    })?;
-                                resources
-                                    .check(AsciiResourceLimitId::MaxOutputBytes, estimated_bytes)?;
-                                stack
-                                    .try_reserve(1)
-                                    .map_err(|_| layout_allocation_error())?;
-                                stack.push((item, child_depth));
-                            }
-                        }
-                    }
-                }
-                let control = execution.cloned_control();
-                let cloned = merman_model::json::clone_value_nonrecursive_with_control(
-                    &link.value,
-                    &control,
-                )
-                .map_err(AsciiError::Cancelled)?;
-                Some(format_managed_json(
-                    &ManagedJson::from_value(cloned),
-                    resources,
-                    execution,
-                    "sankey",
-                    "unserializable link value",
-                )?)
-            } else {
-                None
-            };
-            document.push_wrapped_prefixed_line_with(
-                "  - ",
-                "    ",
-                SUMMARY_WRAP_WIDTH,
-                |line| {
-                    push_wrapped_field(line, "", "source", &link.source)?;
-                    push_wrapped_field(line, " ", "target", &link.target)?;
-                    if link.value.is_null() {
-                        line.push_str(" value=null")
-                    } else if let Some(flag) = link.value.as_bool() {
-                        line.push_str(if flag { " value=true" } else { " value=false" })
-                    } else if let Some(text) = link.value.as_str() {
-                        push_wrapped_field(line, " ", "value", text)
-                    } else if let Some(number) = link.value.as_f64() {
-                        line.push_str(" value=")?;
-                        write_f64(line, number)
-                    } else if let Some(number) = link.value.as_number() {
-                        line.write_fmt(format_args!(" value={number}"))
-                    } else if let Some(json) = compound_value.as_deref() {
-                        push_wrapped_field(line, " ", "valueJson", json)
-                    } else {
-                        Ok(())
-                    }
-                },
-            )?;
+    let graph = &model.graph;
+    let mut ids = std::collections::HashMap::new();
+    let mut names = Vec::new();
+    for id in graph.nodes.iter().map(|node| node.id.as_str()).chain(
+        graph
+            .links
+            .iter()
+            .flat_map(|link| [link.source.as_str(), link.target.as_str()]),
+    ) {
+        resources.charge_layout_work(id.len() + 1)?;
+        if let std::collections::hash_map::Entry::Vacant(entry) = ids.entry(id) {
+            entry.insert(names.len());
+            names.push(id);
         }
     }
-
-    document.finish_with_execution(execution)
-}
-
-fn write_f64(line: &mut BudgetedWrappedText<'_>, value: f64) -> Result<()> {
-    if value.is_nan() {
-        line.push_str("NaN")
-    } else if value.is_infinite() {
-        line.push_str(if value.is_sign_negative() {
-            "-Infinity"
+    let count = names.len();
+    resources.charge_layout_work_product(count, 9)?;
+    let mut outgoing = vec![Vec::new(); count];
+    let mut degree = vec![0usize; count];
+    let mut inbound = vec![0.0_f64; count];
+    let mut outbound = inbound.clone();
+    let mut digits = 1;
+    for (index, link) in graph.links.iter().enumerate() {
+        resources.charge_layout_work(1)?;
+        let source = ids[link.source.as_str()];
+        let target = ids[link.target.as_str()];
+        let value = link.value.as_f64().unwrap_or_default();
+        let text = amount(link);
+        digits = digits.max(text.len());
+        outgoing[source].push((target, index, text));
+        degree[target] += 1;
+        inbound[target] += value;
+        outbound[source] += value;
+    }
+    let mut queue = std::collections::VecDeque::new();
+    for (index, &remaining) in degree.iter().enumerate() {
+        if remaining == 0 {
+            queue.push_back(index);
+        }
+    }
+    let mut ranks = vec![0usize; count];
+    let mut visited = vec![false; count];
+    let mut cursor = 0;
+    let mut layers = Vec::new();
+    for _ in 0..count {
+        resources.charge_layout_work(1)?;
+        let index = if let Some(index) = queue.pop_front() {
+            index
         } else {
-            "Infinity"
-        })
-    } else {
-        line.write_fmt(format_args!("{value}"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::resource::AsciiResourcePolicy;
-    use merman_model::families::sankey::{SankeyGraph, SankeyLink, SankeyNode};
-
-    #[test]
-    fn renders_empty_sankey_and_links_without_declared_nodes() {
-        let options = AsciiRenderOptions::ascii();
-        let policy = AsciiResourcePolicy::default();
-
-        let empty = render_sankey_diagram(
-            &SankeyDiagramModel::default(),
-            &options,
-            AsciiExecution::for_test(&policy),
-        )
-        .unwrap();
-        assert_eq!(empty, "sankey empty");
-
-        let links_only = SankeyDiagramModel {
-            graph: SankeyGraph {
-                nodes: Vec::new(),
-                links: vec![SankeyLink {
-                    source: "A".to_string(),
-                    target: "B".to_string(),
-                    value: 5_u64.into(),
-                }],
-            },
+            while visited[cursor] {
+                cursor += 1;
+            }
+            cursor
         };
-        let rendered =
-            render_sankey_diagram(&links_only, &options, AsciiExecution::for_test(&policy))
-                .unwrap();
-        assert_eq!(
-            rendered,
-            "nodes=[]\nlinks\n  - source(bytes=1)=\"A\" target(bytes=1)=\"B\" value=5"
-        );
-    }
-
-    #[test]
-    fn preserves_link_order_duplicates_and_value_variants() {
-        let model = SankeyDiagramModel {
-            graph: SankeyGraph {
-                nodes: vec![
-                    SankeyNode {
-                        id: "A".to_string(),
-                    },
-                    SankeyNode {
-                        id: "B".to_string(),
-                    },
-                    SankeyNode {
-                        id: "C".to_string(),
-                    },
-                ],
-                links: vec![
-                    SankeyLink {
-                        source: "A".to_string(),
-                        target: "B".to_string(),
-                        value: 10.5_f64.into(),
-                    },
-                    SankeyLink {
-                        source: "A".to_string(),
-                        target: "B".to_string(),
-                        value: 10.5_f64.into(),
-                    },
-                    SankeyLink {
-                        source: "B".to_string(),
-                        target: "C".to_string(),
-                        value: "approx".into(),
-                    },
-                    SankeyLink {
-                        source: "C".to_string(),
-                        target: "A".to_string(),
-                        value: Default::default(),
-                    },
-                ],
-            },
-        };
-        let policy = AsciiResourcePolicy::default();
-        let rendered = render_sankey_diagram(
-            &model,
-            &AsciiRenderOptions::ascii(),
-            AsciiExecution::for_test(&policy),
-        )
-        .unwrap();
-        assert_eq!(
-            rendered,
-            concat!(
-                "nodes=[bytes=1 \"A\", bytes=1 \"B\", bytes=1 \"C\"]\n",
-                "links\n",
-                "  - source(bytes=1)=\"A\" target(bytes=1)=\"B\" value=10.5\n",
-                "  - source(bytes=1)=\"A\" target(bytes=1)=\"B\" value=10.5\n",
-                "  - source(bytes=1)=\"B\" target(bytes=1)=\"C\" value(bytes=6)=\"approx\"\n",
-                "  - source(bytes=1)=\"C\" target(bytes=1)=\"A\" value=null",
-            )
-        );
-    }
-
-    #[test]
-    fn frames_compound_json_and_rejects_excessive_nesting() {
-        let model = SankeyDiagramModel {
-            graph: SankeyGraph {
-                nodes: Vec::new(),
-                links: vec![
-                    SankeyLink {
-                        source: "A".to_string(),
-                        target: "B".to_string(),
-                        value: serde_json::json!(true),
-                    },
-                    SankeyLink {
-                        source: "B".to_string(),
-                        target: "C".to_string(),
-                        value: serde_json::json!({"note": "a b\u{2028}c", "items": [1, 2]}),
-                    },
-                ],
-            },
-        };
-        let policy = AsciiResourcePolicy::default();
-        let rendered = render_sankey_diagram(
-            &model,
-            &AsciiRenderOptions::ascii(),
-            AsciiExecution::for_test(&policy),
-        )
-        .unwrap();
-        assert!(rendered.contains("value=true"));
-        assert!(rendered.contains("valueJson(bytes="));
-
-        let mut nested = serde_json::json!(1);
-        for _ in 0..300 {
-            nested = serde_json::json!([nested]);
+        visited[index] = true;
+        let rank = ranks[index];
+        if layers.len() <= rank {
+            layers.resize_with(rank + 1, Vec::new);
         }
-        let deep = SankeyDiagramModel {
-            graph: SankeyGraph {
-                nodes: Vec::new(),
-                links: vec![SankeyLink {
-                    source: "A".to_string(),
-                    target: "B".to_string(),
-                    value: nested,
-                }],
-            },
-        };
-        assert!(
-            render_sankey_diagram(
-                &deep,
-                &AsciiRenderOptions::ascii(),
-                AsciiExecution::for_test(&policy),
-            )
-            .is_err()
-        );
+        layers[rank].push(index);
+        for (target, _, _) in &outgoing[index] {
+            resources.charge_layout_work(1)?;
+            if visited[*target] {
+                continue;
+            }
+            ranks[*target] = ranks[*target].max(rank + 1);
+            degree[*target] -= 1;
+            if degree[*target] == 0 {
+                queue.push_back(*target);
+            }
+        }
     }
+    let mut labels = Vec::new();
+    let mut rows = vec![0; count];
+    let mut columns = Vec::new();
+    let mut width = 0;
+    let mut height = 1;
+    for (index, &name) in names.iter().enumerate() {
+        labels.push(label(
+            &format!(
+                "{name} ({})",
+                format_value(inbound[index].max(outbound[index]))
+            ),
+            options,
+            &resources,
+        )?);
+    }
+    for layer in &layers {
+        let longest = layer
+            .iter()
+            .map(|&index| labels[index].width())
+            .max()
+            .unwrap_or(0);
+        let mut row = 0;
+        for &index in layer {
+            rows[index] = row;
+            row += outgoing[index].len().max(1) * 2;
+        }
+        height = height.max(row - 1);
+        columns.push((width, longest));
+        width = resources.checked_grid_add(width, longest + digits + 11)?;
+    }
+    width = width.saturating_sub(digits + 11).max(1);
+    let mut returns = Vec::new();
+    for (source, edges) in outgoing.iter().enumerate() {
+        for (target, index, number) in edges {
+            if ranks[*target] != ranks[source] + 1 {
+                let link = &graph.links[*index];
+                let line = label(
+                    &format!("{}  ->  {}  ({number})", link.source, link.target),
+                    options,
+                    &resources,
+                )?;
+                width = width.max(line.width());
+                returns.push(line);
+            }
+        }
+    }
+    resources.charge_layout_work_product(width, height)?;
+    let mut canvas = Canvas::try_with_controlled_resources(
+        width,
+        height + returns.len(),
+        options.terminal_width_profile,
+        &resources,
+    )?;
+    let glyphs = Glyphs::new(options);
+    let arrow = if glyphs.horizontal == '-' { '>' } else { '►' };
+    for (source, edges) in outgoing.iter().enumerate() {
+        let (col, span) = columns[ranks[source]];
+        let row = rows[source];
+        canvas.write_text_role(
+            col,
+            row,
+            labels[source].as_str(),
+            Role::ChartSeries(ranks[source]),
+        )?;
+        let branch = col + span + 2;
+        for (lane, (target, _, number)) in edges.iter().enumerate() {
+            if ranks[*target] != ranks[source] + 1 {
+                continue;
+            }
+            let merge = columns[ranks[*target]].0 - 3;
+            let channel = row + 2 * lane;
+            let dest = rows[*target];
+            resources
+                .charge_layout_work(channel.abs_diff(dest) + channel - row + merge - branch + 6)?;
+            let charset = options.structural_charset();
+            let mut join = |column, at, mask| {
+                canvas.merge_box_mask_role(column, at, mask, charset, Role::EdgeLine)
+            };
+            join(branch - 1, row, 10)?;
+            for at in row..=channel {
+                let north = if at > row { 1 } else { 8 };
+                let south = if at < channel { 4 } else { 2 };
+                join(branch, at, north | south)?;
+            }
+            for column in branch + 1..merge {
+                join(column, channel, 10)?;
+            }
+            for at in channel.min(dest)..=channel.max(dest) {
+                let north = if at > channel.min(dest) { 1 } else { 0 };
+                let south = if at < channel.max(dest) { 4 } else { 0 };
+                let west = if at == channel { 8 } else { 0 };
+                let east = if at == dest { 2 } else { 0 };
+                join(merge, at, north | south | west | east)?;
+            }
+            canvas.try_set_role(merge + 1, dest, arrow, Role::EdgeArrow)?;
+            canvas.write_text_role(branch + 2, channel, &format!(" {number} "), Role::EdgeLabel)?;
+        }
+    }
+    for (index, line) in returns.iter().enumerate() {
+        canvas.write_text_role(0, height + index, line.as_str(), Role::EdgeLabel)?;
+    }
+    canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
+}
+fn amount(link: &merman_model::families::sankey::SankeyLink) -> String {
+    link.value
+        .as_f64()
+        .map_or_else(|| "-".to_owned(), format_value)
 }

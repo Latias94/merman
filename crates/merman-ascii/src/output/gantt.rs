@@ -1,36 +1,136 @@
-//! Complete Gantt reading records over the borrowed canonical and presentation task view.
-//!
-//! Task keys match source model indices, independently of section grouping or task order.
-//! Dependencies stay literal typed rules in details; compatibility raw fields are never parsed.
-
 use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+use merman_model::families::gantt::{
+    GanttTaskEndConstraint as End, GanttTaskStartConstraint as Start, GanttTerminalView,
+};
 
 pub(crate) fn render_primary(
-    model: merman_model::families::gantt::GanttTerminalView<'_>,
+    model: GanttTerminalView<'_>,
     ctx: FamilyContext<'_>,
-) -> crate::Result<RenderedPrimary> {
-    let options = &ctx.policies.options;
-
-    super::retained::render_gantt(
+) -> Result<RenderedPrimary> {
+    if let Some(text) = merman_ascii_structured::render_gantt_overview(
         model,
-        options,
+        &ctx.policies.options,
         ctx.local_time_zone,
-        ctx.source,
         ctx.execution,
-    )
+    )? {
+        return Ok(RenderedPrimary::diagrammatic(text));
+    }
+    let mut doc = ctx.reading(ctx.execution.max_width().unwrap_or(80))?;
+    read_schedule(model, ctx, &mut doc)?;
+    RenderedPrimary::reading(doc)
 }
-
 pub(crate) fn render_fallback(
-    _model: merman_model::families::gantt::GanttTerminalView<'_>,
+    model: GanttTerminalView<'_>,
     ctx: FallbackContext<'_>,
-) -> crate::Result<String> {
-    (ctx.legacy)()
+) -> Result<String> {
+    let mut doc = ctx.reading()?;
+    read_schedule(model, ctx.family, &mut doc)?;
+    doc.finish()
+}
+fn read_schedule(
+    model: GanttTerminalView<'_>,
+    ctx: FamilyContext<'_>,
+    doc: &mut merman_ascii_core::reading::ReadingDoc<'_>,
+) -> Result<()> {
+    let family = ctx;
+    let authored = |text: &str| -> Result<String> {
+        let resources = family
+            .execution
+            .new_resource_context(merman_model::OperationPhase::Semantic);
+        let safe = merman_ascii_core::safe_text::SafeTextLine::try_from_raw(
+            text,
+            family.policies.options.terminal_width_profile,
+            &resources,
+        )?;
+        if family.policies.options.charset == crate::AsciiCharset::Ascii
+            && !safe.as_str().is_ascii()
+        {
+            Ok(safe.as_str().escape_default().to_string())
+        } else {
+            Ok(safe.as_str().to_owned())
+        }
+    };
+    let meta = model.metadata();
+    if let Some(title) = meta.title.as_deref().or(ctx.source.title) {
+        doc.title(&authored(title)?)?;
+    }
+    if model.tasks().len() == 0 {
+        for name in meta.sections {
+            doc.line(&authored(name)?)?;
+        }
+        doc.line("No tasks")?;
+    }
+    let mut previous = None;
+    let date = |ms| merman_ascii_structured::format_gantt_date(ms, ctx.local_time_zone);
+    for view in model.tasks() {
+        let task = view.semantic;
+        let section = (task.section_index, task.section.as_str());
+        if previous != Some(section) && !task.section.is_empty() {
+            doc.section(&authored(&task.section)?)?;
+        }
+        previous = Some(section);
+        doc.line(&format!(
+            "{} ({})",
+            authored(&task.task)?,
+            authored(&task.id)?
+        ))?;
+        doc.indented(
+            1,
+            &format!("{} to {}", date(task.start_ms), date(task.end_ms)),
+        )?;
+        if let Some(end) = view.render_end_ms.filter(|end| *end != task.end_ms) {
+            doc.indented(1, &format!("Visible until {}", date(end)))?;
+        }
+        let flags = [
+            (task.done, "done"),
+            (task.active, "active"),
+            (task.crit, "critical"),
+            (task.milestone, "milestone"),
+            (task.vert, "vertical"),
+            (!task.processed, "pending"),
+        ]
+        .into_iter()
+        .filter_map(|(set, name)| set.then_some(name))
+        .collect::<Vec<_>>();
+        if !flags.is_empty() {
+            doc.indented(1, &flags.join(", "))?;
+        }
+        match &task.start_constraint {
+            Start::After { dependency_ids } => {
+                for id in dependency_ids {
+                    doc.indented(1, &format!("After {}", authored(id)?))?;
+                }
+            }
+            Start::PreviousTaskEnd {
+                dependency_id: Some(id),
+            } => doc.indented(1, &format!("After {}", authored(id)?))?,
+            _ => {}
+        }
+        match &task.end_constraint {
+            End::Until { dependency_ids } => {
+                for id in dependency_ids {
+                    doc.indented(1, &format!("Until {}", authored(id)?))?;
+                }
+            }
+            End::Duration { value } => doc.indented(1, &authored(value)?)?,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 use super::record::{RecordWriter, SemanticRecordWriter, sorted_map_entries, write_plain_record};
 use super::{AsciiDiagram, Result};
 use crate::AsciiSourceContext;
 use merman_model::time::LocalTimeZone;
+
+const _: fn(
+    GanttTerminalView<'_>,
+    &crate::AsciiRenderOptions,
+    &LocalTimeZone,
+    AsciiSourceContext<'_>,
+    crate::operation::AsciiExecution<'_>,
+) -> Result<RenderedPrimary> = super::retained::render_gantt;
 
 pub(super) fn write_if_gantt(
     model: &AsciiDiagram<'_>,

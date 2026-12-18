@@ -1,9 +1,8 @@
-use crate::AsciiColorMode;
 use crate::Result;
 use crate::operation::AsciiExecution;
 use crate::options::AsciiRenderOptions;
 use crate::resource::ResourceContext;
-use crate::safe_text::{BudgetedTextDocument, charge_text_layout};
+use crate::safe_text::charge_text_layout;
 use crate::sectioned_text::{DeclaredSectionMatch, build_declared_section_lookup};
 #[cfg(test)]
 use merman_model::families::gantt::GanttTask;
@@ -25,26 +24,18 @@ pub fn render_gantt_overview(
         &layout_resources,
         |admission, resources| GanttTaskIndex::materialize(model, admission, resources),
     )?;
-    let topology =
-        if let Some(domain) = timeline::domain(model, task_index.as_ref(), &layout_resources)? {
-            let mut document = BudgetedTextDocument::from_resources(
-                layout_resources.scoped(),
-                &options.with_color_mode(AsciiColorMode::Plain),
-            );
-            timeline::write(
-                model,
-                task_index.as_ref(),
-                domain,
-                local_time_zone,
-                options,
-                &mut document,
-                execution,
-            )?;
-            Some(document.finish()?)
-        } else {
-            None
-        };
-    Ok(topology)
+    let Some(domain) = timeline::domain(model, task_index.as_ref(), &layout_resources)? else {
+        return Ok(None);
+    };
+    timeline::write(
+        model,
+        domain,
+        local_time_zone,
+        options,
+        execution,
+        &layout_resources,
+    )
+    .map(Some)
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -1,27 +1,70 @@
-//! Complete Pie records, preserving section order and exact non-JSON numeric values.
-
 use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+use merman_model::families::pie::PieDiagramModel;
 
 pub(crate) fn render_primary(
-    model: &merman_model::families::pie::PieDiagramModel,
+    model: &PieDiagramModel,
     ctx: FamilyContext<'_>,
-) -> crate::Result<RenderedPrimary> {
-    let options = &ctx.policies.options;
-
-    super::retained::render_pie(model, options, ctx.source, ctx.execution)
+) -> Result<RenderedPrimary> {
+    let (text, projection) = merman_ascii_structured::render_pie_overview(
+        model,
+        &ctx.policies.options,
+        ctx.source.title,
+        ctx.execution,
+    )?;
+    Ok(if projection == crate::AsciiProjection::Diagrammatic {
+        RenderedPrimary::diagrammatic(text)
+    } else {
+        RenderedPrimary::structured(text)
+    })
 }
 
-pub(crate) fn render_fallback(
-    _model: &merman_model::families::pie::PieDiagramModel,
-    ctx: FallbackContext<'_>,
-) -> crate::Result<String> {
-    (ctx.legacy)()
+pub(crate) fn render_fallback(model: &PieDiagramModel, ctx: FallbackContext<'_>) -> Result<String> {
+    let mut doc = ctx.reading()?;
+    let family = ctx.family;
+    let authored = |text: &str| -> Result<String> {
+        let resources = family
+            .execution
+            .new_resource_context(merman_model::OperationPhase::Semantic);
+        let safe = merman_ascii_core::safe_text::SafeTextLine::try_from_raw(
+            text,
+            family.policies.options.terminal_width_profile,
+            &resources,
+        )?;
+        if family.policies.options.charset == crate::AsciiCharset::Ascii
+            && !safe.as_str().is_ascii()
+        {
+            Ok(safe.as_str().escape_default().to_string())
+        } else {
+            Ok(safe.as_str().to_owned())
+        }
+    };
+    if let Some(title) = model.title.as_deref().or(ctx.family.source.title) {
+        doc.title(&authored(title)?)?;
+    }
+    for section in &model.sections {
+        doc.line(&format!(
+            "{}  {}",
+            authored(&section.label)?,
+            ExactPieValue(section.value)
+        ))?;
+    }
+    if model.sections.is_empty() {
+        doc.line("No sections")?;
+    }
+    doc.finish()
 }
 
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
 use super::{AsciiDiagram, Result};
 use crate::AsciiSourceContext;
 use merman_ascii_structured::ExactPieValue;
+
+const _: fn(
+    &PieDiagramModel,
+    &crate::AsciiRenderOptions,
+    AsciiSourceContext<'_>,
+    crate::operation::AsciiExecution<'_>,
+) -> Result<RenderedPrimary> = super::retained::render_pie;
 
 pub(super) fn write_if_pie(
     model: &AsciiDiagram<'_>,

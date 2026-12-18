@@ -1,231 +1,164 @@
-use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
-
-pub fn render_primary(
-    model: &merman_model::families::venn::VennDiagramModel,
-    ctx: FamilyContext<'_>,
-) -> crate::Result<RenderedPrimary> {
-    let options = &ctx.policies.options;
-
-    crate::render_venn_model(model, options, &ctx.execution).map(RenderedPrimary::structured)
+mod reading {
+    include!("pie/reading.rs");
 }
-
-pub fn render_fallback(
-    _model: &merman_model::families::venn::VennDiagramModel,
-    ctx: FallbackContext<'_>,
-) -> crate::Result<String> {
-    (ctx.legacy)()
+mod label {
+    include!("pie/label.rs");
 }
-
-use crate::Result;
-use crate::operation::AsciiExecution;
-use crate::options::AsciiRenderOptions;
-use crate::safe_text::{
-    BudgetedTextDocument, BudgetedWrappedText, push_optional_document_field, push_wrapped_field,
-    push_wrapped_list,
+use crate::{
+    AsciiColorRole as Role, AsciiRenderOptions, Result, canvas::Canvas, operation::AsciiExecution,
 };
-use merman_model::OperationPhase;
-use merman_model::families::venn::VennDiagramModel;
-
-const SUMMARY_WRAP_WIDTH: usize = 80;
-
+use label::label;
+use merman_ascii_core::{
+    output::{FallbackContext, FamilyContext, RenderedPrimary},
+    primitives::{Bar, CellPoint, Direction, Glyphs, format_value},
+};
+use merman_model::{OperationPhase, families::venn::VennDiagramModel as Model};
+pub fn render_primary(model: &Model, ctx: FamilyContext<'_>) -> Result<RenderedPrimary> {
+    crate::render_venn_model(model, &ctx.policies.options, &ctx.execution)
+        .map(RenderedPrimary::diagrammatic)
+}
+pub fn render_fallback(model: &Model, ctx: FallbackContext<'_>) -> Result<String> {
+    let mut doc = ctx.reading()?;
+    if let Some(title) = model.title.as_deref().or(ctx.family.source.title) {
+        doc.title(title)?;
+    }
+    for subset in &model.subsets {
+        let sets = subset.sets.join(" + ");
+        let name = subset.label.as_deref().unwrap_or(&sets);
+        doc.line(&format!("{name}  {}", format_value(subset.size)))?;
+        if name != sets {
+            doc.indented(1, &sets)?;
+        }
+    }
+    for note in &model.text_nodes {
+        doc.line(note.label.as_deref().unwrap_or(&note.id))?;
+    }
+    reading::finish(doc, ctx.family, ctx.max_width)
+}
 pub(super) fn render_venn_diagram(
-    model: &VennDiagramModel,
+    model: &Model,
     options: &AsciiRenderOptions,
     execution: AsciiExecution<'_>,
 ) -> Result<String> {
-    let layout_resources = execution.new_resource_context(OperationPhase::Layout);
-    let mut document = BudgetedTextDocument::from_resources(layout_resources, options);
-    execution.rebind_resource_context(document.resources_mut(), OperationPhase::Emit);
-
-    push_optional_document_field(&mut document, "title", model.title.as_deref())?;
-    push_optional_document_field(&mut document, "accTitle", model.acc_title.as_deref())?;
-    push_optional_document_field(&mut document, "accDescr", model.acc_descr.as_deref())?;
-    execution.checkpoint(OperationPhase::Emit)?;
-
-    if !model.subsets.is_empty() {
-        document.push_line("subsets:")?;
-        for subset in &model.subsets {
-            execution.checkpoint(OperationPhase::Emit)?;
-            document.resources_mut().charge_layout_work(1)?;
-            document.push_wrapped_prefixed_line_with(
-                "  - ",
-                "    ",
-                SUMMARY_WRAP_WIDTH,
-                |line| {
-                    push_wrapped_list(line, "", "sets", subset.sets.iter().map(String::as_str))?;
-                    line.push_str(" size=")?;
-                    write_f64(line, subset.size)?;
-                    if let Some(label) = subset.label.as_deref() {
-                        push_wrapped_field(line, " ", "label", label)?;
-                    }
-                    Ok(())
-                },
-            )?;
+    let resources = execution.new_resource_context(OperationPhase::Layout);
+    let heading = model.title.as_deref().unwrap_or_default();
+    let title = label(
+        heading
+            .strip_prefix('"')
+            .and_then(|text| text.strip_suffix('"'))
+            .unwrap_or(heading),
+        options,
+        &resources,
+    )?;
+    let header = usize::from(title.width() > 0);
+    let mut columns = Vec::new();
+    let mut lookup = std::collections::HashMap::new();
+    let mut rows = Vec::new();
+    let mut left = 6;
+    let mut maximum = 0.0_f64;
+    let mut digits = 1;
+    let mut current = 0;
+    for subset in &model.subsets {
+        let mut positions = Vec::new();
+        for set in &subset.sets {
+            let name = label(set, options, &resources)?;
+            let position = *lookup.entry(set.as_str()).or_insert_with(|| {
+                let center = current + name.width() / 2;
+                current += name.width() + 3;
+                columns.push((current - name.width() - 3, name));
+                center
+            });
+            positions.push(position);
+        }
+        let name = label(
+            &subset
+                .label
+                .clone()
+                .unwrap_or_else(|| subset.sets.join(" + ")),
+            options,
+            &resources,
+        )?;
+        left = left.max(name.width());
+        maximum = maximum.max(subset.size);
+        let number = format_value(subset.size);
+        digits = digits.max(number.len());
+        rows.push((name, positions, number, subset.size));
+    }
+    let matrix = left + 3;
+    let size = matrix + current;
+    let fixed = size + digits + 2;
+    let capacity = execution
+        .max_width()
+        .unwrap_or(80)
+        .saturating_sub(fixed)
+        .clamp(6, 28);
+    let mut width = (fixed + capacity).max(title.width());
+    let mut notes = Vec::new();
+    for note in &model.text_nodes {
+        let text = label(
+            note.label.as_deref().unwrap_or(&note.id),
+            options,
+            &resources,
+        )?;
+        width = width.max(text.width());
+        notes.push(text);
+    }
+    let height = header + 1 + rows.len() + notes.len();
+    resources.charge_layout_work_product(width, height)?;
+    let mut canvas = Canvas::try_with_controlled_resources(
+        width,
+        height,
+        options.terminal_width_profile,
+        &resources,
+    )?;
+    canvas.write_text_role(0, 0, title.as_str(), Role::Title)?;
+    canvas.write_text_role(0, header, "Region", Role::Section)?;
+    for (offset, name) in columns {
+        canvas.write_text_role(matrix + offset, header, name.as_str(), Role::Section)?;
+    }
+    canvas.write_text_role(size, header, "Size", Role::Section)?;
+    let glyphs = Glyphs::new(options);
+    for row in header..=header + rows.len() {
+        for column in [left + 1, size - 2] {
+            canvas.try_set_role(column, row, glyphs.vertical, Role::ChartAxis)?;
         }
     }
-
-    if !model.text_nodes.is_empty() {
-        document.push_line("textNodes:")?;
-        for node in &model.text_nodes {
-            execution.checkpoint(OperationPhase::Emit)?;
-            document.resources_mut().charge_layout_work(1)?;
-            document.push_wrapped_prefixed_line_with(
-                "  - ",
-                "    ",
-                SUMMARY_WRAP_WIDTH,
-                |line| {
-                    push_wrapped_field(line, "", "id", &node.id)?;
-                    push_wrapped_list(line, " ", "sets", node.sets.iter().map(String::as_str))?;
-                    if let Some(label) = node.label.as_deref() {
-                        push_wrapped_field(line, " ", "label", label)?;
-                    }
-                    Ok(())
-                },
-            )?;
+    let bottom = header + 1 + rows.len();
+    for (index, (name, positions, number, value)) in rows.into_iter().enumerate() {
+        let row = header + 1 + index;
+        let role = Role::ChartSeries(index);
+        canvas.write_text_role(0, row, name.as_str(), Role::Text)?;
+        if let (Some(first), Some(last)) = (positions.iter().min(), positions.iter().max()) {
+            for offset in *first..*last {
+                canvas.try_set_role(matrix + offset, row, glyphs.horizontal, role)?;
+            }
+            for offset in positions {
+                canvas.try_set_role(matrix + offset, row, glyphs.markers[0], role)?;
+            }
         }
-    }
-
-    if !model.style_entries.is_empty() {
-        document.push_line("styleEntries:")?;
-        for entry in &model.style_entries {
-            execution.checkpoint(OperationPhase::Emit)?;
-            document.resources_mut().charge_layout_work(1)?;
-            document.push_wrapped_prefixed_line_with(
-                "  - ",
-                "    ",
-                SUMMARY_WRAP_WIDTH,
-                |line| {
-                    push_wrapped_list(
-                        line,
-                        "",
-                        "targets",
-                        entry.targets.iter().map(String::as_str),
-                    )?;
-                    if !entry.styles.is_empty() {
-                        line.push_str(" styles={")?;
-                        for (index, (key, value)) in entry.styles.iter().enumerate() {
-                            execution.checkpoint(OperationPhase::Emit)?;
-                            let separator = if index == 0 { "" } else { ", " };
-                            push_wrapped_field(line, separator, "key", key)?;
-                            push_wrapped_field(line, " ", "value", value)?;
-                        }
-                        line.push_str("}")?;
-                    }
-                    Ok(())
-                },
-            )?;
+        Bar {
+            direction: Direction::Horizontal,
+            capacity,
+            maximum,
+            fractional: true,
+            role,
         }
+        .draw(
+            &mut canvas,
+            CellPoint { x: size, y: row },
+            value.max(0.0),
+            options,
+            &resources,
+        )?;
+        canvas.write_text_role(
+            size + capacity + 2 + digits - number.len(),
+            row,
+            &number,
+            Role::Text,
+        )?;
     }
-
-    document.finish_with_execution(execution)
-}
-
-fn write_f64(line: &mut BudgetedWrappedText<'_>, value: f64) -> Result<()> {
-    if value.is_nan() {
-        line.push_str("NaN")
-    } else if value.is_infinite() {
-        line.push_str(if value.is_sign_negative() {
-            "-Infinity"
-        } else {
-            "Infinity"
-        })
-    } else {
-        line.write_fmt(format_args!("{value}"))
+    for (index, note) in notes.iter().enumerate() {
+        canvas.write_text_role(0, bottom + index, note.as_str(), Role::MutedText)?;
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::resource::AsciiResourcePolicy;
-    use merman_model::families::venn::{VennStyleEntryModel, VennSubsetModel, VennTextNodeModel};
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn renders_subsets_text_nodes_and_sorted_styles() {
-        let mut styles = BTreeMap::new();
-        styles.insert("stroke".to_string(), "black".to_string());
-        styles.insert("fill".to_string(), "blue".to_string());
-
-        let model = VennDiagramModel {
-            title: Some("Overlap".to_string()),
-            acc_title: Some("Set Overlap".to_string()),
-            acc_descr: Some("Two sets".to_string()),
-            subsets: vec![
-                VennSubsetModel {
-                    sets: vec!["A".to_string(), "B".to_string()],
-                    size: 10.5,
-                    label: Some("Both".to_string()),
-                },
-                VennSubsetModel {
-                    sets: vec!["C".to_string()],
-                    size: f64::INFINITY,
-                    label: None,
-                },
-                VennSubsetModel {
-                    sets: vec!["D".to_string()],
-                    size: f64::NEG_INFINITY,
-                    label: None,
-                },
-                VennSubsetModel {
-                    sets: vec!["E".to_string()],
-                    size: f64::NAN,
-                    label: None,
-                },
-            ],
-            text_nodes: vec![
-                VennTextNodeModel {
-                    sets: vec!["A".to_string()],
-                    id: "t1".to_string(),
-                    label: Some("Item".to_string()),
-                },
-                VennTextNodeModel {
-                    sets: vec!["B".to_string()],
-                    id: "t2".to_string(),
-                    label: None,
-                },
-            ],
-            style_entries: vec![VennStyleEntryModel {
-                targets: vec!["A".to_string()],
-                styles,
-            }],
-        };
-
-        let options = AsciiRenderOptions::ascii();
-        let policy = AsciiResourcePolicy::default();
-        let rendered = render_venn_diagram(&model, &options, AsciiExecution::for_test(&policy))
-            .expect("venn diagram should render");
-
-        assert!(rendered.contains("title(bytes=7)=\"Overlap\""));
-        assert!(rendered.contains("subsets:"));
-        assert!(rendered.contains("size=10.5"));
-        assert!(rendered.contains("size=Infinity"));
-        assert!(rendered.contains("size=-Infinity"));
-        assert!(rendered.contains("size=NaN"));
-        assert!(rendered.contains("label(bytes=4)=\"Both\""));
-        assert!(rendered.contains("textNodes:"));
-        assert!(rendered.contains("id(bytes=2)=\"t1\""));
-        assert!(rendered.contains("id(bytes=2)=\"t2\""));
-        assert!(rendered.contains("styleEntries:"));
-        let fill_pos = rendered
-            .find("key(bytes=4)=\"fill\"")
-            .expect("fill style should be emitted");
-        let stroke_pos = rendered
-            .find("key(bytes=6)=\"stroke\"")
-            .expect("stroke style should be emitted");
-        assert!(fill_pos < stroke_pos);
-    }
-
-    #[test]
-    fn renders_empty_model() {
-        let options = AsciiRenderOptions::ascii();
-        let policy = AsciiResourcePolicy::default();
-        let rendered = render_venn_diagram(
-            &VennDiagramModel::default(),
-            &options,
-            AsciiExecution::for_test(&policy),
-        )
-        .expect("empty venn diagram should render");
-        assert!(rendered.is_empty());
-    }
+    canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
 }

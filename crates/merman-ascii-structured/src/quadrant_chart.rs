@@ -1,342 +1,160 @@
-use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
-
-pub fn render_primary(
-    model: &merman_model::families::quadrant_chart::QuadrantChartDiagramModel,
-    ctx: FamilyContext<'_>,
-) -> crate::Result<RenderedPrimary> {
-    let options = &ctx.policies.options;
-
-    crate::render_quadrant_chart_model(model, options, &ctx.execution)
-        .map(RenderedPrimary::structured)
+mod reading {
+    include!("pie/reading.rs");
 }
-
-pub fn render_fallback(
-    _model: &merman_model::families::quadrant_chart::QuadrantChartDiagramModel,
-    ctx: FallbackContext<'_>,
-) -> crate::Result<String> {
-    (ctx.legacy)()
+mod points {
+    include!("quadrant_chart/points.rs");
 }
-
-use crate::Result;
-use crate::operation::AsciiExecution;
-use crate::options::AsciiRenderOptions;
-use crate::safe_text::{
-    BudgetedTextDocument, BudgetedWrappedText, push_document_field, push_line_field,
-    push_optional_document_field, push_wrapped_field,
+use points::Points;
+mod label {
+    include!("pie/label.rs");
+}
+use crate::{
+    AsciiColorRole as Role, AsciiRenderOptions, Result, canvas::Canvas, operation::AsciiExecution,
 };
-use merman_model::OperationPhase;
-use merman_model::families::quadrant_chart::{QuadrantChartDiagramModel, QuadrantChartStyles};
-
-const SUMMARY_WRAP_WIDTH: usize = 80;
-
+use label::label;
+use merman_ascii_core::{
+    output::{FallbackContext, FamilyContext, RenderedPrimary},
+    primitives::{CellPoint, CellRect, Glyphs},
+};
+use merman_model::{OperationPhase, families::quadrant_chart::QuadrantChartDiagramModel as Model};
+pub fn render_primary(model: &Model, ctx: FamilyContext<'_>) -> Result<RenderedPrimary> {
+    crate::render_quadrant_chart_model(model, &ctx.policies.options, &ctx.execution)
+        .map(RenderedPrimary::diagrammatic)
+}
+pub fn render_fallback(model: &Model, ctx: FallbackContext<'_>) -> Result<String> {
+    let mut doc = ctx.reading()?;
+    if let Some(title) = model.title.as_deref().or(ctx.family.source.title) {
+        doc.title(title)?;
+    }
+    let axes = &model.axes;
+    let titles = &model.quadrants;
+    for pair in [
+        (&axes.x_axis_left_text, &axes.x_axis_right_text),
+        (&axes.y_axis_bottom_text, &axes.y_axis_top_text),
+    ] {
+        if !pair.0.is_empty() || !pair.1.is_empty() {
+            doc.line(&format!("{} to {}", pair.0, pair.1))?;
+        }
+    }
+    for (index, title) in [
+        &titles.quadrant1_text,
+        &titles.quadrant2_text,
+        &titles.quadrant3_text,
+        &titles.quadrant4_text,
+    ]
+    .iter()
+    .enumerate()
+    {
+        if !title.is_empty() {
+            doc.line(&format!("Q{}  {title}", index + 1))?;
+        }
+    }
+    for point in &model.points {
+        doc.line(&format!("{} ({}, {})", point.text, point.x, point.y))?;
+    }
+    reading::finish(doc, ctx.family, ctx.max_width)
+}
 pub(super) fn render_quadrant_chart_diagram(
-    model: &QuadrantChartDiagramModel,
+    model: &Model,
     options: &AsciiRenderOptions,
     execution: AsciiExecution<'_>,
 ) -> Result<String> {
-    let layout_resources = execution.new_resource_context(OperationPhase::Layout);
-    let mut document = BudgetedTextDocument::from_resources(layout_resources, options);
-    execution.checkpoint(OperationPhase::Layout)?;
-    execution.rebind_resource_context(document.resources_mut(), OperationPhase::Emit);
-
-    push_optional_document_field(&mut document, "title", model.title.as_deref())?;
-    push_optional_document_field(&mut document, "accTitle", model.acc_title.as_deref())?;
-    push_optional_document_field(&mut document, "accDescr", model.acc_descr.as_deref())?;
-
-    document.push_line_with(|line| {
-        line.push_str("xAxis")?;
-        push_line_field(line, " ", "left", &model.axes.x_axis_left_text)?;
-        push_line_field(line, " ", "right", &model.axes.x_axis_right_text)
-    })?;
-    document.push_line_with(|line| {
-        line.push_str("yAxis")?;
-        push_line_field(line, " ", "bottom", &model.axes.y_axis_bottom_text)?;
-        push_line_field(line, " ", "top", &model.axes.y_axis_top_text)
-    })?;
-
-    push_document_field(&mut document, "quadrant1", &model.quadrants.quadrant1_text)?;
-    push_document_field(&mut document, "quadrant2", &model.quadrants.quadrant2_text)?;
-    push_document_field(&mut document, "quadrant3", &model.quadrants.quadrant3_text)?;
-    push_document_field(&mut document, "quadrant4", &model.quadrants.quadrant4_text)?;
-
-    if !model.points.is_empty() {
-        document.push_line("points")?;
-        for point in &model.points {
-            execution.checkpoint(OperationPhase::Emit)?;
-            document.resources_mut().charge_layout_work(1)?;
-            document.push_wrapped_prefixed_line_with(
-                "  - ",
-                "    ",
-                SUMMARY_WRAP_WIDTH,
-                |line| {
-                    push_wrapped_field(line, "", "text", &point.text)?;
-                    line.push_str(" x=")?;
-                    write_f64(line, point.x)?;
-                    line.push_str(" y=")?;
-                    write_f64(line, point.y)?;
-                    if let Some(quadrant) = classify_quadrant(point.x, point.y) {
-                        line.push_str(" quadrant=")?;
-                        line.push_str(quadrant)?;
-                    }
-                    if let Some(class_name) = point.class_name.as_deref() {
-                        push_wrapped_field(line, " ", "className", class_name)?;
-                    }
-                    push_styles(line, &point.styles)
-                },
-            )?;
+    let resources = execution.new_resource_context(OperationPhase::Layout);
+    let title = label(
+        model.title.as_deref().unwrap_or_default(),
+        options,
+        &resources,
+    )?;
+    let header = usize::from(title.width() > 0);
+    let axes = &model.axes;
+    let titles = &model.quadrants;
+    let measure = |name: &str| label(name, options, &resources);
+    let left = measure(&axes.x_axis_left_text)?;
+    let right = measure(&axes.x_axis_right_text)?;
+    let high = measure(&axes.y_axis_top_text)?;
+    let low = measure(&axes.y_axis_bottom_text)?;
+    let corners = [
+        measure(&titles.quadrant2_text)?,
+        measure(&titles.quadrant1_text)?,
+        measure(&titles.quadrant3_text)?,
+        measure(&titles.quadrant4_text)?,
+    ];
+    let half = (execution.max_width().unwrap_or(67).clamp(33, 101) - 1) / 2;
+    let half = half
+        .max(corners.iter().map(|name| name.width()).max().unwrap_or(0) + 4)
+        .max(left.width())
+        .max(right.width());
+    let edge = 2 * half;
+    let top = header + usize::from(high.width() > 0);
+    let middle = top + 6;
+    let bottom = top + 12;
+    let footer =
+        bottom + 1 + usize::from(low.width() > 0) + usize::from(left.width() + right.width() > 0);
+    let glyphs = Glyphs::new(options);
+    let mut points = Points::new(CellRect::new(1, top + 2, edge - 1, 9));
+    for (index, point) in model.points.iter().enumerate() {
+        points.add(
+            measure(&point.text)?,
+            point.x,
+            point.y,
+            Role::ChartSeries(index),
+        );
+    }
+    points.arrange(
+        glyphs.markers[0],
+        vec![CellRect::new(half, top, 1, 13)],
+        &resources,
+    )?;
+    let width = (edge + 1)
+        .max(title.width())
+        .max(low.width())
+        .max(high.width())
+        .max(points.legend.iter().map(String::len).max().unwrap_or(0));
+    let mut canvas = Canvas::try_with_controlled_resources(
+        width,
+        footer + points.legend.len(),
+        options.terminal_width_profile,
+        &resources,
+    )?;
+    canvas.write_text_role(0, 0, title.as_str(), Role::Title)?;
+    canvas.write_text_role(0, header, high.as_str(), Role::ChartAxis)?;
+    canvas.write_text_role(0, bottom + 1, low.as_str(), Role::ChartAxis)?;
+    canvas.write_text_role(0, footer - 1, left.as_str(), Role::ChartAxis)?;
+    canvas.write_text_role(
+        edge + 1 - right.width(),
+        footer - 1,
+        right.as_str(),
+        Role::ChartAxis,
+    )?;
+    for col in [0, half, edge] {
+        for row in top..=bottom {
+            canvas.try_set_role(col, row, glyphs.vertical, Role::ChartAxis)?;
         }
     }
-
-    if !model.classes.is_empty() {
-        document.push_line("classes")?;
-        for (name, styles) in &model.classes {
-            execution.checkpoint(OperationPhase::Emit)?;
-            document.resources_mut().charge_layout_work(1)?;
-            document.push_wrapped_prefixed_line_with(
-                "  - ",
-                "    ",
-                SUMMARY_WRAP_WIDTH,
-                |line| {
-                    push_wrapped_field(line, "", "name", name)?;
-                    push_styles(line, styles)
-                },
-            )?;
+    let [tl, tr, bl, br] = glyphs.sharp;
+    let [west, north, east, south] = glyphs.tees;
+    for (row, joints) in [
+        (top, [tl, north, tr]),
+        (middle, [west, glyphs.cross, east]),
+        (bottom, [bl, south, br]),
+    ] {
+        resources.charge_layout_work(edge)?;
+        for col in 0..=edge {
+            canvas.try_set_role(col, row, glyphs.horizontal, Role::ChartAxis)?;
+        }
+        for (col, joint) in [0, half, edge].into_iter().zip(joints) {
+            canvas.try_set_role(col, row, joint, Role::ChartAxis)?;
         }
     }
-
-    document.finish_with_execution(execution)
-}
-
-fn classify_quadrant(x: f64, y: f64) -> Option<&'static str> {
-    if !x.is_finite() || !y.is_finite() {
-        return None;
-    }
-    Some(match (x >= 0.5, y >= 0.5) {
-        (true, true) => "Q1",
-        (false, true) => "Q2",
-        (false, false) => "Q3",
-        (true, false) => "Q4",
-    })
-}
-
-fn push_styles(line: &mut BudgetedWrappedText<'_>, styles: &QuadrantChartStyles) -> Result<()> {
-    if let Some(radius) = styles.radius {
-        line.push_str(" radius=")?;
-        write_f64(line, radius)?;
-    }
-    if let Some(color) = styles.color.as_deref() {
-        push_wrapped_field(line, " ", "color", color)?;
-    }
-    if let Some(stroke_color) = styles.stroke_color.as_deref() {
-        push_wrapped_field(line, " ", "strokeColor", stroke_color)?;
-    }
-    if let Some(stroke_width) = styles.stroke_width.as_deref() {
-        push_wrapped_field(line, " ", "strokeWidth", stroke_width)?;
-    }
-    Ok(())
-}
-
-fn write_f64(line: &mut BudgetedWrappedText<'_>, value: f64) -> Result<()> {
-    if value.is_nan() {
-        line.push_str("NaN")
-    } else if value.is_infinite() {
-        line.push_str(if value.is_sign_negative() {
-            "-Infinity"
+    for (index, name) in corners.iter().enumerate() {
+        let col = if index % 2 == 0 {
+            2
         } else {
-            "Infinity"
-        })
-    } else {
-        line.write_fmt(format_args!("{value}"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::resource::AsciiResourcePolicy;
-    use merman_model::families::quadrant_chart::{
-        QuadrantChartAxesModel, QuadrantChartPointModel, QuadrantChartQuadrantsModel,
-    };
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn renders_axes_quadrants_points_and_classes() {
-        let mut classes = BTreeMap::new();
-        classes.insert(
-            "vip".to_string(),
-            QuadrantChartStyles {
-                radius: Some(6.0),
-                color: Some("#111".to_string()),
-                ..Default::default()
-            },
-        );
-        let model = QuadrantChartDiagramModel {
-            title: Some("Road".to_string()),
-            acc_title: Some("AccT".to_string()),
-            acc_descr: Some("AccD".to_string()),
-            axes: QuadrantChartAxesModel {
-                x_axis_left_text: "Low".to_string(),
-                x_axis_right_text: "High".to_string(),
-                y_axis_bottom_text: "Small".to_string(),
-                y_axis_top_text: "Large".to_string(),
-            },
-            quadrants: QuadrantChartQuadrantsModel {
-                quadrant1_text: "Do".to_string(),
-                quadrant2_text: "Plan".to_string(),
-                quadrant3_text: "Drop".to_string(),
-                quadrant4_text: "Delegate".to_string(),
-            },
-            points: vec![
-                QuadrantChartPointModel {
-                    text: "Alpha".to_string(),
-                    x: 0.5,
-                    y: 0.5,
-                    class_name: Some("vip".to_string()),
-                    styles: QuadrantChartStyles {
-                        radius: Some(8.0),
-                        color: Some("#ff0000".to_string()),
-                        stroke_color: Some("#000000".to_string()),
-                        stroke_width: Some("2px".to_string()),
-                    },
-                },
-                QuadrantChartPointModel {
-                    text: "Beta".to_string(),
-                    x: 0.2,
-                    y: 0.8,
-                    class_name: None,
-                    styles: QuadrantChartStyles::default(),
-                },
-                QuadrantChartPointModel {
-                    text: "Gamma".to_string(),
-                    x: 0.1,
-                    y: 0.1,
-                    class_name: None,
-                    styles: QuadrantChartStyles::default(),
-                },
-                QuadrantChartPointModel {
-                    text: "Delta".to_string(),
-                    x: 0.9,
-                    y: 0.2,
-                    class_name: None,
-                    styles: QuadrantChartStyles::default(),
-                },
-            ],
-            classes,
+            edge - 1 - name.width()
         };
-        let policy = AsciiResourcePolicy::default();
-        let rendered = render_quadrant_chart_diagram(
-            &model,
-            &AsciiRenderOptions::ascii(),
-            AsciiExecution::for_test(&policy),
-        )
-        .unwrap();
-
-        assert!(rendered.contains("title(bytes=4)=\"Road\""), "{rendered}");
-        assert!(
-            rendered.contains("accTitle(bytes=4)=\"AccT\""),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("accDescr(bytes=4)=\"AccD\""),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("xAxis left(bytes=3)=\"Low\" right(bytes=4)=\"High\""),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("yAxis bottom(bytes=5)=\"Small\" top(bytes=5)=\"Large\""),
-            "{rendered}"
-        );
-        assert!(rendered.contains("quadrant1(bytes=2)=\"Do\""), "{rendered}");
-        assert!(
-            rendered.contains("quadrant2(bytes=4)=\"Plan\""),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("quadrant3(bytes=4)=\"Drop\""),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("quadrant4(bytes=8)=\"Delegate\""),
-            "{rendered}"
-        );
-        assert!(rendered.contains("quadrant=Q1"), "{rendered}");
-        assert!(rendered.contains("quadrant=Q2"), "{rendered}");
-        assert!(rendered.contains("quadrant=Q3"), "{rendered}");
-        assert!(rendered.contains("quadrant=Q4"), "{rendered}");
-        assert!(
-            rendered.contains("className(bytes=3)=\"vip\""),
-            "{rendered}"
-        );
-        assert!(rendered.contains("radius=8"), "{rendered}");
-        assert!(
-            rendered.contains("color(bytes=7)=\"#ff0000\""),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("strokeColor(bytes=7)=\"#000000\""),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("strokeWidth(bytes=3)=\"2px\""),
-            "{rendered}"
-        );
-        assert!(rendered.contains("\nclasses\n"), "{rendered}");
-        assert!(rendered.contains("name(bytes=3)=\"vip\""), "{rendered}");
-        assert!(rendered.contains("radius=6"), "{rendered}");
-        assert!(rendered.contains("color(bytes=4)=\"#111\""), "{rendered}");
+        let row = if index < 2 { top + 1 } else { bottom - 1 };
+        canvas.write_text_role(col, row, name.as_str(), Role::Section)?;
     }
-
-    #[test]
-    fn omits_quadrant_for_non_finite_points_and_escapes_text() {
-        let model = QuadrantChartDiagramModel {
-            title: None,
-            acc_title: None,
-            acc_descr: None,
-            axes: QuadrantChartAxesModel {
-                x_axis_left_text: String::new(),
-                x_axis_right_text: String::new(),
-                y_axis_bottom_text: String::new(),
-                y_axis_top_text: String::new(),
-            },
-            quadrants: QuadrantChartQuadrantsModel {
-                quadrant1_text: String::new(),
-                quadrant2_text: String::new(),
-                quadrant3_text: String::new(),
-                quadrant4_text: String::new(),
-            },
-            points: vec![
-                QuadrantChartPointModel {
-                    text: "bad\x1b[31m".to_string(),
-                    x: f64::NAN,
-                    y: f64::INFINITY,
-                    class_name: None,
-                    styles: QuadrantChartStyles::default(),
-                },
-                QuadrantChartPointModel {
-                    text: "neg".to_string(),
-                    x: f64::NEG_INFINITY,
-                    y: 0.5,
-                    class_name: None,
-                    styles: QuadrantChartStyles::default(),
-                },
-            ],
-            classes: BTreeMap::new(),
-        };
-        let policy = AsciiResourcePolicy::default();
-        let rendered = render_quadrant_chart_diagram(
-            &model,
-            &AsciiRenderOptions::ascii(),
-            AsciiExecution::for_test(&policy),
-        )
-        .unwrap();
-
-        assert!(rendered.contains("x=NaN"), "{rendered}");
-        assert!(rendered.contains("y=Infinity"), "{rendered}");
-        assert!(rendered.contains("x=-Infinity"), "{rendered}");
-        assert!(!rendered.contains("quadrant="), "{rendered}");
-        assert!(!rendered.contains("classes"), "{rendered}");
-        assert!(!rendered.contains('\x1b'), "{rendered:?}");
-    }
+    points.draw(&mut canvas, footer)?;
+    canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
 }

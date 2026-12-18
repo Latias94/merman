@@ -1,22 +1,14 @@
-//! An elapsed-time axis over resolved model facts; this module never schedules tasks.
-
-use super::{
-    GanttSectionKey, GanttTaskIndex, format_resolved_date, invalid_task_section_occurrence,
+use super::{GanttSectionKey, GanttTaskIndex, format_resolved_date};
+use crate::{
+    AsciiColorRole as Role, AsciiRenderOptions, Result, canvas::Canvas, operation::AsciiExecution,
+    resource::ResourceContext,
 };
-use crate::operation::AsciiExecution;
-use crate::resource::ResourceContext;
-use crate::safe_text::{
-    BudgetedTextDocument, BudgetedTextLine, terminal_single_line_text_requires_normalization,
-};
-use crate::text::display_width_with_profile;
-use crate::{AsciiCharset, AsciiRenderOptions, Result};
-use merman_model::OperationPhase;
-use merman_model::families::gantt::GanttTerminalView;
-use merman_model::time::LocalTimeZone;
-
-const LABEL_WIDTH: usize = 26;
-const MIN_WIDTH: usize = 60;
-const MAX_WIDTH: usize = 120;
+use merman_ascii_core::primitives::Glyphs;
+use merman_model::{families::gantt::GanttTerminalView, time::LocalTimeZone};
+mod label {
+    include!("../pie/label.rs");
+}
+use label::label;
 
 #[derive(Clone, Copy)]
 pub(super) struct Domain {
@@ -30,11 +22,6 @@ pub(super) fn domain(
     resources: &ResourceContext,
 ) -> Result<Option<Domain>> {
     resources.checkpoint()?;
-    // Compact changes row ownership in Mermaid. Until that layout has its own terminal
-    // contract, retain its complete records rather than substitute independent task rows.
-    if !model.metadata().display_mode.is_empty() {
-        return Ok(None);
-    }
     if let Some(index) = index {
         // Group frames may not reorder authored task rows. Detached models can assign sections
         // backwards even while their order fields appear canonical; preserve those as records.
@@ -66,7 +53,6 @@ pub(super) fn domain(
         resources.charge_layout_work(1)?;
         let task = view.semantic;
         if !task.processed
-            || task.vert
             || task.end_ms < task.start_ms
             || usize::try_from(task.order).ok() != Some(index)
             || view
@@ -86,7 +72,7 @@ pub(super) fn domain(
             },
         });
     }
-    Ok(domain.filter(|domain| domain.start < domain.end))
+    Ok(domain)
 }
 
 struct Axis {
@@ -97,6 +83,9 @@ struct Axis {
 impl Axis {
     /// Doubled instants keep odd-millisecond milestone midpoints exact before rounding.
     fn position(&self, twice_ms: i128) -> usize {
+        if self.domain.start == self.domain.end {
+            return 0;
+        }
         let offset = (twice_ms - i128::from(self.domain.start) * 2) as u128;
         let span = (i128::from(self.domain.end) - i128::from(self.domain.start)) as u128 * 2;
         ((offset * (self.cells - 1) as u128 + span / 2) / span) as usize
@@ -105,201 +94,186 @@ impl Axis {
 
 pub(super) fn write(
     model: GanttTerminalView<'_>,
-    index: Option<&GanttTaskIndex<'_>>,
     domain: Domain,
-    local_time_zone: &LocalTimeZone,
+    zone: &LocalTimeZone,
     options: &AsciiRenderOptions,
-    document: &mut BudgetedTextDocument,
     execution: AsciiExecution<'_>,
-) -> Result<()> {
-    let width = execution
+    resources: &ResourceContext,
+) -> Result<String> {
+    let meta = model.metadata();
+    let title = label(
+        meta.title.as_deref().unwrap_or_default(),
+        options,
+        resources,
+    )?;
+    let header = usize::from(title.width() > 0);
+    let mut names = 0;
+    let mut ranges = 0;
+    let mut rows = Vec::new();
+    let mut previous = None;
+    for view in model.tasks() {
+        let task = view.semantic;
+        let section = (task.section_index, task.section.as_str());
+        if previous != Some(section) && !task.section.is_empty() {
+            rows.push((label(&task.section, options, resources)?, None));
+        }
+        previous = Some(section);
+        let name = label(&task.task, options, resources)?;
+        names = names.max(name.width());
+        let start = short_date(task.start_ms, zone, domain);
+        let end = short_date(view.render_end_ms.unwrap_or(task.end_ms), zone, domain);
+        let range = if task.milestone || task.vert {
+            short_date(
+                i128::midpoint(i128::from(task.start_ms), i128::from(task.end_ms)) as i64,
+                zone,
+                domain,
+            )
+        } else {
+            format!("{start} - {end}")
+        };
+        ranges = ranges.max(range.len());
+        rows.push((name, Some((view, range))));
+    }
+    let left = (names + 2).max(6);
+    let fixed = left + ranges + 2;
+    let cells = execution
         .max_width()
         .unwrap_or(80)
-        .clamp(MIN_WIDTH, MAX_WIDTH);
-    let axis = Axis {
-        domain,
-        cells: width - LABEL_WIDTH - 4,
-    };
-    let resources = document.resources_mut();
-    let grid_rows = resources.checked_grid_add(model.tasks().len(), 1)?;
-    resources.grid_extent(width, grid_rows)?;
-    resources.charge_layout_work_product(grid_rows, axis.cells)?;
-    execution.rebind_resource_context(document.resources_mut(), OperationPhase::Emit);
-    wrapped(document, width, "Gantt timeline (elapsed time)")?;
-    let start = format_axis_endpoint(domain.start, local_time_zone);
-    let end = format_axis_endpoint(domain.end, local_time_zone);
-    document.push_wrapped_prefixed_line_with("", "  ", width, |line| {
-        line.push_str("From ")?;
-        line.push_str(&start)?;
-        line.push_str(" to ")?;
-        line.push_str(&end)?;
-        Ok(())
-    })?;
-    let span = (i128::from(domain.end) - i128::from(domain.start)) as u128;
-    let cell_ms = span.div_ceil((axis.cells - 1) as u128);
-    document.push_wrapped_prefixed_line_with("", "  ", width, |line| {
-        line.write_fmt(format_args!(
-            "Endpoints rounded to cells; <= {cell_ms} ms/cell."
-        ))
-    })?;
-    document.push_line_with(|line| {
-        repeat(line, " ", LABEL_WIDTH)?;
-        line.push_str(" | ")?;
-        line.push_str("start")?;
-        repeat(line, " ", axis.cells / 2 - 6)?;
-        line.push_str("50%")?;
-        repeat(line, " ", axis.cells - axis.cells / 2 - 5)?;
-        line.push_str("end|")
-    })?;
-
-    let metadata = model.metadata();
-    if let Some(index) = index {
-        for (section_index, section) in metadata.sections.iter().enumerate() {
-            section_heading(document, width, Some(section_index), section)?;
-            if let Some(tasks) = index
-                .tasks_by_section
-                .get(&GanttSectionKey::Declared(section_index))
-            {
-                for &task in tasks {
-                    write_task(model, task, &axis, options, document)?;
-                }
-            }
+        .saturating_sub(fixed)
+        .clamp(22, 72);
+    let axis = Axis { domain, cells };
+    let width = (fixed + cells)
+        .max(title.width())
+        .max(rows.iter().map(|row| row.0.width()).max().unwrap_or(0));
+    let height = header + 2 + rows.len();
+    resources.charge_layout_work_product(cells, height)?;
+    let mut canvas = Canvas::try_with_controlled_resources(
+        width,
+        height,
+        options.terminal_width_profile,
+        resources,
+    )?;
+    canvas.write_text_role(0, 0, title.as_str(), Role::Title)?;
+    let glyphs = Glyphs::new(options);
+    let ascii = glyphs.horizontal == '-';
+    for col in 0..cells {
+        canvas.try_set_role(left + col, header + 1, glyphs.horizontal, Role::ChartAxis)?;
+    }
+    let divisions = (cells / 12).clamp(2, 5);
+    let mut previous_end = 0;
+    for tick in 0..=divisions {
+        let instant = domain.start.saturating_add_unsigned(
+            (domain.end.abs_diff(domain.start) as u128 * tick as u128 / divisions as u128) as u64,
+        );
+        let col = axis.position(i128::from(instant) * 2);
+        let date = short_date(instant, zone, domain);
+        let start = col
+            .saturating_sub(date.len() / 2)
+            .min(cells.saturating_sub(date.len()));
+        if start < previous_end {
+            continue;
         }
-        for &section in &index.orphan_section_order {
-            section_heading(document, width, None, section)?;
-            if let Some(tasks) = index
-                .tasks_by_section
-                .get(&GanttSectionKey::Orphan(section))
-            {
-                for &task in tasks {
-                    write_task(model, task, &axis, options, document)?;
-                }
-            }
-        }
-    } else {
-        let mut section = None;
-        for (index, view) in model.tasks().enumerate() {
-            let task = view.semantic;
-            if section != Some(task.section.as_str()) {
-                section = Some(task.section.as_str());
-                if !task.section.is_empty() {
-                    section_heading(document, width, None, &task.section)?;
-                }
-            }
-            write_task(model, index, &axis, options, document)?;
+        canvas.write_text_role(left + start, header, &date, Role::ChartAxis)?;
+        canvas.try_set_role(left + col, header + 1, glyphs.tees[1], Role::ChartAxis)?;
+        previous_end = start + date.len() + 1;
+    }
+    let today = merman_model::runtime::RuntimePolicy::deterministic()
+        .begin_operation()
+        .ok()
+        .map(|clock| clock.unix_millis());
+    if let Some(instant) = today.filter(|instant| {
+        meta.today_marker != "off" && (domain.start..=domain.end).contains(instant)
+    }) {
+        let col = left + axis.position(i128::from(instant) * 2);
+        canvas.write_text_role(0, header, "Today", Role::StatusEmphasis)?;
+        canvas.try_set_role(col, header + 1, '!', Role::StatusEmphasis)?;
+        for row in header + 2..height {
+            canvas.try_set_role(col, row, glyphs.vertical, Role::MutedText)?;
         }
     }
-    wrapped(
-        document,
-        width,
-        "D done; A active; ! critical; o milestone; * collapsed interval.",
-    )?;
-    wrapped(
-        document,
-        width,
-        "Long or unsafe labels use their T key; exact task records follow.",
-    )?;
-    wrapped(
-        document,
-        width,
-        "Bars end at visible end; dependencies use scheduled end in records.",
-    )
-}
-
-fn section_heading(
-    document: &mut BudgetedTextDocument,
-    width: usize,
-    index: Option<usize>,
-    section: &str,
-) -> Result<()> {
-    document.push_wrapped_prefixed_line_with("", "  ", width, |line| {
-        if let Some(index) = index {
-            line.write_fmt(format_args!("Section {}: ", index + 1))?;
+    for (index, (name, entry)) in rows.into_iter().enumerate() {
+        let row = header + 2 + index;
+        let Some((view, range)) = entry else {
+            canvas.write_text_role(0, row, name.as_str(), Role::Section)?;
+            continue;
+        };
+        let task = view.semantic;
+        let (mark, role) = if task.milestone {
+            (if ascii { '*' } else { '◆' }, Role::ChartSeries(4))
+        } else if task.vert {
+            (glyphs.vertical, Role::EdgeLine)
+        } else if task.crit {
+            (if ascii { '!' } else { '▓' }, Role::ChartSeries(2))
+        } else if task.done {
+            (if ascii { '=' } else { '░' }, Role::MutedText)
+        } else if task.active {
+            (if ascii { '#' } else { '█' }, Role::StatusEmphasis)
         } else {
-            line.push_str("Section: ")?;
+            (if ascii { '+' } else { '▒' }, Role::ChartSeries(0))
+        };
+        canvas.write_text_role(0, row, name.as_str(), Role::Text)?;
+        canvas.write_text_role(left + cells + 2, row, &range, role)?;
+        if task.milestone || task.vert {
+            let col = left + axis.position(i128::from(task.start_ms) + i128::from(task.end_ms));
+            if task.vert {
+                for at in header + 2..height {
+                    canvas.try_set_role(col, at, mark, role)?;
+                }
+            }
+            canvas.try_set_role(col, row, mark, role)?;
+        } else {
+            let first = axis.position(i128::from(task.start_ms) * 2);
+            let last = axis.position(i128::from(view.render_end_ms.unwrap_or(task.end_ms)) * 2);
+            for col in first..last.max(first + 1) {
+                canvas.try_set_role(left + col, row, mark, role)?;
+            }
         }
-        line.push_quoted_text(section)
-    })
-}
-
-fn write_task(
-    model: GanttTerminalView<'_>,
-    index: usize,
-    axis: &Axis,
-    options: &AsciiRenderOptions,
-    document: &mut BudgetedTextDocument,
-) -> Result<()> {
-    let view = model
-        .task(index)
-        .ok_or_else(invalid_task_section_occurrence)?;
-    let task = view.semantic;
-    let prefix = format!(
-        "T{} {}{}{} ",
-        index + 1,
-        if task.done { "D" } else { " " },
-        if task.active { "A" } else { " " },
-        if task.crit { "!" } else { " " },
-    );
-    let resources = document.resources_mut();
-    let safe_label = !terminal_single_line_text_requires_normalization(&task.task, resources)?
-        && !task.task.contains('|');
-    let label = if safe_label
-        && display_width_with_profile(&task.task, options.terminal_width_profile)
-            <= LABEL_WIDTH.saturating_sub(prefix.len())
-    {
-        task.task.as_str()
-    } else {
-        ""
-    };
-    let label_width = display_width_with_profile(label, options.terminal_width_profile);
-    let start = axis.position(i128::from(task.start_ms) * 2);
-    let end = axis.position(i128::from(view.render_end_ms.unwrap_or(task.end_ms)) * 2);
-    let milestone = axis.position(i128::from(task.start_ms) + i128::from(task.end_ms));
-    let horizontal = match options.structural_charset() {
-        AsciiCharset::Ascii => "=",
-        _ => "─",
-    };
-    document.push_line_with(|line| {
-        line.push_str(&prefix)?;
-        line.push_str(label)?;
-        repeat(line, " ", LABEL_WIDTH - prefix.len() - label_width)?;
-        line.push_str(" | ")?;
-        for column in 0..axis.cells {
-            let symbol = if task.milestone {
-                if column == milestone { "o" } else { " " }
-            } else if start == end && column == start {
-                "*"
-            } else if column == start {
-                "["
-            } else if column == end {
-                "]"
-            } else if column > start && column < end {
-                horizontal
-            } else {
-                " "
-            };
-            line.push_str(symbol)?;
-        }
-        line.push_str("|")
-    })
-}
-
-fn repeat(line: &mut BudgetedTextLine<'_>, symbol: &str, count: usize) -> Result<()> {
-    for _ in 0..count {
-        line.push_str(symbol)?;
     }
-    Ok(())
+    canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
 }
-
-fn wrapped(document: &mut BudgetedTextDocument, width: usize, text: &str) -> Result<()> {
-    document.push_wrapped_prefixed_line_with("", "  ", width, |line| line.push_str(text))
-}
-
-fn format_axis_endpoint(ms: i64, local_time_zone: &LocalTimeZone) -> String {
-    local_time_zone
-        .at_instant(ms)
-        .map(format_axis_local)
-        .unwrap_or_else(|| format!("{ms} ms since Unix epoch"))
+fn short_date(ms: i64, zone: &LocalTimeZone, domain: Domain) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let Some(local) = zone.at_instant(ms) else {
+        return format!("{ms} ms");
+    };
+    if local.offset().seconds() % 60 != 0 {
+        return format_axis_local(local);
+    }
+    if domain.end.abs_diff(domain.start) < 86_400_000 {
+        let date = local.local_datetime();
+        if domain.end.abs_diff(domain.start) < 1000 || date.millisecond() != 0 {
+            return format!(
+                "{:02}:{:02}:{:02}.{:03}",
+                date.hour(),
+                date.minute(),
+                date.second(),
+                date.millisecond()
+            );
+        }
+        return format!(
+            "{:02}:{:02}:{:02}",
+            date.hour(),
+            date.minute(),
+            date.second()
+        );
+    }
+    if domain.end.abs_diff(domain.start) > 31_536_000_000
+        || zone
+            .at_instant(domain.start)
+            .map(|instant| instant.date().year())
+            != zone
+                .at_instant(domain.end)
+                .map(|instant| instant.date().year())
+    {
+        return local.date().to_string();
+    }
+    format!(
+        "{} {}",
+        MONTHS[local.date().month0() as usize],
+        local.date().day()
+    )
 }
 
 fn format_axis_local(local: merman_model::time::OffsetDateTime) -> String {

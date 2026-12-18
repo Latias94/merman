@@ -1,3 +1,6 @@
+mod label {
+    include!("../pie/label.rs");
+}
 mod disclosure;
 mod empty;
 
@@ -160,13 +163,6 @@ impl ChartOrientation {
     const fn is_horizontal(self) -> bool {
         matches!(self, Self::Horizontal)
     }
-
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Vertical => "vertical",
-            Self::Horizontal => "horizontal",
-        }
-    }
 }
 
 pub(crate) fn render_xychart_diagram_with_resolved_policy(
@@ -175,9 +171,93 @@ pub(crate) fn render_xychart_diagram_with_resolved_policy(
     layout: XyChartLayoutPolicy,
     execution: AsciiExecution<'_>,
 ) -> Result<String> {
+    if options.charset == crate::AsciiCharset::Ascii {
+        let resources = execution.new_resource_context(OperationPhase::Layout);
+        if let Some(ascii) = ascii_model(model, options, &resources)? {
+            return render_xychart_diagram_controlled(
+                &XyChartView::new(&ascii, model.display),
+                options,
+                layout,
+                execution,
+            );
+        }
+    }
     render_xychart_diagram_controlled(model, options, layout, execution)
 }
 
+fn ascii_model(
+    model: &XyChartView<'_>,
+    options: &AsciiRenderOptions,
+    resources: &ResourceContext,
+) -> Result<Option<merman_model::families::xy_chart::XyChartDiagramModel>> {
+    let mut converted = std::collections::HashMap::new();
+    let mut scan = |text: &str| -> Result<()> {
+        resources.charge_layout_work(text.len() + 1)?;
+        if !text.is_ascii() {
+            let safe = label::label(text, options, resources)?;
+            converted.insert(text.to_string(), safe.as_str().to_string());
+        }
+        Ok(())
+    };
+    scan(model.title.as_deref().unwrap_or_default())?;
+    for axis in [&model.x_axis, &model.y_axis] {
+        scan(axis_title(axis))?;
+        if let XyChartAxisModel::Band { categories, .. } = axis {
+            for name in categories {
+                scan(name)?;
+            }
+        }
+    }
+    for series in &model.plots {
+        scan(series.title.as_deref().unwrap_or_default())?;
+        for (name, _) in &series.data {
+            scan(name)?;
+        }
+        for name in &series.point_labels {
+            scan(name)?;
+        }
+    }
+    if converted.is_empty() {
+        return Ok(None);
+    }
+    resources.charge_layout_work(model.acc_title.as_deref().map_or(0, str::len))?;
+    resources.charge_layout_work(model.acc_descr.as_deref().map_or(0, str::len))?;
+    for plot in &model.plots {
+        resources.charge_layout_work(plot.values.len())?;
+    }
+    let mut ascii = model.semantic.clone();
+    let replace = |name: &mut String| {
+        if let Some(value) = converted.get(name) {
+            name.clone_from(value);
+        }
+    };
+    if let Some(title) = &mut ascii.title {
+        replace(title);
+    }
+    for axis in [&mut ascii.x_axis, &mut ascii.y_axis] {
+        match axis {
+            XyChartAxisModel::Linear { title, .. } => replace(title),
+            XyChartAxisModel::Band { title, categories } => {
+                replace(title);
+                for name in categories {
+                    replace(name);
+                }
+            }
+        }
+    }
+    for series in &mut ascii.plots {
+        if let Some(title) = &mut series.title {
+            replace(title);
+        }
+        for (name, _) in &mut series.data {
+            replace(name);
+        }
+        for name in &mut series.point_labels {
+            replace(name);
+        }
+    }
+    Ok(Some(ascii))
+}
 #[cfg(test)]
 pub(crate) fn render_xychart_diagram_with_resources(
     model: &XyChartDiagramRenderModel,
@@ -268,6 +348,13 @@ fn render_xychart_diagram_controlled_with_base(
     // needed to decide whether the plot itself fits the configured grid.
     execution.checkpoint(merman_model::OperationPhase::Layout)?;
     let plan = TerminalChartPlan::build(model, cardinality, horizontal, &mut resources)?;
+    let mut plot_area = plot_area;
+    let plot_extent = if !horizontal && plan.y_range.crosses_zero() {
+        plot_area.vertical_height = resources.checked_grid_add(plot_area.vertical_height, 1)?;
+        plot_area.vertical_plot_extent(cardinality.slot_count(), &resources)?
+    } else {
+        plot_extent
+    };
     let geometry = PlotGeometry {
         area: plot_area,
         extent: plot_extent,
@@ -329,7 +416,17 @@ fn render_chart(
         &mut layout,
     )?;
     let compact_labels = model.display.show_data_label && uses_compact_bar_data_labels(model);
-    disclosure.values |= model.display.show_data_label && !compact_labels;
+    disclosure.band_domain &= model.display.x_axis.show_label
+        && !horizontal
+        && plan.category_labels.iter().any(|category| {
+            display_width_with_profile(category, options.terminal_width_profile)
+                > area.category_band_width
+        });
+    disclosure.values = (model.display.show_data_label && !compact_labels)
+        || model
+            .plots
+            .iter()
+            .any(|series| !series.point_labels.is_empty());
     let outside_labels = compact_labels && model.display.show_data_label_outside_bar;
     let outside_vertical = outside_labels && !horizontal;
     let axis_mark = vertical_axis_mark(side, chars);
@@ -357,7 +454,7 @@ fn render_chart(
         .then(|| nonempty_axis_title(&model.y_axis))
         .flatten();
     let title = model.title.as_deref().filter(|_| model.display.show_title);
-    let legend = plan.series.len() > 1;
+    let legend = !plan.series.is_empty();
     let extra_rows = [
         title.is_some(),
         y_title.is_some(),
@@ -380,12 +477,15 @@ fn render_chart(
     let y_ticks = (side.show_label && !horizontal)
         .then(|| vertical_tick_labels(plan.y_range, area, resources))
         .transpose()?;
-    let min_label = y_ticks.as_ref().map(|_| {
-        format_tick_number(
-            plan.y_range.min,
-            plan.y_range.step_for(area.vertical_height),
-        )
-    });
+    let min_label = y_ticks
+        .as_ref()
+        .filter(|_| !plan.y_range.crosses_zero())
+        .map(|_| {
+            format_tick_number(
+                plan.y_range.min,
+                plan.y_range.step_for(area.vertical_height),
+            )
+        });
     let gutter = if horizontal && side.show_label {
         horizontal_label_gutter(
             &plan.horizontal_axis_labels,
@@ -416,10 +516,7 @@ fn render_chart(
     if let Some(title) = y_title {
         push_title_display_line(&mut out, TitleOwner::YAxis, title)?;
     }
-    if legend {
-        let line = legend_line(plan, chars, &out, &emit)?;
-        out.push(line)?;
-    }
+
     if outside_vertical {
         let labels = compact_bar_value_labels(plan, &emit)?;
         push_bands(
@@ -584,6 +681,9 @@ fn render_chart(
     if let Some(title) = x_title {
         push_title_display_line(&mut out, TitleOwner::XAxis, title)?;
     }
+    if legend {
+        out.push(legend_line(plan, chars, &out, &emit)?)?;
+    }
     push_value_disclosure_lines(&mut out, model, plan, chars, disclosure)?;
     let tick_cells = if horizontal && bottom.show_label {
         extent.width()
@@ -633,8 +733,8 @@ fn legend_line(
             }
         }
         let kind = match series.plot_type {
-            XyChartPlotType::Bar => "Bar",
-            XyChartPlotType::Line => "Line",
+            XyChartPlotType::Bar => "bar",
+            XyChartPlotType::Line => "line",
         };
         let label = format!("{kind} {}", series.kind_index + 1);
         out.write_text(&mut line, &label, AsciiColorRole::Text)?;
@@ -841,7 +941,19 @@ fn vertical_tick_labels(
     let step = y_range.step_for(plot_area.vertical_height);
     for level in (1..=plot_area.vertical_height).rev() {
         resources.charge_layout_work(1)?;
-        let value = y_range.interpolate(level, plot_area.vertical_height);
+        let value = if y_range.crosses_zero() {
+            let zero = y_range.zero_cell(plot_area.vertical_height);
+            let cell = level - 1;
+            if cell == zero {
+                0.0
+            } else if cell < zero {
+                y_range.min * (zero - cell) as f64 / zero as f64
+            } else {
+                y_range.max * (cell - zero) as f64 / (plot_area.vertical_height - 1 - zero) as f64
+            }
+        } else {
+            y_range.interpolate(level, plot_area.vertical_height)
+        };
         labels.push(format_tick_number(value, step));
     }
     Ok(labels)
@@ -1002,7 +1114,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(capped, unrestricted);
-        assert_eq!(capped.len(), 76, "{capped:?}");
+        assert_eq!(capped.len(), 10, "{capped:?}");
     }
 
     #[test]
@@ -1385,7 +1497,7 @@ mod tests {
     }
 
     #[test]
-    fn xychart_titles_always_use_owned_utf8_byte_frames() {
+    fn xychart_titles_escape_unsafe_control_characters() {
         let mut model = authored_text_model();
         model.title = Some("\ttitle\r".to_string());
         model.x_axis = XyChartAxisModel::Band {
@@ -1401,16 +1513,8 @@ mod tests {
         let rendered = render_xychart_diagram(&model, &AsciiRenderOptions::ascii())
             .expect("XYChart titles should render");
 
-        for (key, text) in [("chart", "title"), ("xAxis", "x-axis"), ("yAxis", "y-axis")] {
-            let authored = format!("\t{text}\r");
-            let expected = format!(
-                r#"titleDisplay: {key}(bytes={})="\t{text}\r""#,
-                authored.len()
-            );
-            assert!(
-                rendered.contains(&expected),
-                "missing framed {key} title:\n{rendered}"
-            );
+        for text in ["title", "x-axis", "y-axis"] {
+            assert!(rendered.contains(&format!(r"\u{{9}}{text}\u{{D}}")));
         }
     }
 
@@ -1425,14 +1529,14 @@ mod tests {
             AsciiColorMode::Html,
         ] {
             let options = compact_options(color_mode);
-            let accepted = resources_with_limit(AsciiResourceLimitId::MaxGridCells, 227);
+            let accepted = resources_with_limit(AsciiResourceLimitId::MaxGridCells, 34);
             render_xychart_diagram_with_resources(&model, &options, accepted)
                 .expect("the exact complete XYChart grid limit should succeed");
 
-            let rejected = resources_with_limit(AsciiResourceLimitId::MaxGridCells, 226);
+            let rejected = resources_with_limit(AsciiResourceLimitId::MaxGridCells, 33);
             let error = render_xychart_diagram_with_resources(&model, &options, rejected)
-                .expect_err("the complete document plus retained plot must exceed 226 cells");
-            assert_resource_error(error, AsciiResourceLimitId::MaxGridCells, 227, 226);
+                .expect_err("the complete document plus retained plot must exceed 33 cells");
+            assert_resource_error(error, AsciiResourceLimitId::MaxGridCells, 34, 33);
         }
     }
 
@@ -1622,12 +1726,12 @@ mod tests {
     fn xychart_document_cells_use_exact_boundary() {
         let model = compact_vertical_model(Some("12345678"));
         let options = compact_options(AsciiColorMode::Plain);
-        let rejected = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, 123);
+        let rejected = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, 16);
         let error = render_xychart_diagram_with_resources(&model, &options, rejected)
             .expect_err("N-1 document cells must fail");
-        assert_resource_error(error, AsciiResourceLimitId::MaxDocumentCells, 124, 123);
+        assert_resource_error(error, AsciiResourceLimitId::MaxDocumentCells, 17, 16);
 
-        let exact = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, 124);
+        let exact = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, 17);
         render_xychart_diagram_with_resources(&model, &options, exact)
             .expect("the exact planned document-cell budget should render");
     }
@@ -1695,14 +1799,14 @@ mod tests {
     fn xychart_horizontal_plot_budget_is_checked_before_row_allocation() {
         let model = compact_horizontal_model();
         let options = compact_options(AsciiColorMode::Plain);
-        let accepted = resources_with_limit(AsciiResourceLimitId::MaxGridCells, 224);
+        let accepted = resources_with_limit(AsciiResourceLimitId::MaxGridCells, 50);
         render_xychart_diagram_with_resources(&model, &options, accepted)
             .expect("the exact source-plus-document grid limit should succeed");
 
-        let rejected = resources_with_limit(AsciiResourceLimitId::MaxGridCells, 223);
+        let rejected = resources_with_limit(AsciiResourceLimitId::MaxGridCells, 49);
         let error = render_xychart_diagram_with_resources(&model, &options, rejected)
             .expect_err("N-1 must reject before source rows and the document coexist");
-        assert_resource_error(error, AsciiResourceLimitId::MaxGridCells, 224, 223);
+        assert_resource_error(error, AsciiResourceLimitId::MaxGridCells, 50, 49);
     }
 
     #[test]
@@ -1719,7 +1823,7 @@ mod tests {
             .lines()
             .map(|line| super::display_width_with_profile(line, options.terminal_width_profile))
             .sum::<usize>();
-        assert_eq!(exact_cells, 343);
+        assert_eq!(exact_cells, 24);
 
         let exact = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, exact_cells);
         let rendered = render_xychart_diagram_with_resources(&model, &options, exact)
@@ -1748,14 +1852,14 @@ mod tests {
             AsciiColorMode::Html,
         ] {
             let options = compact_options(color_mode);
-            let accepted = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, 124);
+            let accepted = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, 17);
             render_xychart_diagram_with_resources(&model, &options, accepted)
                 .expect("the exact trimmed document-cell limit should succeed");
 
-            let rejected = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, 123);
+            let rejected = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, 16);
             let error = render_xychart_diagram_with_resources(&model, &options, rejected)
-                .expect_err("the owned title, domains, and plot rows should exceed 123 cells");
-            assert_resource_error(error, AsciiResourceLimitId::MaxDocumentCells, 124, 123);
+                .expect_err("the title, legend, and plot rows should exceed 16 cells");
+            assert_resource_error(error, AsciiResourceLimitId::MaxDocumentCells, 17, 16);
         }
     }
 
@@ -1765,14 +1869,14 @@ mod tests {
         model.orientation = "horizontal".to_owned();
         model.display = XyChartDisplayPolicy::default();
         let options = compact_options(AsciiColorMode::Plain).with_xychart_horizontal_plot_width(2);
-        let exact = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, 17);
+        let exact = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, 22);
         assert_eq!(
             render_xychart_diagram_with_resources(&model, &options, exact).unwrap(),
-            "A +##\n  +++\n   01\n"
+            "A +##\n  +++\n   01\n# bar 1\n"
         );
-        let below = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, 16);
+        let below = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, 21);
         let error = render_xychart_diagram_with_resources(&model, &options, below).unwrap_err();
-        assert_resource_error(error, AsciiResourceLimitId::MaxDocumentCells, 17, 16);
+        assert_resource_error(error, AsciiResourceLimitId::MaxDocumentCells, 22, 21);
     }
 
     #[test]
@@ -1785,7 +1889,7 @@ mod tests {
             .with_xychart_category_band_width(1);
         let exact = resources_with_limit(AsciiResourceLimitId::MaxGraphemeBytes, 3);
         let rendered = render_xychart_diagram_with_resources(&model, &options, exact).unwrap();
-        assert!(!rendered.contains('█'));
+        assert!(rendered.contains("█ bar 1"));
         let below = resources_with_limit(AsciiResourceLimitId::MaxGraphemeBytes, 2);
         let error = render_xychart_diagram_with_resources(&model, &options, below).unwrap_err();
         assert_resource_error(error, AsciiResourceLimitId::MaxGraphemeBytes, 3, 2);
@@ -1808,16 +1912,8 @@ mod tests {
             .lines()
             .map(|line| display_width_with_profile(line, options.terminal_width_profile))
             .sum::<usize>();
-        assert_eq!(
-            reference,
-            concat!(
-                "###\n",
-                "###\n",
-                "xDomain: band categories=[bytes=1=\"A\", bytes=1=\"B\"]\n",
-                "yDomain: linear authored=[0,1] resolved=[0,1]\n",
-            )
-        );
-        assert_eq!(exact_cells, 102);
+        assert_eq!(reference, concat!("###\n", "###\n", "# bar 1\n",));
+        assert_eq!(exact_cells, 13);
 
         let exact = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, exact_cells);
         render_xychart_diagram_with_resources(&model, &options, exact)
@@ -1984,8 +2080,8 @@ mod tests {
         model.display.show_data_label = true;
 
         for (color_mode, exact_cells) in [
-            (AsciiColorMode::Plain, 88usize),
-            (AsciiColorMode::TrueColor, 89usize),
+            (AsciiColorMode::Plain, 12usize),
+            (AsciiColorMode::TrueColor, 13usize),
         ] {
             let options = compact_options(color_mode).with_xychart_category_band_width(3);
             let exact = resources_with_limit(AsciiResourceLimitId::MaxDocumentCells, exact_cells);
@@ -2151,23 +2247,15 @@ mod tests {
     fn xychart_plain_output_budget_is_enforced_during_final_encoding() {
         let model = compact_vertical_model(None);
         let options = compact_options(AsciiColorMode::Plain);
-        let accepted = resources_with_limit(AsciiResourceLimitId::MaxOutputBytes, 89);
+        let accepted = resources_with_limit(AsciiResourceLimitId::MaxOutputBytes, 12);
         let rendered = render_xychart_diagram_with_resources(&model, &options, accepted)
             .expect("the exact plain-output byte limit should succeed");
-        assert_eq!(
-            rendered,
-            concat!(
-                "#\n",
-                "#\n",
-                "xDomain: band categories=[bytes=1=\"A\"]\n",
-                "yDomain: linear authored=[0,1] resolved=[0,1]\n",
-            )
-        );
+        assert_eq!(rendered, concat!("#\n", "#\n", "# bar 1\n",));
 
-        let rejected = resources_with_limit(AsciiResourceLimitId::MaxOutputBytes, 88);
+        let rejected = resources_with_limit(AsciiResourceLimitId::MaxOutputBytes, 11);
         let error = render_xychart_diagram_with_resources(&model, &options, rejected)
             .expect_err("the final newline should cross the output-byte boundary");
-        assert_resource_error(error, AsciiResourceLimitId::MaxOutputBytes, 89, 88);
+        assert_resource_error(error, AsciiResourceLimitId::MaxOutputBytes, 12, 11);
     }
 
     #[test]
