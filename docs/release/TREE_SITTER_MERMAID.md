@@ -7,10 +7,10 @@ publication without the protected release environment and maintainer credentials
 ## Release identity
 
 - Package root: `distribution/tree-sitter-mermaid`
-- Prepared version: `0.3.6`
-- Latest published registry version: `0.3.5` on [crates.io](https://crates.io/crates/tree-sitter-mermaid/0.3.5) and [npm](https://www.npmjs.com/package/@mermanjs/tree-sitter-mermaid/v/0.3.5) (2026-11-22, Asia/Shanghai)
+- Prepared version: `0.3.7`
+- Latest published registry version: `0.3.6` on [crates.io](https://crates.io/crates/tree-sitter-mermaid/0.3.6) and [npm](https://www.npmjs.com/package/@mermanjs/tree-sitter-mermaid/v/0.3.6) (2026-12-04, Asia/Shanghai)
 - Standalone GitHub archive: [`0.3.4`](https://github.com/Latias94/merman/releases/tag/tree-sitter-mermaid-v0.3.4)
-- Intended independent release tag: `tree-sitter-mermaid-v0.3.6` (latest published tag: [`tree-sitter-mermaid-v0.3.5`](https://github.com/Latias94/merman/tree/tree-sitter-mermaid-v0.3.5))
+- Intended independent release tag: `tree-sitter-mermaid-v0.3.7` (latest published tag: [`tree-sitter-mermaid-v0.3.6`](https://github.com/Latias94/merman/tree/tree-sitter-mermaid-v0.3.6))
 - Cargo package: `tree-sitter-mermaid`
 - npm package: `@mermanjs/tree-sitter-mermaid`
 - Language symbol: `mermaid`
@@ -23,7 +23,7 @@ publication without the protected release environment and maintainer credentials
 - Mermaid syntax baseline: 11.16.1 for the original 35 families, plus Agentflow/Usecase from 12.0.0
 - ZenUML Core baseline: 3.50.1
 
-Candidate `0.3.6` aligns frontmatter fences, Mermaid 12.4.1 grammar/query updates, and Tree-sitter `0.27.2` while retaining the portable queries, Mermaid and ZenUML baselines, language ABI 15, and the Rust `cc` minimum of `1.10.0`. Consumer changes across versions are in the [query migration guide](../../distribution/tree-sitter-mermaid/docs/query-migration.md). Publish a required grammar version before the workspace crates that depend on it and record registry visibility in [Publish Order](PUBLISH_ORDER.md).
+Candidate `0.3.7` adds grammar and editor query coverage for the `json` / `yaml` family while retaining the portable queries, Mermaid and ZenUML baselines, language ABI 15, Tree-sitter `0.27.2`, and the Rust `cc` minimum of `1.10.0`. Consumer changes across versions are in the [query migration guide](../../distribution/tree-sitter-mermaid/docs/query-migration.md). Publish a required grammar version before the workspace crates that depend on it and record registry visibility in [Publish Order](PUBLISH_ORDER.md).
 
 Cargo, npm (including its lockfile), `tree-sitter.json`, `metadata/provenance.json`, Make, and CMake versions must match. Regenerate the C parser and language WASM after a version change because they embed the language version. A release tag must resolve to the immutable commit containing the generated parser, root WASM, queries, and legal material.
 
@@ -73,7 +73,7 @@ git diff --check
 
 One candidate release stages:
 
-- `tree-sitter-mermaid-0.3.6.crate` for crates.io;
+- `tree-sitter-mermaid-0.3.7.crate` for crates.io;
 - an `@mermanjs/tree-sitter-mermaid` tarball containing Node source fallback and release-built
   N-API prebuilds;
 - root `tree-sitter-mermaid.wasm` for npm and GitHub Releases;

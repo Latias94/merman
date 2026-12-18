@@ -1,6 +1,10 @@
 # Changelog
 
-## 0.3.6 - Unreleased
+## 0.3.7 - 2026-12-18
+
+- Add tolerant grammar rules and portable, Neovim, Helix, and Zed editor queries for the `json` / `yaml` diagram family while retaining ABI 15 and the `cc >= 1.10.0` minimum.
+
+## 0.3.6 - 2026-12-04
 
 - Align `frontmatter` delimiter and body nodes with strict same-indentation fence rules and update portable, Neovim, Helix, and Zed editor queries.
 - Accept both Agentflow headers, mixed quoted and plain Flowchart labels, class shorthand before node metadata, and Mermaid 12.4.1 grammar/query updates.
