@@ -89,7 +89,7 @@ test("switches the SVG producer and reports the effective result and fallback", 
   const compactSize = Number((await pill.innerText()).split(" · ")[1].split(" ")[0]);
   expect(compactSize).toBeLessThan(paritySize);
 
-  await renderSource(page, "mindmap\n  root((Plan))\n    Ship");
+  await renderSource(page, "---\nconfig:\n  look: handDrawn\n---\nflowchart LR\nA[Plan] --> B[Ship]");
   await expect(auto).toHaveAttribute("aria-pressed", "true");
   await expect(pill).toHaveText(/^Parity · \d+\.\d KB · \d+\.\d ms$/u);
   await pill.focus();
@@ -689,7 +689,7 @@ test("Block class definitions match Mermaid computed fills", async ({ page }) =>
 test("C4 uses the same browser layout environment in both compare panes", async ({ page }) => {
   const errors = monitorBrowserErrors(page);
   await openPlayground(page);
-  await renderSource(page, C4_CONTAINER_EXAMPLE.source);
+  await renderSource(page, `---\nconfig:\n  layout: native\n---\n${C4_CONTAINER_EXAMPLE.source}`);
   await openWorkbenchTool(page, "Compare");
 
   for (const engine of ["merman", "mermaid"] as const) {
@@ -1004,10 +1004,13 @@ async function blockCircleEndpointError(page: Page): Promise<number> {
   return previewHost(page).evaluate((host) => {
     const svg = host.shadowRoot?.querySelector("svg");
     if (!svg) return Number.POSITIVE_INFINITY;
-    const user = svg.querySelector<SVGGElement>('g.node[id$="-user"]');
+    const user = svg.querySelector<SVGGElement>(
+      'g.node[data-id="user"], g.node[id$="-user"]'
+    );
     const circle = user?.querySelector<SVGCircleElement>("circle");
     const edge = [...svg.querySelectorAll<SVGPathElement>("path.flowchart-link")].find(
       (path) =>
+        path.getAttribute("data-id")?.includes("user-ui") ||
         path.id.includes("user-ui") ||
         [...path.classList].some((className) => className === "LS-user")
     );
@@ -1110,7 +1113,12 @@ async function c4RelationPresentations(
       const label = [...(svg?.querySelectorAll<SVGTextElement>("text") ?? [])].find(
         (candidate) => candidate.textContent?.startsWith(`${index}: `)
       );
-      const line = label?.previousElementSibling;
+      const directLine = label?.previousElementSibling;
+      const edgeGroupLine = label?.closest("g.edgeLabel")?.previousElementSibling;
+      const line =
+        directLine && ["line", "path"].includes(directLine.tagName.toLowerCase())
+          ? directLine
+          : edgeGroupLine;
       if (
         !label ||
         !line ||
