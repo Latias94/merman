@@ -54,18 +54,23 @@ fn read_schedule(
     if let Some(title) = meta.title.as_deref().or(ctx.source.title) {
         doc.title(&authored(title)?)?;
     }
-    if model.tasks().len() == 0 {
-        for name in meta.sections {
-            doc.line(&authored(name)?)?;
-        }
-        doc.line("No tasks")?;
-    }
+    let mut next_section = 0;
     let mut previous = None;
     let date = |ms| merman_ascii_structured::format_gantt_date(ms, ctx.local_time_zone);
     for view in model.tasks() {
         let task = view.semantic;
         let section = (task.section_index, task.section.as_str());
-        if previous != Some(section) && !task.section.is_empty() {
+        if let Some(index) = task.section_index.filter(|&index| {
+            meta.sections
+                .get(index)
+                .is_some_and(|name| name == &task.section)
+        }) {
+            while next_section <= index {
+                let name = &meta.sections[next_section];
+                doc.section(&authored(name)?)?;
+                next_section += 1;
+            }
+        } else if previous != Some(section) && !task.section.is_empty() {
             doc.section(&authored(&task.section)?)?;
         }
         previous = Some(section);
@@ -115,6 +120,12 @@ fn read_schedule(
             End::Duration { value } => doc.indented(1, &authored(value)?)?,
             _ => {}
         }
+    }
+    for name in &meta.sections[next_section..] {
+        doc.section(&authored(name)?)?;
+    }
+    if model.tasks().len() == 0 {
+        doc.line("No tasks")?;
     }
     Ok(())
 }

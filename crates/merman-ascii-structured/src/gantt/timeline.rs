@@ -49,12 +49,18 @@ pub(super) fn domain(
         }
     }
     let mut domain: Option<Domain> = None;
-    for (index, view) in model.tasks().enumerate() {
+    let mut next_order = 0;
+    for view in model.tasks() {
         resources.charge_layout_work(1)?;
         let task = view.semantic;
+        if !(task.vert && task.order == -1) {
+            if usize::try_from(task.order).ok() != Some(next_order) {
+                return Ok(None);
+            }
+            next_order += 1;
+        }
         if !task.processed
             || task.end_ms < task.start_ms
-            || usize::try_from(task.order).ok() != Some(index)
             || view
                 .render_end_ms
                 .is_some_and(|end| end < task.start_ms || end > task.end_ms)
@@ -111,14 +117,44 @@ pub(super) fn write(
     let mut ranges = 0;
     let mut rows = Vec::new();
     let mut previous = None;
+    let mut next_section = 0;
     for view in model.tasks() {
         let task = view.semantic;
         let section = (task.section_index, task.section.as_str());
-        if previous != Some(section) && !task.section.is_empty() {
+        if let Some(index) = task.section_index.filter(|&index| {
+            meta.sections
+                .get(index)
+                .is_some_and(|name| name == &task.section)
+        }) {
+            while next_section <= index {
+                let name = &meta.sections[next_section];
+                rows.push((label(name, options, resources)?, None));
+                next_section += 1;
+            }
+        } else if previous != Some(section) && !task.section.is_empty() {
             rows.push((label(&task.section, options, resources)?, None));
         }
         previous = Some(section);
-        let name = label(&task.task, options, resources)?;
+        let flags = [
+            (task.done, "done"),
+            (task.active, "active"),
+            (task.crit, "crit"),
+            (task.milestone, "milestone"),
+            (task.vert, "vert"),
+        ]
+        .into_iter()
+        .filter_map(|(enabled, name)| enabled.then_some(name))
+        .collect::<Vec<_>>();
+        let name = if flags.len() > 1 {
+            resources.charge_layout_work(task.task.len() + 1)?;
+            label(
+                &format!("{} [{}]", task.task, flags.join(", ")),
+                options,
+                resources,
+            )?
+        } else {
+            label(&task.task, options, resources)?
+        };
         names = names.max(name.width());
         let start = short_date(task.start_ms, zone, domain);
         let end = short_date(view.render_end_ms.unwrap_or(task.end_ms), zone, domain);
@@ -134,13 +170,20 @@ pub(super) fn write(
         ranges = ranges.max(range.len());
         rows.push((name, Some((view, range))));
     }
+    for name in &meta.sections[next_section..] {
+        rows.push((label(name, options, resources)?, None));
+    }
     let left = (names + 2).max(6);
     let fixed = left + ranges + 2;
+    // Keep both endpoint labels when status badges leave a narrow plotting area.
+    let endpoints = short_date(domain.start, zone, domain).len()
+        + short_date(domain.end, zone, domain).len()
+        + 1;
     let cells = execution
         .max_width()
         .unwrap_or(80)
         .saturating_sub(fixed)
-        .clamp(22, 72);
+        .clamp(endpoints.min(22), 72);
     let axis = Axis { domain, cells };
     let width = (fixed + cells)
         .max(title.width())
@@ -159,7 +202,7 @@ pub(super) fn write(
     for col in 0..cells {
         canvas.try_set_role(left + col, header + 1, glyphs.horizontal, Role::ChartAxis)?;
     }
-    let divisions = (cells / 12).clamp(2, 5);
+    let divisions = (cells / 12).clamp(1, 5);
     let mut previous_end = 0;
     for tick in 0..=divisions {
         let instant = domain.start.saturating_add_unsigned(
@@ -187,8 +230,27 @@ pub(super) fn write(
         let col = left + axis.position(i128::from(instant) * 2);
         canvas.write_text_role(0, header, "Today", Role::StatusEmphasis)?;
         canvas.try_set_role(col, header + 1, '!', Role::StatusEmphasis)?;
-        for row in header + 2..height {
-            canvas.try_set_role(col, row, glyphs.vertical, Role::MutedText)?;
+        for (index, (_, entry)) in rows.iter().enumerate() {
+            if entry.is_some() {
+                canvas.try_set_role(col, header + 2 + index, glyphs.vertical, Role::MutedText)?;
+            }
+        }
+    }
+    for (view, _) in rows.iter().filter_map(|(_, entry)| entry.as_ref()) {
+        let task = view.semantic;
+        if task.vert {
+            let col = left + axis.position(i128::from(task.start_ms) + i128::from(task.end_ms));
+            resources.charge_layout_work(rows.len())?;
+            for (index, (_, entry)) in rows.iter().enumerate() {
+                if entry.is_some() {
+                    canvas.try_set_role(
+                        col,
+                        header + 2 + index,
+                        glyphs.vertical,
+                        Role::EdgeLine,
+                    )?;
+                }
+            }
         }
     }
     for (index, (name, entry)) in rows.into_iter().enumerate() {
@@ -215,11 +277,6 @@ pub(super) fn write(
         canvas.write_text_role(left + cells + 2, row, &range, role)?;
         if task.milestone || task.vert {
             let col = left + axis.position(i128::from(task.start_ms) + i128::from(task.end_ms));
-            if task.vert {
-                for at in header + 2..height {
-                    canvas.try_set_role(col, at, mark, role)?;
-                }
-            }
             canvas.try_set_role(col, row, mark, role)?;
         } else {
             let first = axis.position(i128::from(task.start_ms) * 2);

@@ -809,6 +809,8 @@ fn xychart_parser_header_only_preserves_empty_chart_state() {
 
 #[test]
 fn xychart_parser_empty_chart_preserves_title_and_axis_semantics() {
+    let ascii = render_xychart("xychart\nx-axis [春, 夏]\n", &AsciiRenderOptions::ascii()).unwrap();
+    assert!(ascii.is_ascii() && ascii.contains(r"\u{6625}"));
     let rendered = render_xychart(
         concat!(
             "xychart horizontal\n",
@@ -820,7 +822,10 @@ fn xychart_parser_empty_chart_preserves_title_and_axis_semantics() {
     )
     .expect("empty authored xychart should render");
 
-    assert_eq!(rendered, "Lost\nScore\nNo samples");
+    assert_eq!(
+        rendered,
+        "Lost\nX axis: alpha, beta\nY axis Score: 0..10\nNo samples"
+    );
 }
 
 #[test]
@@ -856,7 +861,7 @@ fn xychart_empty_plot_preserves_typed_series_metadata() {
 
     assert_eq!(
         rendered,
-        "No samples\nCategory\nScore\nForecast\nNo samples"
+        "No samples\nX axis Category\nY axis Score: 0..10\nForecast\norphan\nNo samples"
     );
 }
 

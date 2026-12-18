@@ -19,11 +19,17 @@ fn groups<'a>(
     resources: &mut crate::resource::ResourceContext,
 ) -> Result<Vec<(&'a str, Vec<&'a TimelineTask>)>> {
     let plan = plan_sectioned_text("timeline", &model.sections, &model.tasks, resources)?;
-    let mut groups = Vec::new();
+    let mut groups: Vec<(&str, Vec<&TimelineTask>)> = Vec::new();
     let orphan = plan.orphan_task_indices();
     for &index in orphan {
         let task = &model.tasks[index];
-        groups.push((task.section.as_str(), vec![task]));
+        if let Some((name, periods)) = groups.last_mut()
+            && *name == task.section.as_str()
+        {
+            periods.push(task);
+        } else {
+            groups.push((task.section.as_str(), vec![task]));
+        }
     }
     for (i, name) in model.sections.iter().enumerate() {
         groups.push((
@@ -95,23 +101,25 @@ fn visual(
             for raw in std::iter::once(&task.task).chain(&task.events) {
                 lines.extend(label::wrap(raw, max - 4, options, &resources)?);
             }
-            let cols = lines
+            let period_width = lines.first().map_or(0, |line| label::width(line, options));
+            let event_width = lines
                 .iter()
-                .map(|line| label::width(line, options))
+                .skip(1)
+                .map(|line| label::width(line, options) + 3)
                 .max()
-                .unwrap_or(0)
-                .max(5)
-                + 5;
+                .unwrap_or(0);
+            let cols = period_width.max(event_width).max(1) + 3;
             span = resources.checked_grid_add(span, cols)?;
             periods.push((cols, lines));
         }
         if periods.is_empty() {
             continue;
         }
-        if span <= max && matches!(model.direction, TimelineDirection::LeftToRight) {
+        let span = span - 3;
+        if span <= max {
             width = width.max(span);
             axes.push((top + 1, span));
-            let mut x = 2;
+            let mut x = 0;
             let mut height = 2;
             for (cols, lines) in periods {
                 height = height.max(lines.len() + 1);

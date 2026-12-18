@@ -33,6 +33,15 @@ pub fn render_fallback(model: &CynefinDiagramModel, ctx: FallbackContext<'_>) ->
     if let Some(title) = &model.title {
         doc.title(title)?;
     }
+    if model.title.as_deref().is_none_or(str::is_empty)
+        && model.domains.is_empty()
+        && model.transitions.is_empty()
+    {
+        doc.title("Cynefin")?;
+        for name in DOMAINS {
+            doc.line(name)?;
+        }
+    }
     for domain in &model.domains {
         let mut section = doc.section(domain_name(&domain.name))?;
         for item in &domain.items {

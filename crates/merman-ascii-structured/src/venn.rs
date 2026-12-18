@@ -32,6 +32,9 @@ pub fn render_fallback(model: &Model, ctx: FallbackContext<'_>) -> Result<String
     }
     for note in &model.text_nodes {
         doc.line(note.label.as_deref().unwrap_or(&note.id))?;
+        if !note.sets.is_empty() {
+            doc.indented(1, &note.sets.join(" + "))?;
+        }
     }
     reading::finish(doc, ctx.family, ctx.max_width)
 }
@@ -58,9 +61,21 @@ pub(super) fn render_venn_diagram(
     let mut maximum = 0.0_f64;
     let mut digits = 1;
     let mut current = 0;
-    for subset in &model.subsets {
+    let subsets = model
+        .subsets
+        .iter()
+        .map(|subset| (&subset.sets, subset.label.as_deref(), Some(subset.size)));
+    let notes = model.text_nodes.iter().map(|note| {
+        (
+            &note.sets,
+            Some(note.label.as_deref().unwrap_or(&note.id)),
+            None,
+        )
+    });
+    for (sets, caption, size) in subsets.chain(notes) {
+        resources.charge_layout_work(sets.len() + 1)?;
         let mut positions = Vec::new();
-        for set in &subset.sets {
+        for set in sets {
             let name = label(set, options, &resources)?;
             let position = *lookup.entry(set.as_str()).or_insert_with(|| {
                 let center = current + name.width() / 2;
@@ -70,19 +85,15 @@ pub(super) fn render_venn_diagram(
             });
             positions.push(position);
         }
-        let name = label(
-            &subset
-                .label
-                .clone()
-                .unwrap_or_else(|| subset.sets.join(" + ")),
-            options,
-            &resources,
-        )?;
+        let name = match caption {
+            Some(text) => label(text, options, &resources)?,
+            None => label(&sets.join(" + "), options, &resources)?,
+        };
         left = left.max(name.width());
-        maximum = maximum.max(subset.size);
-        let number = format_value(subset.size);
+        let number = size.map(format_value).unwrap_or_default();
+        maximum = maximum.max(size.unwrap_or_default());
         digits = digits.max(number.len());
-        rows.push((name, positions, number, subset.size));
+        rows.push((name, positions, number, size));
     }
     let matrix = left + 3;
     let size = matrix + current;
@@ -92,18 +103,8 @@ pub(super) fn render_venn_diagram(
         .unwrap_or(80)
         .saturating_sub(fixed)
         .clamp(6, 28);
-    let mut width = (fixed + capacity).max(title.width());
-    let mut notes = Vec::new();
-    for note in &model.text_nodes {
-        let text = label(
-            note.label.as_deref().unwrap_or(&note.id),
-            options,
-            &resources,
-        )?;
-        width = width.max(text.width());
-        notes.push(text);
-    }
-    let height = header + 1 + rows.len() + notes.len();
+    let width = (fixed + capacity).max(title.width());
+    let height = header + 1 + rows.len();
     resources.charge_layout_work_product(width, height)?;
     let mut canvas = Canvas::try_with_controlled_resources(
         width,
@@ -123,7 +124,6 @@ pub(super) fn render_venn_diagram(
             canvas.try_set_role(column, row, glyphs.vertical, Role::ChartAxis)?;
         }
     }
-    let bottom = header + 1 + rows.len();
     for (index, (name, positions, number, value)) in rows.into_iter().enumerate() {
         let row = header + 1 + index;
         let role = Role::ChartSeries(index);
@@ -136,6 +136,9 @@ pub(super) fn render_venn_diagram(
                 canvas.try_set_role(matrix + offset, row, glyphs.markers[0], role)?;
             }
         }
+        let Some(value) = value else {
+            continue;
+        };
         Bar {
             direction: Direction::Horizontal,
             capacity,
@@ -156,9 +159,6 @@ pub(super) fn render_venn_diagram(
             &number,
             Role::Text,
         )?;
-    }
-    for (index, note) in notes.iter().enumerate() {
-        canvas.write_text_role(0, bottom + index, note.as_str(), Role::MutedText)?;
     }
     canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
 }

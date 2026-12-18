@@ -317,7 +317,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "terminal endpoints are rounded to cells; collapsed intervals use a marker"
+      "task bars and vertical guides are rounded to terminal cells; collapsed intervals use a marker"
     ]
   },
   {
@@ -565,7 +565,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "spatial admission requires integer packet.bitsPerRow in 1..=64; this is a terminal bound, not a Mermaid syntax limit"
+      "the terminal grid supports 1 to 64 bits per row and uses compact row ranges for large offsets"
     ]
   },
   {
@@ -1068,7 +1068,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "browser hover tooltips are replaced by deterministic terminal disclosure"
+      "empty charts use a text summary; plotted values are quantized to terminal cells"
     ]
   },
   {

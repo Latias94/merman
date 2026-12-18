@@ -80,7 +80,22 @@ pub(super) fn draw(
     let rows = usize::try_from(last_bit / bits_per_row as u64 + 1)
         .map_err(|_| resources.overflow(AsciiResourceLimitId::MaxGridCells))?;
     let width = bits_per_row * CELLS_PER_BIT + 1;
-    let height = resources.checked_grid_mul(rows, 4 + usize::from(settings.show_bits))?;
+    let digits = resources
+        .checked_grid_mul(rows, bits_per_row)?
+        .saturating_sub(1)
+        .to_string()
+        .len()
+        .max(2);
+    // Large absolute offsets fit more compactly as a range than as a row per digit.
+    let range_header = digits > 2 && 2 * digits + 2 <= width;
+    let number_rows = if !settings.show_bits {
+        0
+    } else if range_header {
+        1
+    } else {
+        digits
+    };
+    let height = resources.checked_grid_mul(rows, 3 + number_rows)?;
     resources.grid_extent(width, height)?;
     resources.charge_layout_work_product(rows, bits_per_row)?;
 
@@ -169,7 +184,7 @@ pub(super) fn draw(
             }
         }
     }
-    let stride = 3 + usize::from(settings.show_bits) * 2;
+    let stride = 3 + number_rows;
     let grid_height = resources.checked_grid_mul(rows, stride)?;
     let height = resources.checked_grid_add(grid_height, top + legend.len())?;
     execution.admit_primary_extent(width, height, options.terminal_width_profile)?;
@@ -185,28 +200,36 @@ pub(super) fn draw(
     for (index, row) in plan.iter().enumerate() {
         resources.checkpoint()?;
         let mut y = top + index * stride;
-        if settings.show_bits {
+        if settings.show_bits && range_header {
+            let first = index * bits_per_row;
+            let last = first + bits_per_row - 1;
+            let (left, right) = if settings.descending {
+                (last, first)
+            } else {
+                (first, last)
+            };
+            canvas.write_text_role(0, y, &format!("{left}..{right}"), Role::ChartAxis)?;
+            y += 1;
+        } else if settings.show_bits {
             for bit in 0..bits_per_row {
                 let number = if settings.descending {
                     bits_per_row - 1 - bit
                 } else {
                     bit
                 };
+                let mut absolute = index * bits_per_row + number;
                 let x = 1 + bit * CELLS_PER_BIT;
-                canvas.try_set_role(
-                    x,
-                    y,
-                    char::from(b'0' + (number / 10) as u8),
-                    Role::ChartAxis,
-                )?;
-                canvas.try_set_role(
-                    x,
-                    y + 1,
-                    char::from(b'0' + (number % 10) as u8),
-                    Role::ChartAxis,
-                )?;
+                for digit in (0..digits).rev() {
+                    canvas.try_set_role(
+                        x,
+                        y + digit,
+                        char::from(b'0' + (absolute % 10) as u8),
+                        Role::ChartAxis,
+                    )?;
+                    absolute /= 10;
+                }
             }
-            y += 2;
+            y += digits;
         }
         let mut x = 0;
         for span in row {

@@ -22,6 +22,13 @@ pub(crate) fn render_fallback(
     ctx: FallbackContext<'_>,
 ) -> crate::Result<String> {
     let mut doc = ctx.reading()?;
+    if let Some(title) = model.title.as_deref().or(ctx.family.source.title) {
+        doc.title(title)?;
+    }
+    let resources = ctx
+        .family
+        .execution
+        .new_resource_context(merman_model::OperationPhase::Semantic);
     let arrow =
         merman_ascii_core::primitives::Glyphs::new(&ctx.family.policies.options).solid_arrow;
     for boundary in &model.boundaries {
@@ -35,6 +42,40 @@ pub(crate) fn render_fallback(
     }
     for table in &model.json_nodes {
         doc.line(&table.id)?;
+        let mut pending = vec![(String::new(), &table.value, 1usize)];
+        while let Some((key, value, depth)) = pending.pop() {
+            resources.check_nesting_depth(depth)?;
+            resources.charge_layout_work(key.len() + 1)?;
+            match value {
+                serde_json::Value::Object(entries) if !entries.is_empty() => {
+                    if !key.is_empty() {
+                        doc.indented(depth, &key)?;
+                    }
+                    resources.charge_layout_work(entries.len())?;
+                    for (name, child) in entries.iter().rev() {
+                        resources.charge_layout_work(name.len())?;
+                        let name = table
+                            .display_string(name)
+                            .unwrap_or_else(|_| name.as_str().into());
+                        pending.push((name.into_owned(), child, depth + 1));
+                    }
+                }
+                serde_json::Value::Array(items) if !items.is_empty() => {
+                    if !key.is_empty() {
+                        doc.indented(depth, &key)?;
+                    }
+                    resources.charge_layout_work(items.len())?;
+                    pending.extend(
+                        items
+                            .iter()
+                            .enumerate()
+                            .rev()
+                            .map(|(index, child)| (format!("[{index}]"), child, depth + 1)),
+                    );
+                }
+                _ => doc.property(depth, if key.is_empty() { "$" } else { &key }, value)?,
+            }
+        }
     }
     for edge in &model.relationships {
         let kind = match edge.relationship_type {

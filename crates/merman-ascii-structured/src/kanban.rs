@@ -136,7 +136,7 @@ fn visual(
                     badge: (!badge.is_empty()).then_some(&badge),
                     ..Default::default()
                 }
-                .layout(cell.width - 4, options, &resources)?;
+                .layout_padded(cell.width - 4, options, &resources)?;
                 rows = resources.checked_grid_add(rows, card.height())?;
                 resources.grid_extent(grid.width, rows)?;
                 cards.push(card);

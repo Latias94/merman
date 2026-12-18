@@ -3,6 +3,9 @@
 #[allow(dead_code)]
 mod support;
 
+#[path = "audit.rs"]
+mod audit;
+
 #[path = "auto_layout.rs"]
 mod auto_layout;
 

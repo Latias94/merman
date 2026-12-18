@@ -926,7 +926,7 @@ fn representative_finalizers_expose_stable_extents_and_semantic_fields() {
             source: "timeline\ntitle Basic\n2024 : Event".to_string(),
             required_fields: &["Basic", "Event"],
             rectangular: false,
-            expected_extent: (10, 4),
+            expected_extent: (8, 4),
         },
     ];
 

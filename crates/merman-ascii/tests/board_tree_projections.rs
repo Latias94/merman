@@ -169,7 +169,7 @@ word = sequence(optional(choice(terminal("a"), terminal("b"))), zeroOrMore(nonte
         OverflowPolicy::Error,
     )
     .unwrap();
-    for part in ["word = ●", "│ a │", "│ b │", "│ tail │", "←", "┬", "┴"] {
+    for part in ["word = ●", "┤ a ├", "┤ b ├", "┤ tail ├", "←", "┬", "┴"] {
         assert!(graph.text.contains(part), "{}", graph.text);
     }
     let reading = render(

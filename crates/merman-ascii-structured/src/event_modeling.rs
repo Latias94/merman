@@ -46,6 +46,15 @@ pub fn render_fallback(
             doc.indented(1, data)?;
         }
     }
+    if !model.data_entities.is_empty() {
+        let mut section = doc.section("Data")?;
+        for data in &model.data_entities {
+            section.item(&data.name)?;
+            for line in data.data_block_value.lines() {
+                section.item(line.trim())?;
+            }
+        }
+    }
     doc.finish()
 }
 fn visual(
@@ -62,6 +71,10 @@ fn visual(
     let mut width = 20;
     let mut previous = None;
     let mut run_source = None;
+    for (index, frame) in model.frames.iter().enumerate() {
+        resources.charge_layout_work(frame.name.len() + 1)?;
+        positions.insert(frame.name.as_str(), index);
+    }
     for (index, frame) in model.frames.iter().enumerate() {
         resources.charge_layout_work(frame.source_frames.len() + 1)?;
         let lane = match frame.model_entity_type.as_str() {
@@ -98,7 +111,6 @@ fn visual(
                 }
             }
         }
-        positions.insert(frame.name.as_str(), index);
         previous = Some((index, lane));
     }
     width -= 5;
@@ -109,7 +121,21 @@ fn visual(
     };
     let top = title.len();
     let starts = [top, top + heights[0] + 1, top + heights[0] + heights[1] + 2];
-    let height = starts[2] + heights[2];
+    let data_top = starts[2] + heights[2];
+    let mut data_lines = Vec::new();
+    if !model.data_entities.is_empty() {
+        data_lines.push(String::from("Data"));
+        for entity in &model.data_entities {
+            resources.charge_layout_work(entity.name.len() + entity.data_block_value.len() + 1)?;
+            data_lines.extend(label::wrap(
+                &format!("{}: {}", entity.name, entity.data_block_value),
+                width,
+                options,
+                &resources,
+            )?);
+        }
+    }
+    let height = resources.checked_grid_add(data_top, data_lines.len())?;
     execution.admit_primary_extent(width, height, options.terminal_width_profile)?;
     let mut canvas = Canvas::try_with_controlled_resources(
         width,
@@ -134,12 +160,42 @@ fn visual(
         let end = starts[to] + 1;
         let bend = right - 3;
         let role = Role::EdgeLine;
-        resources.charge_layout_work(right - x + y.abs_diff(end))?;
+        resources.charge_layout_work(right.abs_diff(x) + y.abs_diff(end))?;
         let dash = if dashed {
             if glyphs.horizontal == '-' { '.' } else { '┄' }
         } else {
             glyphs.horizontal
         };
+        if source >= target {
+            let start = left - 1;
+            let finish = right + cards[target].2;
+            let route = if from == 2 {
+                starts[2] - 1
+            } else {
+                starts[from] + heights[from]
+            };
+            let turn = if source == target { start } else { finish + 1 };
+            let exit = if source == target { x } else { start };
+            for col in turn..=exit {
+                canvas.try_set_role(col, route, dash, role)?;
+            }
+            for (col, anchor) in [(exit, y), (turn, end)] {
+                for row in anchor.min(route)..=anchor.max(route) {
+                    canvas.try_set_role(col, row, glyphs.vertical, role)?;
+                }
+            }
+            canvas.try_set_role(
+                if source == target { start } else { finish },
+                end,
+                if source == target {
+                    glyphs.arrows[2]
+                } else {
+                    glyphs.arrows[0]
+                },
+                Role::EdgeArrow,
+            )?;
+            continue;
+        }
         if target == source + 1 {
             for col in x..bend {
                 canvas.try_set_role(col, y, dash, role)?;
@@ -176,6 +232,9 @@ fn visual(
     }
     for (lane, x, _, card) in cards {
         card.draw(&mut canvas, CellPoint { x, y: starts[lane] }, &resources)?;
+    }
+    for (index, line) in data_lines.iter().enumerate() {
+        canvas.write_text_role(0, data_top + index, line, Role::Text)?;
     }
     canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
 }

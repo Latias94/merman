@@ -45,7 +45,28 @@ fn reading<'a>(
         doc.line(participant.display_name())?;
     }
     let mut traversal = Traversal::new(&model.statements, &resources)?;
-    while let Some(statement) = traversal.next()? {
+    while let Some(statement) =
+        traversal.next_with_section(|depth, index, alternative, section| {
+            let label = section.label.as_deref().unwrap_or_default();
+            let header = if alternative {
+                if label == "else" {
+                    "else".to_owned()
+                } else {
+                    let keyword = if index == 0 { "if" } else { "else if" };
+                    if label.starts_with('(') {
+                        format!("{keyword} {label}")
+                    } else {
+                        format!("{keyword} ({label})")
+                    }
+                }
+            } else if label.is_empty() {
+                format!("Branch {}", index + 1)
+            } else {
+                label.to_owned()
+            };
+            doc.indented(depth.saturating_sub(1), &header)
+        })?
+    {
         let line = match &statement.model.kind {
             ZenumlStatementKind::Message {
                 resolved_from,
@@ -89,6 +110,11 @@ fn reading<'a>(
                 "{} {arrow} new {resolved_to}: {label}",
                 resolved_from.as_deref().unwrap_or_default()
             ),
+            ZenumlStatementKind::Fragment {
+                fragment_kind: merman_model::families::zenuml::ZenumlFragmentKind::Alternative,
+                sections,
+                ..
+            } if !sections.is_empty() => continue,
             ZenumlStatementKind::Fragment {
                 fragment_kind,
                 label,
@@ -144,6 +170,7 @@ enum Frame<'a> {
         nesting: usize,
     },
     Sections {
+        alternative: bool,
         remaining: std::iter::Enumerate<slice::Iter<'a, ZenumlFragmentSection>>,
         parent: usize,
         nesting: usize,
@@ -205,6 +232,12 @@ impl<'a, 'resources> Traversal<'a, 'resources> {
     }
 
     fn next(&mut self) -> Result<Option<Statement<'a>>> {
+        self.next_with_section(|_, _, _, _| Ok(()))
+    }
+    fn next_with_section(
+        &mut self,
+        mut header: impl FnMut(usize, usize, bool, &ZenumlFragmentSection) -> Result<()>,
+    ) -> Result<Option<Statement<'a>>> {
         loop {
             self.resources.charge_layout_work(1)?;
             let Some(frame) = self.frames.last_mut() else {
@@ -224,6 +257,7 @@ impl<'a, 'resources> Traversal<'a, 'resources> {
                     (model, *parent, *section, *nesting)
                 }
                 Frame::Sections {
+                    alternative,
                     remaining,
                     parent,
                     nesting,
@@ -232,6 +266,7 @@ impl<'a, 'resources> Traversal<'a, 'resources> {
                         self.frames.pop();
                         continue;
                     };
+                    header(*nesting, index, *alternative, section)?;
                     let parent = *parent;
                     let nesting = *nesting;
                     if !section.statements.is_empty() {
@@ -270,9 +305,17 @@ impl<'a, 'resources> Traversal<'a, 'resources> {
                         })?;
                     }
                 }
-                ZenumlStatementKind::Fragment { sections, .. } if !sections.is_empty() => {
+                ZenumlStatementKind::Fragment {
+                    fragment_kind,
+                    sections,
+                    ..
+                } if !sections.is_empty() => {
                     let nesting = self.child_depth(nesting)?;
                     self.push(Frame::Sections {
+                        alternative: matches!(
+                            fragment_kind,
+                            merman_model::families::zenuml::ZenumlFragmentKind::Alternative
+                        ),
                         remaining: sections.iter().enumerate(),
                         parent: self.ordinal,
                         nesting,

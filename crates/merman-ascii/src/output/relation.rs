@@ -47,10 +47,39 @@ pub(crate) mod class {
         for edge in &source.relations {
             let start = super::class_marker(edge.relation.type1, &source.constants);
             let end = super::class_marker(edge.relation.type2, &source.constants);
-            doc.line(&format!(
-                "{} [{start}] -- [{end}] {} {}",
-                edge.id1, edge.id2, edge.title
-            ))?;
+            let stroke = if edge.relation.line_type == source.constants.line_type.dotted_line {
+                ".."
+            } else {
+                "--"
+            };
+            let mut parts = vec![edge.id1.clone()];
+            if let Some(value) = edge
+                .relation_title_1
+                .as_deref()
+                .filter(|value| !value.is_empty())
+            {
+                parts.push(format!("{value:?}"));
+            }
+            if start != "none" {
+                parts.push(format!("[{start}]"));
+            }
+            parts.push(stroke.to_owned());
+            if end != "none" {
+                parts.push(format!("[{end}]"));
+            }
+            if let Some(value) = edge
+                .relation_title_2
+                .as_deref()
+                .filter(|value| !value.is_empty())
+            {
+                parts.push(format!("{value:?}"));
+            }
+            if edge.title.is_empty() {
+                parts.push(edge.id2.clone());
+            } else {
+                parts.push(format!("{}: {}", edge.id2, edge.title));
+            }
+            doc.line(&parts.join(" "))?;
         }
         doc.finish()
     }
@@ -100,7 +129,15 @@ pub(crate) mod er {
             let to = names.get(&edge.entity_b).copied().unwrap_or(&edge.entity_b);
             let left = super::er_cardinality(&edge.rel_spec.card_b).0;
             let right = super::er_cardinality(&edge.rel_spec.card_a).0;
-            doc.line(&format!("{from} {left}--{right} {to}: {}", edge.role_a))?;
+            let stroke = if edge.rel_spec.rel_type == "NON_IDENTIFYING" {
+                ".."
+            } else {
+                "--"
+            };
+            doc.line(&format!(
+                "{from} {left}{stroke}{right} {to}: {}",
+                edge.role_a
+            ))?;
         }
         doc.finish()
     }

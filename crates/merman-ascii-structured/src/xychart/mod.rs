@@ -9,7 +9,33 @@ pub fn render_primary(
     ctx: FamilyContext<'_>,
 ) -> crate::Result<RenderedPrimary> {
     let options = &ctx.policies.options;
-
+    ctx.execution
+        .checkpoint(merman_model::OperationPhase::Layout)?;
+    let resources = ctx
+        .execution
+        .new_resource_context(merman_model::OperationPhase::Layout);
+    if !has_samples(model, &resources)? {
+        let view = XyChartView::new(model, display);
+        render::validate_xychart_model(&view)?;
+        let ascii = if options.charset == crate::AsciiCharset::Ascii {
+            render::ascii_model(&view, options, &resources)?
+        } else {
+            None
+        };
+        let model = ascii.as_ref().unwrap_or(model);
+        let mut doc = ctx.reading(ctx.execution.max_width().unwrap_or(80))?;
+        if display.show_title
+            && let Some(title) = model.title.as_deref().or(ctx.source.title)
+        {
+            doc.title(title)?;
+        }
+        empty_body(model, &resources, |line| doc.line(line))?;
+        let mut primary = RenderedPrimary::reading(doc)?;
+        if options.color_mode == merman_ascii_core::AsciiColorMode::Html {
+            primary.text = crate::safe_text::encode_safe_html_document(&primary.text, &resources)?;
+        }
+        return Ok(primary);
+    }
     crate::render_xychart_model(
         model,
         display,
@@ -28,6 +54,14 @@ pub fn render_fallback(
     let mut doc = ctx.reading()?;
     if let Some(title) = model.title.as_deref().or(ctx.family.source.title) {
         doc.title(title)?;
+    }
+    let resources = ctx
+        .family
+        .execution
+        .new_resource_context(merman_model::OperationPhase::Semantic);
+    if !has_samples(model, &resources)? {
+        empty_body(model, &resources, |line| doc.line(line))?;
+        return reading::finish(doc, ctx.family, ctx.max_width);
     }
     for axis in [&model.x_axis, &model.y_axis] {
         let title = render::axis_title(axis);
@@ -70,10 +104,66 @@ pub fn render_fallback(
             section.item(note)?;
         }
     }
-    if model.plots.is_empty() {
-        doc.line("No samples")?;
-    }
     reading::finish(doc, ctx.family, ctx.max_width)
+}
+
+fn has_samples(
+    model: &XyChartDiagramModel,
+    resources: &crate::resource::ResourceContext,
+) -> crate::Result<bool> {
+    for series in &model.plots {
+        resources.charge_layout_work(1)?;
+        if plot::effective_sample_count(series) > 0 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn empty_body(
+    model: &XyChartDiagramModel,
+    resources: &crate::resource::ResourceContext,
+    mut line: impl FnMut(&str) -> crate::Result<()>,
+) -> crate::Result<()> {
+    use merman_model::families::xy_chart::XyChartAxisModel;
+    for (name, axis) in [("X", &model.x_axis), ("Y", &model.y_axis)] {
+        let title = render::axis_title(axis);
+        let mut row = merman_ascii_core::resource::CheckedOutput::new(resources);
+        row.write_fmt(format_args!("{name} axis"))?;
+        if !title.is_empty() {
+            row.write_fmt(format_args!(" {title}"))?;
+        }
+        match axis {
+            XyChartAxisModel::Band { categories, .. } if !categories.is_empty() => {
+                for (index, category) in categories.iter().enumerate() {
+                    resources.charge_layout_work(category.len() + 1)?;
+                    row.push_str(if index == 0 { ": " } else { ", " })?;
+                    row.push_str(category)?;
+                }
+            }
+            XyChartAxisModel::Linear { min, max, .. } if min.is_some() || max.is_some() => {
+                let bound = |value: Option<f64>| {
+                    value.map_or_else(|| "?".to_string(), plot::format_data_number)
+                };
+                row.write_fmt(format_args!(": {}..{}", bound(*min), bound(*max)))?;
+            }
+            _ if title.is_empty() => continue,
+            _ => {}
+        }
+        line(&row.finish())?;
+    }
+    for series in &model.plots {
+        line(
+            series
+                .title
+                .as_deref()
+                .unwrap_or_else(|| plot::plot_type_name(series.plot_type)),
+        )?;
+        for note in &series.point_labels {
+            line(note)?;
+        }
+    }
+    line("No samples")
 }
 
 mod plot;

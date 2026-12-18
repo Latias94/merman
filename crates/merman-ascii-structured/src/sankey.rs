@@ -147,10 +147,40 @@ pub(super) fn render_sankey_diagram(
         width = resources.checked_grid_add(width, longest + digits + 11)?;
     }
     width = width.saturating_sub(digits + 11).max(1);
+    let mut intervals = vec![(usize::MAX, 0); count];
+    for (source, edges) in outgoing.iter().enumerate() {
+        resources.charge_layout_work(edges.len() + 1)?;
+        for (lane, (target, _, _)) in edges.iter().enumerate() {
+            if ranks[*target] == ranks[source] + 1 {
+                let channel = rows[source] + 2 * lane;
+                let (start, end) = &mut intervals[*target];
+                *start = (*start).min(channel).min(rows[*target]);
+                *end = (*end).max(channel).max(rows[*target]);
+            }
+        }
+    }
+    let mut clarify = vec![false; layers.len()];
+    for (rank, layer) in layers.iter().enumerate() {
+        let mut covered = None;
+        for &node in layer {
+            let (start, end) = intervals[node];
+            if start == usize::MAX {
+                continue;
+            }
+            if covered.is_some_and(|last| start <= last) {
+                clarify[rank] = true;
+                break;
+            }
+            covered = Some(end);
+        }
+    }
     let mut returns = Vec::new();
+    if clarify.contains(&true) {
+        returns.push(label("Flows:", options, &resources)?);
+    }
     for (source, edges) in outgoing.iter().enumerate() {
         for (target, index, number) in edges {
-            if ranks[*target] != ranks[source] + 1 {
+            if clarify[ranks[*target]] || ranks[*target] != ranks[source] + 1 {
                 let link = &graph.links[*index];
                 let line = label(
                     &format!("{}  ->  {}  ({number})", link.source, link.target),

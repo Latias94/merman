@@ -23,10 +23,59 @@ pub fn render_fallback(
     ctx: FallbackContext<'_>,
 ) -> crate::Result<String> {
     let mut doc = ctx.reading()?;
-    let options = &ctx.family.policies.options;
-    let outline = render_json_diagram(model, None, options, ctx.family.execution)?;
-    for line in outline.lines() {
-        doc.line(line)?;
+    let resources = ctx
+        .family
+        .execution
+        .new_resource_context(merman_model::OperationPhase::Semantic);
+    if let Some(title) = &model.title {
+        doc.title(title)?;
+    }
+    let Some(root) = &model.root else {
+        doc.line("(empty)")?;
+        return doc.finish();
+    };
+    let mut stack = vec![(NodeLabel::Root, root, 0usize)];
+    while let Some((label, value, depth)) = stack.pop() {
+        resources.check_nesting_depth(depth)?;
+        let key = match label {
+            NodeLabel::Root => "$".into(),
+            NodeLabel::Index(index) => format!("[{index}]"),
+            NodeLabel::Key(key) => {
+                resources.charge_layout_work(key.len())?;
+                format!("{key:?}")
+            }
+        };
+        match value {
+            JsonValue::Object { members } => {
+                resources.charge_layout_work(members.len())?;
+                stack.extend(
+                    members
+                        .iter()
+                        .rev()
+                        .map(|member| (NodeLabel::Key(&member.key), &member.value, depth + 1)),
+                );
+            }
+            JsonValue::Array { items } => {
+                resources.charge_layout_work(items.len())?;
+                stack.extend(
+                    items
+                        .iter()
+                        .enumerate()
+                        .rev()
+                        .map(|(index, item)| (NodeLabel::Index(index), item, depth + 1)),
+                );
+            }
+            JsonValue::String { value: text, .. } | JsonValue::Number { text } => {
+                resources.charge_layout_work(text.len())?
+            }
+            _ => {}
+        }
+        let separator = if depth == 0 && is_container_value(value) {
+            " "
+        } else {
+            ": "
+        };
+        doc.indented(depth, &format!("{key}{separator}{}", summary(value)))?;
     }
     doc.finish()
 }

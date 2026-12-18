@@ -683,19 +683,19 @@ mod tests {
     }
 
     #[test]
-    fn xychart_capability_discloses_injective_fields_and_direct_model_boundaries() {
+    fn xychart_capability_describes_compact_output_and_direct_model_boundaries() {
         let xychart = find("xychart");
 
         assert!(xychart.structured_text_fallback);
         assert!(
             xychart
                 .supported_semantics
-                .contains(&"length-framed exact data labels and semantic disclosure")
+                .contains(&"compact series values and axis ranges")
         );
         assert!(
             xychart
                 .supported_semantics
-                .contains(&"length-framed empty-chart metadata disclosure")
+                .contains(&"structured empty-chart summary with declared axes and series names")
         );
         assert!(
             xychart

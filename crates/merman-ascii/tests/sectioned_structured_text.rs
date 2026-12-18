@@ -39,11 +39,11 @@ fn timeline_duplicate_section_fixture_preserves_occurrence_ownership() {
     assert_eq!(
         rendered,
         concat!(
-            "Repeated section names\nRepeated\n  2000\n",
-            "--+---------------------------\n  +- First in repeated section\n",
-            "Repeated\n  2001                              2002\n",
-            "--+---------------------------------+------------\n",
-            "  +- Second section with same name  +- Third task\n",
+            "Repeated section names\nRepeated\n2000\n",
+            "+---------------------------\n+- First in repeated section\n",
+            "Repeated\n2001                               2002\n",
+            "+----------------------------------+------------\n",
+            "+- Second section with same name   +- Third task\n",
         )
     );
 }

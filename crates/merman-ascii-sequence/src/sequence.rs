@@ -29,12 +29,58 @@ pub fn render_fallback(
             doc.property(0, key, value)?;
         }
     }
+    use merman_model::families::sequence::{
+        SequenceControlRole as Control, SequenceMessageKind as Kind,
+        SequenceNotePlacement as Placement,
+    };
+    let resources = ctx
+        .family
+        .execution
+        .new_resource_context(merman_model::OperationPhase::Semantic);
     for message in &model.messages {
         let label = message.message_text();
-        if let (Some(from), Some(to)) = (&message.from, &message.to) {
-            doc.line(&format!("{from} {arrow} {to}: {label}"))?;
-        } else if !label.is_empty() {
-            doc.line(label)?;
+        let from = message.from.as_deref().unwrap_or_default();
+        let to = message.to.as_deref().unwrap_or_default();
+        resources.charge_layout_work(from.len() + to.len() + label.len() + 1)?;
+        match message.semantic_kind() {
+            Kind::Note => {
+                let placement = match message.note_placement() {
+                    Some(Placement::LeftOf) => "left of",
+                    Some(Placement::RightOf) => "right of",
+                    _ => "over",
+                };
+                let actors = if from.is_empty() {
+                    to.to_owned()
+                } else if to.is_empty() || from == to {
+                    from.to_owned()
+                } else {
+                    format!("{from}, {to}")
+                };
+                doc.line(&format!("Note ({placement} {actors}): {label}"))?;
+            }
+            kind @ (Kind::ActivationStart | Kind::ActivationEnd) => {
+                let action = if kind == Kind::ActivationStart {
+                    "activate"
+                } else {
+                    "deactivate"
+                };
+                let actor = if from.is_empty() { to } else { from };
+                doc.line(&format!("{action} {actor}"))?;
+            }
+            Kind::Control => {
+                if let Some(control) = message.control_semantics() {
+                    let keyword = match control.role {
+                        Control::Start => control.kind.keyword(),
+                        Control::Separator => control.kind.separator_keyword().unwrap_or("else"),
+                        Control::End => "end",
+                    };
+                    doc.line(format!("{keyword} {label}").trim_end())?;
+                }
+            }
+            Kind::Signal => doc.line(format!("{from} {arrow} {to}: {label}").trim_end())?,
+            Kind::Autonumber => doc.line("autonumber")?,
+            _ if !label.is_empty() => doc.line(label)?,
+            _ => {}
         }
     }
     doc.finish()

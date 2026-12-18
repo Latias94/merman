@@ -250,9 +250,13 @@ fn visual(
                             canvas.try_set_role(col, row, glyphs.horizontal, Role::NodeBorder)?;
                         }
                     }
-                    for col in [x, right] {
-                        canvas.try_set_role(col, y, glyphs.vertical, Role::NodeBorder)?;
-                    }
+                    let ports = if glyphs.horizontal == '-' {
+                        ['|', '|']
+                    } else {
+                        ['┤', '├']
+                    };
+                    canvas.try_set_role(x, y, ports[0], Role::NodeBorder)?;
+                    canvas.try_set_role(right, y, ports[1], Role::NodeBorder)?;
                     canvas.write_text_role(
                         x + 2,
                         y,

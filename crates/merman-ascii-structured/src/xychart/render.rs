@@ -154,7 +154,7 @@ impl<'a> ChartDocument<'a> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ChartOrientation {
+pub(super) enum ChartOrientation {
     Vertical,
     Horizontal,
 }
@@ -185,7 +185,7 @@ pub(crate) fn render_xychart_diagram_with_resolved_policy(
     render_xychart_diagram_controlled(model, options, layout, execution)
 }
 
-fn ascii_model(
+pub(super) fn ascii_model(
     model: &XyChartView<'_>,
     options: &AsciiRenderOptions,
     resources: &ResourceContext,
@@ -366,7 +366,7 @@ fn render_xychart_diagram_controlled_with_base(
     })
 }
 
-fn validate_xychart_model(model: &XyChartView<'_>) -> Result<ChartOrientation> {
+pub(super) fn validate_xychart_model(model: &XyChartView<'_>) -> Result<ChartOrientation> {
     let orientation =
         if model.orientation.is_empty() || model.orientation.eq_ignore_ascii_case("vertical") {
             ChartOrientation::Vertical
@@ -947,9 +947,9 @@ fn vertical_tick_labels(
             if cell == zero {
                 0.0
             } else if cell < zero {
-                y_range.min * (zero - cell) as f64 / zero as f64
+                y_range.min * ((zero - cell) as f64 / zero as f64)
             } else {
-                y_range.max * (cell - zero) as f64 / (plot_area.vertical_height - 1 - zero) as f64
+                y_range.max * ((cell - zero) as f64 / (plot_area.vertical_height - 1 - zero) as f64)
             }
         } else {
             y_range.interpolate(level, plot_area.vertical_height)

@@ -15,13 +15,29 @@ pub fn render_primary(model: &Model, ctx: FamilyContext<'_>) -> Result<RenderedP
     crate::render_radar_model(model, &ctx.policies.options, &ctx.execution)
         .map(RenderedPrimary::diagrammatic)
 }
+fn axis_count(model: &Model, resources: &crate::resource::ResourceContext) -> Result<usize> {
+    resources.charge_layout_work(model.curves.len())?;
+    Ok(model.curves.iter().fold(model.axes.len(), |count, curve| {
+        count.max(curve.entries.len())
+    }))
+}
+fn axis_name(model: &Model, index: usize) -> std::borrow::Cow<'_, str> {
+    match model.axes.get(index) {
+        Some(axis) => caption(&axis.name, &axis.label).into(),
+        None => format!("Axis {}", index + 1).into(),
+    }
+}
 pub fn render_fallback(model: &Model, ctx: FallbackContext<'_>) -> Result<String> {
     let mut doc = ctx.reading()?;
     if let Some(title) = model.title.as_deref().or(ctx.family.source.title) {
         doc.title(title)?;
     }
-    for (index, axis) in model.axes.iter().enumerate() {
-        let mut section = doc.section(caption(&axis.name, &axis.label))?;
+    let resources = ctx
+        .family
+        .execution
+        .new_resource_context(OperationPhase::Semantic);
+    for index in 0..axis_count(model, &resources)? {
+        let mut section = doc.section(&axis_name(model, index))?;
         for curve in &model.curves {
             section.detail(
                 caption(&curve.name, &curve.label),
@@ -44,23 +60,13 @@ pub(super) fn render_radar_diagram(
     )?;
     let header = usize::from(title.width() > 0);
     let count = model.curves.len();
-    let height = model.axes.len().max(
-        model
-            .curves
-            .iter()
-            .map(|curve| curve.entries.len())
-            .max()
-            .unwrap_or_default(),
-    );
+    let height = axis_count(model, &resources)?;
     resources.grid_extent(count + 1, height + 1)?;
     resources.charge_layout_work_product(count + 1, height + 1)?;
     let mut names = Vec::new();
     let mut left = 4;
     for index in 0..height {
-        let name = match model.axes.get(index) {
-            Some(axis) => label(caption(&axis.name, &axis.label), options, &resources)?,
-            None => label(&format!("Axis {}", index + 1), options, &resources)?,
-        };
+        let name = label(&axis_name(model, index), options, &resources)?;
         left = left.max(name.width());
         names.push(name);
     }

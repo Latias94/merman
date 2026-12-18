@@ -112,6 +112,7 @@ mod tests {
             .lines()
             .filter_map(|line| line.strip_prefix('|')?.strip_suffix('|'));
         assert_eq!(markers.filter(|row| row.trim() == "*").count(), 500);
+        assert!(rendered.text.contains("15968..15999"));
         assert!(rendered.text.contains("* 0.."));
         assert_eq!(rendered.text.matches('X').count(), 10000);
         assert!(rendered.text.contains("XXXX"));

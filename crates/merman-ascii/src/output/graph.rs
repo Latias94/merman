@@ -188,20 +188,34 @@ fn read_flowchart(
         *pairs.entry((&edge.from, &edge.to)).or_insert(0usize) += 1;
     }
     let repeated_pairs = pairs.len() != model.edges.len();
+    let mut display = HashMap::new();
+    let mut used = std::collections::HashSet::new();
     for node in &model.nodes {
-        if node.is_subgraph_anchor() {
-            continue;
-        }
         let label = labels[node.id.as_str()];
         let degree = degrees.get(&node.id).copied().unwrap_or(0);
-        if names[label] > 1 || (degree > 1 && (repeated_pairs || label.len() > ctx.max_width / 3)) {
-            if label != node.id {
-                line(&format!("{}: {label}", node.id))?;
-            }
-            labels.insert(&node.id, &node.id);
-        } else if degree == 0 {
-            line(label)?;
+        let compact = degree > 1 && (repeated_pairs || label.len() > ctx.max_width / 3);
+        let mut name = if compact || label.is_empty() {
+            node.id.clone()
+        } else {
+            label.to_owned()
+        };
+        if name != node.id && (names[label] > 1 || labels.contains_key(name.as_str())) {
+            name.push_str(&format!(" [{}]", node.id));
         }
+        while (name != node.id && labels.contains_key(name.as_str())) || used.contains(&name) {
+            resources.charge_layout_work(name.len() + node.id.len() + 3)?;
+            name.push_str(&format!(" [{}]", node.id));
+        }
+        resources.charge_layout_work(name.len() + 1)?;
+        used.insert(name.clone());
+        if !node.is_subgraph_anchor() {
+            if compact && label != node.id {
+                line(&format!("{name}: {label}"))?;
+            } else if degree == 0 {
+                line(&name)?;
+            }
+        }
+        display.insert(node.id.as_str(), name);
     }
     for (index, edge) in model.edges.iter().enumerate() {
         let mut caption = if pairs[&(&edge.from, &edge.to)] > 1 {
@@ -209,11 +223,9 @@ fn read_flowchart(
         } else {
             String::new()
         };
-        let from = labels
-            .get(edge.from.as_str())
-            .copied()
-            .unwrap_or(&edge.from);
-        let to = labels.get(edge.to.as_str()).copied().unwrap_or(&edge.to);
+        let from = display.get(edge.from.as_str()).unwrap_or(&edge.from);
+        let to = display.get(edge.to.as_str()).unwrap_or(&edge.to);
+        resources.charge_layout_work(from.len() + to.len())?;
         let connector = if edge.arrow.is_empty() {
             "-->"
         } else {

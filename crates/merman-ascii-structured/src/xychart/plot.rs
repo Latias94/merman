@@ -402,6 +402,18 @@ impl ValueRange {
         }
         bar_height(0.0, self, cells - 1).clamp(1, cells - 2)
     }
+    fn signed_cell(self, value: f64, cells: usize) -> usize {
+        let zero = self.zero_cell(cells);
+        if value == 0.0 || cells < 3 {
+            return zero;
+        }
+        if value.is_sign_positive() == self.max.is_sign_positive() {
+            let span = cells - 1 - zero;
+            zero + ((value / self.max).min(1.0) * span as f64).round() as usize
+        } else {
+            zero - ((value / self.min).min(1.0) * zero as f64).round() as usize
+        }
+    }
     pub(super) fn crosses_zero(self) -> bool {
         (self.min < 0.0 && self.max > 0.0) || (self.max < 0.0 && self.min > 0.0)
     }
@@ -705,7 +717,7 @@ impl TerminalChartCardinality {
     }
 
     pub(super) const fn is_empty(self) -> bool {
-        self.slot_count == 0
+        self.max_data_count == 0
     }
 
     pub(super) fn horizontal_row_count(self, resources: &ResourceContext) -> Result<usize> {
@@ -2360,7 +2372,7 @@ fn signed_span(value: f64, range: ValueRange, cells: usize) -> std::ops::Range<u
             0..1
         };
     }
-    let target = bar_height(value, range, cells - 1);
+    let target = range.signed_cell(value, cells);
     if value.is_sign_positive() == (range.max > range.min) {
         zero + 1..target.max(zero + 1) + 1
     } else {
@@ -2395,7 +2407,7 @@ fn vertical_bar_levels(
 
 fn line_level(value: f64, range: ValueRange, height: usize) -> usize {
     if range.crosses_zero() {
-        return bar_height(value, range, height - 1) + 1;
+        return range.signed_cell(value, height) + 1;
     }
     bar_height(value, range, height).clamp(1, height)
 }

@@ -21,10 +21,36 @@ pub fn render_primary(model: &Model, ctx: FamilyContext<'_>) -> Result<RenderedP
     crate::render_wardley_model(model, &ctx.policies.options, &ctx.execution)
         .map(RenderedPrimary::diagrammatic)
 }
+fn forces(model: &Model) -> impl Iterator<Item = (&str, &str, f64, f64)> {
+    model
+        .accelerators
+        .iter()
+        .map(|item| ("Accelerator", item.name.as_str(), item.x, item.y))
+        .chain(
+            model
+                .deaccelerators
+                .iter()
+                .map(|item| ("Deaccelerator", item.name.as_str(), item.x, item.y)),
+        )
+}
 pub fn render_fallback(model: &Model, ctx: FallbackContext<'_>) -> Result<String> {
     let mut doc = ctx.reading()?;
     if let Some(title) = model.title.as_deref().or(ctx.family.source.title) {
         doc.title(title)?;
+    }
+    let resources = ctx
+        .family
+        .execution
+        .new_resource_context(OperationPhase::Semantic);
+    for stage in &model.axes.stages {
+        resources.charge_layout_work(stage.len() + 1)?;
+    }
+    if !model.axes.stages.is_empty() {
+        doc.line(&model.axes.stages.join(" -> "))?;
+    }
+    for (kind, name, x, y) in forces(model) {
+        resources.charge_layout_work(name.len() + 1)?;
+        doc.line(&format!("{kind} {name} ({x}%, {y}%)"))?;
     }
     for node in &model.nodes {
         doc.line(&format!(
@@ -75,20 +101,39 @@ pub(super) fn render_wardley_diagram(
     let glyphs = Glyphs::new(options);
     let ascii = glyphs.horizontal == '-';
     let measure = |text: &str| label(text, options, &resources);
-    let stages = ["Genesis", "Custom", "Product", "Commodity"];
+    let defaults = ["Genesis", "Custom", "Product", "Commodity"];
+    let count = if model.axes.stages.is_empty() {
+        defaults.len()
+    } else {
+        model.axes.stages.len()
+    };
+    resources.charge_layout_work(count)?;
+    let boundaries = &model.axes.stage_boundaries;
+    let custom = boundaries.len() == count
+        && boundaries.last() == Some(&1.0)
+        && boundaries[0] > 0.0
+        && boundaries.windows(2).all(|pair| pair[0] < pair[1]);
     let mut headings = Vec::new();
-    let mut stage_width = (execution.max_width().unwrap_or(73).clamp(45, 121) - 1) / 4;
-    for (index, default) in stages.iter().enumerate() {
+    let mut edge = execution.max_width().unwrap_or(73).clamp(45, 121) - 1;
+    let mut start = 0.0;
+    for index in 0..count {
         let name = measure(
             model
                 .axes
                 .stages
                 .get(index)
-                .map_or(*default, String::as_str),
+                .map_or_else(|| defaults[index], String::as_str),
         )?;
-        stage_width = stage_width.max(name.width() + 1);
-        headings.push(name);
+        let end = if custom {
+            boundaries[index]
+        } else {
+            (index + 1) as f64 / count as f64
+        };
+        edge = edge.max(((name.width() + 1) as f64 / (end - start)).ceil() as usize);
+        headings.push((start, end, name));
+        start = end;
     }
+    resources.grid_extent(resources.checked_grid_add(edge, 1)?, 1)?;
     let axis = measure(
         model
             .axes
@@ -96,7 +141,6 @@ pub(super) fn render_wardley_diagram(
             .as_deref()
             .unwrap_or("Value Chain / Visibility"),
     )?;
-    let edge = stage_width * 4;
     let top = header + 1;
     let bottom = top + 14;
     let mut points = Points::new(CellRect::new(1, top, edge - 1, bottom - top));
@@ -120,6 +164,11 @@ pub(super) fn render_wardley_diagram(
         points.add(measure(&node.label)?, node.x / 100.0, node.y / 100.0, role);
     }
     let mut notes = Vec::new();
+    for (kind, name, x, y) in forces(model) {
+        resources.charge_layout_work(name.len() + 1)?;
+        points.add(measure(name)?, x / 100.0, y / 100.0, Role::EdgeLabel);
+        notes.push(measure(&format!("{kind} {name} ({x}%, {y}%)"))?);
+    }
     for note in &model.notes {
         points.add(
             measure(&note.text)?,
@@ -183,8 +232,9 @@ pub(super) fn render_wardley_diagram(
     for col in 0..=edge {
         canvas.try_set_role(col, bottom, glyphs.horizontal, Role::ChartAxis)?;
     }
-    for (index, name) in headings.iter().enumerate() {
-        let col = index * stage_width;
+    for (index, (start, end, name)) in headings.iter().enumerate() {
+        let col = (start * edge as f64).round() as usize;
+        let stage_width = (end * edge as f64).round() as usize - col;
         for row in top..bottom {
             canvas.try_set_role(
                 col,
