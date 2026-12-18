@@ -769,7 +769,7 @@ fn handle_u8_image(data: &[u8], cs: ColorSpace) -> (Vec<u8>, Option<Vec<u8>>, Bi
         ColorSpace::RGB => deflate_encode(data),
         ColorSpace::RGBA => {
             let mut buf = Vec::with_capacity(data.len() * 3 / 4);
-            data.chunks_exact(4).for_each(|data| {
+            data.as_chunks::<4>().0.iter().for_each(|data| {
                 buf.extend_from_slice(&data[0..3]);
                 alphas.push(data[3]);
             });
@@ -778,7 +778,7 @@ fn handle_u8_image(data: &[u8], cs: ColorSpace) -> (Vec<u8>, Option<Vec<u8>>, Bi
         ColorSpace::Luma => deflate_encode(data),
         ColorSpace::LumaA => {
             let mut buf = Vec::with_capacity(data.len() / 2);
-            data.chunks_exact(2).for_each(|data| {
+            data.as_chunks::<2>().0.iter().for_each(|data| {
                 buf.push(data[0]);
                 alphas.push(data[1]);
             });
@@ -808,7 +808,7 @@ fn handle_u16_image(data: &[u8], cs: ColorSpace) -> (Vec<u8>, Option<Vec<u8>>, B
         ColorSpace::RGB => deflate_encode(data),
         ColorSpace::RGBA => {
             let mut buf = Vec::with_capacity(data.len() * 3 / 4);
-            data.chunks_exact(8).for_each(|data| {
+            data.as_chunks::<8>().0.iter().for_each(|data| {
                 buf.extend_from_slice(&data[0..6]);
                 alphas.extend_from_slice(&data[6..]);
             });
@@ -817,7 +817,7 @@ fn handle_u16_image(data: &[u8], cs: ColorSpace) -> (Vec<u8>, Option<Vec<u8>>, B
         ColorSpace::Luma => deflate_encode(data),
         ColorSpace::LumaA => {
             let mut buf = Vec::with_capacity(data.len() / 2);
-            data.chunks_exact(4).for_each(|data| {
+            data.as_chunks::<4>().0.iter().for_each(|data| {
                 buf.extend_from_slice(&data[0..2]);
                 alphas.extend_from_slice(&data[2..]);
             });
