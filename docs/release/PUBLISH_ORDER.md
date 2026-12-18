@@ -1,13 +1,32 @@
 # Publish Order
 
 Status: maintained workspace publish order, with explicitly dated historical channel snapshots.
-Last updated: 2026-12-16 (Asia/Shanghai)
+Last updated: 2026-12-18 (Asia/Shanghai)
 
 Use the [versioned upgrade index](README.md#workspace-upgrades) for consumer migrations and [Releasing](RELEASING.md) for current publication and recovery procedures. Snapshot sections below preserve the versions and observations from their stated dates; they are not instructions to repeat those uploads.
 
 ## Version Decision
 
-The latest published main-line workspace release is `0.12.5` (published `2026-12-16`, Asia/Shanghai; tag `v0.12.5`). See the [host guide](PREBUILT_PRODUCTS.md#published-versions) for verified published versions by channel and the dated records below for publication evidence and earlier snapshots.
+The latest published main-line workspace release is `0.12.5` (published `2026-12-16`, Asia/Shanghai; tag `v0.12.5`). Stable `0.13.0` is prepared below ahead of immutable `release-preflight.yml` qualification. See the [host guide](PREBUILT_PRODUCTS.md#published-versions) for verified published versions by channel and the dated records below for publication evidence and earlier snapshots.
+
+## 0.13.0 preparation
+
+On 2026-12-18 (Asia/Shanghai), stable `0.13.0` is prepared with intended tag date `2026-12-18` from [PR #603](https://github.com/Latias94/merman/pull/603) (`ee0ecfd1bf`) and independent prerequisite [PR #605](https://github.com/Latias94/merman/pull/605) (`25a75c7671`). Workspace manifests and locks are projected through `scripts/release-version.py` from `[workspace.package].version = "0.13.0"` with pinned `npm@12.2.2`, the root changelog and five governed SDK changelogs are stamped `0.13.0 - 2026-12-18`, and the complete `aarch64-apple-darwin` + WASM [scenario tiers](../integrations/SCENARIO_TIERS.md) receipt (`docs/performance/scenario-tiers-latest.json`) is refreshed and verified. Merman `0.13.0` adopts Mermaid `13.0.0` input semantics while retaining Mermaid `12.4.1` as the SVG Parity reference; all public wire, schema, and ABI contracts carry forward unchanged from `0.12.x` (Theme v2 schema `2`, Options JSON schema `4`, CLI contract `9`, Web transport `12`, Node transport `3`, Native C / Flutter ABI `4`, UniFFI API `8`, Android JNI `2`, and ASCII output schema `4`). [Upgrade guide](V012X_TO_V0130_UPGRADE_GUIDE.md) · [ADR-0107](../adr/0107-mermaid-13-alignment-and-shoal-default.md) · [Scenario tiers](../integrations/SCENARIO_TIERS.md)
+
+Both changed independent crate prerequisites since `v0.12.5` were bumped in [PR #605](https://github.com/Latias94/merman/pull/605) (`25a75c7671`) and published via Trusted Publishing ahead of workspace freeze:
+
+| Delivery surface | Planned `0.13.0` scope | Prerequisite / observed status (2026-12-18) |
+| --- | --- | --- |
+| Independent `merman-krilla 0.8.4` | Selected prerequisite for `merman-export 0.13.0` (`as_chunks` clippy cleanliness in `vendor/krilla/src/graphics/image.rs`) | **Published & verified on crates.io** via Trusted Publishing ([50306211329](https://github.com/Latias94/merman/actions/runs/50306211329), attempt 1). |
+| Independent `tree-sitter-mermaid 0.3.7` | Selected prerequisite for `merman-lsp 0.13.0` (`json` / `yaml` family grammar and editor queries, ABI 15) | **Published & verified on crates.io and npm** (`@mermanjs/tree-sitter-mermaid@0.3.7`) via Trusted Publishing from tag `tree-sitter-mermaid-v0.3.7` ([50306220397](https://github.com/Latias94/merman/actions/runs/50306220397), attempt 2 after npm CDN propagation). `fonttide 0.3.3`, `merman-usvg 0.50.4`, `merman-resvg 0.50.1`, `merman-krilla-svg 0.8.1`, and `roughr-merman 0.12.8` are unchanged and reused from crates.io. |
+| Cargo workspace (44 coupled crates at `0.13.0`) | Selected | **Prepared.** All 44 crate names already exist on crates.io at `0.12.5` with Trusted Publishers on `release-crates.yml`, and both updated independent prerequisites are live on crates.io; publish after `release-preflight.yml` (`scope=release`) passes on merged `main`. |
+| CLI and standalone LSP | Selected (`v0.13.0` tag -> `release.yml`) | **Prepared.** Pending immutable `release-preflight.yml` (`scope=release`) pass on final merged `main` SHA. |
+| Web npm (5 packages at `0.13.0` under `latest`) | Selected (`release-web.yml`) | **Prepared.** All 5 package names already exist on npm at `0.12.5`. |
+| Node npm (9 packages at `0.13.0` under `latest`) | Selected (`release-node.yml`) | **Prepared.** All 9 package names already exist on npm at `0.12.5`. |
+| Native C / WASI SDK (18 archives + 18 sidecars) | Selected (`release-sdk-publish.yml` reusing source-matched `release-preflight.yml` run) | **Prepared.** Pending source-matched preflight run and primary `v0.13.0` GitHub Release. |
+| Swift (`release-apple.yml`), Android (`release-android.yml`), Python / PyPI (`release-python.yml`) | Selected (manual dispatch with `publish=true` after primary Release exists) | **Prepared.** Pending primary `v0.13.0` Release. |
+| Flutter / pub.dev (`flutter-v0.13.0` tag -> `release-flutter.yml`) | Selected (push authentication tag after primary Release exists) | **Prepared.** Pending primary `v0.13.0` Release. |
+| Typst (`0.7.0` / Shoal-only WASM < 15 MiB), VSIX, CLI container, external package managers | Separately scoped / deferred until workspace `v0.13.0` is available | Existing published channels remain the verified references until updated. |
 
 ## 0.12.5 publication
 

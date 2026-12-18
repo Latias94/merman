@@ -122,7 +122,7 @@ def scenarios() -> tuple[Tier, ...]:
              ("draw-list", "kanban"), ("draw-list", "xychart")),
         rust("T3a-compact-svg-lean-flowchart", "Compact Flowchart SVG for SSGs and servers",
              "lean-flowchart,layout-shoal-flat,lean-compact-svg", ("lean-svg", "flowchart-20"), ("lean-svg", "flowchart-200")),
-        rust("T3b-auto-fast-all34", "Automatic SVG for SSGs and servers", "all-diagrams,svg,layout-shoal,native-compact",
+        rust("T3b-auto-fast-all34", "Automatic SVG for SSGs and servers", "all-diagrams,svg,layout-shoal,native-compact,parity-svg",
              ("auto-svg", "flowchart-20"), ("auto-svg", "flowchart-200"), ("auto-svg", "sequence-50"),
              ("auto-parity-fallback", "flowchart-20-html"),
              ("compact-svg", "flowchart-20-matched"), ("parity-svg", "flowchart-20-matched")),
@@ -132,7 +132,7 @@ def scenarios() -> tuple[Tier, ...]:
         web("T5a-web-slim-flowchart", "Progressive browser Flowchart", "web-slim-flowchart", ("lean-svg", "flowchart-20")),
         web("T5b-web-slim-sequence", "Progressive browser Sequence", "web-slim-sequence", ("lean-svg", "sequence-50")),
         web("T5c-web-full", "Full browser editor or AI chat", "web-full", ("parity-svg", "flowchart-20"), ("parity-svg", "sequence-50")),
-        rust("T6-parity-default", "Mermaid v12 parity", "all-diagrams,svg,layout-mermaid-legacy",
+        rust("T6-parity-default", "Mermaid v12 parity", "all-diagrams,svg,parity-svg,rough-svg,layout-mermaid-legacy",
              ("parity-svg", "flowchart-20"), ("parity-svg", "flowchart-200"), ("parity-svg", "sequence-50"),
              default=False),
     )
@@ -144,8 +144,9 @@ def corpus() -> dict[str, str]:
         lines.extend(f"n{(node - 1) // 2} --> n{node}[Step {node}]" for node in range(1, nodes))
         return "\n".join(lines) + "\n"
 
-    def classic(body, settings=""):
-        return "---\nconfig:\n  layout: shoal\n  theme: default\n  look: classic\n  htmlLabels: false\n" + settings + "---\n" + body
+    def classic(body, settings="", *, shoal=False):
+        layout = "  layout: shoal\n" if shoal else ""
+        return f"---\nconfig:\n{layout}  theme: default\n  look: classic\n  htmlLabels: false\n" + settings + "---\n" + body
 
     sequence = "sequenceDiagram\nparticipant Client\nparticipant Server\n" + "".join(
         f"{direction}: Message {index + 1}\n"
@@ -155,13 +156,13 @@ def corpus() -> dict[str, str]:
     return {
         "flowchart-20": flowchart(20),
         "flowchart-200": flowchart(200),
-        "flowchart-20-matched": classic(flowchart(20), "  flowchart:\n    htmlLabels: false\n    curve: linear\n"),
+        "flowchart-20-matched": classic(flowchart(20), "  flowchart:\n    htmlLabels: false\n    curve: linear\n", shoal=True),
         "flowchart-20-html": "---\nconfig:\n  htmlLabels: true\n  flowchart:\n    htmlLabels: true\n---\n" + flowchart(20),
         "sequence-50": sequence,
         "sequence-50-classic": classic(sequence),
-        "class": classic("classDiagram\nAlpha --> Beta : uses\n", "  class:\n    htmlLabels: false\n"),
-        "state": classic("stateDiagram-v2\nAlpha --> Beta : next\n", "  state:\n    htmlLabels: false\n"),
-        "er": classic("erDiagram\nAlpha ||--o{ Beta : owns\n"),
+        "class": classic("classDiagram\nAlpha --> Beta : uses\n", "  class:\n    htmlLabels: false\n", shoal=True),
+        "state": classic("stateDiagram-v2\nAlpha --> Beta : next\n", "  state:\n    htmlLabels: false\n", shoal=True),
+        "er": classic("erDiagram\nAlpha ||--o{ Beta : owns\n", shoal=True),
         "kanban": classic("kanban\n  ready[Ready]\n    draft[Draft chapter]\n  done[Done]\n    proof[Check layout]\n"),
         "packet": classic('packet-beta\ntitle Transport header\n0-3: "Flags"\n4-31: "Payload length"\n'),
         "quadrant-chart": classic("quadrantChart\nx-axis Low effort --> High effort\ny-axis Low value --> High value\nSearch: [0.22, 0.74]\n"),
@@ -722,16 +723,16 @@ def render_markdown(data):
         "`themeCSS` selectors, and legacy Dagre, ELK, and Cytoscape layouts. Answer four questions to pick a track:", "",
         "1. **Do custom CSS selectors, JS DOM hooks, or snapshot tests depend on Mermaid v12 SVG classes or attributes** "
         "(such as `.node`, `data-points`, `themeCSS`, or `<foreignObject>` HTML)? Keep **Strict Parity** (`T6` / `T5c`).",
-        "2. **Do you render arbitrary user-authored Markdown** (all 34 families, rich HTML labels, `click` directives, "
+        "2. **Do you render arbitrary user-authored Markdown** (all 35 families, rich HTML labels, `click` directives, "
         "or `handDrawn` look) and want fast, readable output without DOM coupling? Pick **Auto** (`T3b` / `T4` / `@mermanjs/web/slim` + `T5c`): "
-        "it takes the fast Compact or DirectPaint path whenever possible and falls back to Parity automatically.",
+        "it takes the fast Compact or DirectPaint path across all 35 families and falls back to Parity automatically when `parity-svg` is enabled.",
         "3. **Are you drawing onto a native GPU or vector canvas** (GPUI, egui, iced, Winc) with no SVG DOM? "
         "Skip SVG Parity and use **DrawList v1** (`T2a`, `T2b`, or `T2c`).",
         "4. **Do you need a minimal closure free of EPL-2.0 ELK or heavy HTML, CSS, XML, and ICU crates?** "
         "Choose a **Lean** tier (`T2a`, `T3a`, or `T5a` + `T5b` with 0 audited heavy dependencies) or a Shoal-only tier (`T2b` / `T3b` / `T4`, no EPL-2.0 ELK).",
         "",
-        "> **When unsure:** use **Auto** (`Renderer::fast()`, `--svg-profile auto`, or `svg.profile: \"auto\"`) for SVG, "
-        "documents, and web apps; **DrawList v1** for native vector canvases; and default **Parity** only when replacing Mermaid v12 SVG output in place.",
+        "> **When unsure:** use **Auto** (default `Renderer::new()`, `Renderer::fast()`, `--svg-profile auto`, or `svg.profile: \"auto\"`) for SVG, "
+        "documents, and web apps; **DrawList v1** for native vector canvases; and **Strict Parity** (`T6`) only when replacing Mermaid v12 SVG output in place.",
         "",
         "## Decision matrix (Output × Input)", "",
         "Match what your application consumes (rows) against the variety of Mermaid inputs you accept (columns).",
@@ -739,21 +740,21 @@ def render_markdown(data):
     table(lines, (
         "Output target",
         "Controlled simple diagrams (flat Flowchart / Sequence, `<br/>`, basic `style`)",
-        "Arbitrary user Markdown (all 34 families, subgraphs, HTML)",
+        "Arbitrary user Markdown (all 35 families, subgraphs, HTML)",
         "Strict Mermaid v12 drop-in (DOM classes, `themeCSS`, legacy layouts)",
     ))
     for target_row in (
         (
             "Native vector UI (GPUI, egui, iced, Winc)",
             f"**T2a** — DrawList v1{t2a_note}",
-            f"**T2b**{t2b_note} or **T2c** (all 34 parsers, 20 native families)",
+            f"**T2b**{t2b_note} or **T2c** (all 35 families on DrawList v1)",
             "No SVG DOM in DrawList; use **T4** raster or **T6** SVG",
         ),
         (
             "Backend, SSG, or Markdown SVG",
             f"**T3a** — Lean Compact SVG{t3a_note}",
             f"**T3b** — `Renderer::fast()` / `auto`{t3b_note}",
-            f"**T6** — Default `Renderer::new()`{t6_note}",
+            f"**T6** — Strict Parity (`parity-svg` + legacy layouts){t6_note}",
         ),
         (
             "Browser, AI chat, or live editor (WASM)",
@@ -764,20 +765,20 @@ def render_markdown(data):
         (
             "PDF, PNG, JPEG, or slides (`merman-export`)",
             f"**T4** with `--fast` / `DirectPaint`{t4_fast_note}",
-            "**T4** with `--fast` (`DirectPaint` for 20 families, auto `SealedSvg` fallback)",
-            "**T4** with default `Renderer::new()` (`SealedSvg` Parity pipeline)",
+            "**T4** with `--fast` (`DirectPaint` across all 35 families; add `parity-svg` for `SealedSvg` fallback)",
+            "**T4** + `parity-svg` (`SealedSvg` Parity pipeline)",
         ),
         (
             "Terminal, TUI, or agent CLI",
             f"**T1a** — Flowchart ASCII/Unicode{t1a_note}",
-            f"**T1b** — All 34 parsers + ASCII/Unicode{t1b_note}",
+            f"**T1b** — All 35 terminal families (ASCII/Unicode){t1b_note}",
             "Not applicable (terminal text output)",
         ),
         (
             "Linter, LSP, or CI analysis",
             f"**T0** — Parser + diagnostics{t0_note}",
-            "**T0** — Same tier covers all 34 families",
-            "**T0** — Same tier covers all 34 families",
+            "**T0** — Same tier covers all 35 families",
+            "**T0** — Same tier covers all 35 families",
         ),
     ):
         row(lines, target_row)
@@ -811,7 +812,7 @@ def render_markdown(data):
         ),
         (
             "Pie, Radar, Railroad, TreeView, Treemap, Gantt, Timeline, GitGraph, Agentflow, Journey, C4",
-            "Unsupported in lean tiers (use **T2c** for 20-family DrawList)",
+            "Unsupported in lean tiers (use **T2c** for 35-family DrawList)",
             "Native fast (DrawList / Compact / DirectPaint; Full WASM on web)",
             "Supported",
         ),
@@ -822,9 +823,9 @@ def render_markdown(data):
             "Supported",
         ),
         (
-            "Remaining 14 Mermaid families (Mindmap, Sankey, Block, Architecture, Swimlane, Requirement, Usecase, ZenUML, and more)",
+            "Remaining 15 Mermaid families (Mindmap, Sankey, Block, Architecture, Swimlane, Requirement, Usecase, ZenUML, JSON/YAML, and more)",
             "Unsupported (typed error)",
-            "Auto fallback to Parity SVG / `SealedSvg`",
+            "Native fast (DrawList / Compact / DirectPaint across all 35 families)",
             "Supported",
         ),
         (
@@ -908,15 +909,15 @@ def render_markdown(data):
                   "**Rust.** Pick one `Cargo.toml` entry. For native UI, "
                   "replay [DrawList v1](../rendering/DRAW_LIST.md) through your own drawing API. "
                   "T2b adds Sequence, Class, State, ER, Kanban, Packet, QuadrantChart and XYChart. "
-                  "T2c enables all 34 parsers and expands DrawList v1 to 20 native families."])
+                  "T2c enables all 35 parsers and expands DrawList v1 to all 35 families."])
     for key, label in (("T0", "Analyzer"), ("T1a", "Flowchart terminal"), ("T1b", "All-family parser with terminal output"),
                        ("T2a", "Flowchart DrawList"), ("T2b", "Nine-family DrawList"), ("T2c", "DrawList with all parsers"),
-                       ("T3a", "Flowchart Compact SVG"), ("T3b", "Auto SVG"), ("T4", "Document export"), ("T6", "Default parity")):
+                       ("T3a", "Flowchart Compact SVG"), ("T3b", "Auto SVG with Parity fallback"), ("T4", "Document export"), ("T6", "Strict Mermaid v12 parity")):
         lines.extend(["", f"{label} ({key})", "", "```toml", "[dependencies]", cargo_snippet(by_id[key], version), "```"])
     lines.extend(["", "Call `Analyzer::default().analyze(source)` for T0 and `Renderer::new().render_ascii(source)?` for T1. "
                   "Call `Renderer::new().render_draw_list(source)?` for T2, "
                   "`Renderer::new().render_compact_svg(source)?` for T3a, or `Renderer::fast().render_svg(source)?` "
-                  "for T3b. T6 uses `Renderer::new().render_svg(source)?`. "
+                  "for T3b. T6 uses `SvgRequest::default().with_output_profile(SvgOutputProfile::MermaidV12Parity)`. "
                   "See [Choosing modes](CHOOSING_MODES.md) for a native export example with bundled fonts.",
                   "", "**CLI.** Use the full CLI to render terminal text, Auto SVG or DirectPaint PDF.", "",
                   "```sh", "merman-cli render diagram.mmd --format ascii -o -",

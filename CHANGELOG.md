@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on *Keep a Changelog*, and this project adheres to *Semantic Versioning*.
 
-## [Unreleased]
+## [0.13.0] - 2026-12-18
 
 Merman 0.13.0 adopts Mermaid 13.0.0 input semantics and keeps Mermaid 12.4.1 as the SVG Parity reference. Wire, schema and ABI versions carry forward from 0.12.x.
 

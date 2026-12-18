@@ -1,12 +1,12 @@
 {
   "schema": "scenario-tiers-v1",
   "inputs": {
-    "cargo_lock_sha256": "e5a887360346ae6c9ef51497fca10e66cccec7d731c152012d15af07ffad48a1",
-    "corpus_sha256": "cb69484d375e9085a54128b80bed3184f7e475665ca225d14f8ab5561c3747f9",
-    "recipe_sha256": "cf44ce562848f77820291fa7a705ae47c4c8bf96c54777741860b095f5a121b7",
+    "cargo_lock_sha256": "997838209d5de7cabad288ade89510ef82c4b2c141fe35238f3568b79cd55912",
+    "corpus_sha256": "8a6b102f744a193bae0071b7d3fd120653a0ed5fbb1cc592d8b8b329f511f05e",
+    "recipe_sha256": "b83e6460e21d5faa66dbfdf1f4a266dccea6b13cc6a5d998343d5fe58edd8220",
     "native_target": "aarch64-apple-darwin",
     "rustc": "1.100.0",
-    "sha256": "c6e8ff5dca3b58c3e5990907dad9ba8baa85b19ebc0a967b908dfe1fa3bb1f62"
+    "sha256": "b6f382fa777c9fd1b971cc112c47e69193650713886cbcdd484059953f6cd418"
   },
   "wasm_tools": {
     "wasm-bindgen": "0.2.130",
@@ -66,13 +66,13 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 7094480
+        "stripped_bytes": 7378800
       },
       "latency": {
         "analyze/flowchart-20": {
-          "cold_median_ns": 8141209,
-          "warm_median_ns": 92812,
-          "warm_p95_ns": 212542
+          "cold_median_ns": 10843042,
+          "warm_median_ns": 130750,
+          "warm_p95_ns": 156375
         }
       }
     },
@@ -122,13 +122,13 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 6134288
+        "stripped_bytes": 6033408
       },
       "latency": {
         "ascii/flowchart-20": {
-          "cold_median_ns": 5891958,
-          "warm_median_ns": 321604,
-          "warm_p95_ns": 429792
+          "cold_median_ns": 10972958,
+          "warm_median_ns": 433812,
+          "warm_p95_ns": 594959
         }
       }
     },
@@ -184,14 +184,14 @@
       "artifact": "not_measured",
       "latency": {
         "ascii/flowchart-20": {
-          "cold_median_ns": 8385709,
-          "warm_median_ns": 319729,
-          "warm_p95_ns": 500625
+          "cold_median_ns": 11389333,
+          "warm_median_ns": 407021,
+          "warm_p95_ns": 604917
         },
         "ascii/sequence-50": {
-          "cold_median_ns": 6810250,
-          "warm_median_ns": 421646,
-          "warm_p95_ns": 1035084
+          "cold_median_ns": 4915875,
+          "warm_median_ns": 375354,
+          "warm_p95_ns": 516917
         }
       }
     },
@@ -242,18 +242,18 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 4788624
+        "stripped_bytes": 4806480
       },
       "latency": {
         "draw-list/flowchart-20": {
-          "cold_median_ns": 8131291,
-          "warm_median_ns": 85125,
-          "warm_p95_ns": 93583
+          "cold_median_ns": 8834917,
+          "warm_median_ns": 90604,
+          "warm_p95_ns": 126333
         },
         "draw-list/flowchart-200": {
-          "cold_median_ns": 4868125,
-          "warm_median_ns": 664875,
-          "warm_p95_ns": 1053333
+          "cold_median_ns": 5722250,
+          "warm_median_ns": 688104,
+          "warm_p95_ns": 706875
         }
       }
     },
@@ -278,9 +278,110 @@
         ]
       },
       "dependencies": {
-        "runtime_crates": 109,
+        "runtime_crates": 106,
+        "normal_crates": 119,
+        "normal_build_crates": 126,
+        "third_party_runtime_crates": 87,
+        "runtime_licenses": [
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "normal_build_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "forbidden_deps": {
+          "html5ever": true,
+          "cssparser": true,
+          "icu_normalizer": true,
+          "url": true,
+          "idna": true,
+          "quick-xml": true,
+          "pulldown-cmark": true,
+          "roughr-merman": false,
+          "merman-layout-elk": false
+        }
+      },
+      "artifact": {
+        "stripped_bytes": 16547280
+      },
+      "latency": {
+        "draw-list/flowchart-20-matched": {
+          "cold_median_ns": 8127416,
+          "warm_median_ns": 191250,
+          "warm_p95_ns": 219542
+        },
+        "draw-list/sequence-50-classic": {
+          "cold_median_ns": 5077750,
+          "warm_median_ns": 186875,
+          "warm_p95_ns": 223125
+        },
+        "draw-list/class": {
+          "cold_median_ns": 3950875,
+          "warm_median_ns": 54583,
+          "warm_p95_ns": 133250
+        },
+        "draw-list/state": {
+          "cold_median_ns": 4155750,
+          "warm_median_ns": 66875,
+          "warm_p95_ns": 72459
+        },
+        "draw-list/er": {
+          "cold_median_ns": 4136166,
+          "warm_median_ns": 52249,
+          "warm_p95_ns": 62416
+        },
+        "draw-list/kanban": {
+          "cold_median_ns": 3841458,
+          "warm_median_ns": 41770,
+          "warm_p95_ns": 45375
+        },
+        "draw-list/packet": {
+          "cold_median_ns": 3701291,
+          "warm_median_ns": 20812,
+          "warm_p95_ns": 25375
+        },
+        "draw-list/quadrant-chart": {
+          "cold_median_ns": 3512208,
+          "warm_median_ns": 22812,
+          "warm_p95_ns": 26291
+        },
+        "draw-list/xychart": {
+          "cold_median_ns": 3851875,
+          "warm_median_ns": 49854,
+          "warm_p95_ns": 58541
+        }
+      }
+    },
+    "T2c-vector-all34": {
+      "recipe": {
+        "package": "merman",
+        "target": "aarch64-apple-darwin",
+        "cargo_profile": "release",
+        "default_features": false,
+        "features": [
+          "all-diagrams",
+          "layout-shoal",
+          "draw-list"
+        ]
+      },
+      "dependencies": {
+        "runtime_crates": 108,
         "normal_crates": 125,
-        "normal_build_crates": 132,
+        "normal_build_crates": 130,
         "third_party_runtime_crates": 89,
         "runtime_licenses": [
           "Apache-2.0",
@@ -311,122 +412,21 @@
           "idna": true,
           "quick-xml": true,
           "pulldown-cmark": true,
-          "roughr-merman": true,
-          "merman-layout-elk": false
-        }
-      },
-      "artifact": {
-        "stripped_bytes": 16768000
-      },
-      "latency": {
-        "draw-list/flowchart-20-matched": {
-          "cold_median_ns": 7059875,
-          "warm_median_ns": 140916,
-          "warm_p95_ns": 297209
-        },
-        "draw-list/sequence-50-classic": {
-          "cold_median_ns": 6778791,
-          "warm_median_ns": 191625,
-          "warm_p95_ns": 505833
-        },
-        "draw-list/class": {
-          "cold_median_ns": 5423000,
-          "warm_median_ns": 73000,
-          "warm_p95_ns": 83792
-        },
-        "draw-list/state": {
-          "cold_median_ns": 5250667,
-          "warm_median_ns": 60896,
-          "warm_p95_ns": 107250
-        },
-        "draw-list/er": {
-          "cold_median_ns": 5682750,
-          "warm_median_ns": 67854,
-          "warm_p95_ns": 322084
-        },
-        "draw-list/kanban": {
-          "cold_median_ns": 5839000,
-          "warm_median_ns": 38562,
-          "warm_p95_ns": 44250
-        },
-        "draw-list/packet": {
-          "cold_median_ns": 4921916,
-          "warm_median_ns": 20874,
-          "warm_p95_ns": 27500
-        },
-        "draw-list/quadrant-chart": {
-          "cold_median_ns": 5288459,
-          "warm_median_ns": 25271,
-          "warm_p95_ns": 33000
-        },
-        "draw-list/xychart": {
-          "cold_median_ns": 5103209,
-          "warm_median_ns": 54583,
-          "warm_p95_ns": 62333
-        }
-      }
-    },
-    "T2c-vector-all34": {
-      "recipe": {
-        "package": "merman",
-        "target": "aarch64-apple-darwin",
-        "cargo_profile": "release",
-        "default_features": false,
-        "features": [
-          "all-diagrams",
-          "layout-shoal",
-          "draw-list"
-        ]
-      },
-      "dependencies": {
-        "runtime_crates": 111,
-        "normal_crates": 130,
-        "normal_build_crates": 135,
-        "third_party_runtime_crates": 91,
-        "runtime_licenses": [
-          "Apache-2.0",
-          "Apache-2.0 OR BSL-1.0",
-          "Apache-2.0 OR MIT",
-          "MIT",
-          "MIT OR Apache-2.0",
-          "MPL-2.0",
-          "Unicode-3.0",
-          "Unlicense OR MIT"
-        ],
-        "normal_build_licenses": [
-          "(MIT OR Apache-2.0) AND Unicode-3.0",
-          "Apache-2.0",
-          "Apache-2.0 OR BSL-1.0",
-          "Apache-2.0 OR MIT",
-          "MIT",
-          "MIT OR Apache-2.0",
-          "MPL-2.0",
-          "Unicode-3.0",
-          "Unlicense OR MIT"
-        ],
-        "forbidden_deps": {
-          "html5ever": true,
-          "cssparser": true,
-          "icu_normalizer": true,
-          "url": true,
-          "idna": true,
-          "quick-xml": true,
-          "pulldown-cmark": true,
-          "roughr-merman": true,
+          "roughr-merman": false,
           "merman-layout-elk": false
         }
       },
       "artifact": "not_measured",
       "latency": {
         "draw-list/kanban": {
-          "cold_median_ns": 8709458,
-          "warm_median_ns": 39875,
-          "warm_p95_ns": 46750
+          "cold_median_ns": 6939208,
+          "warm_median_ns": 48895,
+          "warm_p95_ns": 115250
         },
         "draw-list/xychart": {
-          "cold_median_ns": 5576875,
-          "warm_median_ns": 55542,
-          "warm_p95_ns": 63166
+          "cold_median_ns": 5468584,
+          "warm_median_ns": 54708,
+          "warm_p95_ns": 95167
         }
       }
     },
@@ -477,18 +477,18 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 4823376
+        "stripped_bytes": 4857568
       },
       "latency": {
         "lean-svg/flowchart-20": {
-          "cold_median_ns": 9301500,
-          "warm_median_ns": 101000,
-          "warm_p95_ns": 141791
+          "cold_median_ns": 9168375,
+          "warm_median_ns": 150020,
+          "warm_p95_ns": 219166
         },
         "lean-svg/flowchart-200": {
-          "cold_median_ns": 5424375,
-          "warm_median_ns": 837083,
-          "warm_p95_ns": 1242250
+          "cold_median_ns": 5977334,
+          "warm_median_ns": 765521,
+          "warm_p95_ns": 819750
         }
       }
     },
@@ -502,14 +502,15 @@
           "all-diagrams",
           "svg",
           "layout-shoal",
-          "native-compact"
+          "native-compact",
+          "parity-svg"
         ]
       },
       "dependencies": {
-        "runtime_crates": 111,
-        "normal_crates": 130,
-        "normal_build_crates": 135,
-        "third_party_runtime_crates": 91,
+        "runtime_crates": 108,
+        "normal_crates": 125,
+        "normal_build_crates": 130,
+        "third_party_runtime_crates": 89,
         "runtime_licenses": [
           "Apache-2.0",
           "Apache-2.0 OR BSL-1.0",
@@ -539,41 +540,41 @@
           "idna": true,
           "quick-xml": true,
           "pulldown-cmark": true,
-          "roughr-merman": true,
+          "roughr-merman": false,
           "merman-layout-elk": false
         }
       },
       "artifact": "not_measured",
       "latency": {
         "auto-svg/flowchart-20": {
-          "cold_median_ns": 8488917,
-          "warm_median_ns": 192208,
-          "warm_p95_ns": 352667
+          "cold_median_ns": 9488708,
+          "warm_median_ns": 199812,
+          "warm_p95_ns": 374667
         },
         "auto-svg/flowchart-200": {
-          "cold_median_ns": 6532041,
-          "warm_median_ns": 1031208,
-          "warm_p95_ns": 1121542
+          "cold_median_ns": 6996250,
+          "warm_median_ns": 1063167,
+          "warm_p95_ns": 1369500
         },
         "auto-svg/sequence-50": {
-          "cold_median_ns": 4335584,
-          "warm_median_ns": 196562,
-          "warm_p95_ns": 202375
+          "cold_median_ns": 4258917,
+          "warm_median_ns": 187500,
+          "warm_p95_ns": 196625
         },
         "auto-parity-fallback/flowchart-20-html": {
-          "cold_median_ns": 4521417,
-          "warm_median_ns": 185125,
-          "warm_p95_ns": 192042
+          "cold_median_ns": 4864250,
+          "warm_median_ns": 184166,
+          "warm_p95_ns": 194750
         },
         "compact-svg/flowchart-20-matched": {
-          "cold_median_ns": 4272041,
-          "warm_median_ns": 141187,
-          "warm_p95_ns": 147625
+          "cold_median_ns": 4700791,
+          "warm_median_ns": 142438,
+          "warm_p95_ns": 147250
         },
         "parity-svg/flowchart-20-matched": {
-          "cold_median_ns": 4306292,
-          "warm_median_ns": 179229,
-          "warm_p95_ns": 187458
+          "cold_median_ns": 4290000,
+          "warm_median_ns": 176916,
+          "warm_p95_ns": 182084
         }
       }
     },
@@ -596,10 +597,10 @@
         ]
       },
       "dependencies": {
-        "runtime_crates": 175,
-        "normal_crates": 195,
-        "normal_build_crates": 201,
-        "third_party_runtime_crates": 149,
+        "runtime_crates": 172,
+        "normal_crates": 190,
+        "normal_build_crates": 196,
+        "third_party_runtime_crates": 147,
         "runtime_licenses": [
           "(MIT OR Apache-2.0) AND BSD-2-Clause",
           "(MIT OR Apache-2.0) AND Unicode-3.0",
@@ -648,21 +649,21 @@
           "idna": true,
           "quick-xml": true,
           "pulldown-cmark": true,
-          "roughr-merman": true,
+          "roughr-merman": false,
           "merman-layout-elk": false
         }
       },
       "artifact": "not_measured",
       "latency": {
         "direct-png/flowchart-20": {
-          "cold_median_ns": 18086875,
-          "warm_median_ns": 9079791,
-          "warm_p95_ns": 10151708
+          "cold_median_ns": 17998250,
+          "warm_median_ns": 8386187,
+          "warm_p95_ns": 11075750
         },
         "direct-pdf/flowchart-20": {
-          "cold_median_ns": 10082334,
-          "warm_median_ns": 2471666,
-          "warm_p95_ns": 2955959
+          "cold_median_ns": 13606833,
+          "warm_median_ns": 2285875,
+          "warm_p95_ns": 3931750
         }
       }
     },
@@ -714,17 +715,17 @@
         }
       },
       "artifact": {
-        "raw_bytes": 5168436,
-        "stripped_bytes": 2628635,
-        "gzip_bytes": 1041939,
-        "brotli_bytes": 818900,
-        "sha256": "9211267f633e005fe2061af2b2e5ad55d13f99893b459c13666a283e69188781"
+        "raw_bytes": 5276849,
+        "stripped_bytes": 2692419,
+        "gzip_bytes": 1065984,
+        "brotli_bytes": 836808,
+        "sha256": "9498071f3aea7b1803968fb427d3046b19438928c8efcfc0c1624d1192ccafa8"
       },
       "latency": {
         "lean-svg/flowchart-20": {
-          "cold_median_ns": 64214709,
-          "warm_median_ns": 553417,
-          "warm_p95_ns": 1588375
+          "cold_median_ns": 77971417,
+          "warm_median_ns": 817521,
+          "warm_p95_ns": 2434166
         }
       }
     },
@@ -775,17 +776,17 @@
         }
       },
       "artifact": {
-        "raw_bytes": 3484238,
-        "stripped_bytes": 1594450,
-        "gzip_bytes": 631445,
-        "brotli_bytes": 501969,
-        "sha256": "9ff8653e89f1baee355ca5d6a249e1dd563022f29854f3905ec7612d15ed2bd2"
+        "raw_bytes": 3516640,
+        "stripped_bytes": 1617030,
+        "gzip_bytes": 639995,
+        "brotli_bytes": 508989,
+        "sha256": "6f16bd8b7d9a06a31d8429508cc34bc72ed442f9f9d6b6bd77b868b9b8b14f2c"
       },
       "latency": {
         "lean-svg/sequence-50": {
-          "cold_median_ns": 49981500,
-          "warm_median_ns": 976958,
-          "warm_p95_ns": 2838791
+          "cold_median_ns": 55886500,
+          "warm_median_ns": 803416,
+          "warm_p95_ns": 2861917
         }
       }
     },
@@ -807,6 +808,8 @@
           "layout-elk",
           "layout-shoal",
           "math",
+          "parity-svg",
+          "rough-svg",
           "svg"
         ]
       },
@@ -856,22 +859,22 @@
         }
       },
       "artifact": {
-        "raw_bytes": 43231505,
-        "stripped_bytes": 23069399,
-        "gzip_bytes": 8901184,
-        "brotli_bytes": 6462075,
-        "sha256": "60a3426869926b23f9d3faffe13bf25cb7d62904f6307ebc0ce8aed71730a41e"
+        "raw_bytes": 44121907,
+        "stripped_bytes": 23685890,
+        "gzip_bytes": 9171855,
+        "brotli_bytes": 6638334,
+        "sha256": "807ee66e47719293c1e92714904c5767ce44ef7f26a1a7b33cef6e3741296e99"
       },
       "latency": {
         "parity-svg/flowchart-20": {
-          "cold_median_ns": 110371500,
-          "warm_median_ns": 2086041,
-          "warm_p95_ns": 4721167
+          "cold_median_ns": 112036042,
+          "warm_median_ns": 1445646,
+          "warm_p95_ns": 5122167
         },
         "parity-svg/sequence-50": {
-          "cold_median_ns": 91210375,
-          "warm_median_ns": 759354,
-          "warm_p95_ns": 1940625
+          "cold_median_ns": 94414708,
+          "warm_median_ns": 771396,
+          "warm_p95_ns": 1694709
         }
       }
     },
@@ -880,8 +883,14 @@
         "package": "merman",
         "target": "aarch64-apple-darwin",
         "cargo_profile": "release",
-        "default_features": true,
-        "features": []
+        "default_features": false,
+        "features": [
+          "all-diagrams",
+          "svg",
+          "parity-svg",
+          "rough-svg",
+          "layout-mermaid-legacy"
+        ]
       },
       "dependencies": {
         "runtime_crates": 115,
@@ -924,23 +933,23 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 26584880
+        "stripped_bytes": 27168672
       },
       "latency": {
         "parity-svg/flowchart-20": {
-          "cold_median_ns": 6401042,
-          "warm_median_ns": 244958,
-          "warm_p95_ns": 363875
+          "cold_median_ns": 6230416,
+          "warm_median_ns": 255666,
+          "warm_p95_ns": 1166666
         },
         "parity-svg/flowchart-200": {
-          "cold_median_ns": 6942458,
-          "warm_median_ns": 1881854,
-          "warm_p95_ns": 2178792
+          "cold_median_ns": 7912666,
+          "warm_median_ns": 1829562,
+          "warm_p95_ns": 2915375
         },
         "parity-svg/sequence-50": {
-          "cold_median_ns": 4697792,
-          "warm_median_ns": 171854,
-          "warm_p95_ns": 247208
+          "cold_median_ns": 5337750,
+          "warm_median_ns": 171833,
+          "warm_p95_ns": 260917
         }
       }
     }
