@@ -1,6 +1,8 @@
 //! Pinned, cross-transport contracts used only by ASCII integration tests.
 
+mod terminal;
 use serde::Deserialize;
+pub use terminal::*;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -396,38 +396,80 @@ pub(crate) fn build_output(
     ))
 }
 
-pub(crate) fn build_structured_fallback(
-    family: &str,
-    primary: MeasuredOutput,
+pub(crate) fn build_family_fallback(
+    model: &AsciiDiagram<'_>,
+    render: merman_ascii_core::output::FamilyContext<'_>,
+    primary_extent: Option<AsciiExtent>,
+    reading: Option<MeasuredOutput>,
+    reason: AsciiFallbackReason,
     context: OutputBuildContext<'_>,
 ) -> Result<AsciiOutput> {
+    let family = render.source.diagram_type;
     let OutputBuildContext {
-        color_mode,
-        profile,
-        layout_profile: _,
         policy,
         execution,
+        profile,
+        color_mode,
+        ..
     } = context;
     policy.validate()?;
-    let max_width = policy.max_width.expect("fallback requires a width bound");
-    let primary_extent = primary.metrics().extent;
+    // A topology recovery is a complete candidate in its own right. Allow and Error measure
+    // its natural records; Fallback reflows those records without retrying the failed graph.
+    let max_width = if policy.overflow == OverflowPolicy::Fallback {
+        policy.max_width.unwrap_or(usize::MAX)
+    } else {
+        usize::MAX
+    };
     if color_mode != AsciiColorMode::Plain {
-        return Err(AsciiError::FallbackUnavailable {
-            diagram_type: family.to_string(),
-            max_width,
-            actual_width: primary_extent.width,
+        return Err(match primary_extent {
+            Some(extent) => AsciiError::FallbackUnavailable {
+                diagram_type: family.to_string(),
+                max_width,
+                actual_width: extent.width,
+            },
+            None => AsciiError::InvalidOption {
+                field: "graph_presentation",
+                message: "adaptive graph presentation requires Plain output",
+            },
         });
     }
-    let reflowed = reflow_text(primary.text(), max_width, profile, execution)?;
-    drop(primary);
-    let candidate = MeasuredOutput::measure(reflowed, color_mode, profile, execution)?;
+    let legacy = || match &reading {
+        Some(primary) => reflow_text(primary.text(), max_width, profile, execution),
+        None => legacy_semantic_document(
+            family,
+            model,
+            render.source,
+            primary_extent,
+            max_width,
+            context,
+        )
+        .map(MeasuredOutput::into_text),
+    };
+    let text = dispatch::render_fallback(
+        model,
+        merman_ascii_core::output::FallbackContext {
+            family: render,
+            max_width,
+            legacy: &legacy,
+        },
+    )?;
+    let lossiness = if reading.is_some() {
+        Lossiness::None
+    } else {
+        Lossiness::PresentationOnly
+    };
+    drop(reading);
+    let candidate = MeasuredOutput::measure(text, color_mode, profile, execution)?;
     finalize_fallback(
         family,
-        Some(primary_extent),
+        primary_extent,
         candidate,
-        Lossiness::None,
-        AsciiFallbackReason::PrimaryOverflow,
-        context,
+        lossiness,
+        reason,
+        OutputBuildContext {
+            policy: policy.trim(AsciiTrimPolicy::Preserve),
+            ..context
+        },
     )
 }
 
@@ -561,76 +603,36 @@ pub(crate) fn build_semantic_fallback(
     primary_extent: AsciiExtent,
     context: OutputBuildContext<'_>,
 ) -> Result<AsciiOutput> {
-    build_semantic_fallback_for_family(model.kind(), model, metadata, primary_extent, context)
-}
-
-pub(crate) fn build_semantic_fallback_for_family(
-    family: &str,
-    model: &AsciiDiagram<'_>,
-    metadata: AsciiSourceContext<'_>,
-    primary_extent: AsciiExtent,
-    context: OutputBuildContext<'_>,
-) -> Result<AsciiOutput> {
-    build_semantic_document(
+    let family = model.kind();
+    let candidate = legacy_semantic_document(
         family,
         model,
         metadata,
         Some(primary_extent),
+        context.policy.max_width.unwrap_or(usize::MAX),
+        context,
+    )?;
+    finalize_fallback(
+        family,
+        Some(primary_extent),
+        candidate,
+        Lossiness::PresentationOnly,
         AsciiFallbackReason::PrimaryOverflow,
         context,
     )
 }
 
-pub(crate) fn build_graph_recovery_for_family(
-    family: &str,
-    model: &AsciiDiagram<'_>,
-    metadata: AsciiSourceContext<'_>,
-    error: AsciiError,
-    context: OutputBuildContext<'_>,
-) -> Result<AsciiOutput> {
-    let reason = match error.graph_planning_fallback_reason() {
-        Some(reason) => reason,
-        None => return Err(error),
-    };
-    build_semantic_document(family, model, metadata, None, reason, context)
-}
-
-fn build_semantic_document(
+fn legacy_semantic_document(
     family: &str,
     model: &AsciiDiagram<'_>,
     metadata: AsciiSourceContext<'_>,
     primary_extent: Option<AsciiExtent>,
-    reason: AsciiFallbackReason,
+    max_width: usize,
     context: OutputBuildContext<'_>,
-) -> Result<AsciiOutput> {
+) -> Result<MeasuredOutput> {
     let OutputBuildContext {
-        color_mode,
-        profile,
-        layout_profile: _,
-        policy,
-        execution,
+        execution, profile, ..
     } = context;
-    policy.validate()?;
-    // A topology recovery is a complete candidate in its own right. Allow and Error measure
-    // its natural records; Fallback reflows those records without retrying the failed graph.
-    let max_width = if policy.overflow == OverflowPolicy::Fallback {
-        policy.max_width.unwrap_or(usize::MAX)
-    } else {
-        usize::MAX
-    };
-    if color_mode != AsciiColorMode::Plain {
-        return Err(match primary_extent {
-            Some(extent) => AsciiError::FallbackUnavailable {
-                diagram_type: family.to_string(),
-                max_width,
-                actual_width: extent.width,
-            },
-            None => AsciiError::InvalidOption {
-                field: "graph_presentation",
-                message: "adaptive graph presentation requires Plain output",
-            },
-        });
-    }
     preflight_semantic_model(model, metadata, execution)?;
     let mut fallback = SemanticRecordWriter::new(execution, max_width, profile);
     fallback.push(format!("family: {family}"))?;
@@ -655,21 +657,7 @@ fn build_semantic_document(
         )?;
         flatten_serialized_json("model", &projection, &mut fallback)?;
     }
-    let candidate = fallback.finish();
-    // Semantic records have no trailing canvas padding. Row suffixes can contain authored
-    // whitespace in a wrapped field, so trimming them would make the projection lossy.
-    let context = OutputBuildContext {
-        policy: policy.trim(AsciiTrimPolicy::Preserve),
-        ..context
-    };
-    finalize_fallback(
-        family,
-        primary_extent,
-        candidate,
-        Lossiness::PresentationOnly,
-        reason,
-        context,
-    )
+    Ok(fallback.finish())
 }
 
 #[allow(
@@ -1178,7 +1166,8 @@ fn capability_for(
         .copied()
 }
 
-pub(crate) fn projection_for(capability: Option<crate::AsciiCapability>) -> AsciiProjection {
+#[cfg(all(test, feature = "diagram-timeline", feature = "diagram-git-graph"))]
+fn projection_for(capability: Option<crate::AsciiCapability>) -> AsciiProjection {
     match capability.map(|capability| capability.primary_projection) {
         Some(crate::AsciiPrimaryProjection::StructuredText) => AsciiProjection::StructuredText,
         _ => AsciiProjection::Diagrammatic,

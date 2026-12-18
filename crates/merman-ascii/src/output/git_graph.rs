@@ -1,5 +1,23 @@
 //! Source-index identities and complete GitGraph records, including detached models.
 
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub(crate) fn render_primary(
+    model: &merman_model::families::git_graph::GitGraphDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    super::retained::render_git_graph(model, options, ctx.source, ctx.execution)
+}
+
+pub(crate) fn render_fallback(
+    _model: &merman_model::families::git_graph::GitGraphDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
 use super::{AsciiDiagram, Result};
 use crate::AsciiSourceContext;

@@ -3,6 +3,24 @@
 //! Reading keys follow each declaration-ordered collection. IDs retain every matching node and
 //! group; duplicates never silently choose an endpoint or boundary.
 
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub(crate) fn render_primary(
+    model: &merman_model::families::architecture::ArchitectureDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    super::retained::render_architecture(model, options, ctx.source, ctx.execution)
+}
+
+pub(crate) fn render_fallback(
+    _model: &merman_model::families::architecture::ArchitectureDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
 use super::{AsciiDiagram, AsciiError, Result};
 use crate::AsciiSourceContext;

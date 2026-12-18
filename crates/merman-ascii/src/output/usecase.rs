@@ -1,5 +1,29 @@
 //! Complete, keyed Usecase reading records directly over the borrowed typed model.
 
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub(crate) fn render_primary(
+    model: &merman_model::families::usecase::UsecaseDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    merman_ascii_graph::render_usecase_diagram_with_execution(
+        model,
+        options,
+        ctx.policies.layout.usecase,
+        ctx.execution,
+    )
+    .map(RenderedPrimary::diagrammatic)
+}
+
+pub(crate) fn render_fallback(
+    _model: &merman_model::families::usecase::UsecaseDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 use super::record::{
     RecordPart, RecordWriter, SemanticRecordWriter, write_plain_record, write_record,
 };

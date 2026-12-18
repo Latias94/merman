@@ -1,3 +1,21 @@
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub fn render_primary(
+    model: &merman_model::families::treemap::TreemapDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    crate::render_treemap_model(model, options, &ctx.execution).map(RenderedPrimary::structured)
+}
+
+pub fn render_fallback(
+    _model: &merman_model::families::treemap::TreemapDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 use crate::Result;
 use crate::error::AsciiError;
 use crate::json_util::{format_managed_json, layout_allocation_error};

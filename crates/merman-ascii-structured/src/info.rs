@@ -1,3 +1,21 @@
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub fn render_primary(
+    model: &merman_model::families::info::InfoDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    crate::render_info_model(model, options, &ctx.execution).map(RenderedPrimary::structured)
+}
+
+pub fn render_fallback(
+    _model: &merman_model::families::info::InfoDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 use crate::Result;
 use crate::operation::AsciiExecution;
 use crate::options::AsciiRenderOptions;

@@ -1,3 +1,30 @@
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub fn render_primary(
+    model: &merman_model::families::xy_chart::XyChartDiagramModel,
+    display: XyChartDisplayPolicy,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    crate::render_xychart_model(
+        model,
+        display,
+        options,
+        ctx.policies.layout.xychart,
+        &ctx.execution,
+    )
+    .map(RenderedPrimary::diagrammatic)
+}
+
+pub fn render_fallback(
+    _model: &merman_model::families::xy_chart::XyChartDiagramModel,
+    _display: XyChartDisplayPolicy,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 mod plot;
 mod render;
 

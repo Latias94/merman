@@ -3,6 +3,87 @@
 //! N/G keys are reader identities, E keys identify individual relationships. Remaining authored
 //! properties stay with their owner in compact detail records without JSON roundtrips.
 
+#[cfg(feature = "diagram-flowchart")]
+pub(crate) mod flowchart {
+    use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+    pub(crate) fn render_primary(
+        model: &merman_model::families::flowchart::FlowchartModel,
+        ctx: FamilyContext<'_>,
+    ) -> crate::Result<RenderedPrimary> {
+        let options = &ctx.policies.options;
+
+        merman_ascii_graph::render_flowchart_model(
+            model,
+            options,
+            ctx.policies.layout.flowchart,
+            &ctx.execution,
+        )
+        .map(RenderedPrimary::diagrammatic)
+    }
+
+    pub(crate) fn render_fallback(
+        _model: &merman_model::families::flowchart::FlowchartModel,
+        ctx: FallbackContext<'_>,
+    ) -> crate::Result<String> {
+        (ctx.legacy)()
+    }
+}
+
+#[cfg(feature = "diagram-state")]
+pub(crate) mod state {
+    use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+    pub(crate) fn render_primary(
+        model: merman_model::families::state::StateTerminalView<'_>,
+        ctx: FamilyContext<'_>,
+    ) -> crate::Result<RenderedPrimary> {
+        let options = &ctx.policies.options;
+
+        merman_ascii_graph::render_state_model(
+            model,
+            options,
+            ctx.policies.layout.state,
+            &ctx.execution,
+        )
+        .map(RenderedPrimary::diagrammatic)
+    }
+
+    pub(crate) fn render_fallback(
+        _model: merman_model::families::state::StateTerminalView<'_>,
+        ctx: FallbackContext<'_>,
+    ) -> crate::Result<String> {
+        (ctx.legacy)()
+    }
+}
+
+#[cfg(feature = "diagram-swimlane")]
+pub(crate) mod swimlane {
+    use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+    pub(crate) fn render_primary(
+        model: &merman_model::families::flowchart::FlowchartModel,
+        ctx: FamilyContext<'_>,
+    ) -> crate::Result<RenderedPrimary> {
+        let options = &ctx.policies.options;
+
+        merman_ascii_graph::render_flowchart_model(
+            model,
+            options,
+            ctx.policies.layout.flowchart,
+            &ctx.execution,
+        )
+        .map(RenderedPrimary::diagrammatic)
+    }
+
+    pub(crate) fn render_fallback(
+        _model: &merman_model::families::flowchart::FlowchartModel,
+        ctx: FallbackContext<'_>,
+    ) -> crate::Result<String> {
+        (ctx.legacy)()
+    }
+}
+
 #[cfg(feature = "diagram-state")]
 use super::record::{DetailRecord, RecordWriter, sorted_map_entries, write_plain_record};
 use super::record::{RecordPart, SemanticRecordWriter, write_record};

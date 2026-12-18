@@ -5,6 +5,24 @@
 //! never recurse on the call stack and observe cancellation, nesting, and work budgets at each
 //! frame and item.
 
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub(crate) fn render_primary(
+    model: &merman_model::families::zenuml::ZenumlDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    super::retained::render_zenuml(model, options, ctx.source, ctx.execution)
+}
+
+pub(crate) fn render_fallback(
+    _model: &merman_model::families::zenuml::ZenumlDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
 use super::{AsciiDiagram, AsciiError, Result};
 use crate::AsciiSourceContext;

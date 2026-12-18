@@ -1,3 +1,31 @@
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub fn render_primary(
+    model: &merman_model::families::json::JsonDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+    let collapse_depth = ctx
+        .source
+        .semantic_config
+        .get_path(&["json", "collapseDepth"])
+        .and_then(|value| {
+            value
+                .as_u64()
+                .or_else(|| value.as_i64().filter(|n| *n >= 0).map(|n| n as u64))
+        })
+        .map(|depth| usize::try_from(depth).unwrap_or(usize::MAX));
+    crate::render_json_model(model, collapse_depth, options, &ctx.execution)
+        .map(RenderedPrimary::structured)
+}
+
+pub fn render_fallback(
+    _model: &merman_model::families::json::JsonDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 use crate::Result;
 use crate::error::AsciiError;
 use crate::operation::AsciiExecution;

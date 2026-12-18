@@ -1,5 +1,24 @@
 //! Complete Block reading records without recursive subtree or per-field flattening.
 
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub(crate) fn render_primary(
+    model: &merman_model::families::block::BlockDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    merman_ascii_graph::render_block_diagram_with_execution(model, options, ctx.execution)
+        .map(RenderedPrimary::diagrammatic)
+}
+
+pub(crate) fn render_fallback(
+    _model: &merman_model::families::block::BlockDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
 use super::{AsciiDiagram, Result};
 use crate::AsciiSourceContext;

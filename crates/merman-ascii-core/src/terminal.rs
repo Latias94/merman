@@ -158,6 +158,7 @@ const COMPACT_CHART_SERIES_MOD: usize = 24;
 pub struct CompactColorRole(u8);
 
 impl CompactColorRole {
+    pub(crate) const BOLD_TITLE: Self = Self(u8::MAX);
     const CHART_SERIES_BASE: u8 = 17;
 
     pub const fn from_role(role: AsciiColorRole) -> Self {
@@ -190,7 +191,7 @@ impl CompactColorRole {
             0 => AsciiColorRole::Surface,
             1 => AsciiColorRole::Text,
             2 => AsciiColorRole::MutedText,
-            3 => AsciiColorRole::Title,
+            3 | u8::MAX => AsciiColorRole::Title,
             4 => AsciiColorRole::Section,
             5 => AsciiColorRole::Diagnostic,
             6 => AsciiColorRole::StatusEmphasis,
@@ -274,6 +275,13 @@ pub struct CanvasStyle {
 }
 
 impl CanvasStyle {
+    pub(crate) fn bold_title() -> Self {
+        Self::foreground(CanvasColor::Role(CompactColorRole::BOLD_TITLE))
+    }
+
+    pub(crate) fn is_bold(self) -> bool {
+        self.foreground == Self::bold_title().foreground
+    }
     pub fn foreground(color: CanvasColor) -> Self {
         Self {
             foreground: Some(color),

@@ -1,3 +1,22 @@
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub fn render_primary(
+    model: &merman_model::families::sequence::SequenceDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    crate::render_sequence_model(model, options, ctx.policies.layout.sequence, &ctx.execution)
+        .map(RenderedPrimary::diagrammatic)
+}
+
+pub fn render_fallback(
+    _model: &merman_model::families::sequence::SequenceDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 mod boxes;
 mod chars;
 mod control;

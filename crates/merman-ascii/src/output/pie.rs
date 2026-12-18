@@ -1,5 +1,23 @@
 //! Complete Pie records, preserving section order and exact non-JSON numeric values.
 
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub(crate) fn render_primary(
+    model: &merman_model::families::pie::PieDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    super::retained::render_pie(model, options, ctx.source, ctx.execution)
+}
+
+pub(crate) fn render_fallback(
+    _model: &merman_model::families::pie::PieDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
 use super::{AsciiDiagram, Result};
 use crate::AsciiSourceContext;

@@ -204,16 +204,23 @@ impl AsciiRenderer {
                 let policies = options.resolve_policies();
                 dispatch::render_primary(
                     model,
-                    metadata.diagram_type,
-                    &options,
-                    &policies,
-                    candidate_execution,
-                    context.local_time_zone(),
-                    metadata,
+                    merman_ascii_core::output::FamilyContext {
+                        policies: &policies,
+                        execution: candidate_execution,
+                        local_time_zone: context.local_time_zone(),
+                        source: metadata,
+                    },
                 )
             },
         )?;
-        self.finish_report(model, metadata, viewport, execution, selected)
+        self.finish_report(
+            model,
+            metadata,
+            viewport,
+            execution,
+            selected,
+            context.local_time_zone(),
+        )
     }
 
     fn finish_report(
@@ -223,6 +230,7 @@ impl AsciiRenderer {
         viewport: AsciiViewportPolicy,
         execution: operation::AsciiExecution<'_>,
         selected: layout_selection::SelectedLayout,
+        local_time_zone: &merman_model::time::LocalTimeZone,
     ) -> Result<AsciiOutput> {
         let capability = capability::capability_for_diagram_type(metadata.diagram_type);
         let policies = self
@@ -247,16 +255,22 @@ impl AsciiRenderer {
             output.compact_attempted = compact_attempted;
             output
         };
+        let fallback = |extent, reading, reason| {
+            let family = merman_ascii_core::output::FamilyContext {
+                policies: &policies,
+                execution,
+                local_time_zone,
+                source: metadata,
+            };
+            output::build_family_fallback(model, family, extent, reading, reason, output_context)
+                .map(annotate)
+        };
         let (primary, facts) = match selected.candidate {
             layout_selection::LayoutCandidate::PlanningMiss(error) => {
-                return output::build_graph_recovery_for_family(
-                    metadata.diagram_type,
-                    model,
-                    metadata,
-                    error,
-                    output_context,
-                )
-                .map(annotate);
+                let Some(reason) = error.graph_planning_fallback_reason() else {
+                    return Err(error);
+                };
+                return fallback(None, None, reason);
             }
             layout_selection::LayoutCandidate::Measured { output, facts } => (output, facts),
             layout_selection::LayoutCandidate::Overflow(primary_extent) => {
@@ -267,21 +281,16 @@ impl AsciiRenderer {
                         profile: policies.output.terminal_width_profile,
                     });
                 }
-                return output::build_semantic_fallback_for_family(
-                    metadata.diagram_type,
-                    model,
-                    metadata,
-                    primary_extent,
-                    output_context,
-                )
-                .map(annotate);
+                return fallback(
+                    Some(primary_extent),
+                    None,
+                    AsciiFallbackReason::PrimaryOverflow,
+                );
             }
         };
         let projection = facts.projection;
         let record_primary = facts.document == PrimaryDocument::CompleteRecords;
-        if record_primary {
-            output_context.policy = viewport.trim(AsciiTrimPolicy::Preserve);
-        }
+
         let primary_extent = primary.metrics().extent;
         let overflowed = viewport
             .max_width
@@ -294,25 +303,15 @@ impl AsciiRenderer {
                     actual_width: primary_extent.width,
                 });
             }
-            if projection == AsciiProjection::StructuredText {
-                return output::build_structured_fallback(
-                    metadata.diagram_type,
-                    primary,
-                    output_context,
-                )
-                .map(annotate);
-            }
-            drop(primary);
-            return output::build_semantic_fallback_for_family(
-                metadata.diagram_type,
-                model,
-                metadata,
-                primary_extent,
-                output_context,
-            )
-            .map(annotate);
+            let reading = (projection == AsciiProjection::StructuredText).then_some(primary);
+            return fallback(
+                Some(primary_extent),
+                reading,
+                AsciiFallbackReason::PrimaryOverflow,
+            );
         }
         if record_primary {
+            output_context.policy = viewport.trim(AsciiTrimPolicy::Preserve);
             // Reading-record documents use candidate-local cell storage and shared work.
             // Commit only the selected document, after any width replacement has been decided.
             primary.admit_document(execution)?;
@@ -501,6 +500,65 @@ mod tests {
             step: None,
             length: 1,
         }
+    }
+
+    #[test]
+    #[cfg(feature = "diagram-timeline")]
+    fn clean_primary_reports_the_selected_projection_without_serializing_a_fallback() {
+        use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+        let renderer = AsciiRenderer::new(AsciiRenderOptions::ascii()).unwrap();
+        let policies = renderer.options().resolve_policies();
+        let viewport = AsciiViewportPolicy::with_max_width(4).overflow(OverflowPolicy::Fallback);
+        let resources = AsciiResourcePolicy::unbounded()
+            .with_limit(AsciiResourceLimitId::MaxOutputBytes, 4)
+            .unwrap();
+        let control = merman_model::OperationControl::new();
+        let execution =
+            operation::AsciiExecution::new(&control, &resources).with_viewport(viewport);
+        let local_time_zone = merman_model::time::LocalTimeZone::utc();
+        let config = merman_model::MermaidConfig::default();
+        let source = AsciiSourceContext {
+            diagram_type: "timeline",
+            title: None,
+            config: &config,
+            semantic_config: &config,
+        };
+        let family = FamilyContext {
+            policies: &policies,
+            execution,
+            local_time_zone: &local_time_zone,
+            source,
+        };
+        let model = AsciiDiagram::Timeline(&Default::default());
+        let selected =
+            layout_selection::select(*renderer.options(), viewport, execution, |_, _| {
+                Ok(RenderedPrimary::diagrammatic("A->B".into()))
+            })
+            .unwrap();
+        let output = renderer
+            .finish_report(
+                &model,
+                source,
+                viewport,
+                execution,
+                selected,
+                &local_time_zone,
+            )
+            .unwrap();
+        assert_eq!(output.projection, AsciiProjection::Diagrammatic);
+        assert_eq!(output.text, "A->B");
+        assert!(!output.fallback.attempted);
+        let fallback = FallbackContext {
+            family,
+            max_width: 2,
+            legacy: &|| panic!("clean fallback must not invoke legacy records"),
+        };
+        let mut doc = fallback.reading().unwrap();
+        doc.line("abc").unwrap();
+        let reading = RenderedPrimary::reading(doc).unwrap();
+        assert_eq!(reading.text, "ab\nc");
+        assert_eq!(reading.facts.projection, AsciiProjection::StructuredText);
+        assert_eq!(reading.facts.document, PrimaryDocument::CompleteRecords);
     }
 
     #[test]

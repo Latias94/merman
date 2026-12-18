@@ -1,5 +1,29 @@
 //! Exact Requirement declarations and typed relationships, independent of spatial admission.
 
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub(crate) fn render_primary(
+    model: &merman_model::families::requirement::RequirementDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    super::retained::render_requirement(
+        model,
+        options,
+        ctx.policies.layout.requirement,
+        ctx.source,
+        ctx.execution,
+    )
+}
+
+pub(crate) fn render_fallback(
+    _model: &merman_model::families::requirement::RequirementDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
 use super::{AsciiDiagram, Result};
 use crate::AsciiSourceContext;

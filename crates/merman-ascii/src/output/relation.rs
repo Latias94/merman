@@ -5,6 +5,50 @@
 //! derived topology cache are omitted; custom vocabulary tables, nondefault properties, and
 //! authored source configuration remain disclosed.
 
+#[cfg(feature = "diagram-class")]
+pub(crate) mod class {
+    use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+    pub(crate) fn render_primary(
+        model: &merman_model::families::class::ClassTopologyView<'_>,
+        ctx: FamilyContext<'_>,
+    ) -> crate::Result<RenderedPrimary> {
+        let options = &ctx.policies.options;
+
+        merman_ascii_graph::render_class_diagram_with_execution(model, options, ctx.execution)
+            .map(RenderedPrimary::diagrammatic)
+    }
+
+    pub(crate) fn render_fallback(
+        _model: &merman_model::families::class::ClassTopologyView<'_>,
+        ctx: FallbackContext<'_>,
+    ) -> crate::Result<String> {
+        (ctx.legacy)()
+    }
+}
+
+#[cfg(feature = "diagram-er")]
+pub(crate) mod er {
+    use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+    pub(crate) fn render_primary(
+        model: &merman_model::families::er::ErDiagramModel,
+        ctx: FamilyContext<'_>,
+    ) -> crate::Result<RenderedPrimary> {
+        let options = &ctx.policies.options;
+
+        merman_ascii_graph::render_er_diagram_with_execution(model, options, ctx.execution)
+            .map(RenderedPrimary::diagrammatic)
+    }
+
+    pub(crate) fn render_fallback(
+        _model: &merman_model::families::er::ErDiagramModel,
+        ctx: FallbackContext<'_>,
+    ) -> crate::Result<String> {
+        (ctx.legacy)()
+    }
+}
+
 use super::record::{
     RecordPart, RecordWriter, SemanticRecordWriter, write_plain_record, write_record,
 };

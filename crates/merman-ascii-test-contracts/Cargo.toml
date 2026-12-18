@@ -10,5 +10,7 @@ description = "Pinned cross-transport test contracts for Merman ASCII rendering.
 publish = false
 
 [dependencies]
+merman-ascii-core.workspace = true
+unicode-segmentation.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -4,6 +4,24 @@
 //! Endpoint aliases resolve directly, with shapes preceding boundaries. Text records retain the
 //! string/wrapped-string distinction; non-string typed values stay complete in details.
 
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub(crate) fn render_primary(
+    model: &merman_model::families::c4::C4DiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    super::retained::render_c4(model, options, ctx.source, ctx.execution)
+}
+
+pub(crate) fn render_fallback(
+    _model: &merman_model::families::c4::C4DiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
 use super::{AsciiDiagram, AsciiError, Result};
 use crate::AsciiSourceContext;

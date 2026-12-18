@@ -258,7 +258,9 @@ fn layout_allocation_error() -> AsciiError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resource::{AsciiResourceLimitId, AsciiResourcePolicy};
+    #[cfg(any(feature = "diagram-journey", feature = "diagram-timeline"))]
+    use crate::resource::AsciiResourceLimitId;
+    use crate::resource::AsciiResourcePolicy;
     #[cfg(feature = "diagram-journey")]
     use merman_model::families::journey::JourneyTask;
     #[cfg(feature = "diagram-timeline")]
@@ -267,6 +269,7 @@ mod tests {
     use merman_model::{CancelReason, OperationControl, OperationPhase};
     use std::cell::Cell;
 
+    #[cfg(any(feature = "diagram-journey", feature = "diagram-timeline"))]
     fn assert_exact_and_max_minus_one<T: SectionedTextTask>(
         diagram_type: &'static str,
         sections: &[String],

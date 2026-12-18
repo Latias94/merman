@@ -244,6 +244,35 @@ pub struct OutputMetrics {
     pub encoded_bytes: usize,
 }
 
+#[derive(Clone, Copy)]
+pub struct FamilyContext<'a> {
+    pub policies: &'a crate::options::ResolvedAsciiPolicies,
+    pub source: crate::AsciiSourceContext<'a>,
+    pub local_time_zone: &'a merman_model::time::LocalTimeZone,
+    pub execution: AsciiExecution<'a>,
+}
+
+pub struct FallbackContext<'a> {
+    pub family: FamilyContext<'a>,
+    pub max_width: usize,
+    pub legacy: &'a dyn Fn() -> Result<String>,
+}
+
+impl<'a> FamilyContext<'a> {
+    pub fn reading(self, max_width: usize) -> Result<crate::reading::ReadingDoc<'a>> {
+        let resources = self
+            .execution
+            .new_resource_context(OperationPhase::Semantic);
+        crate::reading::ReadingDoc::new(&self.policies.options, max_width, &resources)
+    }
+}
+
+impl<'a> FallbackContext<'a> {
+    pub fn reading(&self) -> Result<crate::reading::ReadingDoc<'a>> {
+        self.family.reading(self.max_width)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct RenderedPrimary {
     pub text: String,
@@ -265,6 +294,20 @@ pub struct PrimaryOutputFacts {
 }
 
 impl RenderedPrimary {
+    pub fn reading(doc: crate::reading::ReadingDoc<'_>) -> Result<Self> {
+        Ok(Self::records(
+            doc.finish()?,
+            AsciiProjection::StructuredText,
+        ))
+    }
+
+    pub fn diagrammatic(text: String) -> Self {
+        Self::new(text, AsciiProjection::Diagrammatic)
+    }
+
+    pub fn structured(text: String) -> Self {
+        Self::new(text, AsciiProjection::StructuredText)
+    }
     pub fn new(text: String, projection: AsciiProjection) -> Self {
         Self {
             text,

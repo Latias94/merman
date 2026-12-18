@@ -5,6 +5,30 @@
 //! Containment and edges remain authored, including cycles, hidden members, and internal edges
 //! of collapsed flows.
 
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub(crate) fn render_primary(
+    model: &merman_model::families::agentflow::AgentflowDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    super::retained::render_agentflow(
+        model,
+        options,
+        ctx.policies.layout.agentflow,
+        ctx.source,
+        ctx.execution,
+    )
+}
+
+pub(crate) fn render_fallback(
+    _model: &merman_model::families::agentflow::AgentflowDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 use super::record::{
     RecordPart, RecordWriter, SemanticRecordWriter, sorted_map_entries, write_plain_record,
     write_record,

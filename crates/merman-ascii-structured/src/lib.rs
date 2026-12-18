@@ -13,51 +13,69 @@ use merman_ascii_core::{
 };
 
 #[cfg(feature = "diagram-cynefin")]
-mod cynefin;
+#[doc(hidden)]
+pub mod cynefin;
 #[cfg(feature = "diagram-event-modeling")]
-mod event_modeling;
+#[doc(hidden)]
+pub mod event_modeling;
 #[cfg(feature = "diagram-gantt")]
 mod gantt;
 #[cfg(feature = "diagram-git-graph")]
 mod git_graph;
 #[cfg(feature = "diagram-info")]
-mod info;
+#[doc(hidden)]
+pub mod info;
 #[cfg(feature = "diagram-ishikawa")]
-mod ishikawa;
+#[doc(hidden)]
+pub mod ishikawa;
 #[cfg(feature = "diagram-journey")]
-mod journey;
+#[doc(hidden)]
+pub mod journey;
 #[cfg(feature = "diagram-json")]
-mod json;
+#[doc(hidden)]
+pub mod json;
 #[cfg(any(feature = "diagram-sankey", feature = "diagram-treemap"))]
 mod json_util;
 #[cfg(feature = "diagram-kanban")]
-mod kanban;
+#[doc(hidden)]
+pub mod kanban;
 #[cfg(feature = "diagram-mindmap")]
-mod mindmap;
+#[doc(hidden)]
+pub mod mindmap;
 #[cfg(feature = "diagram-packet")]
 mod packet;
 #[cfg(feature = "diagram-pie")]
 mod pie;
 #[cfg(feature = "diagram-quadrant-chart")]
-mod quadrant_chart;
+#[doc(hidden)]
+pub mod quadrant_chart;
 #[cfg(feature = "diagram-radar")]
-mod radar;
+#[doc(hidden)]
+pub mod radar;
 #[cfg(feature = "diagram-railroad")]
-mod railroad;
+#[doc(hidden)]
+pub mod railroad;
 #[cfg(feature = "diagram-sankey")]
-mod sankey;
+#[doc(hidden)]
+pub mod sankey;
 #[cfg(feature = "diagram-timeline")]
-mod timeline;
+#[doc(hidden)]
+pub mod timeline;
 #[cfg(feature = "diagram-tree-view")]
-mod tree_view;
+#[doc(hidden)]
+pub mod tree_view;
 #[cfg(feature = "diagram-treemap")]
-mod treemap;
+#[doc(hidden)]
+pub mod treemap;
 #[cfg(feature = "diagram-venn")]
-mod venn;
+#[doc(hidden)]
+pub mod venn;
 #[cfg(feature = "diagram-wardley")]
-mod wardley;
+#[doc(hidden)]
+pub mod wardley;
 #[cfg(feature = "diagram-xychart")]
-mod xychart;
+#[doc(hidden)]
+pub mod xychart;
 
 #[cfg(feature = "diagram-gantt")]
 #[doc(hidden)]

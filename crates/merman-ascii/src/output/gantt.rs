@@ -3,6 +3,30 @@
 //! Task keys match source model indices, independently of section grouping or task order.
 //! Dependencies stay literal typed rules in details; compatibility raw fields are never parsed.
 
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub(crate) fn render_primary(
+    model: merman_model::families::gantt::GanttTerminalView<'_>,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    super::retained::render_gantt(
+        model,
+        options,
+        ctx.local_time_zone,
+        ctx.source,
+        ctx.execution,
+    )
+}
+
+pub(crate) fn render_fallback(
+    _model: merman_model::families::gantt::GanttTerminalView<'_>,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 use super::record::{RecordWriter, SemanticRecordWriter, sorted_map_entries, write_plain_record};
 use super::{AsciiDiagram, Result};
 use crate::AsciiSourceContext;

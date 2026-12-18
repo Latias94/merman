@@ -1,5 +1,28 @@
 //! Complete narrow Packet records, including numeric values JSON cannot represent.
 
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub(crate) fn render_primary(
+    model: &merman_model::families::packet::PacketDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    merman_ascii_structured::render_packet_model(
+        model,
+        options,
+        Some(ctx.source.semantic_config),
+        &ctx.execution,
+    )
+}
+
+pub(crate) fn render_fallback(
+    _model: &merman_model::families::packet::PacketDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 use super::record::SemanticRecordWriter;
 use super::{AsciiDiagram, Result, flatten_json_value};
 use crate::AsciiSourceContext;

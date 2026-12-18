@@ -1,3 +1,21 @@
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub fn render_primary(
+    model: &merman_model::families::sankey::SankeyDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    crate::render_sankey_model(model, options, &ctx.execution).map(RenderedPrimary::structured)
+}
+
+pub fn render_fallback(
+    _model: &merman_model::families::sankey::SankeyDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    (ctx.legacy)()
+}
+
 use crate::Result;
 use crate::error::AsciiError;
 use crate::json_util::{format_managed_json, layout_allocation_error};
