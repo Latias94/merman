@@ -332,7 +332,11 @@ impl<'a> FlowchartRenderCtx<'a> {
             })
     }
 
-    #[cfg(any(feature = "layout-shoal-flat", feature = "rough-svg"))]
+    #[cfg(any(
+        feature = "canonical-edge-paint",
+        feature = "layout-shoal-flat",
+        feature = "rough-svg"
+    ))]
     pub(super) fn marker_metrics(
         &self,
         key: crate::projection::FlowchartEdgeKey,

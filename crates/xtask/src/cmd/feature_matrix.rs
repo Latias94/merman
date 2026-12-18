@@ -2687,7 +2687,10 @@ fn run_isolated_layout_consumers(
             command
         };
         let tree = cargo("tree")
-            .args(["--edges", "normal", "--prefix", "none", "--format", "{p}"])
+            .env("CARGO_TERM_COLOR", "never")
+            .args([
+                "--color", "never", "--edges", "normal", "--prefix", "none", "--format", "{p}",
+            ])
             .output()
             .map_err(|error| matrix_error(format!("cannot inspect {recipe}: {error}")))?;
         if !tree.status.success() {
@@ -2758,9 +2761,13 @@ fn verify_svg_dependency_budgets(root: &std::path::Path) -> Result<(), XtaskErro
         ("merman", "lean-flowchart,layout-shoal,lean-compact-svg", 41),
     ] {
         let mut command = Command::new("cargo");
-        command.current_dir(root).args([
-            "tree", "--locked", "-p", package, "--edges", "normal", "--prefix", "none",
-        ]);
+        command
+            .current_dir(root)
+            .env("CARGO_TERM_COLOR", "never")
+            .args([
+                "tree", "--color", "never", "--locked", "-p", package, "--edges", "normal",
+                "--prefix", "none",
+            ]);
         if !features.is_empty() {
             command.args(["--no-default-features", "--features", features]);
         }

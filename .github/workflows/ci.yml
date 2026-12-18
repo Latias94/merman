@@ -565,8 +565,8 @@ jobs:
         shell: bash
         run: |
           cargo nextest run --locked -p merman-export --no-default-features --features native-fonts,system-fonts --cargo-quiet
-          cargo nextest run --locked -p merman-cli --no-default-features --features diagram-flowchart,layout-dagre,system-fonts --test native_fonts_contract --cargo-quiet
-          cargo nextest run --locked -p merman-cli --no-default-features --features diagram-flowchart,layout-dagre,native-fonts,png --test native_fonts_contract --cargo-quiet
+          cargo nextest run --locked -p merman-cli --no-default-features --features parity-svg,rough-svg,diagram-flowchart,layout-dagre,system-fonts --test native_fonts_contract --cargo-quiet
+          cargo nextest run --locked -p merman-cli --no-default-features --features parity-svg,rough-svg,diagram-flowchart,layout-dagre,native-fonts,png --test native_fonts_contract --cargo-quiet
 
       - name: Test platform font query on every host
         run: cargo nextest run --locked -p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf --cargo-quiet
@@ -581,14 +581,14 @@ jobs:
         run: cargo nextest run --locked -p fonttide --all-features --lib --run-ignored only --no-fail-fast --cargo-quiet
 
       - name: Test release platform font CLI policy on every host
-        run: cargo nextest run --locked -p merman-cli --no-default-features --features diagram-flowchart,layout-dagre,png,platform-system-font-default --test native_fonts_contract --cargo-quiet
+        run: cargo nextest run --locked -p merman-cli --no-default-features --features parity-svg,rough-svg,diagram-flowchart,layout-dagre,png,platform-system-font-default --test native_fonts_contract --cargo-quiet
 
       - name: Test automatic Fontconfig fallback on Linux
         if: runner.os == 'Linux'
         shell: bash
         run: |
           cargo nextest run --locked -p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf --test linux_fontconfig --cargo-quiet
-          cargo nextest run --locked -p merman-cli --no-default-features --features diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract -E 'test(=fontconfig_availability_controls_automatic_fallback) | test(=fontconfig_availability_controls_raw_svg_automatic_fallback)' --cargo-quiet
+          cargo nextest run --locked -p merman-cli --no-default-features --features parity-svg,rough-svg,diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract -E 'test(=fontconfig_availability_controls_automatic_fallback) | test(=fontconfig_availability_controls_raw_svg_automatic_fallback)' --cargo-quiet
 
       - name: Check iOS platform font query compilation on macOS
         if: runner.os == 'macOS'
@@ -612,7 +612,7 @@ jobs:
             --features "$ffi_features" \
             --test header_smoke --test c_consumer_smoke --cargo-quiet
           cargo nextest run --locked -p merman-cli --features layout-elk --test markdown_cli --cargo-quiet
-          cargo nextest run --locked -p merman-cli --no-default-features --features all-diagrams,layout-dagre,rustdoc \
+          cargo nextest run --locked -p merman-cli --no-default-features --features all-diagrams,layout-dagre,parity-svg,rustdoc \
             --test rustdoc_cli --cargo-quiet
 
       - name: Report macOS build disk usage
@@ -874,7 +874,7 @@ jobs:
         if: matrix.shard == 2
         run: |
           cargo nextest run -p merman --no-default-features \
-            --features all-diagrams,layout-cytoscape,layout-elk,math,svg,system-clock,system-random,system-timezone,system-timing \
+            --features all-diagrams,layout-cytoscape,layout-elk,math,svg,native-compact,parity-svg,rough-svg,system-clock,system-random,system-timezone,system-timing \
             --test runtime_determinism --test render_timezone --cargo-quiet
 
       - name: Test C FFI artifact-profile contract
@@ -918,10 +918,10 @@ jobs:
           cargo nextest run --locked -p merman-cli --features math --lib \
             -E 'test(rustdoc::document::tests::explicit_math_capability_renders_in_rustdoc_mode)' --cargo-quiet
           cargo nextest run --locked -p merman --no-default-features \
-            --features all-diagrams,svg,layout-mermaid-legacy,compat-json,math \
+            --features all-diagrams,svg,native-compact,parity-svg,rough-svg,layout-mermaid-legacy,compat-json,math \
             --test layout_work_calibration_contract --cargo-quiet
           cargo nextest run --locked -p merman-render \
-            --features all-diagrams,layout-cytoscape,layout-dagre,layout-elk,math \
+            --features all-diagrams,layout-cytoscape,layout-dagre,layout-elk,math,parity-svg,rough-svg \
             --test flowchart_svg_test --test sequence_svg_test --test usecase_svg_test \
             -E 'test(flowchart_svg_renders_ratex_math_labels_end_to_end) | test(sequence_svg_renders_ratex_math_message_and_note_end_to_end) | test(usecase_math_labels_render_real_math_for_every_label_owner)' \
             --cargo-quiet
@@ -1006,7 +1006,7 @@ jobs:
       - name: Test native theme consumers
         run: |
           cargo nextest run --locked -p merman \
-            --no-default-features --features all-diagrams,svg,ascii,png,pdf,layout-mermaid-legacy,system-fonts,compat-json \
+            --no-default-features --features all-diagrams,svg,native-compact,parity-svg,rough-svg,ascii,png,pdf,layout-shoal,layout-mermaid-legacy,system-fonts,compat-json \
             --test native_theme --test render_operation --test prepared_source --cargo-quiet
 
   svg-parity:

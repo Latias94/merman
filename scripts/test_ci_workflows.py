@@ -303,7 +303,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("Test Rustdoc family subsets", feature)
         self.assertIn("Test representative ASCII public contracts", feature)
         self.assertIn(
-            "--features diagram-flowchart,layout-dagre,png,platform-system-font-default --test native_fonts_contract",
+            "--features parity-svg,rough-svg,diagram-flowchart,layout-dagre,png,platform-system-font-default --test native_fonts_contract",
             core,
         )
         self.assertIn(
@@ -317,7 +317,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
             "-p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf --test linux_fontconfig",
             fontconfig,
         )
-        self.assertIn("diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract", fontconfig)
+        self.assertIn("parity-svg,rough-svg,diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract", fontconfig)
         self.assertIn("test(=fontconfig_availability_controls_automatic_fallback)", fontconfig)
         android_font_query = feature.split("- name: Check Android platform font query compilation\n", 1)[1].split("\n      - ", 1)[0]
         self.assertIn("if: matrix.shard == 3", android_font_query)

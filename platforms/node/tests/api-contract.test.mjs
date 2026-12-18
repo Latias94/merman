@@ -385,6 +385,8 @@ test("runtime catalog accepts additive fields within schema 1", async () => {
     "layout-elk",
     "layout-shoal",
     "math",
+    "parity-svg",
+    "rough-svg",
     "svg",
   ]);
   assert.equal(engine.runtimeCatalog.output_contracts[0].future_output_metadata, true);

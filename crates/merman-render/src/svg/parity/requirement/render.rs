@@ -3,7 +3,7 @@
 use super::super::SvgExecution;
 use crate::{DiagramFamilyId, Result};
 use merman_model::families::requirement::RequirementDiagramModel;
-#[cfg(feature = "rough-svg")]
+#[cfg(all(feature = "layout-shoal-flat", feature = "rough-svg"))]
 use merman_render_core::rough_svg::{constrained_rough_edge_path, element_randomness};
 #[cfg(feature = "layout-shoal-flat")]
 use merman_render_core::{

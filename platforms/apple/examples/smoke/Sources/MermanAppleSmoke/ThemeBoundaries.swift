@@ -47,13 +47,13 @@ func verifyDenseThemeScenes(client: Merman) throws {
       bar [8, 14, 19, 27, 33, 41, 48, 57]
       line [16, 21, 24, 30, 38, 46, 55, 68]
     """
-    for (name, source, minimums) in [
-        ("dense-class", classSource, (12, 5)),
-        ("extended-xy", xySource, (4, 8)),
+    for (name, source, siteConfig, minimums) in [
+        ("dense-class", classSource, ["layout": "dagre", "htmlLabels": false] as [String: Any], (12, 5)),
+        ("extended-xy", xySource, ["htmlLabels": false] as [String: Any], (4, 8)),
     ] {
         let options = try themeJSON([
             "theme": "cyberpunk",
-            "site_config": ["layout": "dagre", "htmlLabels": false],
+            "site_config": siteConfig,
             "svg": ["diagram_id": "apple-dense-\(name)"],
         ])
         let result = try client.execute(request: MermanOperationRequestV4(

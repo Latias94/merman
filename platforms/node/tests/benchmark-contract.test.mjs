@@ -1135,6 +1135,8 @@ test("a build receipt is bound to the exact measured artifact", (context) => {
         "layout-elk",
         "layout-shoal",
         "math",
+        "parity-svg",
+        "rough-svg",
         "svg",
         "transport-napi",
       ],

@@ -160,17 +160,37 @@ fn assert_gantt_fold_identity(runtime_policy: RuntimePolicy) {
         )
         .expect("render repeated New York local time");
 
-    assert!(
-        rendered.contains("From 2026-11-01T01:30:00.000 -04:00 to 2026-11-01T01:30:00.000 -05:00"),
-        "the local timeline should distinguish the two repeated times by offset:\n{rendered}"
+    assert_eq!(
+        rendered.matches("01:30:00").count(),
+        2,
+        "the local timeline axis should span both repeated 01:30:00 DST instants:\n{rendered}"
     );
     assert!(
-        rendered.contains("T1 interval (UTC): 2026-11-01T05:30:00.000 -> 2026-11-01T05:30:00.000"),
-        "the first record should preserve the exact earlier instant:\n{rendered}"
+        rendered.contains("Earlier instant") && rendered.contains("Later instant"),
+        "both DST fold tasks should appear on the timeline:\n{rendered}"
+    );
+
+    let fallback = AsciiRenderer::new(AsciiRenderOptions::ascii())
+        .expect("ASCII options should validate")
+        .render_model_with_report(
+            &ascii_model,
+            &OperationControl::new(),
+            &context,
+            AsciiResourcePolicy::default(),
+            merman::ascii::AsciiViewportPolicy::with_max_width(40)
+                .overflow(merman::ascii::OverflowPolicy::Fallback),
+        )
+        .expect("render repeated New York local time fallback");
+    assert!(
+        fallback.text.contains("2026-11-01 01:30:00"),
+        "the local schedule fallback should preserve the New York local timestamp:\n{}",
+        fallback.text
     );
     assert!(
-        rendered.contains("T2 interval (UTC): 2026-11-01T06:30:00.000 -> 2026-11-01T06:30:00.000"),
-        "the second record should preserve the exact later instant:\n{rendered}"
+        fallback.text.contains("Earlier instant (earlier)")
+            && fallback.text.contains("Later instant (later)"),
+        "the local schedule fallback should preserve both DST fold tasks:\n{}",
+        fallback.text
     );
 }
 

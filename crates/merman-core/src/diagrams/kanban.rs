@@ -1152,7 +1152,7 @@ mod semantic_tests {
 
     #[test]
     fn semantic_collection_metadata_preserves_nested_authored_order() {
-        let model = parse_semantic(concat!(
+        let source = concat!(
             "kanban\n",
             "  todo[Todo]\n",
             "    card[Task]@{\n",
@@ -1168,7 +1168,35 @@ mod semantic_tests {
             "      icon: *details\n",
             "      priority: *details\n",
             "    }\n",
-        ));
+        );
+        let rejected = parse_kanban_semantic_model_with_policy_controlled(
+            source,
+            &metadata(),
+            crate::CompatibilityPolicy::Mermaid13,
+            #[cfg(feature = "editor-facts")]
+            EditorFactsDemand::Omit,
+            &crate::OperationControl::new(),
+        )
+        .unwrap()
+        .model
+        .unwrap_err();
+        assert!(
+            rejected
+                .to_string()
+                .contains("YAML anchors are not supported"),
+            "Mermaid13 should reject YAML anchors: {rejected}"
+        );
+        let model = parse_kanban_semantic_model_with_policy_controlled(
+            source,
+            &metadata(),
+            crate::CompatibilityPolicy::Mermaid12,
+            #[cfg(feature = "editor-facts")]
+            EditorFactsDemand::Omit,
+            &crate::OperationControl::new(),
+        )
+        .unwrap()
+        .model
+        .unwrap();
         let card = &model.nodes[1];
         let details_text = r#"{"z":[{"second":9007199254740993,"first":true}],"a":[]}"#;
         assert_eq!(card.assigned.as_deref(), Some(details_text));

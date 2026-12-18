@@ -604,11 +604,19 @@ async function runScenario({ product, engine, variant, scenario, execution, samp
     };
     if (drawingDir && scenario.drawingIndices.length) {
       options.afterLastBatch = (attempts, results) => {
-        mkdirSync(drawingDir, { recursive: true });
+        try {
+          mkdirSync(drawingDir, { recursive: true });
+        } catch (error) {
+          throw new Error(`Could not prepare drawing directory ${path.basename(drawingDir)}: ${error.code ?? error.message}`);
+        }
         for (const index of scenario.drawingIndices) {
           if (results[index].output_sha256 === null) continue;
           const basename = `${scenario.index}-${index}.svg`;
-          writeFileSync(path.join(drawingDir, basename), attempts[index].svg, { encoding: "utf8", flag: "wx" });
+          try {
+            writeFileSync(path.join(drawingDir, basename), attempts[index].svg, { encoding: "utf8", flag: "wx" });
+          } catch (error) {
+            throw new Error(`Could not write drawing ${basename}: ${error.code ?? error.message}`);
+          }
           scenario.requests[index].drawing_artifact = basename;
         }
       };

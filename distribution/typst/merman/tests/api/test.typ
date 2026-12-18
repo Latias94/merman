@@ -150,7 +150,7 @@
 )
 
 #let layout-work-source = {
-  let lines = ("mindmap", "  root[Root]")
+  let lines = ("---", "config:", "  layout: cose-bilkent", "---", "mindmap", "  root[Root]")
   for branch in range(8) {
     lines.push("    branch" + str(branch) + "[Branch " + str(branch) + "]")
     for leaf in range(8) {

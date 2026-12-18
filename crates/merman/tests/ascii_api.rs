@@ -460,7 +460,7 @@ fn gantt_ascii_reports_empty_vertical_and_narrow_milestone_schedules() {
             panic!("expected Gantt ASCII output");
         };
         assert_eq!(output.projection.as_str(), "structured_text");
-        let overflow = source.contains("milestone");
+        let overflow = source.contains("marker,");
         let expected = if overflow {
             AsciiOutputOutcome::Fallback
         } else {
