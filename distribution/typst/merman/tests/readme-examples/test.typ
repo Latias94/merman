@@ -41,9 +41,16 @@
   pipeline: "readable",
   profile: shoal,
 )
-#assert.eq(default-svg, direct-dagre-svg, message: "default flowchart layout must use Dagre when ELK is excluded")
-#assert(default-svg != direct-shoal-svg, message: "Shoal must change the default flowchart layout")
+#let profile-dagre-svg = mermaid-svg(
+  layout-source,
+  id: "layout-check",
+  pipeline: "readable",
+  profile: dagre,
+)
+#assert.eq(default-svg, direct-shoal-svg, message: "default flowchart layout must use Shoal when Shoal is compiled")
+#assert(default-svg != direct-dagre-svg, message: "Dagre must change the default Shoal flowchart layout")
 #assert.eq(profile-shoal-svg, direct-shoal-svg, message: "profile must select Shoal just like site-config")
+#assert.eq(profile-dagre-svg, direct-dagre-svg, message: "profile must select Dagre just like site-config")
 
 #mermaid(layout-source, profile: shoal)
 #mermaid(layout-source, profile: dagre)

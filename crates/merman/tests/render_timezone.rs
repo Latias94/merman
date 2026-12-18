@@ -172,18 +172,20 @@ fn assert_gantt_fold_identity(runtime_policy: RuntimePolicy) {
 
     let fallback = AsciiRenderer::new(AsciiRenderOptions::ascii())
         .expect("ASCII options should validate")
-        .render_model_with_report(
+        .render_model_report(
             &ascii_model,
+            merman_ascii::AsciiSourceContext::default(),
+            merman::ascii::AsciiViewportPolicy::with_max_width(40)
+                .overflow(merman::ascii::OverflowPolicy::Fallback),
             &OperationControl::new(),
             &context,
             AsciiResourcePolicy::default(),
-            merman::ascii::AsciiViewportPolicy::with_max_width(40)
-                .overflow(merman::ascii::OverflowPolicy::Fallback),
         )
         .expect("render repeated New York local time fallback");
     assert!(
-        fallback.text.contains("2026-11-01 01:30:00"),
-        "the local schedule fallback should preserve the New York local timestamp:\n{}",
+        fallback.text.contains("2026-11-01T01:30:00.000")
+            && fallback.text.contains("2026-11-01T01:30:00.000-05:00"),
+        "the local schedule fallback should distinguish the repeated DST fold instant by offset:\n{}",
         fallback.text
     );
     assert!(
