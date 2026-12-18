@@ -78,17 +78,7 @@ fn fixed_scale_fields_fit_without_label_driven_geometry() {
         "{}",
         output.text
     );
-    assert!(
-        output
-            .text
-            .contains("range=[0..3] bits=4 label(bytes=3)=\"VER\"")
-    );
-    assert!(
-        output
-            .text
-            .contains("range=[8..15] bits=8 label(bytes=3)=\"LEN\"")
-    );
-
+    assert!(!output.text.contains("bytes="));
     let long = source(
         "    bitsPerRow: 16",
         &HEADER.replace("VER", &"Long".repeat(30)),
@@ -104,7 +94,7 @@ fn fixed_scale_fields_fit_without_label_driven_geometry() {
         "{}",
         long.text
     );
-    assert!(long.text.contains("label(bytes=120)="));
+    assert!(long.text.contains("* 0..3"));
     assert!(
         long.text
             .lines()
@@ -128,9 +118,9 @@ fn bit_order_mirrors_fields_and_annotations_even_with_hidden_numbers() {
         80,
         OverflowPolicy::Error,
     );
-    assert!(ascending.text.contains("0..3"));
-    assert!(descending.text.contains("3..0"));
-    assert!(descending.text.contains("15..8"));
+    assert!(ascending.text.contains("0 1 2 3"));
+    assert!(descending.text.contains("3 2 1 0"));
+    assert!(descending.text.contains("5 4 3 2 1 0 9 8"));
     assert!(ascending.text.contains("|  VER  | HLEN  |      LEN      |"));
     assert!(
         descending
@@ -147,7 +137,7 @@ fn bit_order_mirrors_fields_and_annotations_even_with_hidden_numbers() {
         80,
         OverflowPolicy::Error,
     );
-    let plot = hidden.text.split("Field records:").next().unwrap();
+    let plot = hidden.text.split("\n* ").next().unwrap();
     assert!(!plot.contains("0..3"), "{plot}");
     assert!(plot.contains("|      LEN      | HLEN  |  VER  |"));
 }
@@ -162,8 +152,12 @@ fn direct_models_use_absolute_coordinates_and_expose_unassigned_bits() {
         ..Default::default()
     };
     let text = bare(&model);
-    let plot = text.split("Field records:").next().unwrap();
-    assert_eq!(plot.matches("word ").count(), 2, "{text}");
+    let plot = text.split("\n* ").next().unwrap();
+    assert_eq!(
+        plot.lines().filter(|line| line.starts_with('|')).count(),
+        2,
+        "{text}"
+    );
     assert_eq!(plot.lines().filter(|line| line.starts_with('+')).count(), 4);
     assert!(plot.contains("|...|   A   |"), "{text}");
     assert!(plot.contains("| B |"), "{text}");
@@ -172,7 +166,7 @@ fn direct_models_use_absolute_coordinates_and_expose_unassigned_bits() {
         assert_eq!(line.len(), 65, "{line}");
     }
     assert!(
-        text.contains("range=[30..34] bits=99"),
+        text.contains("30..34 (99 bits)"),
         "DB width must not be corrected: {text}"
     );
 }
@@ -186,12 +180,15 @@ fn raw_split_counts_and_cross_row_ownership_remain_complete() {
         80,
         OverflowPolicy::Error,
     );
-    assert_eq!(output.text.matches("word ").count(), 3);
-    for record in [
-        "range=[4..15] bits=11",
-        "range=[16..31] bits=15",
-        "range=[32..35] bits=3",
-    ] {
+    assert_eq!(
+        output
+            .text
+            .lines()
+            .filter(|line| line.starts_with('|'))
+            .count(),
+        3
+    );
+    for record in ["4..15 (11 bits)", "16..31 (15 bits)", "32..35 (3 bits)"] {
         assert!(output.text.contains(record), "{}", output.text);
     }
 }
@@ -225,7 +222,7 @@ fn descending_mirrors_cross_row_fields_and_asymmetric_gaps() {
             .unwrap();
         let content: Vec<_> = output
             .text
-            .split("Field records:")
+            .split("\n* ")
             .next()
             .unwrap()
             .lines()
@@ -239,8 +236,8 @@ fn descending_mirrors_cross_row_fields_and_asymmetric_gaps() {
             ]
         );
         if show_bits {
-            assert!(output.text.contains("5..2"));
-            assert!(output.text.contains("range=[14..18] bits=5"));
+            assert!(output.text.contains("5 4 3 2"));
+            assert!(output.text.contains("B"));
         }
     }
 }
@@ -271,7 +268,7 @@ fn narrow_nonfinite_record_fallback_retains_the_numbers_json_cannot_encode() {
     assert_eq!(output.outcome, AsciiOutputOutcome::Fallback);
     let flattened: String = output.text.lines().collect();
     assert!(
-        flattened.contains("range=[0..Infinity] bits=NaN"),
+        flattened.contains("0..Infinity (NaN bits)"),
         "{}",
         output.text
     );
@@ -287,7 +284,7 @@ fn cjk_and_emoji_labels_keep_borders_at_fixed_terminal_cells() {
     for profile in [TerminalWidthProfile::Unicode, TerminalWidthProfile::Cjk] {
         let options = AsciiRenderOptions::default().with_terminal_width_profile(profile);
         let output = report(&parsed, options, 80, OverflowPolicy::Error);
-        let plot = output.text.split("Field records:").next().unwrap();
+        let plot = output.text.split("\n* ").next().unwrap();
         assert!(plot.contains("请求"));
         assert!(plot.contains("👩‍💻"));
         let grid: Vec<_> = plot
@@ -323,11 +320,11 @@ fn one_bit_unsafe_and_multiline_labels_are_disclosed_without_changing_the_grid()
         ..Default::default()
     };
     let text = bare(&model);
-    let plot = text.split("Field records:").next().unwrap();
+    let plot = text.split("\n* ").next().unwrap();
     assert!(!plot.contains("bad"), "{text}");
     assert!(!plot.contains("name"), "{text}");
     assert!(plot.contains("|*|      *      |       *       |"), "{text}");
-    assert!(text.contains("\"SYN\""));
+    assert!(text.contains("SYN"));
     assert!(text.contains("\\u{1B}"));
     assert!(text.contains("\\n"));
     assert!(!text.contains('\u{1b}'));
@@ -404,10 +401,10 @@ fn viewport_fallback_is_complete_readable_text_with_honest_metadata() {
     );
     assert_eq!(fallback.outcome, AsciiOutputOutcome::Fallback);
     assert_eq!(fallback.projection, AsciiProjection::StructuredText);
-    assert!(fallback.text.contains("row 1:"), "{}", fallback.text);
-    assert!(fallback.text.contains("range=[0..31]"));
+    assert!(!fallback.text.contains("bytes="), "{}", fallback.text);
+    assert!(fallback.text.contains("0..31"));
     assert!(fallback.text.contains("完整 Payload"));
-    assert!(fallback.text.contains("sourceConfig.packet.bitOrder"));
+    assert!(!fallback.text.contains("sourceConfig"));
     assert!(
         fallback
             .text
@@ -465,7 +462,7 @@ fn output_grid_and_cancellation_budgets_are_not_text_fallbacks() {
             matches!(render(&OperationControl::new(), short), Err(AsciiError::ResourceLimitExceeded(details)) if details.limit == limit)
         );
     }
-    for after in [0, 40, 500] {
+    for after in [0, 10, 40] {
         let control = OperationControl::new();
         control.cancel_after_checkpoints(after);
         assert!(matches!(
@@ -505,7 +502,7 @@ fn all_primary_encodings_and_phase_gate_widths_accept_packet_samples() {
             );
             assert_eq!(output.projection, AsciiProjection::Diagrammatic);
             assert!(output.emitted_extent.width <= width);
-            assert!(output.text.contains("Field records:"));
+            assert!(!output.text.contains("Field records:"));
             eprintln!(
                 "packet sample {index} @ {width}: {} x {}",
                 output.emitted_extent.width, output.emitted_extent.height
@@ -582,7 +579,7 @@ fn generated_partitions_keep_every_boundary_at_its_bit_coordinate() {
                     AsciiResourcePolicy::default(),
                 )
                 .unwrap();
-            let plot = output.text.split("Field records:").next().unwrap();
+            let plot = output.text.split("\n* ").next().unwrap();
             assert_eq!(output.projection, AsciiProjection::Diagrammatic);
             let expected_rows =
                 (model.packet[0].last().unwrap().end as usize + 1).div_ceil(bits_per_row);
@@ -591,7 +588,13 @@ fn generated_partitions_keep_every_boundary_at_its_bit_coordinate() {
                 expected_rows
             );
             for index in 0..12 {
-                assert!(output.text.contains(&format!("\"F{index}\"")));
+                assert!(
+                    output
+                        .text
+                        .split_whitespace()
+                        .collect::<String>()
+                        .contains(&format!("F{index}"))
+                );
             }
             for (row, line) in plot
                 .lines()

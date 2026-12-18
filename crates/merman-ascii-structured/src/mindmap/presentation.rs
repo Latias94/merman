@@ -150,7 +150,7 @@ fn push_section_frame(
     Ok(())
 }
 
-fn label_needs_quoting(label: &str, resources: &ResourceContext) -> Result<bool> {
+pub(super) fn label_needs_quoting(label: &str, resources: &ResourceContext) -> Result<bool> {
     let mut quote = label.is_empty()
         || label == "Details:"
         || label.starts_with("|-- ")

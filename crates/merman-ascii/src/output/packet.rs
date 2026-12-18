@@ -17,10 +17,23 @@ pub(crate) fn render_primary(
 }
 
 pub(crate) fn render_fallback(
-    _model: &merman_model::families::packet::PacketDiagramModel,
+    model: &merman_model::families::packet::PacketDiagramModel,
     ctx: FallbackContext<'_>,
 ) -> crate::Result<String> {
-    (ctx.legacy)()
+    let mut doc = ctx.reading()?;
+    if let Some(title) = &model.title {
+        doc.title(title)?;
+    }
+    for block in model.packet.iter().flatten() {
+        doc.line(&format!(
+            "{}..{} ({} bits)  {}",
+            ryu_js::Buffer::new().format(block.start),
+            ryu_js::Buffer::new().format(block.end),
+            ryu_js::Buffer::new().format(block.bits),
+            block.label
+        ))?;
+    }
+    doc.finish()
 }
 
 use super::record::SemanticRecordWriter;

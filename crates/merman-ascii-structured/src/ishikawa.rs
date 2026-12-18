@@ -6,14 +6,137 @@ pub fn render_primary(
 ) -> crate::Result<RenderedPrimary> {
     let options = &ctx.policies.options;
 
-    crate::render_ishikawa_model(model, options, &ctx.execution).map(RenderedPrimary::structured)
+    visual(model, options, &ctx.execution).map(RenderedPrimary::diagrammatic)
 }
 
-pub fn render_fallback(
-    _model: &merman_model::families::ishikawa::IshikawaDiagramModel,
-    ctx: FallbackContext<'_>,
-) -> crate::Result<String> {
-    (ctx.legacy)()
+use merman_ascii_core::{
+    AsciiColorRole as Role,
+    canvas::Canvas,
+    primitives::{Glyphs, label},
+};
+pub fn render_fallback(model: &IshikawaDiagramModel, ctx: FallbackContext<'_>) -> Result<String> {
+    let mut doc = ctx.reading()?;
+    if let Some(title) = &model.title {
+        doc.title(title)?;
+    }
+    if let Some(root) = model.root {
+        let mut stack = vec![(root, 0)];
+        while let Some((index, depth)) = stack.pop() {
+            let node = &model.nodes[index];
+            doc.indented(depth, &node.text)?;
+            for &child in node.children.iter().rev() {
+                stack.push((child, depth + 1));
+            }
+        }
+    }
+    doc.finish()
+}
+fn visual(
+    model: &IshikawaDiagramModel,
+    options: &AsciiRenderOptions,
+    execution: &AsciiExecution<'_>,
+) -> Result<String> {
+    let resources = execution.new_resource_context(OperationPhase::Layout);
+    let glyphs = Glyphs::new(options);
+    let profile = options.terminal_width_profile;
+    let Some(root) = model.root else {
+        return Ok(String::new());
+    };
+    validate_ishikawa_model(model, root, &resources, *execution)?;
+    let effect = &model.nodes[root];
+    let name = crate::safe_text::SafeTextLine::try_from_raw(&effect.text, profile, &resources)?;
+    let mut upper = 0;
+    let mut lower = 0;
+    let mut ribs = Vec::new();
+    let mut widths = Vec::new();
+    for (index, &category) in effect.children.iter().enumerate() {
+        let mut stack = vec![(category, 0usize)];
+        let mut lines = Vec::new();
+        let mut span = 0;
+        while let Some((id, depth)) = stack.pop() {
+            let node = &model.nodes[id];
+            resources.charge_layout_work(depth + 1)?;
+            for text in label::wrap(&node.text, 28, options, &resources)? {
+                let indent = depth.saturating_sub(1) * 2;
+                span = span.max(indent + label::width(&text, options));
+                lines.push((indent, text));
+            }
+            for &child in node.children.iter().rev() {
+                stack.push((child, depth + 1));
+            }
+        }
+        let size = span + lines.len() + 4;
+        if index % 2 == 0 {
+            upper = upper.max(lines.len());
+            widths.push(size);
+        } else {
+            lower = lower.max(lines.len());
+            widths[index / 2] = widths[index / 2].max(size);
+        }
+        ribs.push(lines);
+    }
+    let mut end = 3;
+    for &width in &widths {
+        end = resources.checked_grid_add(end, width)?;
+    }
+    let title = if let Some(title) = model.title.as_deref().filter(|title| *title != effect.text) {
+        label::wrap(title, end + name.width() + 4, options, &resources)?
+    } else {
+        Vec::new()
+    };
+    let axis = title.len() + upper;
+    let width = end + name.width() + 4;
+    let height = axis + 1 + lower;
+    execution.admit_primary_extent(width, height, profile)?;
+    let mut canvas = Canvas::try_with_controlled_resources(width, height, profile, &resources)?;
+    for (row, line) in title.iter().enumerate() {
+        canvas.write_text_role(0, row, line, Role::Title)?;
+    }
+    for col in 0..end {
+        canvas.try_set_role(col, axis, glyphs.horizontal, Role::ChartAxis)?;
+    }
+    canvas.try_set_role(end, axis, glyphs.arrows[2], Role::EdgeArrow)?;
+    canvas.write_text_role(end + 2, axis, &format!("[{}]", name.as_str()), Role::Title)?;
+    let mut origin = 0;
+    for (index, lines) in ribs.iter().enumerate() {
+        let above = index % 2 == 0;
+        let role = Role::ChartSeries(index);
+        let joint = origin + lines.len();
+        canvas.try_set_role(
+            joint,
+            axis,
+            if canvas.get(joint, axis) != Some(glyphs.horizontal) {
+                glyphs.cross
+            } else if above {
+                glyphs.tees[3]
+            } else {
+                glyphs.tees[1]
+            },
+            role,
+        )?;
+        for (row, (indent, text)) in lines.iter().enumerate() {
+            let x = origin + row;
+            let y = if above {
+                axis - lines.len() + row
+            } else {
+                axis + lines.len() - row
+            };
+            canvas.try_set_role(x, y, if above { '\\' } else { '/' }, role)?;
+            for col in x + 1..x + 3 + indent {
+                canvas.try_set_role(col, y, glyphs.horizontal, role)?;
+            }
+            canvas.write_text_role(
+                x + 4 + indent,
+                y,
+                text,
+                if row == 0 { role } else { Role::Text },
+            )?;
+        }
+        if !above {
+            origin += widths[index / 2];
+        }
+    }
+    canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
 }
 
 use crate::Result;

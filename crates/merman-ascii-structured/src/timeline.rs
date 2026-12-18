@@ -6,14 +6,168 @@ pub fn render_primary(
 ) -> crate::Result<RenderedPrimary> {
     let options = &ctx.policies.options;
 
-    crate::render_timeline_model(model, options, &ctx.execution).map(RenderedPrimary::structured)
+    visual(model, options, &ctx.execution).map(RenderedPrimary::diagrammatic)
 }
 
-pub fn render_fallback(
-    _model: &merman_model::families::timeline::TimelineDiagramModel,
-    ctx: FallbackContext<'_>,
-) -> crate::Result<String> {
-    (ctx.legacy)()
+use merman_ascii_core::{
+    AsciiColorRole as Role,
+    canvas::Canvas,
+    primitives::{Glyphs, label},
+};
+fn groups<'a>(
+    model: &'a TimelineDiagramModel,
+    resources: &mut crate::resource::ResourceContext,
+) -> Result<Vec<(&'a str, Vec<&'a TimelineTask>)>> {
+    let plan = plan_sectioned_text("timeline", &model.sections, &model.tasks, resources)?;
+    let mut groups = Vec::new();
+    let orphan = plan.orphan_task_indices();
+    if !orphan.is_empty() {
+        groups.push(("", orphan.iter().map(|&i| &model.tasks[i]).collect()));
+    }
+    for (i, name) in model.sections.iter().enumerate() {
+        groups.push((
+            name.as_str(),
+            plan.tasks_for_section(i)
+                .iter()
+                .map(|&i| &model.tasks[i])
+                .collect(),
+        ));
+    }
+    Ok(groups)
+}
+
+pub fn render_fallback(model: &TimelineDiagramModel, ctx: FallbackContext<'_>) -> Result<String> {
+    let mut doc = ctx.reading()?;
+    let mut resources = ctx
+        .family
+        .execution
+        .new_resource_context(merman_model::OperationPhase::Layout);
+    if let Some(title) = &model.title {
+        doc.title(title)?;
+    }
+    for (heading, tasks) in groups(model, &mut resources)? {
+        if !heading.is_empty() {
+            doc.line(heading)?;
+        }
+        for task in tasks {
+            doc.indented(1, &task.task)?;
+            for event in &task.events {
+                doc.indented(2, event)?;
+            }
+        }
+    }
+    doc.finish()
+}
+fn visual(
+    model: &TimelineDiagramModel,
+    options: &AsciiRenderOptions,
+    execution: &AsciiExecution<'_>,
+) -> Result<String> {
+    let mut resources = execution.new_resource_context(merman_model::OperationPhase::Layout);
+    let glyphs = Glyphs::new(options);
+    let profile = options.terminal_width_profile;
+    let max = execution.max_width().unwrap_or(100).clamp(10, 4096);
+    let sections = groups(model, &mut resources)?;
+    let mut labels = Vec::new();
+    let mut top = 0;
+    let mut width = 1;
+    let mut heading = |text: &str, role: Role, top: &mut usize| -> Result<()> {
+        for line in label::wrap(text, max, options, &resources)? {
+            labels.push((*top, line, role));
+            *top += 1;
+        }
+        Ok(())
+    };
+    if let Some(title) = &model.title {
+        heading(title, Role::Title, &mut top)?;
+    }
+    let mut marks = Vec::new();
+    let mut axes = Vec::new();
+    for (section, tasks) in sections {
+        if !section.is_empty() {
+            heading(section, Role::Section, &mut top)?;
+        }
+        let mut periods = Vec::new();
+        let mut span = 0;
+        for task in tasks {
+            let mut lines = Vec::new();
+            for raw in std::iter::once(&task.task).chain(&task.events) {
+                lines.extend(label::wrap(raw, max - 4, options, &resources)?);
+            }
+            let cols = lines
+                .iter()
+                .map(|line| label::width(line, options))
+                .max()
+                .unwrap_or(0)
+                .max(5)
+                + 5;
+            span = resources.checked_grid_add(span, cols)?;
+            periods.push((cols, lines));
+        }
+        if periods.is_empty() {
+            continue;
+        }
+        if span <= max && matches!(model.direction, TimelineDirection::LeftToRight) {
+            width = width.max(span);
+            axes.push((top + 1, span));
+            let mut x = 2;
+            let mut height = 2;
+            for (cols, lines) in periods {
+                height = height.max(lines.len() + 1);
+                marks.push((x, top, lines, true));
+                x += cols;
+            }
+            top += height;
+        } else {
+            for (_, lines) in periods {
+                for line in &lines {
+                    width = width.max(4 + label::width(line, options));
+                }
+                let height = lines.len().max(1);
+                marks.push((0, top, lines, false));
+                top += height;
+            }
+        }
+    }
+    for (_, line, _) in &labels {
+        width = width.max(label::width(line, options));
+    }
+    execution.admit_primary_extent(width, top, profile)?;
+    let mut canvas = Canvas::try_with_controlled_resources(width, top.max(1), profile, &resources)?;
+    for (y, line, role) in labels {
+        canvas.write_text_role(0, y, &line, role)?;
+    }
+    let dash = glyphs.horizontal;
+    for (y, span) in axes {
+        for x in 0..span {
+            canvas.try_set_role(x, y, dash, Role::ChartAxis)?;
+        }
+    }
+    for (index, (x, y, lines, horizontal)) in marks.into_iter().enumerate() {
+        let role = Role::ChartSeries(index);
+        if horizontal {
+            canvas.try_set_role(x, y + 1, glyphs.tees[1], role)?;
+        }
+        for (i, line) in lines.iter().enumerate() {
+            if i == 0 {
+                if !horizontal {
+                    canvas.try_set_role(x, y, glyphs.markers[0], role)?;
+                }
+                canvas.write_text_role(x + usize::from(!horizontal) * 2, y, line, role)?;
+            } else {
+                let row = y + i + usize::from(horizontal);
+                let joint = if i + 1 == lines.len() {
+                    glyphs.sharp[2]
+                } else {
+                    glyphs.tees[0]
+                };
+                canvas.try_set_role(x, row, joint, role)?;
+                canvas.try_set_role(x + 1, row, dash, role)?;
+                canvas.write_text_role(x + 3, row, line, Role::Text)?;
+            }
+        }
+    }
+    canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
 }
 
 use crate::Result;

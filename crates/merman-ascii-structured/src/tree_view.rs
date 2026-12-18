@@ -6,14 +6,143 @@ pub fn render_primary(
 ) -> crate::Result<RenderedPrimary> {
     let options = &ctx.policies.options;
 
-    crate::render_tree_view_model(model, options, &ctx.execution).map(RenderedPrimary::structured)
+    visual(model, options, &ctx.execution).map(RenderedPrimary::diagrammatic)
 }
 
-pub fn render_fallback(
-    _model: &merman_model::families::tree_view::TreeViewDiagramModel,
-    ctx: FallbackContext<'_>,
-) -> crate::Result<String> {
-    (ctx.legacy)()
+use merman_ascii_core::{
+    AsciiColorRole as Role,
+    canvas::Canvas,
+    primitives::{Glyphs, label},
+};
+pub fn render_fallback(model: &TreeViewDiagramModel, ctx: FallbackContext<'_>) -> Result<String> {
+    let mut doc = ctx.reading()?;
+    outline(model, &ctx.family.execution, |depth, _, name| {
+        doc.indented(depth, name)
+    })?;
+    doc.finish()
+}
+fn visual(
+    model: &TreeViewDiagramModel,
+    options: &AsciiRenderOptions,
+    execution: &AsciiExecution<'_>,
+) -> Result<String> {
+    let resources = execution.new_resource_context(merman_model::OperationPhase::Layout);
+    let glyphs = Glyphs::new(options);
+    let mut rows = Vec::new();
+    let mut width = 1;
+    let mut prefix = String::new();
+    outline(model, execution, |depth, last, name| {
+        let indent = resources.checked_grid_mul(depth, 4)?;
+        resources.charge_layout_work(indent)?;
+        prefix.truncate(
+            prefix
+                .char_indices()
+                .nth(indent.saturating_sub(4))
+                .map_or(prefix.len(), |(at, _)| at),
+        );
+        let mut branch = prefix.clone();
+        if depth > 0 {
+            branch.push(if last {
+                glyphs.sharp[2]
+            } else {
+                glyphs.tees[0]
+            });
+            branch.push(glyphs.horizontal);
+            branch.push(glyphs.horizontal);
+            branch.push(' ');
+            prefix.push(if last { ' ' } else { glyphs.vertical });
+            prefix.push_str("   ");
+        }
+        let available = execution
+            .max_width()
+            .unwrap_or(100)
+            .saturating_sub(indent)
+            .max(2);
+        for (i, line) in label::wrap(name, available, options, &resources)?
+            .into_iter()
+            .enumerate()
+        {
+            width = width.max(indent + label::width(&line, options));
+            resources.grid_extent(width, rows.len() + 1)?;
+            rows.push((
+                if i == 0 {
+                    branch.clone()
+                } else {
+                    prefix.clone()
+                },
+                indent,
+                line,
+                depth,
+            ));
+        }
+        Ok(())
+    })?;
+    execution.admit_primary_extent(width, rows.len(), options.terminal_width_profile)?;
+    let mut canvas = Canvas::try_with_controlled_resources(
+        width,
+        rows.len().max(1),
+        options.terminal_width_profile,
+        &resources,
+    )?;
+    for (y, (branch, x, name, depth)) in rows.iter().enumerate() {
+        canvas.write_text_role(0, y, branch, Role::EdgeLine)?;
+        canvas.write_text_role(
+            *x,
+            y,
+            name,
+            if *depth == 0 {
+                Role::Title
+            } else {
+                Role::ChartSeries(*depth - 1)
+            },
+        )?;
+    }
+    canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
+}
+fn outline(
+    model: &TreeViewDiagramModel,
+    execution: &AsciiExecution<'_>,
+    mut emit: impl FnMut(usize, bool, &str) -> Result<()>,
+) -> Result<()> {
+    let mut resources = execution.new_resource_context(merman_model::OperationPhase::Layout);
+    validate_tree_view_model(&model.root, &mut resources)?;
+    if let Some(title) = &model.title {
+        emit(0, true, title)?;
+    }
+    let mut stack = vec![(&model.root, 0, true)];
+    while let Some((node, depth, last)) = stack.pop() {
+        resources.charge_layout_work(node.name.len() + 1)?;
+        let mut name = node.name.clone();
+        match node.node_type.as_str() {
+            "directory" if !name.ends_with('/') => name.push('/'),
+            "file" if name.ends_with('/') => name.push_str(" [file]"),
+            "directory" | "file" => {}
+            _ => {
+                return Err(AsciiError::UnsupportedFeature {
+                    diagram_type: "treeView",
+                    feature: "unknown node types",
+                });
+            }
+        }
+        if let Some(icon) = &node.icon {
+            resources.charge_layout_work(icon.len())?;
+            name.push_str(&format!(" [{icon}]"));
+        }
+        if let Some(class) = &node.css_class {
+            resources.charge_layout_work(class.len())?;
+            name.push_str(&format!(" .{class}"));
+        }
+        if let Some(description) = &node.description {
+            resources.charge_layout_work(description.len())?;
+            name.push_str("  - ");
+            name.push_str(description);
+        }
+        emit(depth, last, &name)?;
+        for (i, child) in node.children.iter().enumerate().rev() {
+            stack.push((child, depth + 1, i + 1 == node.children.len()));
+        }
+    }
+    Ok(())
 }
 
 use crate::Result;

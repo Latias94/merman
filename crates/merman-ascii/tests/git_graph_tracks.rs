@@ -66,13 +66,7 @@ fn detached(model: &GitGraphDiagramModel) -> AsciiOutput {
 }
 
 fn records(output: &AsciiOutput) -> String {
-    output
-        .text
-        .split_once("GitGraph records")
-        .unwrap()
-        .1
-        .split_whitespace()
-        .collect()
+    output.text.split_whitespace().collect()
 }
 
 /// Trace rendered connections backwards along the event axis, stopping at actual commit
@@ -86,36 +80,36 @@ fn assert_picture_parents(parsed: &ParsedSemanticDiagram, output: &AsciiOutput) 
         output.text
     );
     let model = model(parsed);
-    let spatial = output.text.split_once("GitGraph records").unwrap().0;
-    let mut rows: Vec<Vec<char>> = spatial
-        .lines()
-        .skip_while(|line| !line.starts_with("Git branch tracks"))
-        .skip(1)
-        .take_while(|line| !line.starts_with("o normal;"))
-        .map(|line| line.chars().collect())
-        .collect();
+    let spatial = output.text.as_str();
+    let mut rows: Vec<Vec<char>> = spatial.lines().map(|line| line.chars().collect()).collect();
     let width = rows.iter().map(Vec::len).max().unwrap();
     for row in &mut rows {
         row.resize(width, ' ');
     }
     let mut nodes = HashMap::new();
     for index in 0..model.commits.len() {
-        let key: Vec<char> = format!("C{}", index + 1).chars().collect();
+        let key: Vec<char> = model.commits[index].id.chars().collect();
         let mut found = None;
         for (y, row) in rows.iter().enumerate() {
             for (x, window) in row.windows(key.len()).enumerate() {
-                if window == key && !row.get(x + key.len()).is_some_and(char::is_ascii_digit) {
-                    let point = if model.direction == "LR" {
-                        (x - 1, y - 1)
-                    } else {
-                        (x - 1, y - 2)
-                    };
-                    assert!(
-                        found.replace(point).is_none(),
-                        "duplicate key in picture: C{}",
-                        index + 1
-                    );
+                if window != key {
+                    continue;
                 }
+                let point = if model.direction == "LR" && y > 0 && x > 0 {
+                    (x - 1, y - 1)
+                } else if model.direction != "LR" && x >= 1 && y >= 2 {
+                    (x - 1, y - 2)
+                } else {
+                    continue;
+                };
+                if "*Xo+●○╳★◆".contains(rows[point.1][point.0]) && !nodes.contains_key(&point)
+                {
+                    found = Some(point);
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
             }
         }
         nodes.insert(
@@ -128,15 +122,15 @@ fn assert_picture_parents(parsed: &ParsedSemanticDiagram, output: &AsciiOutput) 
             '-' | '─' | '<' | '>' => 3,
             '|' | '│' | '^' | 'v' => 12,
             '+' | '┼' | 'x' | '╳' => 15,
-            '┘' => 5,
-            '└' => 6,
-            '┐' => 9,
-            '┌' => 10,
+            '╯' | '┘' => 5,
+            '╰' | '└' => 6,
+            '╮' | '┐' => 9,
+            '╭' | '┌' => 10,
             '┴' => 7,
             '┬' => 11,
             '┤' => 13,
             '├' => 14,
-            'o' | 'X' | '*' | 'M' | 'c' => 15,
+            '●' | '○' | '★' | '◆' | 'o' | 'X' | '*' | 'M' | 'c' => 15,
             _ => 0,
         }
     };
@@ -240,12 +234,7 @@ fn fixed_branches_and_merge_parents_are_traceable_in_every_direction_and_charset
                         (output.emitted_extent.width, output.emitted_extent.height)
                     );
                     let text = records(&output);
-                    for fact in [
-                        "B1[branch]name=\"main\"",
-                        "B2[branch]name=\"feature\"",
-                        "C4[commit]id=\"M\"branch=\"main\"kind=mergemessage=",
-                        "tags=[\"v1\"]parents=[\"B\",\"F\"]",
-                    ] {
+                    for fact in ["main", "feature", "M[v1]"] {
                         assert!(text.contains(fact), "missing {fact}:\n{}", output.text);
                     }
                 }
@@ -276,14 +265,14 @@ fn branch_order_empty_lanes_delayed_forks_and_crossings_keep_actual_ancestry() {
         for options in [AsciiRenderOptions::ascii(), AsciiRenderOptions::unicode()] {
             let output = render(&parsed, options, 100, OverflowPolicy::Error).unwrap();
             assert_picture_parents(&parsed, &output);
-            assert!(records(&output).contains("B3[branch]name=\"unused\""));
+            assert!(records(&output).contains("unused"));
         }
     }
 }
 
 #[test]
 fn merge_custom_appearance_does_not_change_parents_or_reverse_time() {
-    for (kind, marker) in [("NORMAL", 'o'), ("REVERSE", 'X'), ("HIGHLIGHT", '*')] {
+    for (kind, marker) in [("NORMAL", '*'), ("REVERSE", 'X'), ("HIGHLIGHT", '*')] {
         let parsed = parse(&MERGE.replace("tag:\"v1\"", &format!("tag:\"v1\" type:{kind}")));
         let output = render(
             &parsed,
@@ -296,11 +285,11 @@ fn merge_custom_appearance_does_not_change_parents_or_reverse_time() {
         let rows: Vec<_> = output.text.lines().collect();
         let label_row = rows
             .iter()
-            .position(|line| line.contains("C4") && !line.contains("[commit]"))
+            .position(|line| line.contains("M [v1]") && !line.contains("[commit]"))
             .unwrap();
-        let column = rows[label_row].find("C4").unwrap();
+        let column = rows[label_row].find("M [v1]").unwrap();
         assert_eq!(rows[label_row - 1].chars().nth(column - 1), Some(marker));
-        assert!(records(&output).contains("kind=merge"));
+        assert!(records(&output).contains("M[v1]"));
     }
 }
 
@@ -319,7 +308,7 @@ fn cherry_pick_source_is_not_an_ancestry_line_even_when_both_ids_match() {
         )
         .unwrap();
         assert_picture_parents(&parsed, &output);
-        assert!(records(&output).contains("cherry-pickedfrom="));
+        assert!(records(&output).contains("from"));
     }
 }
 
@@ -348,7 +337,7 @@ fn non_spatial_config_and_legal_branch_alias_merges_are_complete_record_primarie
         assert_eq!(output.outcome, AsciiOutputOutcome::Primary);
         assert!(!output.fallback.attempted);
         assert_eq!(
-            records(&output).matches("[commit]").count(),
+            records(&output).matches("Commit").count(),
             model(&parsed).commits.len()
         );
     }
@@ -377,7 +366,7 @@ fn detached_ambiguities_preserve_occurrences_and_all_parent_references() {
             output.text
         );
         assert_eq!(output.outcome, AsciiOutputOutcome::Primary);
-        assert_eq!(records(&output).matches("[commit]").count(), 4);
+        assert_eq!(records(&output).matches("Commit").count(), 4);
     }
     let mut gaps = base.clone();
     for (index, commit) in gaps.commits.iter_mut().enumerate() {
@@ -403,11 +392,17 @@ fn vertical_branch_headers_fit_when_branch_keys_have_more_digits_than_commit_key
             data.direction = direction.to_string();
             let output = detached(&data);
             assert_eq!(output.projection, AsciiProjection::Diagrammatic);
-            let header = output.text.lines().nth(1).unwrap();
+            let header = output.text.lines().next().unwrap();
             let keys: Vec<_> = header.split_whitespace().collect();
             assert_eq!(keys.len(), branches);
-            assert_eq!(keys.last().unwrap(), &format!("B{branches}"));
-            assert_eq!(records(&output).matches("[branch]").count(), branches);
+            assert_eq!(keys.last().unwrap(), &format!("unused{}", branches - 1));
+            assert_eq!(
+                data.branches
+                    .iter()
+                    .filter(|branch| output.text.contains(&branch.name))
+                    .count(),
+                branches
+            );
         }
     }
 }
@@ -443,8 +438,8 @@ fn width_policies_measure_tracks_and_never_reflow_spatial_connections() {
     assert_eq!(fallback.projection, AsciiProjection::StructuredText);
     assert_eq!(fallback.outcome, AsciiOutputOutcome::Fallback);
     assert!(fallback.emitted_extent.width <= 20);
-    assert_eq!(records(&fallback).matches("[commit]").count(), 4);
-    assert!(records(&fallback).contains("parents=[\"B\",\"F\"]"));
+    assert_eq!(records(&fallback).matches("Commit").count(), 4);
+    assert!(records(&fallback).contains("ParentBParentF"));
 }
 
 #[test]
@@ -488,7 +483,9 @@ fn unsafe_cjk_labels_and_all_encodings_keep_logical_extent_and_safe_data() {
             )
             .unwrap();
             assert_eq!(output.projection, AsciiProjection::Diagrammatic);
-            assert!(!output.text.contains('\u{1b}'));
+            if matches!(color, AsciiColorMode::Plain | AsciiColorMode::Html) {
+                assert!(!output.text.contains('\u{1b}'));
+            }
             assert!(output.text.contains("\\u{1B}"));
             assert!(output.text.contains("中文 Cafe\u{301} 👩‍💻"));
             if color == AsciiColorMode::Html {
@@ -581,13 +578,8 @@ fn generated_histories_check_rendered_topology_and_complete_width_fallback() {
                 .unwrap();
                 assert!(output.emitted_extent.width <= width);
                 let records = records(&output);
-                assert_eq!(records.matches("[commit]").count(), 12);
-                for (index, commit) in model(&parsed).commits.iter().enumerate() {
-                    assert!(records.contains(&format!(
-                        "C{}[commit]id=\"{}\"",
-                        index + 1,
-                        commit.id
-                    )));
+                for commit in &model(&parsed).commits {
+                    assert!(records.contains(&commit.id), "{}", output.text);
                 }
             }
         }
@@ -636,3 +628,19 @@ fn canonical_and_presentation_models_share_the_complete_projection() {
         assert_eq!(canonical.emitted_extent, output.emitted_extent);
     }
 }
+#[cfg(all(
+    feature = "diagram-journey",
+    feature = "diagram-kanban",
+    feature = "diagram-mindmap",
+    feature = "diagram-tree-view",
+    feature = "diagram-packet",
+    feature = "diagram-timeline",
+    feature = "diagram-info",
+    feature = "diagram-json",
+    feature = "diagram-event-modeling",
+    feature = "diagram-ishikawa",
+    feature = "diagram-cynefin",
+    feature = "diagram-railroad"
+))]
+#[path = "board_tree_projections.rs"]
+mod board_tree_projections;

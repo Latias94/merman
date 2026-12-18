@@ -6,15 +6,178 @@ pub fn render_primary(
 ) -> crate::Result<RenderedPrimary> {
     let options = &ctx.policies.options;
 
-    crate::render_event_modeling_model(model, options, &ctx.execution)
-        .map(RenderedPrimary::structured)
+    visual(model, options, &ctx.execution).map(RenderedPrimary::diagrammatic)
 }
 
+use merman_ascii_core::{
+    AsciiColorRole as Role,
+    canvas::Canvas,
+    primitives::{Card, CellPoint, Glyphs, label},
+};
+fn caption(frame: &EventModelingFrame) -> String {
+    format!(
+        "{} {} {}",
+        frame.name, frame.model_entity_type, frame.entity_identifier
+    )
+}
+fn details(frame: &EventModelingFrame) -> Vec<&str> {
+    [
+        frame.data_inline_value.as_deref(),
+        frame.data_reference.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
 pub fn render_fallback(
-    _model: &merman_model::families::event_modeling::EventModelingDiagramModel,
+    model: &EventModelingDiagramModel,
     ctx: FallbackContext<'_>,
-) -> crate::Result<String> {
-    (ctx.legacy)()
+) -> Result<String> {
+    let mut doc = ctx.reading()?;
+    if let Some(title) = &model.title {
+        doc.title(title)?;
+    }
+    for frame in &model.frames {
+        doc.line(&caption(frame))?;
+        for source in &frame.source_frames {
+            doc.indented(1, &format!("From {source}"))?;
+        }
+        for data in details(frame) {
+            doc.indented(1, data)?;
+        }
+    }
+    doc.finish()
+}
+fn visual(
+    model: &EventModelingDiagramModel,
+    options: &AsciiRenderOptions,
+    execution: &AsciiExecution<'_>,
+) -> Result<String> {
+    let resources = execution.new_resource_context(OperationPhase::Layout);
+    let glyphs = Glyphs::new(options);
+    let mut cards = Vec::new();
+    let mut positions = std::collections::HashMap::new();
+    let mut heights = [3; 3];
+    let mut edges = Vec::new();
+    let mut width = 20;
+    let mut previous = None;
+    let mut run_source = None;
+    for (index, frame) in model.frames.iter().enumerate() {
+        resources.charge_layout_work(frame.source_frames.len() + 1)?;
+        let lane = match frame.model_entity_type.as_str() {
+            "ui" | "pcr" | "processor" => 0,
+            "cmd" | "command" | "readmodel" | "rmo" => 1,
+            _ => 2,
+        };
+        let text = caption(frame);
+        let cols = (label::width(&text, options) + 4).clamp(12, 26);
+        let card = Card {
+            title: Some(&text),
+            body: &details(frame),
+            ..Default::default()
+        }
+        .layout(cols, options, &resources)?;
+        heights[lane] = heights[lane].max(card.height());
+        cards.push((lane, width, cols, card));
+        width = resources.checked_grid_add(width, cols + 5)?;
+        if let Some((last, prior_lane)) = previous
+            && prior_lane != lane
+        {
+            run_source = Some(last);
+        }
+        if frame.source_frames.is_empty() {
+            if frame.frame_kind != "resetframe"
+                && let Some(source) = run_source
+            {
+                edges.push((source, index, false));
+            }
+        } else {
+            for name in &frame.source_frames {
+                if let Some(&source) = positions.get(name.as_str()) {
+                    edges.push((source, index, true));
+                }
+            }
+        }
+        positions.insert(frame.name.as_str(), index);
+        previous = Some((index, lane));
+    }
+    width -= 5;
+    let title = if let Some(title) = &model.title {
+        label::wrap(title, width, options, &resources)?
+    } else {
+        Vec::new()
+    };
+    let top = title.len();
+    let starts = [top, top + heights[0] + 1, top + heights[0] + heights[1] + 2];
+    let height = starts[2] + heights[2];
+    execution.admit_primary_extent(width, height, options.terminal_width_profile)?;
+    let mut canvas = Canvas::try_with_controlled_resources(
+        width,
+        height,
+        options.terminal_width_profile,
+        &resources,
+    )?;
+    for (row, line) in title.iter().enumerate() {
+        canvas.write_text_role(0, row, line, Role::Title)?;
+    }
+    for (index, name) in ["UI/Automation", "Command/Read Model", "Events"]
+        .iter()
+        .enumerate()
+    {
+        canvas.write_text_role(0, starts[index] + 1, name, Role::ChartSeries(index))?;
+    }
+    for (source, target, dashed) in edges {
+        let (from, left, cols, _) = cards[source];
+        let (to, right, _, _) = cards[target];
+        let x = left + cols;
+        let y = starts[from] + 1;
+        let end = starts[to] + 1;
+        let bend = right - 3;
+        let role = Role::EdgeLine;
+        resources.charge_layout_work(right - x + y.abs_diff(end))?;
+        let dash = if dashed {
+            if glyphs.horizontal == '-' { '.' } else { '┄' }
+        } else {
+            glyphs.horizontal
+        };
+        if target == source + 1 {
+            for col in x..bend {
+                canvas.try_set_role(col, y, dash, role)?;
+            }
+            if y != end {
+                canvas.try_set_role(bend, y, glyphs.rounded[if y < end { 1 } else { 3 }], role)?;
+                for row in y.min(end) + 1..y.max(end) {
+                    canvas.try_set_role(bend, row, glyphs.vertical, role)?;
+                }
+                canvas.try_set_role(
+                    bend,
+                    end,
+                    glyphs.rounded[if y < end { 2 } else { 0 }],
+                    role,
+                )?;
+            } else {
+                canvas.try_set_role(bend, end, dash, role)?;
+            }
+        } else {
+            let row = starts[from] + heights[from];
+            let route = if from == 2 { starts[2] - 1 } else { row };
+            for col in x + 1..=bend {
+                canvas.try_set_role(col, route, dash, role)?;
+            }
+            for (col, anchor) in [(x + 1, y), (bend, end)] {
+                for row in anchor.min(route)..=anchor.max(route) {
+                    canvas.try_set_role(col, row, glyphs.vertical, role)?;
+                }
+            }
+            canvas.try_set_role(x, y, dash, role)?;
+        }
+        canvas.try_set_role(right - 2, end, dash, role)?;
+        canvas.try_set_role(right - 1, end, glyphs.arrows[2], Role::EdgeArrow)?;
+    }
+    for (lane, x, _, card) in cards {
+        card.draw(&mut canvas, CellPoint { x, y: starts[lane] }, &resources)?;
+    }
+    canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
 }
 
 use crate::Result;

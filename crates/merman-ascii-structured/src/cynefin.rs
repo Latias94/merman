@@ -6,14 +6,137 @@ pub fn render_primary(
 ) -> crate::Result<RenderedPrimary> {
     let options = &ctx.policies.options;
 
-    crate::render_cynefin_model(model, options, &ctx.execution).map(RenderedPrimary::structured)
+    visual(model, options, &ctx.execution).map(RenderedPrimary::diagrammatic)
 }
 
-pub fn render_fallback(
-    _model: &merman_model::families::cynefin::CynefinDiagramModel,
-    ctx: FallbackContext<'_>,
-) -> crate::Result<String> {
-    (ctx.legacy)()
+use merman_ascii_core::{
+    AsciiColorRole as Role,
+    canvas::Canvas,
+    primitives::{Card, CellPoint, Glyphs, label},
+};
+const DOMAINS: [&str; 5] = [
+    "Complex",
+    "Complicated",
+    "Confusion / Disorder",
+    "Chaotic",
+    "Clear",
+];
+fn domain_name(raw: &str) -> &str {
+    DOMAINS
+        .iter()
+        .copied()
+        .find(|name| name.eq_ignore_ascii_case(raw))
+        .unwrap_or(raw)
+}
+pub fn render_fallback(model: &CynefinDiagramModel, ctx: FallbackContext<'_>) -> Result<String> {
+    let mut doc = ctx.reading()?;
+    if let Some(title) = &model.title {
+        doc.title(title)?;
+    }
+    for domain in &model.domains {
+        let mut section = doc.section(domain_name(&domain.name))?;
+        for item in &domain.items {
+            section.item(&item.label)?;
+        }
+    }
+    for transition in &model.transitions {
+        doc.line(&format!(
+            "{} -> {}  {}",
+            domain_name(&transition.from),
+            domain_name(&transition.to),
+            transition.label.as_deref().unwrap_or_default()
+        ))?;
+    }
+    doc.finish()
+}
+fn visual(
+    model: &CynefinDiagramModel,
+    options: &AsciiRenderOptions,
+    execution: &AsciiExecution<'_>,
+) -> Result<String> {
+    let resources = execution.new_resource_context(OperationPhase::Layout);
+    let glyphs = Glyphs::new(options);
+    let cols = execution.max_width().unwrap_or(66).clamp(26, 66) / 2 - 1;
+    let width = 2 * cols + 2;
+    let mut items: [Vec<&str>; 5] = Default::default();
+    for domain in &model.domains {
+        resources.charge_layout_work(domain.items.len() + 1)?;
+        let index = DOMAINS
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(&domain.name))
+            .unwrap_or(2);
+        items[index].extend(domain.items.iter().map(|item| item.label.as_str()));
+    }
+    let mut cards = Vec::new();
+    for (index, name) in DOMAINS.iter().enumerate() {
+        let subtitle = [
+            "Probe / Sense / Respond",
+            "Sense / Analyze / Respond",
+            "",
+            "Act / Sense / Respond",
+            "Sense / Categorize / Respond",
+        ][index]
+            .replace(" / ", glyphs.separator);
+        let size = if index == 2 { cols.max(24) } else { cols };
+        let card = Card {
+            title: Some(name),
+            title_in_border: label::width(name, options) + 4 <= size,
+            subtitle: (items[index].is_empty() && !subtitle.is_empty()).then_some(&subtitle),
+            body: &items[index],
+            ..Default::default()
+        }
+        .layout(size, options, &resources)?;
+        cards.push(card);
+    }
+    let title = if let Some(title) = &model.title {
+        label::wrap(title, width, options, &resources)?
+    } else {
+        Vec::new()
+    };
+    let mut footer = Vec::new();
+    for transition in &model.transitions {
+        let mut text = format!(
+            "{} {} {}",
+            domain_name(&transition.from),
+            glyphs.arrows[2],
+            domain_name(&transition.to)
+        );
+        if let Some(label) = &transition.label {
+            text.push_str(glyphs.separator);
+            text.push_str(label);
+        }
+        footer.extend(label::wrap(&text, width, options, &resources)?);
+    }
+    let middle = title.len() + cards[0].height().max(cards[1].height());
+    let lower = middle + cards[2].height();
+    let end = lower + cards[3].height().max(cards[4].height());
+    let height = end + footer.len();
+    execution.admit_primary_extent(width, height, options.terminal_width_profile)?;
+    let mut canvas = Canvas::try_with_controlled_resources(
+        width,
+        height,
+        options.terminal_width_profile,
+        &resources,
+    )?;
+    for (row, line) in title.iter().enumerate() {
+        canvas.write_text_role(0, row, line, Role::Title)?;
+    }
+    for (index, (x, y)) in [
+        (0, title.len()),
+        (cols + 2, title.len()),
+        ((width - cols.max(24)) / 2, middle),
+        (0, lower),
+        (cols + 2, lower),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cards[index].draw(&mut canvas, CellPoint { x, y }, &resources)?;
+    }
+    for (row, line) in footer.iter().enumerate() {
+        canvas.write_text_role(0, end + row, line, Role::EdgeLabel)?;
+    }
+    canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
 }
 
 use crate::Result;

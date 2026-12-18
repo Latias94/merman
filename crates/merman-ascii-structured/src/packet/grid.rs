@@ -2,11 +2,14 @@
 
 use super::{PacketSettings, ResourceContext};
 use crate::operation::AsciiExecution;
-use crate::safe_text::{
-    BudgetedTextDocument, BudgetedTextLine, terminal_single_line_text_requires_normalization,
-};
+use crate::safe_text::terminal_single_line_text_requires_normalization;
 use crate::text::display_width_with_profile;
-use crate::{AsciiCharset, AsciiError, AsciiRenderOptions, AsciiResourceLimitId, Result};
+use crate::{AsciiError, AsciiRenderOptions, AsciiResourceLimitId, Result};
+use merman_ascii_core::{
+    AsciiColorRole as Role,
+    canvas::Canvas,
+    primitives::{Glyphs, label},
+};
 use merman_model::OperationPhase;
 use merman_model::families::packet::{PacketBlock, PacketDiagramModel};
 
@@ -64,16 +67,16 @@ impl Span<'_> {
     }
 }
 
-pub(super) fn write_grid(
+pub(super) fn draw(
     model: &PacketDiagramModel,
     last_bit: u64,
     settings: PacketSettings,
     options: &AsciiRenderOptions,
-    document: &mut BudgetedTextDocument,
+    resources: &ResourceContext,
     execution: AsciiExecution<'_>,
-) -> Result<()> {
+) -> Result<String> {
     let bits_per_row = settings.bits_per_row.expect("admitted spatial settings");
-    let resources = document.resources_mut();
+
     let rows = usize::try_from(last_bit / bits_per_row as u64 + 1)
         .map_err(|_| resources.overflow(AsciiResourceLimitId::MaxGridCells))?;
     let width = bits_per_row * CELLS_PER_BIT + 1;
@@ -141,79 +144,121 @@ pub(super) fn write_grid(
         plan.push(spans);
     }
 
-    execution.rebind_resource_context(document.resources_mut(), OperationPhase::Emit);
-    let text_width = execution.max_width().unwrap_or(80);
-    document.push_wrapped_prefixed_line_with("", "", text_width, |line| {
-        line.write_fmt(format_args!(
-            "Packet: {bits_per_row} bits/row, {CELLS_PER_BIT} cells/bit."
-        ))
-    })?;
-    let borders = Borders::for_charset(options.structural_charset());
-    let mut has_marker = false;
-    let mut has_gap = false;
-    for (index, row) in plan.iter().enumerate() {
-        execution.checkpoint_loop(OperationPhase::Emit, index)?;
-        document.push_line_with(|line| line.write_fmt(format_args!("word {}:", index + 1)))?;
-        if settings.show_bits {
-            document.push_line_with(|line| {
-                line.push_str(" ")?;
-                for span in row {
-                    let annotation = match span.block {
-                        Some(_) if span.start == span.end => span.start.to_string(),
-                        Some(_) if settings.descending => format!("{}..{}", span.end, span.start),
-                        Some(_) => format!("{}..{}", span.start, span.end),
-                        None => String::new(),
-                    };
-                    let annotation = if annotation.len() <= span.interior_width() {
-                        annotation.as_str()
-                    } else {
-                        has_marker = true;
-                        "*"
-                    };
-                    centered(line, annotation, annotation.len(), span.interior_width())?;
-                    line.push_str(" ")?;
-                }
-                Ok(())
-            })?;
+    let glyphs = Glyphs::new(options);
+    let mut notes = Vec::new();
+    let mut legend = Vec::new();
+    let mut top = 0;
+    if let Some(title) = &model.title {
+        notes = label::wrap(title, width, options, resources)?;
+        top = notes.len();
+    }
+    for row in &plan {
+        for span in row {
+            if let Some(block) = span.block
+                && span.start == block.start as u64
+                && (span.inline_width.is_none() || block.bits != block.end - block.start + 1.0)
+            {
+                let note = format!(
+                    "* {}..{} ({} bits)  {}",
+                    span.start,
+                    block.end,
+                    ryu_js::Buffer::new().format(block.bits),
+                    block.label.replace('\n', "\\n")
+                );
+                legend.extend(label::wrap(&note, width, options, resources)?);
+            }
         }
-        border(document, row, borders.top, borders.horizontal)?;
-        document.push_line_with(|line| {
-            line.push_str(borders.vertical)?;
-            for span in row {
-                let available = span.interior_width();
-                if let Some(block) = span.block {
-                    if let Some(label_width) = span.inline_width.filter(|width| *width <= available)
-                    {
-                        centered(line, &block.label, label_width, available)?;
-                    } else {
-                        has_marker = true;
-                        centered(line, "*", 1, available)?;
-                    }
+    }
+    let stride = 3 + usize::from(settings.show_bits) * 2;
+    let grid_height = resources.checked_grid_mul(rows, stride)?;
+    let height = resources.checked_grid_add(grid_height, top + legend.len())?;
+    execution.admit_primary_extent(width, height, options.terminal_width_profile)?;
+    let mut canvas = Canvas::try_with_controlled_resources(
+        width,
+        height,
+        options.terminal_width_profile,
+        resources,
+    )?;
+    for (y, note) in notes.iter().enumerate() {
+        canvas.write_text_role(0, y, note, Role::Title)?;
+    }
+    for (index, row) in plan.iter().enumerate() {
+        resources.checkpoint()?;
+        let mut y = top + index * stride;
+        if settings.show_bits {
+            for bit in 0..bits_per_row {
+                let number = if settings.descending {
+                    bits_per_row - 1 - bit
                 } else {
-                    has_gap = true;
-                    repeat(line, ".", available)?;
+                    bit
+                };
+                let x = 1 + bit * CELLS_PER_BIT;
+                canvas.try_set_role(
+                    x,
+                    y,
+                    char::from(b'0' + (number / 10) as u8),
+                    Role::ChartAxis,
+                )?;
+                canvas.try_set_role(
+                    x,
+                    y + 1,
+                    char::from(b'0' + (number % 10) as u8),
+                    Role::ChartAxis,
+                )?;
+            }
+            y += 2;
+        }
+        let mut x = 0;
+        for span in row {
+            let available = span.interior_width();
+            let right = x + available + 1;
+            let role = Role::NodeBorder;
+            for (offset, line) in [(0, y), (2, y + 2)] {
+                canvas.try_set_role(
+                    x,
+                    line,
+                    if x == 0 {
+                        glyphs.sharp[offset]
+                    } else {
+                        glyphs.tees[offset + 1]
+                    },
+                    role,
+                )?;
+                for col in x + 1..right {
+                    canvas.try_set_role(col, line, glyphs.horizontal, role)?;
                 }
-                line.push_str(borders.vertical)?;
+                canvas.try_set_role(right, line, glyphs.sharp[offset + 1], role)?;
             }
-            Ok(())
-        })?;
-        border(document, row, borders.bottom, borders.horizontal)?;
-    }
-    if has_marker || has_gap {
-        document.push_wrapped_prefixed_line_with("", "", text_width, |line| {
-            if has_marker {
-                line.push_str("* label/range in field records.")?;
+            for col in [x, right] {
+                canvas.try_set_role(col, y + 1, glyphs.vertical, role)?;
             }
-            if has_gap {
-                if has_marker {
-                    line.push_str(" ")?;
+            if let Some(block) = span.block {
+                let (text, used) =
+                    if let Some(used) = span.inline_width.filter(|&used| used <= available) {
+                        (block.label.as_str(), used)
+                    } else {
+                        ("*", 1)
+                    };
+                canvas.write_text_role(
+                    x + 1 + (available - used) / 2,
+                    y + 1,
+                    text,
+                    Role::ChartSeries(span.start as usize),
+                )?;
+            } else {
+                for col in x + 1..right {
+                    canvas.try_set_role(col, y + 1, '.', Role::MutedText)?;
                 }
-                line.push_str(". unassigned bits.")?;
             }
-            Ok(())
-        })?;
+            x = right;
+        }
     }
-    Ok(())
+    for (index, note) in legend.iter().enumerate() {
+        canvas.write_text_role(0, top + grid_height + index, note, Role::EdgeLabel)?;
+    }
+    let document_cells = canvas.surface_rows().map(|(cells, _)| cells.len()).sum();
+    resources.charge_document_cells(document_cells)?;
+    canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
 }
 
 fn inline_label_width(
@@ -229,65 +274,4 @@ fn inline_label_width(
     }
     let width = display_width_with_profile(label, options.terminal_width_profile);
     Ok((width <= available).then_some(width))
-}
-
-fn centered(
-    line: &mut BudgetedTextLine<'_>,
-    text: &str,
-    width: usize,
-    available: usize,
-) -> Result<()> {
-    let padding = available - width;
-    repeat(line, " ", padding / 2)?;
-    line.push_str(text)?;
-    repeat(line, " ", padding - padding / 2)
-}
-
-fn repeat(line: &mut BudgetedTextLine<'_>, symbol: &str, count: usize) -> Result<()> {
-    for _ in 0..count {
-        line.push_str(symbol)?;
-    }
-    Ok(())
-}
-
-fn border(
-    document: &mut BudgetedTextDocument,
-    row: &[Span<'_>],
-    (left, joint, right): (&str, &str, &str),
-    horizontal: &str,
-) -> Result<()> {
-    document.push_line_with(|line| {
-        line.push_str(left)?;
-        for (index, span) in row.iter().enumerate() {
-            repeat(line, horizontal, span.interior_width())?;
-            line.push_str(if index + 1 == row.len() { right } else { joint })?;
-        }
-        Ok(())
-    })
-}
-
-struct Borders {
-    top: (&'static str, &'static str, &'static str),
-    bottom: (&'static str, &'static str, &'static str),
-    horizontal: &'static str,
-    vertical: &'static str,
-}
-
-impl Borders {
-    fn for_charset(charset: AsciiCharset) -> Self {
-        match charset {
-            AsciiCharset::Ascii => Self {
-                top: ("+", "+", "+"),
-                bottom: ("+", "+", "+"),
-                horizontal: "-",
-                vertical: "|",
-            },
-            _ => Self {
-                top: ("┌", "┬", "┐"),
-                bottom: ("└", "┴", "┘"),
-                horizontal: "─",
-                vertical: "│",
-            },
-        }
-    }
 }

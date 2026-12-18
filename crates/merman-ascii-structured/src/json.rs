@@ -15,15 +15,20 @@ pub fn render_primary(
                 .or_else(|| value.as_i64().filter(|n| *n >= 0).map(|n| n as u64))
         })
         .map(|depth| usize::try_from(depth).unwrap_or(usize::MAX));
-    crate::render_json_model(model, collapse_depth, options, &ctx.execution)
-        .map(RenderedPrimary::structured)
+    visual(model, collapse_depth, options, ctx.execution).map(RenderedPrimary::diagrammatic)
 }
 
 pub fn render_fallback(
-    _model: &merman_model::families::json::JsonDiagramModel,
+    model: &merman_model::families::json::JsonDiagramModel,
     ctx: FallbackContext<'_>,
 ) -> crate::Result<String> {
-    (ctx.legacy)()
+    let mut doc = ctx.reading()?;
+    let options = &ctx.family.policies.options;
+    let outline = render_json_diagram(model, None, options, ctx.family.execution)?;
+    for line in outline.lines() {
+        doc.line(line)?;
+    }
+    doc.finish()
 }
 
 use crate::Result;
@@ -31,11 +36,195 @@ use crate::error::AsciiError;
 use crate::operation::AsciiExecution;
 use crate::options::AsciiRenderOptions;
 use crate::resource::{AsciiResourceLimitId, AsciiResourceLimitPhase, ResourceContext};
-use crate::safe_text::{BudgetedTextDocument, BudgetedWrappedText, push_optional_document_field};
+use crate::safe_text::{BudgetedTextDocument, BudgetedWrappedText};
 use crate::tree_outline::{TreeOutlineBuffers, TreeOutlineChars};
 use merman_model::families::json::{JsonDiagramModel, JsonValue, child_index_path, child_key_path};
 use merman_model::resources::ModelComplexity;
 use std::collections::{HashMap, HashSet};
+
+use merman_ascii_core::{
+    AsciiColorRole as Role, canvas::Canvas, primitives::Glyphs, safe_text::SafeTextLine,
+};
+struct Panel {
+    rows: Vec<(String, String, Option<usize>)>,
+    key_width: usize,
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+}
+fn summary(value: &JsonValue) -> String {
+    match value {
+        JsonValue::Null => "null".into(),
+        JsonValue::Bool { value } => value.to_string(),
+        JsonValue::Number { text } if is_plain_numeric_token(text) => text.clone(),
+        JsonValue::Number { text } | JsonValue::String { value: text, .. } => format!("{text:?}"),
+        JsonValue::Array { items } if items.is_empty() => "[]".into(),
+        JsonValue::Object { members } if members.is_empty() => "{}".into(),
+        JsonValue::Object { members } => format!(
+            "{{{} {}}}",
+            members.len(),
+            if members.len() == 1 { "key" } else { "keys" }
+        ),
+        JsonValue::Array { items } => format!(
+            "[{} {}]",
+            items.len(),
+            if items.len() == 1 { "item" } else { "items" }
+        ),
+    }
+}
+fn visual(
+    model: &JsonDiagramModel,
+    collapse: Option<usize>,
+    options: &AsciiRenderOptions,
+    execution: AsciiExecution<'_>,
+) -> Result<String> {
+    let outline = || render_json_diagram(model, collapse, options, execution);
+    let Some(root) = &model.root else {
+        return outline();
+    };
+    if !model.folded.is_empty()
+        || !model.expanded.is_empty()
+        || collapse.is_some()
+        || execution.max_width().is_some_and(|width| width < 32)
+    {
+        return outline();
+    }
+    let resources = execution.new_resource_context(merman_model::OperationPhase::Layout);
+    let profile = options.terminal_width_profile;
+    let glyphs = Glyphs::new(options);
+    let title = model
+        .title
+        .as_deref()
+        .map(|text| SafeTextLine::try_from_raw(text, profile, &resources))
+        .transpose()?;
+    let mut width = title.as_ref().map_or(0, SafeTextLine::width);
+    let mut pending = vec![(root, 0, 0)];
+    let mut panels = Vec::new();
+    while panels.len() < pending.len() {
+        let (value, x, depth) = pending[panels.len()];
+        resources.check_nesting_depth(depth)?;
+        let mut entries = Vec::new();
+        match value {
+            JsonValue::Object { members } => {
+                resources.charge_layout_work(members.len())?;
+                for member in members {
+                    resources.charge_layout_work(member.key.len())?;
+                    entries.push((format!("{:?}", member.key), &member.value));
+                }
+            }
+            JsonValue::Array { items } => {
+                resources.charge_layout_work(items.len())?;
+                for (index, item) in items.iter().enumerate() {
+                    entries.push((format!("[{index}]"), item));
+                }
+            }
+            _ => {}
+        }
+        if entries.is_empty() {
+            entries.push(("$".to_owned(), value));
+        }
+        let mut rows = Vec::new();
+        let mut key_width = 0;
+        let mut value_width = 0;
+        let start = pending.len();
+        for (key, item) in entries {
+            let key = SafeTextLine::try_from_raw(&key, profile, &resources)?;
+            let text = SafeTextLine::try_from_raw(&summary(item), profile, &resources)?;
+            key_width = key_width.max(key.width());
+            value_width = value_width.max(text.width());
+            let nested = matches!(item,JsonValue::Object{members}if !members.is_empty())
+                || matches!(item,JsonValue::Array{items}if !items.is_empty());
+            let child = nested.then(|| {
+                pending.push((item, 0, depth + 1));
+                pending.len() - 1
+            });
+            rows.push((key.as_str().to_owned(), text.as_str().to_owned(), child));
+        }
+        let cols = key_width + value_width + 7;
+        let right = resources.checked_grid_add(x, cols)?;
+        width = width.max(right);
+        if width > execution.max_width().unwrap_or(140) {
+            return outline();
+        }
+        for child in &mut pending[start..] {
+            child.1 = right + 4;
+        }
+        panels.push(Panel {
+            rows,
+            key_width,
+            width: cols,
+            height: 0,
+            x,
+            y: usize::from(title.is_some()),
+        });
+    }
+    for index in (0..panels.len()).rev() {
+        let mut height = 2;
+        for (_, _, child) in &panels[index].rows {
+            height =
+                resources.checked_grid_add(height, child.map_or(1, |id| panels[id].height + 1))?;
+        }
+        panels[index].height = height;
+    }
+    let height = panels[0].height + panels[0].y;
+    resources.charge_layout_work_product(width, height)?;
+    let mut canvas = Canvas::try_with_controlled_resources(width, height, profile, &resources)?;
+    if let Some(title) = title {
+        canvas.write_text_role(0, 0, title.as_str(), Role::Title)?;
+    }
+    for index in 0..panels.len() {
+        let Panel {
+            x,
+            y,
+            width: cols,
+            key_width,
+            height,
+            ..
+        } = panels[index];
+        let right = x + cols - 1;
+        let divider = x + key_width + 3;
+        let bottom = y + height - 1;
+        for row in y..=bottom {
+            let border = Role::NodeBorder;
+            if row == y || row == bottom {
+                let offset = if row == y { 0 } else { 2 };
+                for col in x..=right {
+                    let ch = if col == x {
+                        glyphs.sharp[offset]
+                    } else if col == right {
+                        glyphs.sharp[offset + 1]
+                    } else if col == divider {
+                        glyphs.tees[offset + 1]
+                    } else {
+                        glyphs.horizontal
+                    };
+                    canvas.try_set_role(col, row, ch, border)?;
+                }
+            } else {
+                for col in [x, divider, right] {
+                    canvas.try_set_role(col, row, glyphs.vertical, border)?;
+                }
+            }
+        }
+        let mut row = y + 1;
+        for (key, value, child) in std::mem::take(&mut panels[index].rows) {
+            if let Some(id) = child {
+                panels[id].y = row;
+                row += 1;
+                canvas.try_set_role(right, row, glyphs.tees[0], Role::EdgeLine)?;
+                for col in right + 1..right + 4 {
+                    canvas.try_set_role(col, row, glyphs.horizontal, Role::EdgeLine)?;
+                }
+                canvas.try_set_role(right + 4, row, glyphs.arrows[2], Role::EdgeArrow)?;
+            }
+            canvas.write_text_role(x + 2, row, &key, Role::Section)?;
+            canvas.write_text_role(divider + 2, row, &value, Role::ChartSeries(index))?;
+            row += child.map_or(1, |id| panels[id].height);
+        }
+    }
+    canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
+}
 
 /// Iteratively measures complexity with resource checkpoints and depth bounds so deeply nested
 /// direct `JsonDiagramModel` values never overflow the stack or bypass admission budgets.
@@ -174,9 +363,9 @@ pub(super) fn render_json_diagram(
     }
 
     execution.rebind_resource_context(document.resources_mut(), merman_model::OperationPhase::Emit);
-    push_optional_document_field(&mut document, "title", model.title.as_deref())?;
-    push_optional_document_field(&mut document, "accTitle", model.acc_title.as_deref())?;
-    push_optional_document_field(&mut document, "accDescr", model.acc_descr.as_deref())?;
+    if let Some(title) = &model.title {
+        document.push_line(title)?;
+    }
     execution.checkpoint(merman_model::OperationPhase::Emit)?;
 
     let Some(root) = &model.root else {

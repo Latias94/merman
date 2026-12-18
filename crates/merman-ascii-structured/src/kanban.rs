@@ -6,14 +6,169 @@ pub fn render_primary(
 ) -> crate::Result<RenderedPrimary> {
     let options = &ctx.policies.options;
 
-    crate::render_kanban_model(model, options, &ctx.execution).map(RenderedPrimary::structured)
+    visual(model, options, &ctx.execution).map(RenderedPrimary::diagrammatic)
 }
 
-pub fn render_fallback(
-    _model: merman_model::families::kanban::KanbanTerminalView<'_>,
-    ctx: FallbackContext<'_>,
-) -> crate::Result<String> {
-    (ctx.legacy)()
+use merman_ascii_core::{
+    canvas::Canvas,
+    primitives::{Card, CellPoint, Grid, label},
+};
+struct Lane<'a> {
+    title: &'a str,
+    subtitle: String,
+    cards: Vec<KanbanTerminalNode<'a>>,
+}
+fn lanes<'a>(
+    model: KanbanTerminalView<'a>,
+    resources: &crate::resource::ResourceContext,
+) -> Result<Vec<Lane<'a>>> {
+    resources.charge_layout_work(model.nodes().len())?;
+    let mut lanes = Vec::new();
+    let mut groups = HashMap::new();
+    for node in model.nodes() {
+        resources.charge_layout_work(node.id.len() + node.label.len())?;
+        for field in [
+            node.assigned,
+            node.priority,
+            node.ticket,
+            node.parent_id,
+            node.icon,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            resources.charge_layout_work(field.len())?;
+        }
+        if node.id.is_empty() {
+            return Err(AsciiError::UnsupportedFeature {
+                diagram_type: "kanban",
+                feature: "empty node ids",
+            });
+        }
+        if node.is_group {
+            if groups.insert(node.id, lanes.len()).is_some() {
+                return Err(AsciiError::UnsupportedFeature {
+                    diagram_type: "kanban",
+                    feature: "duplicate group ids",
+                });
+            }
+            lanes.push(Lane {
+                title: node.label,
+                subtitle: badges(&node),
+                cards: Vec::new(),
+            });
+        }
+    }
+    let mut other = Vec::new();
+    for node in model.nodes().filter(|node| !node.is_group) {
+        if let Some(&index) = node.parent_id.and_then(|id| groups.get(id)) {
+            lanes[index].cards.push(node);
+        } else {
+            other.push(node);
+        }
+    }
+    if lanes.is_empty() || !other.is_empty() {
+        lanes.push(Lane {
+            title: "Unassigned",
+            subtitle: String::new(),
+            cards: other,
+        });
+    }
+    Ok(lanes)
+}
+fn badges(node: &KanbanTerminalNode<'_>) -> String {
+    [
+        node.assigned
+            .map(|name| format!("@{}", name.trim_start_matches('@'))),
+        node.priority.map(str::to_owned),
+        node.icon.map(|icon| format!("[{icon}]")),
+        node.ticket
+            .map(|ticket| format!("#{}", ticket.trim_start_matches('#'))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" ")
+}
+
+pub fn render_fallback(model: KanbanTerminalView<'_>, ctx: FallbackContext<'_>) -> Result<String> {
+    let resources = ctx
+        .family
+        .execution
+        .new_resource_context(merman_model::OperationPhase::Layout);
+    let mut doc = ctx.reading()?;
+    for lane in lanes(model, &resources)? {
+        let mut section = doc.section(&format!("{} ({})", lane.title, lane.cards.len()))?;
+        if !lane.subtitle.is_empty() {
+            section.item(&lane.subtitle)?;
+        }
+        for node in lane.cards {
+            section.item(format!("{} {}", node.label, badges(&node)).trim_end())?;
+        }
+    }
+    doc.finish()
+}
+
+fn visual(
+    model: KanbanTerminalView<'_>,
+    options: &AsciiRenderOptions,
+    execution: &AsciiExecution<'_>,
+) -> Result<String> {
+    let resources = execution.new_resource_context(merman_model::OperationPhase::Layout);
+    let lanes = lanes(model, &resources)?;
+    let natural = lanes.len().saturating_mul(29).saturating_sub(1).min(115);
+    let available = execution.max_width().unwrap_or(natural).min(natural).max(8);
+    execution.admit_primary_extent(available, 1, options.terminal_width_profile)?;
+    let grid = Grid::new(lanes.len(), 18, available, 1, None, &resources)?;
+    let mut columns = Vec::new();
+    let mut height = 0;
+    for band in lanes.chunks(grid.columns) {
+        let mut bottom = height;
+        for (index, lane) in band.iter().enumerate() {
+            let cell = grid.cell(index, 1, &resources)?;
+            let title = format!("{} ({})", lane.title, lane.cards.len());
+            let mut cards = Vec::new();
+            let mut rows = 0;
+            for node in &lane.cards {
+                let badge = badges(node);
+                let card = Card {
+                    body: &[node.label],
+                    badge: (!badge.is_empty()).then_some(&badge),
+                    ..Default::default()
+                }
+                .layout(cell.width - 4, options, &resources)?;
+                rows = resources.checked_grid_add(rows, card.height())?;
+                resources.grid_extent(grid.width, rows)?;
+                cards.push(card);
+            }
+            let frame = Card {
+                title: Some(&title),
+                subtitle: (!lane.subtitle.is_empty()).then_some(&lane.subtitle),
+                title_in_border: label::width(&title, options) + 4 <= cell.width,
+                body: &vec![""; rows],
+                ..Default::default()
+            }
+            .layout(cell.width, options, &resources)?;
+            bottom = bottom.max(resources.checked_grid_add(height, frame.height())?);
+            columns.push((cell.x, height, frame, rows, cards));
+        }
+        height = resources.checked_grid_add(bottom, 1)?;
+    }
+    let mut canvas = Canvas::try_with_controlled_resources(
+        grid.width,
+        height - 1,
+        options.terminal_width_profile,
+        &resources,
+    )?;
+    for (x, y, frame, rows, cards) in columns {
+        frame.draw(&mut canvas, CellPoint { x, y }, &resources)?;
+        let mut top = y + frame.height() - rows - 1;
+        for card in cards {
+            card.draw(&mut canvas, CellPoint { x: x + 2, y: top }, &resources)?;
+            top += card.height();
+        }
+    }
+    canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
 }
 
 use crate::Result;

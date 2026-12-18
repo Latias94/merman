@@ -32,30 +32,18 @@ fn packet_render_model_renders_rows_and_ranges() {
 
     let rendered = render(RenderSemanticModel::Packet(model));
 
-    assert!(
-        rendered.contains("Packet: 32 bits/row, 2 cells/bit."),
-        "{rendered}"
-    );
-    assert!(
-        rendered.contains("|    header     |    payload    |            footer             |"),
-        "{rendered}"
-    );
-    assert!(
-        rendered.ends_with(concat!(
-            "row 1:\n",
-            "  - range=[0..7] bits=8 label(bytes=6)=\"header\"\n",
-            "  - range=[8..15] bits=8 label(bytes=7)=\"payload\"\n",
-            "row 2:\n",
-            "  - range=[16..31] bits=16 label(bytes=6)=\"footer\"",
-        )),
-        "{rendered}"
-    );
-    assert!(rendered.starts_with(concat!(
-        "title(bytes=6)=\"Packet\"\n",
-        "accTitle(bytes=12)=\"Packet title\"\n",
-        "accDescr(bytes=18)=\"Packet description\"\n",
-    )));
+    for expected in [
+        "Packet",
+        "|    header     |    payload    |            footer             |",
+    ] {
+        assert!(
+            rendered.contains(expected),
+            "missing {expected}: {rendered}"
+        );
+    }
+    assert!(!rendered.contains("bytes="));
 }
+
 #[test]
 fn packet_parser_split_blocks_render_the_database_bit_counts() {
     let rendered = render_parsed(
@@ -65,19 +53,26 @@ fn packet_parser_split_blocks_render_the_database_bit_counts() {
 "#,
     );
 
-    assert_eq!(rendered.matches("word ").count(), 3, "{rendered}");
-    assert!(
-        rendered.ends_with(concat!(
-            "row 1:\n",
-            "  - range=[0..10] bits=11 label(bytes=4)=\"test\"\n",
-            "  - range=[11..31] bits=20 label(bytes=8)=\"multiple\"\n",
-            "row 2:\n",
-            "  - range=[32..63] bits=31 label(bytes=8)=\"multiple\"\n",
-            "row 3:\n",
-            "  - range=[64..90] bits=26 label(bytes=8)=\"multiple\"",
-        )),
-        "{rendered}"
+    assert_eq!(
+        rendered
+            .lines()
+            .filter(|line| line.starts_with('|'))
+            .count(),
+        3
     );
+    for expected in [
+        "test",
+        "multiple",
+        "11..31 (20 bits)",
+        "32..63 (31 bits)",
+        "64..90 (26 bits)",
+    ] {
+        assert!(
+            rendered.contains(expected),
+            "missing {expected}: {rendered}"
+        );
+    }
+    assert!(!rendered.contains("bytes="));
 }
 
 #[test]

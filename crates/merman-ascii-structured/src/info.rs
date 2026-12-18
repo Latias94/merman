@@ -1,19 +1,28 @@
 use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
 
+fn version(model: &InfoDiagramModel) -> String {
+    let name = if model.show_info { "Mermaid " } else { "" };
+    format!(
+        "{name}v{}",
+        merman_model::baseline::PINNED_MERMAID_BASELINE_VERSION
+    )
+}
 pub fn render_primary(
     model: &merman_model::families::info::InfoDiagramModel,
     ctx: FamilyContext<'_>,
 ) -> crate::Result<RenderedPrimary> {
-    let options = &ctx.policies.options;
-
-    crate::render_info_model(model, options, &ctx.execution).map(RenderedPrimary::structured)
+    let mut doc = ctx.reading(ctx.execution.max_width().unwrap_or(80))?;
+    doc.line(&version(model))?;
+    RenderedPrimary::reading(doc)
 }
 
 pub fn render_fallback(
-    _model: &merman_model::families::info::InfoDiagramModel,
+    model: &merman_model::families::info::InfoDiagramModel,
     ctx: FallbackContext<'_>,
 ) -> crate::Result<String> {
-    (ctx.legacy)()
+    let mut doc = ctx.reading()?;
+    doc.line(&version(model))?;
+    doc.finish()
 }
 
 use crate::Result;

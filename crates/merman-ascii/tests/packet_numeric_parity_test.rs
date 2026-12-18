@@ -26,22 +26,22 @@ fn packet_ascii_renders_number_ranges_without_expanding_each_bit() {
         (
             "9007199254740994",
             "0-9007199254740993: \"x\"",
-            "range=[0..9007199254740992] bits=9007199254740992",
+            "0..9007199254740992 (9007199254740992 bits)",
         ),
         (
             "9007199254740996",
             "+9007199254740994: \"x\"",
-            "range=[0..9007199254740992] bits=9007199254740994",
+            "0..9007199254740992 (9007199254740994 bits)",
         ),
         (
             "36893488147419103232",
             "+18446744073709551616: \"x\"",
-            "range=[0..18446744073709552000] bits=18446744073709552000",
+            "0..18446744073709552000 (18446744073709552000 bits)",
         ),
         (
             "2000000000000000000000",
             "+1000000000000000000000: \"x\"",
-            "range=[0..1e+21] bits=1e+21",
+            "0..1e+21 (1e+21 bits)",
         ),
     ] {
         let parsed = SemanticParser::new()
@@ -53,7 +53,7 @@ fn packet_ascii_renders_number_ranges_without_expanding_each_bit() {
             AsciiResourcePolicy::default(),
         )
         .unwrap();
-        assert_eq!(text.lines().count(), 2);
+        assert_eq!(text.lines().count(), 1);
         assert!(text.contains(expected), "{text}");
     }
 }
@@ -69,8 +69,14 @@ fn packet_ascii_accepts_source_split_widths_including_zero_and_fractional_bits()
         AsciiResourcePolicy::default(),
     )
     .unwrap();
-    assert_eq!(text.matches("word ").count(), 3);
-    assert_eq!(text.matches("bits=0 ").count(), 3);
+    assert_eq!(text.matches("|x|").count(), 3);
+    assert_eq!(
+        text.split_whitespace()
+            .collect::<String>()
+            .matches("(0bits)")
+            .count(),
+        3
+    );
 
     let parsed = SemanticParser::new()
         .parse_diagram_sync(&source("2.5", "0-3: \"x\""))
@@ -81,8 +87,8 @@ fn packet_ascii_accepts_source_split_widths_including_zero_and_fractional_bits()
         AsciiResourcePolicy::default(),
     )
     .unwrap();
-    assert!(text.contains("range=[0..1.5] bits=1.5"));
-    assert!(text.contains("range=[2.5..3] bits=0.5"));
+    assert!(text.contains("0..1.5 (1.5 bits)"));
+    assert!(text.contains("2.5..3 (0.5 bits)"));
 
     let parsed = SemanticParser::new()
         .parse_diagram_sync(&source("1.5", "0: \"a\"\n1-5: \"b\""))
@@ -93,7 +99,7 @@ fn packet_ascii_accepts_source_split_widths_including_zero_and_fractional_bits()
         AsciiResourcePolicy::default(),
     )
     .unwrap();
-    assert!(text.contains("range=[1..0.5] bits=-0.5"));
+    assert!(text.contains("1..0.5 (-0.5 bits)"));
 }
 
 #[test]
@@ -111,9 +117,9 @@ fn packet_ascii_preserves_nonfinite_db_values_in_a_bounded_textual_view() {
         AsciiResourcePolicy::default(),
     )
     .unwrap();
-    assert_eq!(text.lines().count(), 6);
-    assert!(text.contains("range=[1e+308..Infinity] bits=Infinity"));
-    assert!(text.contains("range=[Infinity..Infinity] bits=NaN"));
+    assert_eq!(text.lines().count(), 3);
+    assert!(text.contains("1e+308..Infinity (Infinity bits)"));
+    assert!(text.contains("Infinity..Infinity (NaN bits)"));
 }
 
 #[test]

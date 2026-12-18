@@ -6,14 +6,360 @@ pub fn render_primary(
 ) -> crate::Result<RenderedPrimary> {
     let options = &ctx.policies.options;
 
-    crate::render_railroad_model(model, options, &ctx.execution).map(RenderedPrimary::structured)
+    visual(model, options, &ctx.execution).map(RenderedPrimary::diagrammatic)
 }
 
-pub fn render_fallback(
-    _model: &merman_model::families::railroad::RailroadDiagramModel,
-    ctx: FallbackContext<'_>,
-) -> crate::Result<String> {
-    (ctx.legacy)()
+use crate::safe_text::SafeTextLine;
+use RailroadAstNode as Node;
+use merman_ascii_core::{AsciiColorRole as Role, canvas::Canvas, primitives::Glyphs};
+struct Track<'a> {
+    node: &'a Node,
+    children: std::ops::Range<usize>,
+    width: usize,
+    above: usize,
+    below: usize,
+    text: String,
+    depth: usize,
+}
+impl<'a> Track<'a> {
+    fn new(node: &'a Node, depth: usize) -> Self {
+        Self {
+            node,
+            children: 0..0,
+            width: 1,
+            above: 0,
+            below: 0,
+            text: String::new(),
+            depth,
+        }
+    }
+}
+fn bounds(min: RailroadRepeatBound, max: RailroadRepeatBound) -> String {
+    let upper = if max.is_infinite() {
+        "*".into()
+    } else {
+        max.as_f64().to_string()
+    };
+    format!("{}..{upper}", min.as_f64())
+}
+fn plan<'a>(
+    node: &'a Node,
+    options: &AsciiRenderOptions,
+    resources: &ResourceContext,
+) -> Result<Vec<Track<'a>>> {
+    let mut tracks = vec![Track::new(node, 1)];
+    let mut index = 0;
+    while index < tracks.len() {
+        let depth = tracks[index].depth;
+        resources.check_nesting_depth(depth)?;
+        resources.charge_layout_work(1)?;
+        let start = tracks.len();
+        let node = tracks[index].node;
+        let mut add = |child: &'a Node| -> Result<()> {
+            resources.charge_layout_work(1)?;
+            tracks.push(Track::new(child, depth + 1));
+            Ok(())
+        };
+        match node {
+            Node::Sequence { elements, .. }
+            | Node::Choice {
+                alternatives: elements,
+                ..
+            } => {
+                for child in elements {
+                    add(child)?;
+                }
+            }
+            Node::Optional { element, .. } => add(element)?,
+            Node::Repetition {
+                element, separator, ..
+            } => {
+                add(element)?;
+                if let Some(separator) = separator {
+                    add(separator)?;
+                }
+            }
+            _ => {}
+        }
+        tracks[index].children = start..tracks.len();
+        index += 1;
+    }
+    for index in (0..tracks.len()).rev() {
+        let children = &tracks[tracks[index].children.clone()];
+        let mut width = 1;
+        let mut above = 0;
+        let mut below = 0;
+        let mut text = String::new();
+        match tracks[index].node {
+            Node::Terminal { value, .. }
+            | Node::NonTerminal { name: value, .. }
+            | Node::Special { text: value, .. } => {
+                let label =
+                    SafeTextLine::try_from_raw(value, options.terminal_width_profile, resources)?;
+                text = label.as_str().to_owned();
+                width = label.width() + 4;
+                above = 1;
+                below = 1;
+            }
+            Node::Sequence { .. } => {
+                for child in children {
+                    width = resources.checked_grid_add(width, child.width + 2)?;
+                    above = above.max(child.above);
+                    below = below.max(child.below);
+                }
+                width = width.saturating_sub(3).max(1);
+            }
+            Node::Choice { .. } | Node::Optional { .. } | Node::Repetition { .. } => {
+                if let Some(first) = children.first() {
+                    above = first.above;
+                    below = first.below;
+                    width = first.width;
+                    for child in &children[1..] {
+                        width = width.max(child.width);
+                        below = resources.checked_grid_add(below, child.above + child.below + 2)?;
+                    }
+                }
+                match tracks[index].node {
+                    Node::Optional { .. } => above += 2,
+                    Node::Repetition { min, max, .. } => {
+                        if min.as_f64() == 0.0 {
+                            above += 2;
+                        }
+                        if children.len() == 1 {
+                            below += 2;
+                        }
+                        if !max.is_infinite() || min.as_f64() > 1.0 {
+                            text = bounds(*min, *max);
+                            width = width.max(text.len() + 2);
+                            below += 1;
+                        }
+                    }
+                    _ => {}
+                }
+                width += 6;
+            }
+        }
+        resources.grid_extent(width, above + below + 1)?;
+        let track = &mut tracks[index];
+        track.width = width;
+        track.above = above;
+        track.below = below;
+        track.text = text;
+    }
+    Ok(tracks)
+}
+
+pub fn render_fallback(model: &RailroadDiagramModel, ctx: FallbackContext<'_>) -> Result<String> {
+    let resources = ctx
+        .family
+        .execution
+        .new_resource_context(OperationPhase::Layout);
+    let mut doc = ctx.reading()?;
+    if let Some(title) = &model.title {
+        doc.title(title)?;
+    }
+    for rule in &model.rules {
+        doc.line(&format!("{} =", rule.name))?;
+        let tracks = plan(&rule.definition, &ctx.family.policies.options, &resources)?;
+        let mut stack = vec![(0, false)];
+        while let Some((index, separator)) = stack.pop() {
+            let track = &tracks[index];
+            let description = match track.node {
+                Node::Terminal { .. } => format!("{:?}", track.text),
+                Node::NonTerminal { .. } | Node::Special { .. } => track.text.clone(),
+                Node::Sequence { .. } => "Sequence".into(),
+                Node::Choice { .. } => "One of".into(),
+                Node::Optional { .. } => "Optional".into(),
+                Node::Repetition { min, max, .. } => format!("Repeat {}", bounds(*min, *max)),
+            };
+            if separator {
+                doc.indented(track.depth, &format!("Separator {description}"))?;
+            } else {
+                doc.indented(track.depth, &description)?;
+            }
+            for child in track.children.clone().rev() {
+                stack.push((
+                    child,
+                    matches!(track.node, Node::Repetition { .. }) && child != track.children.start,
+                ));
+            }
+        }
+    }
+    doc.finish()
+}
+
+fn visual(
+    model: &RailroadDiagramModel,
+    options: &AsciiRenderOptions,
+    execution: &AsciiExecution<'_>,
+) -> Result<String> {
+    let resources = execution.new_resource_context(OperationPhase::Layout);
+    let glyphs = Glyphs::new(options);
+    let profile = options.terminal_width_profile;
+    let title = model
+        .title
+        .as_deref()
+        .map(|text| SafeTextLine::try_from_raw(text, profile, &resources))
+        .transpose()?;
+    let mut height = usize::from(title.is_some());
+    let mut width = title.as_ref().map_or(1, SafeTextLine::width);
+    let mut rules = Vec::new();
+    for rule in &model.rules {
+        let tracks = plan(&rule.definition, options, &resources)?;
+        let name = SafeTextLine::try_from_raw(&rule.name, profile, &resources)?;
+        width = width.max(resources.checked_grid_add(name.width() + 7, tracks[0].width)?);
+        let entry = height + tracks[0].above;
+        height = resources.checked_grid_add(entry, tracks[0].below + 2)?;
+        rules.push((name, tracks, entry));
+    }
+    height = height.saturating_sub(1).max(1);
+    execution.admit_primary_extent(width, height, profile)?;
+    resources.charge_layout_work_product(width, height)?;
+    let mut canvas = Canvas::try_with_controlled_resources(width, height, profile, &resources)?;
+    if let Some(title) = title {
+        canvas.write_text_role(0, 0, title.as_str(), Role::Title)?;
+    }
+    for (name, tracks, entry) in rules {
+        let start = name.width() + 3;
+        let exit = start + 3 + tracks[0].width;
+        canvas.write_text_role(0, entry, &format!("{} = ", name.as_str()), Role::Section)?;
+        for col in [start, exit] {
+            canvas.try_set_role(col, entry, glyphs.markers[0], Role::StatusEmphasis)?;
+        }
+        for col in [start + 1, exit - 1] {
+            canvas.try_set_role(col, entry, glyphs.horizontal, Role::EdgeLine)?;
+        }
+        let mut stack = vec![(0, start + 2, entry)];
+        while let Some((index, x, y)) = stack.pop() {
+            let track = &tracks[index];
+            resources.charge_layout_work(track.width)?;
+            let right = x + track.width - 1;
+            let edge = Role::EdgeLine;
+            match track.node {
+                Node::Terminal { .. } | Node::Special { .. } | Node::NonTerminal { .. } => {
+                    let rounded = matches!(track.node, Node::Terminal { .. });
+                    let corners = if rounded {
+                        glyphs.rounded
+                    } else {
+                        glyphs.sharp
+                    };
+                    for (row, offset) in [(y - 1, 0), (y + 1, 2)] {
+                        canvas.try_set_role(x, row, corners[offset], Role::NodeBorder)?;
+                        canvas.try_set_role(right, row, corners[offset + 1], Role::NodeBorder)?;
+                        for col in x + 1..right {
+                            canvas.try_set_role(col, row, glyphs.horizontal, Role::NodeBorder)?;
+                        }
+                    }
+                    for col in [x, right] {
+                        canvas.try_set_role(col, y, glyphs.vertical, Role::NodeBorder)?;
+                    }
+                    canvas.write_text_role(
+                        x + 2,
+                        y,
+                        &track.text,
+                        if rounded {
+                            Role::StatusEmphasis
+                        } else {
+                            Role::Text
+                        },
+                    )?;
+                }
+                Node::Sequence { .. } => {
+                    let mut col = x;
+                    for child in track.children.clone() {
+                        if col > x {
+                            for offset in 0..2 {
+                                canvas.try_set_role(col + offset, y, glyphs.horizontal, edge)?;
+                            }
+                            col += 2;
+                        }
+                        stack.push((child, col, y));
+                        col += tracks[child].width;
+                    }
+                    if track.children.is_empty() {
+                        canvas.try_set_role(x, y, glyphs.horizontal, edge)?;
+                    }
+                }
+                _ => {
+                    let repeat = matches!(track.node, Node::Repetition { .. });
+                    let bypass = matches!(track.node, Node::Optional { .. })
+                        || matches!(track.node,Node::Repetition{min,..}if min.as_f64()==0.0);
+                    let mut paths = Vec::new();
+                    if bypass {
+                        paths.push((y - track.above, None));
+                    }
+                    let mut row = y;
+                    for child in track.children.clone() {
+                        if child != track.children.start {
+                            row += tracks[child - 1].below + tracks[child].above + 2;
+                        }
+                        paths.push((row, Some(child)));
+                    }
+                    if repeat && track.children.len() == 1 {
+                        paths.push((row + tracks[track.children.start].below + 2, None));
+                    }
+                    if paths.is_empty() {
+                        paths.push((y, None));
+                    }
+                    let top = paths[0].0;
+                    let bottom = paths[paths.len() - 1].0;
+                    for row in top..=bottom {
+                        for col in [x + 1, right - 1] {
+                            canvas.try_set_role(col, row, glyphs.vertical, edge)?;
+                        }
+                    }
+                    for (row, child) in paths {
+                        resources.charge_layout_work(track.width)?;
+                        for col in x + 1..right {
+                            canvas.try_set_role(col, row, glyphs.horizontal, edge)?;
+                        }
+                        let (left_joint, right_joint) = if row == y {
+                            for col in [x, right] {
+                                canvas.try_set_role(col, row, glyphs.horizontal, edge)?;
+                            }
+                            let joint = if top == bottom {
+                                glyphs.horizontal
+                            } else if row == top {
+                                glyphs.tees[1]
+                            } else if row == bottom {
+                                glyphs.tees[3]
+                            } else {
+                                glyphs.cross
+                            };
+                            (joint, joint)
+                        } else if row == top {
+                            (glyphs.rounded[0], glyphs.rounded[1])
+                        } else if row == bottom {
+                            (glyphs.rounded[2], glyphs.rounded[3])
+                        } else {
+                            (glyphs.tees[0], glyphs.tees[2])
+                        };
+                        canvas.try_set_role(x + 1, row, left_joint, edge)?;
+                        canvas.try_set_role(right - 1, row, right_joint, edge)?;
+                        if repeat && row > y {
+                            canvas.try_set_role(x + 2, row, glyphs.arrows[0], Role::EdgeArrow)?;
+                        }
+                        if let Some(child) = child {
+                            let start = x + (track.width - tracks[child].width) / 2;
+                            for col in start..start + tracks[child].width {
+                                canvas.try_set_role(col, row, ' ', Role::Text)?;
+                            }
+                            stack.push((child, start, row));
+                        }
+                    }
+                    if !track.text.is_empty() {
+                        canvas.write_text_role(
+                            x + 3,
+                            y + track.below,
+                            &track.text,
+                            Role::EdgeLabel,
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+    canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
 }
 
 use crate::Result;
