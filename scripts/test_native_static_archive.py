@@ -29,13 +29,52 @@ class NativeStaticArchiveTests(unittest.TestCase):
         self.sysroot = self.root / "pinned toolchain"
         self.host = "x86_64-unknown-linux-gnu"
         self.objcopy = self.sysroot / "lib" / "rustlib" / self.host / "bin" / "llvm-objcopy"
+        self.rust_objcopy = self.sysroot / "lib" / "rustlib" / self.host / "bin" / "rust-objcopy"
+        self.rust_lld = self.sysroot / "lib" / "rustlib" / self.host / "bin" / "rust-lld"
         self.objcopy.parent.mkdir(parents=True)
         self.objcopy.touch()
+        self.rust_objcopy.touch()
+        self.rust_lld.touch()
         self.cleaned = b"native objects without embedded LLVM bitcode\n"
+        self.windows_stripped_inputs: list[tuple[list[tuple[str, bytes]], list[tuple[str, bytes]]]] = []
+        self.windows_lib_inputs: list[list[tuple[str, list[tuple[str, bytes]], list[tuple[str, bytes]]]]] = []
         self.failure = False
+        self.fail_on_lld = False
         self.process = self.enterContext(mock.patch.object(
             native_static_archive.subprocess, "run", side_effect=self.run_process,
         ))
+
+    def _make_coff_archive(
+        self,
+        members: list[tuple[str, bytes]],
+        *,
+        include_linker_members: bool = True,
+    ) -> bytes:
+        longnames = bytearray()
+        entries: list[tuple[str, bytes]] = []
+        if include_linker_members:
+            entries.append(("/", b"\x00\x00\x00\x00"))
+            entries.append(("/", b"\x00\x00\x00\x00"))
+        payload_entries: list[tuple[str, bytes]] = []
+        for name, body in members:
+            encoded = name.encode("latin1")
+            if len(encoded) <= 15:
+                payload_entries.append((name + "/", body))
+            else:
+                offset = len(longnames)
+                longnames.extend(encoded + b"\x00")
+                payload_entries.append((f"/{offset}", body))
+        if longnames:
+            entries.append(("//", bytes(longnames)))
+        entries.extend(payload_entries)
+        out = bytearray(b"!<arch>\n")
+        for field_name, body in entries:
+            header = f"{field_name:<16}{'0':<12}{'0':<6}{'0':<6}{'100644':<8}{len(body):<10}`\n".encode("latin1")
+            out.extend(header)
+            out.extend(body)
+            if len(body) % 2 == 1:
+                out.append(0x0A)
+        return bytes(out)
 
     def run_process(self, command, **options):
         command = [str(argument) for argument in command]
@@ -43,10 +82,30 @@ class NativeStaticArchiveTests(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0, str(self.sysroot) + "\n", "")
         if command == ["rustc", "-vV"]:
             return subprocess.CompletedProcess(command, 0, f"host: {self.host}\n", "")
-        self.assertEqual(command[0], str(self.objcopy))
-        self.assertEqual(Path(command[-2]), self.source)
+        if command[0] == str(self.rust_lld):
+            self.assertEqual(command[1:4], ["-flavor", "link", "/lib"])
+            self.assertTrue(command[4].startswith("/out:"))
+            out_path = Path(command[4][len("/out:"):])
+            parsed_inputs = []
+            for input_path in command[5:]:
+                objs, imps = native_static_archive._parse_coff_archive(Path(input_path).read_bytes())
+                parsed_inputs.append((Path(input_path).name, objs, imps))
+            self.windows_lib_inputs.append(parsed_inputs)
+            out_path.write_bytes(self.cleaned)
+            if self.fail_on_lld:
+                raise subprocess.CalledProcessError(1, command, stderr="fixture-lld-error")
+            return subprocess.CompletedProcess(command, 0, "", "")
+        self.assertIn(command[0], (str(self.objcopy), str(self.rust_objcopy)))
         self.assertTrue(options["check"])
-        Path(command[-1]).write_bytes(self.cleaned)
+        in_path = Path(command[-2])
+        out_path = Path(command[-1])
+        if command[0] == str(self.rust_objcopy):
+            objs, imps = native_static_archive._parse_coff_archive(in_path.read_bytes())
+            self.windows_stripped_inputs.append((objs, imps))
+            out_path.write_bytes(in_path.read_bytes())
+        else:
+            self.assertEqual(in_path, self.source)
+            out_path.write_bytes(self.cleaned)
         if self.failure:
             raise subprocess.CalledProcessError(1, command, stderr="fixture-objcopy-error")
         return subprocess.CompletedProcess(command, 0, "", "")
@@ -78,14 +137,98 @@ class NativeStaticArchiveTests(unittest.TestCase):
                 self.assertNotEqual(Path(objcopy[-1]), self.destination)
                 self.assertEqual(set(self.destination.parent.iterdir()), {self.destination})
 
-    def test_windows_copies_short_import_members_without_any_tool_lookup(self):
-        self.source.write_bytes(b"!<arch>\nCOFF short import members\x00\xff")
-        self.objcopy.unlink()
+    def test_windows_strips_coff_objects_and_preserves_short_import_members(self):
+        short_imp = b"\x00\x00\xff\xff\x00\x00d\x86short-import"
+        long_imp = b"\x00\x00\xff\xff\x00\x00d\x86bcrypt-import!"
+        obj_a = b"COFF-OBJ-A"
+        obj_b = b"COFF-OBJ-B-ODD!"
+        archive = self._make_coff_archive([
+            ("short.obj", obj_a),
+            ("very_long_coff_member_name_with_bitcode.obj", obj_b),
+            ("kernel32.dll", short_imp),
+            ("bcryptprimitives.dll", long_imp),
+        ])
+        self.source.write_bytes(archive)
+        self.destination.write_bytes(b"previous accepted library")
         native_static_archive.stage_static_library(
             self.source, self.destination, "x86_64-pc-windows-msvc",
         )
-        self.assertEqual(self.destination.read_bytes(), self.source.read_bytes())
+        self.assertEqual(self.source.read_bytes(), archive)
+        self.assertEqual(self.destination.read_bytes(), self.cleaned)
+        self.assertEqual(set(self.destination.parent.iterdir()), {self.destination})
+        self.assertEqual(
+            self.windows_stripped_inputs,
+            [(
+                [("short.obj", obj_a), ("very_long_coff_member_name_with_bitcode.obj", obj_b)],
+                [],
+            )],
+        )
+        self.assertEqual(len(self.windows_lib_inputs), 1)
+        self.assertEqual(
+            self.windows_lib_inputs[0],
+            [
+                (
+                    "objects-stripped.lib",
+                    [("short.obj", obj_a), ("very_long_coff_member_name_with_bitcode.obj", obj_b)],
+                    [],
+                ),
+                (
+                    "imports.lib",
+                    [],
+                    [("kernel32.dll", short_imp), ("bcryptprimitives.dll", long_imp)],
+                ),
+            ],
+        )
+        commands = [[str(argument) for argument in call.args[0]]
+                    for call in self.process.call_args_list]
+        objcopy = next(command for command in commands if command[0] == str(self.rust_objcopy))
+        self.assertEqual(objcopy[1:-2], ["--remove-section=.llvmbc", "--remove-section=.llvmcmd"])
+
+    def test_windows_without_short_imports_passes_only_stripped_objects_to_lld(self):
+        archive = self._make_coff_archive([("only.obj", b"COFF-OBJ")])
+        self.source.write_bytes(archive)
+        native_static_archive.stage_static_library(
+            self.source, self.destination, "x86_64-pc-windows-msvc",
+        )
+        self.assertEqual(self.destination.read_bytes(), self.cleaned)
+        self.assertEqual(
+            self.windows_lib_inputs,
+            [[("objects-stripped.lib", [("only.obj", b"COFF-OBJ")], [])]],
+        )
+
+    def test_windows_copies_import_only_archive_without_tool_lookup(self):
+        archive = self._make_coff_archive([
+            ("kernel32.dll", b"\x00\x00\xff\xff\x00\x00d\x86import"),
+        ])
+        self.source.write_bytes(archive)
+        self.rust_objcopy.unlink()
+        self.objcopy.unlink()
+        self.rust_lld.unlink()
+        native_static_archive.stage_static_library(
+            self.source, self.destination, "x86_64-pc-windows-msvc",
+        )
+        self.assertEqual(self.destination.read_bytes(), archive)
         self.process.assert_not_called()
+
+    def test_windows_failure_preserves_destination_and_rejects_malformed_archives(self):
+        archive = self._make_coff_archive([("only.obj", b"COFF-OBJ")])
+        self.source.write_bytes(archive)
+        self.destination.write_bytes(b"accepted")
+        self.fail_on_lld = True
+        with self.assertRaises(RuntimeError) as caught:
+            native_static_archive.stage_static_library(
+                self.source, self.destination, "x86_64-pc-windows-msvc",
+            )
+        self.assertIn("fixture-lld-error", str(caught.exception))
+        self.assertEqual(self.destination.read_bytes(), b"accepted")
+        self.assertEqual(set(self.destination.parent.iterdir()), {self.destination})
+        self.fail_on_lld = False
+        self.source.write_bytes(b"not-an-archive")
+        with self.assertRaises(RuntimeError):
+            native_static_archive.stage_static_library(
+                self.source, self.destination, "x86_64-pc-windows-msvc",
+            )
+        self.assertEqual(self.destination.read_bytes(), b"accepted")
 
     def test_failed_transform_does_not_publish_partial_output_or_replace_accepted_output(self):
         self.failure = True
