@@ -657,7 +657,11 @@ impl Metrics<'_> {
             Axis::X => demand[2].max(demand[3]),
             Axis::Y => demand[0].max(demand[1]),
         };
-        let capacity = resources.checked_grid_add(resources.checked_grid_mul(slots, 2)?, 3)?;
+        let capacity = if slots <= 1 {
+            3
+        } else {
+            resources.checked_grid_add(resources.checked_grid_mul(slots, 2)?, 3)?
+        };
         let dimension = axis.dimension(self.minimum(index)).max(capacity);
         Ok(if index < self.node_count {
             dimension | 1

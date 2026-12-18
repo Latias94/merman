@@ -72,14 +72,13 @@ pub(super) fn prepare<'a>(
     let count = model.participants.len();
     let mut participants = Vec::new();
     reserve(&mut participants, count)?;
-    for (index, participant) in model.participants.iter().enumerate() {
-        let key = format!("P{} ", index + 1);
+    for participant in &model.participants {
         let name = if participant.name == "_STARTER_" && participant.is_starter {
             "starter"
         } else {
             participant.display_name()
         };
-        let label = label(&[&key, name], PARTICIPANT_WIDTH, options, resources)?;
+        let label = label(&[name], PARTICIPANT_WIDTH, options, resources)?;
         let half = resources.checked_grid_add(label.width, 3)? / 2;
         participants.push(Participant {
             label,
@@ -91,12 +90,8 @@ pub(super) fn prepare<'a>(
     let mut groups = Vec::new();
     reserve(&mut groups, plan.groups.len())?;
     for group in &plan.groups {
-        let key = format!("G{} ", group.index + 1);
         let group_label = label(
-            &[
-                &key,
-                model.groups[group.index].id.as_deref().unwrap_or("group"),
-            ],
+            &[model.groups[group.index].id.as_deref().unwrap_or("group")],
             20,
             options,
             resources,
@@ -325,7 +320,7 @@ pub(super) fn prepare<'a>(
         };
         next_y = resources.checked_grid_add(next_y, advance)?;
     }
-    let height = resources.checked_grid_add(next_y, 1)?;
+    let height = next_y;
     let extent = resources.grid_extent(width, height)?;
     resources.charge_layout_work(resources.checked_work_mul(extent.cells(), 2)?)?;
     Ok(Scene {
@@ -345,7 +340,6 @@ fn caption(
     options: &AsciiRenderOptions,
     resources: &ResourceContext,
 ) -> Result<Label> {
-    let key = format!("S{} ", event.key);
     match event.kind {
         EventKind::Arrow {
             statement, kind, ..
@@ -362,7 +356,6 @@ fn caption(
             };
             label(
                 &[
-                    &key,
                     kind.name(),
                     ": ",
                     assignment.unwrap_or(""),
@@ -374,12 +367,9 @@ fn caption(
                 resources,
             )
         }
-        EventKind::AssignmentReturn { value, .. } => label(
-            &[&key, "result: ", value],
-            CAPTION_WIDTH,
-            options,
-            resources,
-        ),
+        EventKind::AssignmentReturn { value, .. } => {
+            label(&["result: ", value], CAPTION_WIDTH, options, resources)
+        }
         EventKind::Open { statement, .. } => {
             let ZenumlStatementKind::Fragment {
                 fragment_kind,
@@ -390,25 +380,20 @@ fn caption(
                 return Err(invalid_scene());
             };
             label(
-                &[
-                    &key,
-                    fragment_kind.as_str(),
-                    " ",
-                    value.as_deref().unwrap_or(""),
-                ],
+                &[fragment_kind.as_str(), " ", value.as_deref().unwrap_or("")],
                 CAPTION_WIDTH,
                 options,
                 resources,
             )
         }
         EventKind::Section { section, index, .. } => {
-            let part = format!("branch {index}: ");
+            let part = if index == 1 || section.label.is_some() {
+                ""
+            } else {
+                "else"
+            };
             label(
-                &[
-                    &key,
-                    &part,
-                    section.label.as_deref().unwrap_or("(unconditional)"),
-                ],
+                &[part, section.label.as_deref().unwrap_or_default()],
                 CAPTION_WIDTH,
                 options,
                 resources,
@@ -416,16 +401,16 @@ fn caption(
         }
         EventKind::ParallelItem { index, .. } => {
             let part = format!("parallel item {index}");
-            label(&[&key, &part], CAPTION_WIDTH, options, resources)
+            label(&[&part], CAPTION_WIDTH, options, resources)
         }
         EventKind::Close { .. } => {
-            let end = format!("end S{}", event.key);
-            label(&[&end], CAPTION_WIDTH, options, resources)
+            let end = "end";
+            label(&[end], CAPTION_WIDTH, options, resources)
         }
-        EventKind::EndCall { .. } => {
-            let end = format!("[end S{}]", event.key);
-            label(&[&end], CAPTION_WIDTH, options, resources)
-        }
+        EventKind::EndCall { .. } => Ok(Label {
+            rows: Vec::new(),
+            width: 0,
+        }),
         EventKind::Reference { statement, .. } => {
             let ZenumlStatementKind::Reference {
                 label: value,
@@ -440,7 +425,7 @@ fn caption(
                 "selected"
             };
             label(
-                &[&key, "ref (", selection, "): ", value],
+                &["ref (", selection, "): ", value],
                 CAPTION_WIDTH,
                 options,
                 resources,
@@ -451,7 +436,7 @@ fn caption(
                 return Err(invalid_scene());
             };
             label(
-                &[&key, value.trim().trim_matches('=').trim()],
+                &[value.trim().trim_matches('=').trim()],
                 CAPTION_WIDTH,
                 options,
                 resources,

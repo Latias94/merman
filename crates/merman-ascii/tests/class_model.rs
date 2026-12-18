@@ -164,11 +164,11 @@ fn line_and_column_containing(rendered: &str, needle: &str) -> (usize, usize) {
         .unwrap_or_else(|| panic!("missing {needle:?} in rendered fixture:\n{rendered}"))
 }
 
-fn framed_class_summary_endpoint(id: &str) -> String {
-    format!(r#"id(bytes={})="{id}""#, id.len())
+fn class_summary_endpoint(id: &str) -> String {
+    format!(r#"id: "{id}""#)
 }
 
-fn framed_class_summary_relation(
+fn class_summary_relation(
     source: &str,
     connector: &str,
     target: &str,
@@ -176,8 +176,8 @@ fn framed_class_summary_relation(
 ) -> String {
     let relation = format!(
         "{} {connector} {}",
-        framed_class_summary_endpoint(source),
-        framed_class_summary_endpoint(target),
+        class_summary_endpoint(source),
+        class_summary_endpoint(target),
     );
     match label {
         Some(label) => format!("{relation} : {label}"),
@@ -461,7 +461,7 @@ fn class_parser_class_and_namespace_same_id_keep_distinct_route_ownership() {
     );
     assert_eq!(rendered.matches("│ A │").count(), 1, "{rendered}");
     assert!(rendered.contains("owns"), "{rendered}");
-    assert!(rendered.contains(r#"member(bytes=1)="A""#), "{rendered}");
+    assert!(rendered.contains(r#"member: "A""#), "{rendered}");
     assert!(
         first_line_index_containing(&rendered, "│ Domain │")
             < first_line_index_containing(&rendered, "▼"),
@@ -492,9 +492,9 @@ fn class_parser_explicit_qualified_class_is_not_folded_into_namespace_member() {
 
     assert_eq!(rendered.matches("│ C │").count(), 1, "{rendered}");
     assert_eq!(rendered.matches("Distinct").count(), 1, "{rendered}");
-    assert!(rendered.contains("id(bytes=3)=\"N.C\""), "{rendered}");
+    assert!(rendered.contains("id: \"N.C\""), "{rendered}");
     assert!(rendered.contains("calls"), "{rendered}");
-    assert!(!rendered.contains("member(bytes=3)=\"N.C\""), "{rendered}");
+    assert!(!rendered.contains("member: \"N.C\""), "{rendered}");
 }
 
 #[test]
@@ -547,7 +547,7 @@ fn class_terminal_normalization_discloses_the_authored_box_identity() {
     let control = render_identity("\u{1b}");
     let authored_escape = render_identity(r"\u{1B}");
 
-    assert!(control.contains(r#"id(bytes=1)="\u{1B}""#), "{control}");
+    assert!(control.contains(r#"id: "\u{1B}""#), "{control}");
     assert_ne!(control, authored_escape);
 }
 
@@ -566,9 +566,9 @@ fn class_single_line_display_projection_discloses_authored_text() {
     };
 
     for (authored, projected_literal, disclosure) in [
-        ("\u{1b}", r"\u{1B}", r#"text(bytes=1)="\u{1B}""#),
-        ("\n", r"\u{A}", r#"text(bytes=1)="\n""#),
-        ("&lt;", "<", r#"text(bytes=4)="&lt;""#),
+        ("\u{1b}", r"\u{1B}", r#"text: "\u{1B}""#),
+        ("\n", r"\u{A}", r#"text: "\n""#),
+        ("&lt;", "<", r#"text: "&lt;""#),
     ] {
         let transformed = render_display(authored);
         let literal = render_display(projected_literal);
@@ -578,7 +578,7 @@ fn class_single_line_display_projection_discloses_authored_text() {
             "missing authored display disclosure {disclosure:?}:\n{transformed}"
         );
         assert!(
-            transformed.contains(r#"id(bytes=1)="A""#),
+            transformed.contains(r#"id: "A""#),
             "the fixed class identity should remain disclosed:\n{transformed}"
         );
         assert_ne!(transformed, literal);
@@ -805,11 +805,8 @@ fn class_bottom_up_summary_preserves_semantic_endpoint_roles() {
             .lines()
             .find(|line| line.contains(source_label))
             .unwrap_or_else(|| panic!("missing {source_label:?} summary row:\n{rendered}"));
-        assert!(
-            line.starts_with(&framed_class_summary_endpoint("A")),
-            "{line}"
-        );
-        assert!(line.contains(&framed_class_summary_endpoint("B")), "{line}");
+        assert!(line.starts_with(&class_summary_endpoint("A")), "{line}");
+        assert!(line.contains(&class_summary_endpoint("B")), "{line}");
         assert!(line.contains("<|--|>"), "{line}");
         assert!(
             line.contains("endpoint1=[") && line.contains(source_label),
@@ -1114,13 +1111,7 @@ fn class_parser_extension_relation_renders_multiline_label() {
     )
     .expect("class diagram should render");
 
-    for expected in [
-        "Animal",
-        "Dog",
-        "north",
-        "south",
-        r#"authored(bytes=14)="north<br>south""#,
-    ] {
+    for expected in ["Animal", "Dog", "north", "south"] {
         assert!(
             rendered.contains(expected),
             "missing {expected:?}:\n{rendered}"
@@ -1297,9 +1288,9 @@ fn class_local_semantic_fixture_covers_namespace_qualified_relationships() {
     assert!(rendered.contains("Renderer"));
     assert!(rendered.contains("relations:"), "{rendered}");
     for paired in [
-        r#"id(bytes=11)="DartBinding" targetRef(bytes=24)="Platform.FFI.DartBinding""#,
-        r#"id(bytes=13)="PythonBinding" targetRef(bytes=26)="Platform.FFI.PythonBinding""#,
-        r#"id(bytes=8)="Renderer" targetRef(bytes=22)="Platform.Core.Renderer""#,
+        r#"id: "DartBinding" targetRef: "Platform.FFI.DartBinding""#,
+        r#"id: "PythonBinding" targetRef: "Platform.FFI.PythonBinding""#,
+        r#"id: "Renderer" targetRef: "Platform.Core.Renderer""#,
     ] {
         assert!(
             rendered.contains(paired),
@@ -1363,19 +1354,13 @@ fn class_parser_namespace_aliases_disclose_utf8_authored_identity() {
         domain, boundary,
         "different authored namespace ids must not collapse behind the same visible aliases"
     );
-    for expected in [
-        r#"namespaceId(bytes=6)="领域""#,
-        r#"namespaceId(bytes=10)="领域.API""#,
-    ] {
+    for expected in [r#"namespaceId: "领域""#, r#"namespaceId: "领域.API""#] {
         assert!(
             domain.contains(expected),
-            "namespace identity should use UTF-8 byte framing for {expected:?}:\n{domain}"
+            "namespace identity should use explicit framing for {expected:?}:\n{domain}"
         );
     }
-    for expected in [
-        r#"namespaceId(bytes=6)="边界""#,
-        r#"namespaceId(bytes=10)="边界.API""#,
-    ] {
+    for expected in [r#"namespaceId: "边界""#, r#"namespaceId: "边界.API""#] {
         assert!(
             boundary.contains(expected),
             "nested namespace identity should retain its owning authored id {expected:?}:\n{boundary}"
@@ -1414,8 +1399,8 @@ fn class_typed_root_dotted_namespace_discloses_full_identity_behind_leaf_label()
         left, right,
         "root dotted namespaces with the same leaf label must retain distinct identities"
     );
-    assert!(left.contains(r#"namespaceId(bytes=3)="A.C""#), "{left}");
-    assert!(right.contains(r#"namespaceId(bytes=3)="B.C""#), "{right}");
+    assert!(left.contains(r#"namespaceId: "A.C""#), "{left}");
+    assert!(right.contains(r#"namespaceId: "B.C""#), "{right}");
 }
 
 #[test]
@@ -1461,13 +1446,10 @@ fn class_typed_nested_namespace_discloses_identity_when_parent_path_cannot_recov
 
     assert_ne!(foreign, other);
     assert!(
-        foreign.contains(r#"namespaceId(bytes=13)="Foreign.Child""#),
+        foreign.contains(r#"namespaceId: "Foreign.Child""#),
         "{foreign}"
     );
-    assert!(
-        other.contains(r#"namespaceId(bytes=11)="Other.Child""#),
-        "{other}"
-    );
+    assert!(other.contains(r#"namespaceId: "Other.Child""#), "{other}");
 }
 
 #[test]
@@ -1600,7 +1582,7 @@ fn class_parser_sibling_namespace_relation_routes_through_facades() {
     .expect("sibling namespace relation should route through namespace facades");
 
     assert!(!rendered.contains("relations:"), "{rendered}");
-    for framed_member in ["member(bytes=6)=\"Source\"", "member(bytes=6)=\"Target\""] {
+    for framed_member in ["member: \"Source\"", "member: \"Target\""] {
         assert!(
             rendered.contains(framed_member),
             "missing framed namespace member {framed_member:?}:\n{rendered}"
@@ -1641,8 +1623,8 @@ fn class_typed_relation_preserves_authored_facade_endpoint() {
         .expect("authored facade relation endpoint should render");
 
     assert_ne!(resolved, authored);
-    assert!(!resolved.contains("endpointRef(bytes="), "{resolved}");
-    assert!(authored.contains("endpointRef(bytes=8)="), "{authored}");
+    assert!(!resolved.contains("endpointRef: "), "{resolved}");
+    assert!(authored.contains("endpointRef: "), "{authored}");
     assert!(authored.contains("Domain.T"), "{authored}");
 }
 
@@ -1746,10 +1728,10 @@ fn class_parser_cross_namespace_collision_keeps_lossless_summary() {
         "ad",
         "bc",
         "bd",
-        r#"member(bytes=1)="A""#,
-        r#"member(bytes=1)="B""#,
-        r#"member(bytes=1)="C""#,
-        r#"member(bytes=1)="D""#,
+        r#"member: "A""#,
+        r#"member: "B""#,
+        r#"member: "C""#,
+        r#"member: "D""#,
     ] {
         assert!(routed.contains(expected), "missing {expected:?}:\n{routed}");
     }
@@ -1866,8 +1848,8 @@ fn class_typed_namespace_note_preserves_authored_facade_target() {
         .expect("authored facade namespace note target should render");
 
     assert_ne!(resolved, authored);
-    assert!(!resolved.contains("endpointRef(bytes="), "{resolved}");
-    assert!(authored.contains("endpointRef(bytes=8)="), "{authored}");
+    assert!(!resolved.contains("endpointRef: "), "{resolved}");
+    assert!(authored.contains("endpointRef: "), "{authored}");
     assert!(authored.contains("Domain.T"), "{authored}");
 }
 
@@ -1906,15 +1888,15 @@ fn class_external_namespace_note_summary_preserves_provenance_and_target_identit
 
     assert_ne!(authored_first, literal_first);
     assert!(
-        authored_first.contains(r#"note(index=1, text(bytes=4)="same")"#),
+        authored_first.contains(r#"note(index=1, text: "same")"#),
         "{authored_first}"
     );
     assert!(
-        authored_first.contains(r#"id(bytes=1)="\u{1B}""#),
+        authored_first.contains(r#"id: "\u{1B}""#),
         "{authored_first}"
     );
     assert!(
-        authored_first.contains(r#"id(bytes=6)="\\u{1B}""#),
+        authored_first.contains(r#"id: "\\u{1B}""#),
         "{authored_first}"
     );
 }
@@ -1946,9 +1928,9 @@ fn class_external_namespace_note_summary_discloses_authored_facade_target() {
         resolved, authored,
         "qualified and unqualified authored note targets must not collapse"
     );
-    assert!(!resolved.contains("targetRef(bytes="), "{resolved}");
+    assert!(!resolved.contains("targetRef: "), "{resolved}");
     assert!(
-        authored.contains(r#"id(bytes=1)="T" targetRef(bytes=8)="Domain.T""#),
+        authored.contains(r#"id: "T" targetRef: "Domain.T""#),
         "{authored}"
     );
 }
@@ -1971,16 +1953,13 @@ fn class_external_namespace_note_summary_keeps_interface_endpoint() {
 
     assert!(rendered.contains("relations:"), "{rendered}");
     assert!(
-        rendered.contains(r#"note(index=1, text(bytes=14)="interface note")"#),
+        rendered.contains(r#"note(index=1, text: "interface note")"#),
         "{rendered}"
     );
-    assert!(
-        rendered.contains(r#"id(bytes=10)="interface0""#),
-        "{rendered}"
-    );
+    assert!(rendered.contains(r#"id: "interface0""#), "{rendered}");
     assert!(
         rendered.contains(
-            r#"interfaceRef(id(bytes=10)="interface0" label(bytes=8)="IService" target(bytes=7)="Service" ordinal=1"#
+            r#"interfaceRef(id: "interface0" label: "IService" target: "Service" ordinal=1"#
         ),
         "{rendered}"
     );
@@ -2672,7 +2651,7 @@ fn class_parser_authored_none_endpoint_labels_are_not_absence_sentinels() {
     .expect("an authored empty endpoint label should render");
     assert_ne!(absent, authored_empty);
     assert!(
-        authored_empty.contains(r#"endpoint1: authored(bytes=0)="""#),
+        authored_empty.contains(r#"endpoint1: authored: """#),
         "{authored_empty}"
     );
 }
@@ -2735,7 +2714,7 @@ fn class_routed_aliases_disclose_authored_endpoint_identities() {
     .expect("class aliases with one relation should render diagrammatically");
 
     assert!(!rendered.contains("relations:"), "{rendered}");
-    for identity in [r#"id(bytes=1)="A""#, r#"id(bytes=1)="B""#] {
+    for identity in [r#"id: "A""#, r#"id: "B""#] {
         assert!(
             rendered.contains(identity),
             "routed class aliases must preserve {identity:?}:\n{rendered}"
@@ -2768,7 +2747,7 @@ fn class_local_semantic_fixture_covers_wide_members_and_relation_labels() {
     assert!(
         rendered
             .lines()
-            .all(|line| !line.contains("<br>") || line.contains("authored(bytes=")),
+            .all(|line| !line.contains("<br>") || line.contains("authored: ")),
         "wide class relations should expose Mermaid break syntax only inside authored framing:\n{rendered}"
     );
 }
@@ -2905,7 +2884,7 @@ fn class_parser_qualified_lollipop_target_renders_inside_its_namespace() {
 
 #[test]
 fn class_typed_endpoint_label_cannot_render_as_endpoint_ref_provenance() {
-    const SPOOF: &str = r#"endpointRef(bytes=8)="Domain.T""#;
+    const SPOOF: &str = r#"endpointRef: "Domain.T""#;
 
     let mut model = parse_class_model("classDiagram\nclass A\nclass B\nA --> B").into_model();
     model.relations[0].relation_title_1 = Some(SPOOF.to_string());
@@ -2914,7 +2893,7 @@ fn class_typed_endpoint_label_cannot_render_as_endpoint_ref_provenance() {
         .expect("typed authored endpoint label should render in its dedicated slot");
 
     assert!(
-        rendered.contains(r#"endpointLabel=[bytes=31 "endpointRef"#),
+        rendered.contains(r#"endpointLabel=["endpointRef"#),
         "{rendered}"
     );
 }
@@ -2927,43 +2906,43 @@ fn class_routed_relation_label_cannot_spoof_provenance_markers() {
     )
     .expect("authored empty endpoint label should render");
     let spoofed_empty = render_class(
-        "classDiagram\nclass A\nclass B\nA --> B : endpoint1: authored(bytes=0)=\"\"",
+        "classDiagram\nclass A\nclass B\nA --> B : endpoint1: authored: \"\"",
         &AsciiRenderOptions::ascii(),
     )
     .expect("spoofed relation title should render");
     assert_ne!(authored_empty, spoofed_empty);
     assert!(
-        spoofed_empty.contains(r#"relationLabel=[bytes=31 "endpoint1: authored(bytes=0)=\"\""]"#),
+        spoofed_empty.contains(r#"relationLabel=["endpoint1: authored: \"\""]"#),
         "{spoofed_empty}"
     );
 
     let spoofed_ref = render_class(
-        "classDiagram\nclass A\nclass B\nA --> B : endpointRef(bytes=8)=\"Domain.T\"",
+        "classDiagram\nclass A\nclass B\nA --> B : endpointRef: \"Domain.T\"",
         &AsciiRenderOptions::ascii(),
     )
     .expect("spoofed endpointRef relation title should render");
     assert!(
-        spoofed_ref.contains(r#"relationLabel=[bytes=31 "endpointRef(bytes=8)=\"Domain.T\""]"#),
+        spoofed_ref.contains(r#"relationLabel=["endpointRef: \"Domain.T\""]"#),
         "{spoofed_ref}"
     );
 
     let spoofed_nested = render_class(
-        "classDiagram\nclass A\nclass B\nA --> B : relationLabel=[bytes=1 \"x\"]",
+        "classDiagram\nclass A\nclass B\nA --> B : relationLabel=[\"x\"]",
         &AsciiRenderOptions::ascii(),
     )
     .expect("nested relationLabel title should render injectively");
     assert!(
-        spoofed_nested.contains(r#"relationLabel=[bytes=27 "relationLabel=[bytes=1 \"x\"]"]"#),
+        spoofed_nested.contains(r#"relationLabel=["relationLabel=[\"x\"]"]"#),
         "{spoofed_nested}"
     );
 
     let spoofed_member = render_class(
-        "classDiagram\nclass A\nclass B\nA --> B : member(bytes=1)=\"A\"",
+        "classDiagram\nclass A\nclass B\nA --> B : member: \"A\"",
         &AsciiRenderOptions::ascii(),
     )
     .expect("spoofed member provenance title should render");
     assert!(
-        spoofed_member.contains(r#"relationLabel=[bytes=19 "member(bytes=1)=\"A\""]"#),
+        spoofed_member.contains(r#"relationLabel=["member: \"A\""]"#),
         "{spoofed_member}"
     );
 }
@@ -2998,13 +2977,7 @@ fn class_local_semantic_fixture_covers_note_for_link() {
     let rendered =
         render_class(&input, &AsciiRenderOptions::ascii()).expect("class diagram should render");
 
-    for expected in [
-        "note",
-        "Handles",
-        "requests",
-        "Service",
-        r#"authored(bytes=19)="Handles<br>requests""#,
-    ] {
+    for expected in ["note", "Handles", "requests", "Service"] {
         assert!(
             rendered.contains(expected),
             "missing {expected:?}:\n{rendered}"
@@ -3141,19 +3114,19 @@ fn class_relation_summary_frames_multiline_endpoint_labels_injectively() {
     assert!(authored_break.contains("relations:"), "{authored_break}");
     assert!(authored_empty.contains("relations:"), "{authored_empty}");
     assert!(
-        literal_slash.contains("endpoint1=[bytes=3 \"a/b\"] -->"),
+        literal_slash.contains("endpoint1=[\"a/b\"] -->"),
         "literal slash identity should remain framed on the semantic source:\n{literal_slash}"
     );
     assert!(
-        authored_break.contains("endpoint1=[bytes=1 \"a\", bytes=1 \"b\",")
-            && authored_break.contains("authored(bytes=6)=")
+        authored_break.contains("endpoint1=[\"a\", \"b\",")
+            && authored_break.contains("authored: ")
             && authored_break.contains("<br>")
             && authored_break.contains("] -->"),
         "authored line boundaries and source bytes should remain framed:\n{authored_break}"
     );
     assert!(
-        authored_empty.contains("endpoint1=[bytes=0 \"\",")
-            && authored_empty.contains("authored(bytes=0)=")
+        authored_empty.contains("endpoint1=[\"\",")
+            && authored_empty.contains("authored: ")
             && authored_empty.contains("] -->"),
         "authored empty endpoint labels should remain framed:\n{authored_empty}"
     );
@@ -3253,7 +3226,7 @@ fn class_parser_dense_realization_relationships_preserve_marker_and_stroke_kinds
         ("A", "<|..", "A", "self"),
     ] {
         assert!(
-            summary.contains(&framed_class_summary_relation(
+            summary.contains(&class_summary_relation(
                 source,
                 connector,
                 target,
@@ -3300,12 +3273,7 @@ fn class_parser_dense_plain_associations_preserve_headless_paths_and_summary_con
         ("A", "A", "self"),
     ] {
         assert!(
-            summary.contains(&framed_class_summary_relation(
-                source,
-                "--",
-                target,
-                Some(label)
-            )),
+            summary.contains(&class_summary_relation(source, "--", target, Some(label))),
             "{summary}"
         );
     }
@@ -3359,10 +3327,7 @@ fn class_parser_relation_summary_can_show_collision_diagnostic() {
         rendered.contains("separate_path") && rendered.contains("| Routed |"),
         "{rendered}"
     );
-    assert!(
-        !rendered.contains(r#"id(bytes=8)="Separate""#),
-        "{rendered}"
-    );
+    assert!(!rendered.contains(r#"id: "Separate""#), "{rendered}");
 }
 
 #[test]
@@ -3382,13 +3347,13 @@ fn class_color_truecolor_marks_dense_relation_summary_roles_without_changing_pla
     );
     let rendered = render_class(&input, &options).expect("dense class diagram should render");
 
-    let ab = framed_class_summary_relation("A", "-->", "B", Some("ab"));
-    let ba = framed_class_summary_relation("B", "-->", "A", Some("ba"));
-    let ac = framed_class_summary_relation("A", "-->", "C", Some("ac"));
-    let ca = framed_class_summary_relation("C", "-->", "A", Some("ca"));
-    let bc = framed_class_summary_relation("B", "-->", "C", Some("bc"));
-    let cb = framed_class_summary_relation("C", "-->", "B", Some("cb"));
-    let self_edge = framed_class_summary_relation("A", "-->", "A", Some("self"));
+    let ab = class_summary_relation("A", "-->", "B", Some("ab"));
+    let ba = class_summary_relation("B", "-->", "A", Some("ba"));
+    let ac = class_summary_relation("A", "-->", "C", Some("ac"));
+    let ca = class_summary_relation("C", "-->", "A", Some("ca"));
+    let bc = class_summary_relation("B", "-->", "C", Some("bc"));
+    let cb = class_summary_relation("C", "-->", "B", Some("cb"));
+    let self_edge = class_summary_relation("A", "-->", "A", Some("self"));
     let plain =
         render_class(&input, &AsciiRenderOptions::ascii()).expect("plain summary should render");
     assert_eq!(strip_ansi(&rendered), plain);
@@ -3401,7 +3366,7 @@ fn class_color_truecolor_marks_dense_relation_summary_roles_without_changing_pla
     }
     for lane in 0..24 {
         let label = format!("extra{lane:02}");
-        let row = framed_class_summary_relation("A", "-->", "B", Some(&label));
+        let row = class_summary_relation("A", "-->", "B", Some(&label));
         assert_eq!(
             plain.lines().filter(|line| *line == row).count(),
             1,
@@ -3412,7 +3377,7 @@ fn class_color_truecolor_marks_dense_relation_summary_roles_without_changing_pla
         "\u{1b}[38;2;16;16;16m",
         "\u{1b}[38;2;32;32;32m",
         "\u{1b}[38;2;48;48;48mrelations:",
-        "\u{1b}[38;2;80;80;80mid(bytes=1)=\"A\" --> id(bytes=1)=\"B\" : ab",
+        "\u{1b}[38;2;80;80;80mid: \"A\" --> id: \"B\" : ab",
     ] {
         assert!(
             rendered.contains(expected_fragment),
@@ -3455,9 +3420,9 @@ fn class_local_semantic_fixture_covers_dense_multiline_relation_summary() {
         "Repo",
         "Cache",
         "relations:",
-        r#"id(bytes=7)="Gateway" --> id(bytes=7)="Service" : receives"#,
+        r#"id: "Gateway" --> id: "Service" : receives"#,
         "request",
-        r#"id(bytes=7)="Service" --> id(bytes=7)="Gateway" : returns"#,
+        r#"id: "Service" --> id: "Gateway" : returns"#,
         "response",
         "persists",
         "state",
@@ -3476,7 +3441,7 @@ fn class_local_semantic_fixture_covers_dense_multiline_relation_summary() {
     assert!(
         rendered
             .lines()
-            .all(|line| !line.contains("<br>") || line.contains("authored(bytes=")),
+            .all(|line| !line.contains("<br>") || line.contains("authored: ")),
         "dense multiline semantic class fixture should expose Mermaid break syntax only inside authored framing:\n{rendered}"
     );
 }

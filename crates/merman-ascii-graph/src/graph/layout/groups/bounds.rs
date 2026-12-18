@@ -595,8 +595,11 @@ pub(super) fn raw_group_bounds_for_members(
                 group.title_break_policy,
                 resources,
             )?;
-            if !group.wrap_title {
-                let frame_width = resources.checked_grid_add(title.width, 2)?;
+            let border_title =
+                group.style.border_title && title.content_height == 1 && title.width > 0;
+            if !group.wrap_title || border_title {
+                let frame_width =
+                    resources.checked_grid_add(title.width, if border_title { 6 } else { 2 })?;
                 right = right.max(
                     x.checked_add(
                         isize::try_from(frame_width - 1).map_err(|_| grid_overflow(resources))?,
@@ -604,9 +607,14 @@ pub(super) fn raw_group_bounds_for_members(
                     .ok_or_else(|| grid_overflow(resources))?,
                 );
             }
+            let clearance = if border_title {
+                policy.group_title_clearance.saturating_sub(2).max(1)
+            } else {
+                policy.group_title_clearance
+            };
             let title_space = title
                 .content_height
-                .checked_add(policy.group_title_clearance)
+                .checked_add(clearance)
                 .ok_or_else(|| grid_overflow(resources))?;
             let title_space = isize::try_from(title_space).map_err(|_| grid_overflow(resources))?;
             Ok(RawBounds {

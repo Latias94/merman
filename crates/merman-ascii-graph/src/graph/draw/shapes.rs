@@ -957,7 +957,23 @@ fn redraw_transformed_node_label(
         };
         let text_x = node_label_x(layout, contour_y, block_width);
         let transformed_x = transform.text_x(text_x, block_width, width);
-        write_node_text(canvas, transformed_x, transformed_y, line, layout.style)?;
+        let role = if layout.label.is_tabular() && line_index == 0 && layout.label.lines().len() > 1
+        {
+            AsciiColorRole::Title
+        } else if layout.label.is_tabular()
+            && line
+                .split_whitespace()
+                .any(|word| matches!(word.trim_end_matches(','), "PK" | "FK" | "UK"))
+        {
+            AsciiColorRole::StatusEmphasis
+        } else {
+            AsciiColorRole::Text
+        };
+        if layout.style.text.is_some() {
+            write_node_text(canvas, transformed_x, transformed_y, line, layout.style)?;
+        } else {
+            canvas.write_text_role(transformed_x, transformed_y, line, role)?;
+        }
     }
     Ok(())
 }

@@ -11,10 +11,35 @@ pub fn render_primary(
 }
 
 pub fn render_fallback(
-    _model: &merman_model::families::sequence::SequenceDiagramModel,
+    model: &merman_model::families::sequence::SequenceDiagramModel,
     ctx: FallbackContext<'_>,
 ) -> crate::Result<String> {
-    (ctx.legacy)()
+    let mut doc = ctx.reading()?;
+    let arrow =
+        merman_ascii_core::primitives::Glyphs::new(&ctx.family.policies.options).solid_arrow;
+    if let Some(title) = ctx.family.source.title {
+        doc.title(title)?;
+    }
+    for (id, actor) in &model.actors {
+        doc.line(id)?;
+        if !actor.description.is_empty() && &actor.description != id {
+            doc.indented(1, &actor.description)?;
+        }
+        for (key, value) in &actor.properties {
+            if let Some(value) = value.as_str() {
+                doc.line(&format!("{key}: {value}"))?;
+            }
+        }
+    }
+    for message in &model.messages {
+        let label = message.message_text();
+        if let (Some(from), Some(to)) = (&message.from, &message.to) {
+            doc.line(&format!("{from} {arrow} {to}: {label}"))?;
+        } else if !label.is_empty() {
+            doc.line(label)?;
+        }
+    }
+    doc.finish()
 }
 
 mod boxes;

@@ -73,7 +73,6 @@ pub(super) enum EventKind<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) struct Event<'a> {
-    pub(super) key: usize,
     pub(super) kind: EventKind<'a>,
 }
 
@@ -97,12 +96,11 @@ enum Task<'a> {
         nesting: usize,
         origin: Option<usize>,
         return_default: Option<usize>,
-        parallel: Option<(usize, usize)>,
+        parallel: Option<usize>,
         index: usize,
     },
     Sections {
         iter: Iter<'a, ZenumlFragmentSection>,
-        key: usize,
         index: usize,
         depth: usize,
         nesting: usize,
@@ -182,7 +180,6 @@ pub(super) fn prepare<'a>(
             Task::Event(event) => push(&mut events, event)?,
             Task::Sections {
                 mut iter,
-                key,
                 index,
                 depth,
                 nesting,
@@ -194,7 +191,6 @@ pub(super) fn prepare<'a>(
                     push(
                         &mut events,
                         Event {
-                            key,
                             kind: EventKind::Section {
                                 section,
                                 index,
@@ -206,7 +202,6 @@ pub(super) fn prepare<'a>(
                         &mut pending,
                         Task::Sections {
                             iter,
-                            key,
                             index: resources.checked_work_add(index, 1)?,
                             depth,
                             nesting,
@@ -223,7 +218,7 @@ pub(super) fn prepare<'a>(
                             nesting,
                             origin,
                             return_default,
-                            parallel: parallel.then_some((key, depth)),
+                            parallel: parallel.then_some(depth),
                             index: 1,
                         },
                     )?;
@@ -242,11 +237,10 @@ pub(super) fn prepare<'a>(
                 let Some(statement) = iter.next() else {
                     continue;
                 };
-                if let Some((key, depth)) = parallel {
+                if let Some(depth) = parallel {
                     push(
                         &mut events,
                         Event {
-                            key,
                             kind: EventKind::ParallelItem { index, depth },
                         },
                     )?;
@@ -300,7 +294,6 @@ pub(super) fn prepare<'a>(
                             push(
                                 &mut pending,
                                 Task::Event(Event {
-                                    key,
                                     kind: EventKind::EndCall { target: to },
                                 }),
                             )?;
@@ -309,7 +302,6 @@ pub(super) fn prepare<'a>(
                             push(
                                 &mut pending,
                                 Task::Event(Event {
-                                    key,
                                     kind: EventKind::AssignmentReturn {
                                         from: to,
                                         to: from,
@@ -368,7 +360,6 @@ pub(super) fn prepare<'a>(
                             push(
                                 &mut pending,
                                 Task::Event(Event {
-                                    key,
                                     kind: EventKind::EndCall { target: to },
                                 }),
                             )?;
@@ -377,7 +368,6 @@ pub(super) fn prepare<'a>(
                             push(
                                 &mut pending,
                                 Task::Event(Event {
-                                    key,
                                     kind: EventKind::AssignmentReturn {
                                         from: to,
                                         to: from,
@@ -455,7 +445,6 @@ pub(super) fn prepare<'a>(
                         push(
                             &mut pending,
                             Task::Event(Event {
-                                key,
                                 kind: EventKind::Close { depth },
                             }),
                         )?;
@@ -463,7 +452,6 @@ pub(super) fn prepare<'a>(
                             &mut pending,
                             Task::Sections {
                                 iter: sections.iter(),
-                                key,
                                 index: 1,
                                 depth: inner,
                                 nesting: resources.checked_work_add(nesting, 1)?,
@@ -501,7 +489,7 @@ pub(super) fn prepare<'a>(
                     }
                     ZenumlStatementKind::Divider { .. } => EventKind::Divider { statement, depth },
                 };
-                push(&mut events, Event { key, kind })?;
+                push(&mut events, Event { kind })?;
             }
         }
     }

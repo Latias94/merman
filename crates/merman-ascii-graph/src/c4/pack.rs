@@ -17,6 +17,7 @@ pub(super) fn items(count: usize) -> Result<Vec<Item>> {
 pub(super) fn pack(
     hierarchy: &Hierarchy,
     shape_count: usize,
+    column_gap: usize,
     items: &mut [Item],
     resources: &ResourceContext,
 ) -> Result<()> {
@@ -40,7 +41,7 @@ pub(super) fn pack(
                 for (offset, &child) in row.iter().enumerate() {
                     resources.charge_layout_work(1)?;
                     if offset > 0 {
-                        x = resources.checked_grid_add(x, COLUMN_GAP)?;
+                        x = resources.checked_grid_add(x, column_gap)?;
                     }
                     let item = &mut items[child];
                     item.local.x = x;

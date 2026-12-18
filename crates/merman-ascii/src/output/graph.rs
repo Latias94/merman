@@ -23,10 +23,10 @@ pub(crate) mod flowchart {
     }
 
     pub(crate) fn render_fallback(
-        _model: &merman_model::families::flowchart::FlowchartModel,
+        model: &merman_model::families::flowchart::FlowchartModel,
         ctx: FallbackContext<'_>,
     ) -> crate::Result<String> {
-        (ctx.legacy)()
+        super::read_flowchart(model, ctx)
     }
 }
 
@@ -50,10 +50,40 @@ pub(crate) mod state {
     }
 
     pub(crate) fn render_fallback(
-        _model: merman_model::families::state::StateTerminalView<'_>,
+        model: merman_model::families::state::StateTerminalView<'_>,
         ctx: FallbackContext<'_>,
     ) -> crate::Result<String> {
-        (ctx.legacy)()
+        let mut doc = ctx.reading()?;
+        if let Some(title) = ctx.family.source.title {
+            doc.title(title)?;
+        }
+        let arrow =
+            merman_ascii_core::primitives::Glyphs::new(&ctx.family.policies.options).solid_arrow;
+        let mut names = std::collections::HashMap::new();
+        for node in model.nodes().iter() {
+            let label = match node.shape {
+                "stateStart" => "start",
+                "stateEnd" => "end",
+                "divider" => "region",
+                _ => node
+                    .label
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(node.id),
+            };
+            names.insert(node.id, label);
+            doc.line(label)?;
+            if let Some(rows) = node.label.and_then(serde_json::Value::as_array) {
+                for row in rows.iter().filter_map(serde_json::Value::as_str) {
+                    doc.indented(1, row)?;
+                }
+            }
+        }
+        for edge in model.edges().iter() {
+            let from = names.get(edge.start).copied().unwrap_or(edge.start);
+            let to = names.get(edge.end).copied().unwrap_or(edge.end);
+            doc.line(&format!("{from} {arrow} {to} {}", edge.label))?;
+        }
+        doc.finish()
     }
 }
 
@@ -77,10 +107,10 @@ pub(crate) mod swimlane {
     }
 
     pub(crate) fn render_fallback(
-        _model: &merman_model::families::flowchart::FlowchartModel,
+        model: &merman_model::families::flowchart::FlowchartModel,
         ctx: FallbackContext<'_>,
     ) -> crate::Result<String> {
-        (ctx.legacy)()
+        super::read_flowchart(model, ctx)
     }
 }
 
@@ -95,6 +125,99 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 
 type Identities<'a> = HashMap<&'a str, String>;
+
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+fn read_flowchart(
+    model: &merman_model::families::flowchart::FlowchartModel,
+    ctx: merman_ascii_core::output::FallbackContext<'_>,
+) -> Result<String> {
+    let family = ctx.family.source.diagram_type;
+    let mut doc = ctx.reading()?;
+    let mut line = |text: &str| {
+        doc.line(text).map_err(|error| match error {
+            AsciiError::WidthOverflow {
+                max_width,
+                actual_width,
+                ..
+            } => AsciiError::FallbackUnavailable {
+                diagram_type: family.to_owned(),
+                max_width,
+                actual_width,
+            },
+            other => other,
+        })
+    };
+    line(&format!("family: {family}"))?;
+    if let Some(title) = ctx.family.source.title {
+        line(title)?;
+    }
+    for group in &model.subgraphs {
+        line(&group.title)?;
+        for member in &group.nodes {
+            line(&format!("  {member}"))?;
+        }
+    }
+    let resources = ctx
+        .family
+        .execution
+        .new_resource_context(merman_model::OperationPhase::Semantic);
+    resources
+        .charge_layout_work(resources.checked_work_add(model.nodes.len(), model.edges.len())?)?;
+    let mut labels = HashMap::new();
+    let mut names = HashMap::new();
+    for node in &model.nodes {
+        let label = node.label.as_deref().unwrap_or(&node.id);
+        *names.entry(label).or_insert(0usize) += 1;
+        labels.insert(node.id.as_str(), label);
+    }
+    let mut degrees = HashMap::new();
+    let mut pairs = HashMap::new();
+    for edge in &model.edges {
+        *degrees.entry(&edge.from).or_insert(0usize) += 1;
+        *degrees.entry(&edge.to).or_insert(0usize) += 1;
+        *pairs.entry((&edge.from, &edge.to)).or_insert(0usize) += 1;
+    }
+    let repeated_pairs = pairs.len() != model.edges.len();
+    for node in &model.nodes {
+        if node.is_subgraph_anchor() {
+            continue;
+        }
+        let label = labels[node.id.as_str()];
+        let degree = degrees.get(&node.id).copied().unwrap_or(0);
+        if names[label] > 1 || (degree > 1 && (repeated_pairs || label.len() > ctx.max_width / 3)) {
+            if label != node.id {
+                line(&format!("{}: {label}", node.id))?;
+            }
+            labels.insert(&node.id, &node.id);
+        } else if degree == 0 {
+            line(label)?;
+        }
+    }
+    for (index, edge) in model.edges.iter().enumerate() {
+        let mut caption = if pairs[&(&edge.from, &edge.to)] > 1 {
+            format!("E{}: ", index + 1)
+        } else {
+            String::new()
+        };
+        let from = labels
+            .get(edge.from.as_str())
+            .copied()
+            .unwrap_or(&edge.from);
+        let to = labels.get(edge.to.as_str()).copied().unwrap_or(&edge.to);
+        let connector = if edge.arrow.is_empty() {
+            "-->"
+        } else {
+            edge.arrow.as_str()
+        };
+        caption.push_str(&format!("{from} {connector} {to}"));
+        if let Some(label) = &edge.label {
+            caption.push_str(": ");
+            caption.push_str(label);
+        }
+        line(&caption)?;
+    }
+    doc.finish()
+}
 
 pub(super) fn write_if_graph(
     model: &AsciiDiagram<'_>,

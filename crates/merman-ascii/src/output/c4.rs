@@ -1,10 +1,11 @@
-//! Complete C4 records over the borrowed canonical and presentation model.
-//!
-//! Reading keys follow each source-ordered collection, including the synthetic global boundary.
-//! Endpoint aliases resolve directly, with shapes preceding boundaries. Text records retain the
-//! string/wrapped-string distinction; non-string typed values stay complete in details.
-
 use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+const _: fn(
+    &merman_model::families::c4::C4DiagramModel,
+    &crate::AsciiRenderOptions,
+    crate::AsciiSourceContext<'_>,
+    crate::operation::AsciiExecution<'_>,
+) -> crate::Result<RenderedPrimary> = super::retained::render_c4;
 
 pub(crate) fn render_primary(
     model: &merman_model::families::c4::C4DiagramModel,
@@ -12,14 +13,98 @@ pub(crate) fn render_primary(
 ) -> crate::Result<RenderedPrimary> {
     let options = &ctx.policies.options;
 
-    super::retained::render_c4(model, options, ctx.source, ctx.execution)
+    let diagram = merman_ascii_graph::render_c4_overview(model, options, ctx.execution)?;
+    if let Some(mut text) = diagram {
+        if let Some(title) = ctx
+            .source
+            .title
+            .or(model.title.as_deref())
+            .filter(|title| !title.is_empty())
+        {
+            let mut heading = ctx.reading(usize::MAX)?;
+            heading.title(title)?;
+            let mut prefix = heading.finish()?;
+            let resources = ctx
+                .execution
+                .new_resource_context(merman_model::OperationPhase::Emit);
+            if options.color_mode == crate::AsciiColorMode::Html {
+                prefix = crate::safe_text::encode_safe_html_document(&prefix, &resources)?;
+            }
+            let mut output = crate::resource::CheckedOutput::new(&resources);
+            output.push_str(&prefix)?;
+            output.push_char('\n')?;
+            output.push_str(&text)?;
+            text = output.finish();
+        }
+        return Ok(RenderedPrimary::diagrammatic(text));
+    }
+    let doc = reading(model, ctx, ctx.execution.max_width().unwrap_or(80))?;
+    let mut primary = RenderedPrimary::reading(doc)?;
+    if options.color_mode == crate::AsciiColorMode::Html {
+        let resources = ctx
+            .execution
+            .new_resource_context(merman_model::OperationPhase::Emit);
+        primary.text = crate::safe_text::encode_safe_html_document(&primary.text, &resources)?;
+    }
+    Ok(primary)
 }
 
 pub(crate) fn render_fallback(
-    _model: &merman_model::families::c4::C4DiagramModel,
+    model: &merman_model::families::c4::C4DiagramModel,
     ctx: FallbackContext<'_>,
 ) -> crate::Result<String> {
-    (ctx.legacy)()
+    reading(model, ctx.family, ctx.max_width)?.finish()
+}
+
+fn reading<'a>(
+    model: &merman_model::families::c4::C4DiagramModel,
+    ctx: FamilyContext<'a>,
+    width: usize,
+) -> crate::Result<merman_ascii_core::reading::ReadingDoc<'a>> {
+    let mut doc = ctx.reading(width)?;
+    if let Some(title) = ctx.source.title.or(model.title.as_deref()) {
+        doc.title(title)?;
+    }
+    let arrow = merman_ascii_core::primitives::Glyphs::new(&ctx.policies.options).solid_arrow;
+    fn value(text: &C4Text) -> &str {
+        match text {
+            C4Text::String(raw) => raw,
+            C4Text::Wrapped { text: raw } | C4Text::Value(raw) => raw.as_str().unwrap_or_default(),
+        }
+    }
+    for boundary in &model.boundaries {
+        if boundary.alias != "global" {
+            doc.line(&format!("{} [{}]", value(&boundary.label), boundary.alias))?;
+        }
+    }
+    for shape in &model.shapes {
+        doc.line(&format!(
+            "{}: {} [{}]",
+            shape.alias,
+            value(&shape.label),
+            value(&shape.type_c4_shape)
+        ))?;
+        for field in [&shape.techn, &shape.descr].into_iter().flatten() {
+            doc.indented(1, value(field))?;
+        }
+    }
+    for edge in &model.rels {
+        let glyph = match edge.rel_type.as_str() {
+            "rel_b" => "<-",
+            "birel" => "<->",
+            _ => arrow,
+        };
+        doc.line(&format!(
+            "{} {glyph} {}: {}",
+            edge.from_alias,
+            edge.to_alias,
+            value(&edge.label)
+        ))?;
+        for field in [&edge.techn, &edge.descr].into_iter().flatten() {
+            doc.indented(1, value(field))?;
+        }
+    }
+    Ok(doc)
 }
 
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};

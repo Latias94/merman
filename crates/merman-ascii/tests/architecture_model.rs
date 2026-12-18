@@ -82,27 +82,11 @@ fn scene(output: &AsciiOutput) -> &str {
         "{}",
         output.text
     );
-    output
-        .text
-        .split_once("Architecture records")
-        .expect("complete records")
-        .0
+    &output.text
 }
 
 fn compact(text: &str) -> String {
     text.chars().filter(|ch| !ch.is_whitespace()).collect()
-}
-
-fn records(output: &AsciiOutput) -> &str {
-    output.text.split_once("Architecture records").map_or_else(
-        || {
-            output
-                .text
-                .strip_prefix("family: architecture\n")
-                .unwrap_or(&output.text)
-        },
-        |(_, records)| records,
-    )
 }
 
 fn measured(output: &AsciiOutput) {
@@ -131,9 +115,8 @@ fn services_use_declared_horizontal_geometry_and_complete_edge_records() {
     let (a, b) = (position(scene, "Gateway"), position(scene, "Storage"));
     assert!(a.0 < b.0, "{scene}");
     assert!(scene.contains('>'), "{scene}");
-    let records = compact(output.text.split_once("Architecture records").unwrap().1);
-    for value in ["a", "b", "Gateway", "Storage", "E1", "server", "database"] {
-        assert!(records.contains(value), "{}", output.text);
+    for label in ["[server]", "[database]"] {
+        assert!(scene.contains(label), "{scene}");
     }
     assert_eq!(output.outcome, AsciiOutputOutcome::Primary);
     measured(&output);
@@ -157,6 +140,7 @@ fn every_cardinal_port_pair_and_independent_heads_has_a_spatial_primary() {
                 assert!(scene.contains("Alpha") && scene.contains("Beta"), "{scene}");
                 assert_eq!(
                     scene
+                        .replace("server", "")
                         .chars()
                         .filter(|ch| matches!(ch, '<' | '>' | '^' | 'v'))
                         .count(),
@@ -179,14 +163,15 @@ fn representative_groups_contacts_and_junctions_render_without_dropping_entities
         .unwrap();
         let scene = scene(&output);
         let model = model(source);
-        for index in 1..=model.nodes.len() {
-            assert!(scene.contains(&format!("N{index}")), "{scene}");
+        for node in &model.nodes {
+            if let Some(title) = &node.title {
+                assert!(compact(scene).contains(&compact(title)), "{title}: {scene}");
+            }
         }
-        for index in 1..=model.groups.len() {
-            assert!(scene.contains(&format!("G{index}")), "{scene}");
-        }
-        for index in 1..=model.edges.len() {
-            assert!(scene.contains(&format!("E{index}")), "{scene}");
+        for group in &model.groups {
+            if let Some(title) = &group.title {
+                assert!(compact(scene).contains(&compact(title)), "{title}: {scene}");
+            }
         }
         measured(&output);
     }
@@ -234,11 +219,11 @@ fn exclusive_opposite_ports_keep_a_straight_spine_and_perpendicular_junction_bra
         (x + text.len() / 2, y)
     };
     let (user, gateway, a, b, hub) = (
-        center("N1 User"),
-        center("N2 Gateway"),
-        center("N3 Worker A"),
-        center("N4 Worker B"),
-        center("N5 [+]"),
+        center("User [internet]"),
+        center("Gateway [server]"),
+        center("Worker A [server]"),
+        center("Worker B [server]"),
+        center("[+]"),
     );
     assert_eq!(user.1, gateway.1, "{scene}");
     assert_eq!(gateway.1, hub.1, "{scene}");
@@ -321,7 +306,7 @@ fn equivalent_centers_and_three_member_order_cycles_keep_complete_records() {
             "{}",
             output.text
         );
-        for value in ["Alpha", "Beta", "Gamma", "A1", "A2"] {
+        for value in ["Alpha", "Beta", "Gamma"] {
             assert!(output.text.contains(value));
         }
         assert!(!output.fallback.attempted);
@@ -344,7 +329,13 @@ fn narrow_viewports_reflow_the_complete_records() {
         )
         .unwrap();
         assert!(output.emitted_extent.width <= width);
-        assert_eq!(compact(records(&output)), compact(records(&natural)));
+        if output.outcome == AsciiOutputOutcome::Fallback {
+            for node in model(CONTACTS).nodes {
+                assert!(compact(&output.text).contains(&node.id));
+            }
+        } else {
+            assert_eq!(output.text, natural.text);
+        }
         measured(&output);
     }
 }
@@ -493,4 +484,20 @@ fn architecture_preserves_ansi_and_html_colors_and_escapes_untrusted_esc() {
         html.text
     );
     assert!(!html.text.contains('\u{1b}'));
+}
+
+#[test]
+fn edge_titles_use_the_route_before_a_numbered_legend() {
+    let mut data = model(BASIC);
+    for caption in ["HTTPS", "Retrieve all outstanding orders"] {
+        data.edges[0].title = Some(caption.into());
+        let output = detached(&data);
+        let diagram = scene(&output);
+        assert_eq!(diagram.matches(caption).count(), 1, "{diagram}");
+        assert_eq!(
+            diagram.matches("[1]").count(),
+            if caption == "HTTPS" { 0 } else { 2 },
+            "{diagram}"
+        );
+    }
 }

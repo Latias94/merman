@@ -228,7 +228,10 @@ fn from_flowchart_model_transactional(
                 })?,
             group_plan.direction,
             members,
-            style,
+            super::model::GraphGroupStyle {
+                border_title: model.keyword == "swimlane-beta",
+                ..style
+            },
             group_plan.title_break_policy,
         );
     }

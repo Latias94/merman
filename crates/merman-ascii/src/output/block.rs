@@ -13,10 +13,24 @@ pub(crate) fn render_primary(
 }
 
 pub(crate) fn render_fallback(
-    _model: &merman_model::families::block::BlockDiagramModel,
+    model: &merman_model::families::block::BlockDiagramModel,
     ctx: FallbackContext<'_>,
 ) -> crate::Result<String> {
-    (ctx.legacy)()
+    let mut doc = ctx.reading()?;
+    let arrow =
+        merman_ascii_core::primitives::Glyphs::new(&ctx.family.policies.options).solid_arrow;
+    for (index, node) in model.blocks_flat.iter().enumerate() {
+        if Some(index) != model.root && node.block_type != "space" {
+            doc.line(&format!("{} {}", node.id, node.label))?;
+        }
+    }
+    for edge in &model.edges {
+        doc.line(&format!(
+            "{} {arrow} {} {}",
+            edge.start, edge.end, edge.label
+        ))?;
+    }
+    doc.finish()
 }
 
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};

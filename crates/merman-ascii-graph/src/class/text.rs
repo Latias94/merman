@@ -28,8 +28,8 @@ pub(super) fn node_sections(
             )?);
             header.push(display);
             if disclose {
-                header.push(SafeTextLine::try_framed_value(
-                    "interfaceLabel(bytes=",
+                header.push(crate::graph::relation::named_value(
+                    "interfaceLabel: ",
                     &interface.label,
                     profile,
                     resources,
@@ -40,7 +40,7 @@ pub(super) fn node_sections(
         ClassEndpoint::Note(note, _) => {
             let label = SafeTextLine::try_present_label_lines_with_authored_disclosure(
                 &note.text,
-                "authored(bytes=",
+                "authored: ",
                 profile,
                 resources,
             )?;
@@ -80,21 +80,27 @@ fn class_sections(
             },
         )?);
     }
-    header.push(display);
+    if class.type_param.is_empty() {
+        header.push(display);
+    } else {
+        header.push(SafeTextLine::try_build(profile, resources, |builder| {
+            builder.push_static(display.as_str())?;
+            builder.push_static("<")?;
+            builder.push_normalized(&class.type_param)?;
+            builder.push_static(">")
+        })?);
+    }
     if disclose_display {
-        header.push(SafeTextLine::try_framed_value(
-            "text(bytes=",
+        header.push(crate::graph::relation::named_value(
+            "text: ",
             &class.text,
             profile,
             resources,
         )?);
     }
     if disclose_identity {
-        header.push(SafeTextLine::try_framed_value(
-            "id(bytes=",
-            &class.id,
-            profile,
-            resources,
+        header.push(crate::graph::relation::named_value(
+            "id: ", &class.id, profile, resources,
         )?);
     }
     let mut sections = reserved(3)?;
@@ -200,8 +206,8 @@ pub(super) fn namespace_title(
     let mut rows = reserved(3)?;
     rows.push(title);
     if has_label && lossy {
-        rows.push(SafeTextLine::try_framed_value(
-            "namespaceLabel(bytes=",
+        rows.push(crate::graph::relation::named_value(
+            "namespaceLabel: ",
             &namespace.label,
             profile,
             resources,
@@ -220,8 +226,8 @@ pub(super) fn namespace_title(
         }
     };
     if !identity_recoverable || (!has_label && lossy) {
-        rows.push(SafeTextLine::try_framed_value(
-            "namespaceId(bytes=",
+        rows.push(crate::graph::relation::named_value(
+            "namespaceId: ",
             &namespace.id,
             profile,
             resources,
@@ -236,11 +242,7 @@ pub(super) fn relation_label(
     resources: &ResourceContext,
 ) -> Result<Vec<SafeTextLine>> {
     Ok(SafeTextLine::try_label_lines_with_authored_disclosure(
-        raw,
-        Some("authored(bytes="),
-        false,
-        profile,
-        resources,
+        raw, None, false, profile, resources,
     )?
     .unwrap_or_default())
 }
@@ -257,9 +259,9 @@ pub(super) fn routed_relation_label(
     const RESERVED: [&str; 5] = [
         "endpoint1:",
         "endpoint2:",
-        "endpointRef(bytes=",
-        "member(bytes=",
-        "relationLabel=[bytes=",
+        "endpointRef: ",
+        "member: ",
+        "relationLabel=[",
     ];
     let mut needs_framing = false;
     for line in &lines {
@@ -296,15 +298,11 @@ pub(super) fn multiplicity_lines(
     };
     let lines = SafeTextLine::try_present_label_lines_with_authored_disclosure(
         raw,
-        "authored(bytes=",
+        "authored: ",
         profile,
         resources,
     )?;
-    const RESERVED: [&str; 3] = [
-        "endpointRef(bytes=",
-        "member(bytes=",
-        "endpointLabel=[bytes=",
-    ];
+    const RESERVED: [&str; 3] = ["endpointRef: ", "member: ", "endpointLabel=["];
     let mut needs_framing = false;
     for line in &lines {
         resources.checkpoint()?;
@@ -334,9 +332,6 @@ pub(super) fn push_quoted_line(
     builder: &mut SafeLineBuilder<'_>,
     line: &SafeTextLine,
 ) -> Result<()> {
-    builder.push_static("bytes=")?;
-    builder.push_decimal(line.plain_bytes())?;
-    builder.push_static(" ")?;
     builder.push_quoted_line(line)
 }
 

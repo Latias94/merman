@@ -1,11 +1,11 @@
-//! Complete ZenUML reading records and iterative complexity accounting over borrowed models.
-//!
-//! `participants` and `groups` retain model order (P1/G1 onward). Statements are emitted in
-//! flat depth-first preorder (S1 onward) using an explicit heap stack so deeply nested diagrams
-//! never recurse on the call stack and observe cancellation, nesting, and work budgets at each
-//! frame and item.
-
 use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+const _: fn(
+    &merman_model::families::zenuml::ZenumlDiagramModel,
+    &crate::AsciiRenderOptions,
+    crate::AsciiSourceContext<'_>,
+    crate::operation::AsciiExecution<'_>,
+) -> crate::Result<RenderedPrimary> = super::retained::render_zenuml;
 
 pub(crate) fn render_primary(
     model: &merman_model::families::zenuml::ZenumlDiagramModel,
@@ -13,14 +13,104 @@ pub(crate) fn render_primary(
 ) -> crate::Result<RenderedPrimary> {
     let options = &ctx.policies.options;
 
-    super::retained::render_zenuml(model, options, ctx.source, ctx.execution)
+    let diagram = merman_ascii_sequence::render_zenuml_overview(model, options, ctx.execution)?;
+    if let Some(text) = diagram {
+        return Ok(RenderedPrimary::diagrammatic(text));
+    }
+    let doc = reading(model, ctx, ctx.execution.max_width().unwrap_or(80))?;
+    let mut primary = RenderedPrimary::reading(doc)?;
+    if options.color_mode == crate::AsciiColorMode::Html {
+        let resources = ctx
+            .execution
+            .new_resource_context(merman_model::OperationPhase::Emit);
+        primary.text = crate::safe_text::encode_safe_html_document(&primary.text, &resources)?;
+    }
+    Ok(primary)
 }
 
 pub(crate) fn render_fallback(
-    _model: &merman_model::families::zenuml::ZenumlDiagramModel,
+    model: &merman_model::families::zenuml::ZenumlDiagramModel,
     ctx: FallbackContext<'_>,
 ) -> crate::Result<String> {
-    (ctx.legacy)()
+    reading(model, ctx.family, ctx.max_width)?.finish()
+}
+
+fn reading<'a>(
+    model: &merman_model::families::zenuml::ZenumlDiagramModel,
+    ctx: FamilyContext<'a>,
+    width: usize,
+) -> crate::Result<merman_ascii_core::reading::ReadingDoc<'a>> {
+    let mut doc = ctx.reading(width)?;
+    if let Some(title) = ctx.source.title.or(model.title.as_deref()) {
+        doc.title(title)?;
+    }
+    let arrow = merman_ascii_core::primitives::Glyphs::new(&ctx.policies.options).solid_arrow;
+    let resources = ctx
+        .execution
+        .new_resource_context(merman_model::OperationPhase::Semantic);
+    for participant in &model.participants {
+        doc.line(participant.display_name())?;
+    }
+    let mut traversal = Traversal::new(&model.statements, &resources)?;
+    while let Some(statement) = traversal.next()? {
+        let line = match &statement.model.kind {
+            ZenumlStatementKind::Message {
+                resolved_from,
+                resolved_to,
+                label,
+                style,
+                assignment,
+                ..
+            } => {
+                let kind = if *style == ZenumlMessageStyle::Asynchronous {
+                    "async"
+                } else {
+                    "call"
+                };
+                let assignment = assignment
+                    .as_deref()
+                    .map(|name| format!("{name} = "))
+                    .unwrap_or_default();
+                format!(
+                    "{} {arrow} {} {kind}: {assignment}{label}",
+                    resolved_from.as_deref().unwrap_or_default(),
+                    resolved_to.as_deref().unwrap_or_default()
+                )
+            }
+            ZenumlStatementKind::Return {
+                resolved_from,
+                resolved_to,
+                label,
+                ..
+            } => format!(
+                "{} {arrow} {} return: {label}",
+                resolved_from.as_deref().unwrap_or_default(),
+                resolved_to.as_deref().unwrap_or_default()
+            ),
+            ZenumlStatementKind::Creation {
+                resolved_from,
+                resolved_to,
+                label,
+                ..
+            } => format!(
+                "{} {arrow} new {resolved_to}: {label}",
+                resolved_from.as_deref().unwrap_or_default()
+            ),
+            ZenumlStatementKind::Fragment {
+                fragment_kind,
+                label,
+                ..
+            } => format!(
+                "{} {}",
+                fragment_kind.as_str(),
+                label.as_deref().unwrap_or_default()
+            ),
+            ZenumlStatementKind::Reference { label, .. }
+            | ZenumlStatementKind::Divider { label } => label.clone(),
+        };
+        doc.indented(statement.nesting, &line)?;
+    }
+    Ok(doc)
 }
 
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
@@ -36,6 +126,7 @@ use std::collections::HashMap;
 use std::slice;
 
 struct Statement<'a> {
+    nesting: usize,
     ordinal: usize,
     parent: Option<usize>,
     section: Option<usize>,
@@ -153,6 +244,7 @@ impl<'a, 'resources> Traversal<'a, 'resources> {
             };
             self.ordinal = self.resources.checked_work_add(self.ordinal, 1)?;
             let statement = Statement {
+                nesting,
                 ordinal: self.ordinal,
                 parent,
                 section,

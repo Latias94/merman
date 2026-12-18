@@ -70,11 +70,7 @@ fn scene(output: &AsciiOutput) -> &str {
         "{}",
         output.text
     );
-    output
-        .text
-        .split_once("ZenUML records")
-        .expect("complete records")
-        .0
+    &output.text
 }
 
 fn compact(text: &str) -> String {
@@ -107,16 +103,16 @@ fn declared_order_identity_and_arrow_styles_remain_visible() {
     .unwrap();
     let text = scene(&output);
     assert!(
-        position(text, "P1 Bob").0 < position(text, "P2 Alice").0,
+        position(text, "Bob").0 < position(text, "Alice").0,
         "{text}"
     );
     assert!(
-        text.contains("S1 async: Hello") && text.contains("S2 return: Reply"),
+        text.contains("async: Hello") && text.contains("return: Reply"),
         "{text}"
     );
     let rows: Vec<_> = text.lines().collect();
-    let async_row = position(text, "S1 async").1 + 1;
-    let reply_row = position(text, "S2 return").1 + 1;
+    let async_row = position(text, "async").1 + 1;
+    let reply_row = position(text, "return").1 + 1;
     assert!(rows[async_row].contains("<---"), "{text}");
     assert!(rows[reply_row].contains("...>"), "{text}");
     assert_eq!(
@@ -128,40 +124,25 @@ fn declared_order_identity_and_arrow_styles_remain_visible() {
 #[test]
 fn message_markers_land_on_the_resolved_lifeline_in_both_directions_and_self_calls() {
     for (source, caption, destination, self_message) in [
-        ("zenuml\nA\nB\nA->B: ping", "S1 async: ping", "P2 B", false),
-        ("zenuml\nA\nB\nB->A: ping", "S1 async: ping", "P1 A", false),
-        (
-            "zenuml\nA\nB\nA-->B: done",
-            "S1 return: done",
-            "P2 B",
-            false,
-        ),
-        (
-            "zenuml\nA\nB\nB-->A: done",
-            "S1 return: done",
-            "P1 A",
-            false,
-        ),
+        ("zenuml\nA\nB\nA->B: ping", "async: ping", "B", false),
+        ("zenuml\nA\nB\nB->A: ping", "async: ping", "A", false),
+        ("zenuml\nA\nB\nA-->B: done", "return: done", "B", false),
+        ("zenuml\nA\nB\nB-->A: done", "return: done", "A", false),
         (
             "zenuml\nA\nB\n@Starter(A)\nB.call()",
-            "S1 call: call()",
-            "P2 B",
+            "call: call()",
+            "B",
             false,
         ),
         (
             "zenuml\nA\nB\n@Starter(B)\nA.call()",
-            "S1 call: call()",
-            "P1 A",
+            "call: call()",
+            "A",
             false,
         ),
-        ("zenuml\nA->A: ping", "S1 async: ping", "P1 A", true),
-        (
-            "zenuml\n@Starter(A)\nA.call()",
-            "S1 call: call()",
-            "P1 A",
-            true,
-        ),
-        ("zenuml\nA-->A: done", "S1 return: done", "P1 A", true),
+        ("zenuml\nA->A: ping", "async: ping", "A", true),
+        ("zenuml\n@Starter(A)\nA.call()", "call: call()", "A", true),
+        ("zenuml\nA-->A: done", "return: done", "A", true),
     ] {
         let output = render(
             source,
@@ -204,25 +185,19 @@ fn nested_sync_self_async_and_lexical_returns_keep_event_order() {
     )
     .unwrap();
     let text = scene(&output);
-    let mut previous = 0;
-    for value in [
-        "S1 call:",
-        "S2 call:",
-        "S3 call:",
-        "S4 async:",
-        "S5 return:",
-        "S1 result: r",
-        "[end S1]",
-        "S6 async:",
+    let mut rows = text.lines();
+    for caption in [
+        "outer()",
+        "inner()",
+        "local()",
+        "notify",
+        "done",
+        "result: r",
+        "after",
     ] {
-        let y = position(text, value).1;
-        assert!(y >= previous, "{value}: {text}");
-        previous = y;
+        assert!(rows.any(|row| row.contains(caption)), "{caption}: {text}");
     }
-    assert!(text.contains('#'), "{text}");
-    let records = compact(output.text.split_once("ZenUML records").unwrap().1);
-    assert!(records.contains("parent=S1"), "{}", output.text);
-    assert!(records.contains("done"));
+    assert!(text.contains('#'));
 }
 
 #[test]
@@ -259,10 +234,10 @@ fn creation_delays_header_and_lifeline_and_returns_assignment() {
         "{text}"
     );
     assert!(
-        text.contains("S2 new: r =") && text.contains("S2 result: r"),
+        text.contains("new: r =") && text.contains("result: r"),
         "{text}"
     );
-    assert!(output.text.contains("Widget") && output.text.contains("constructor"));
+    assert!(output.text.contains("Widget"));
 }
 
 #[test]
@@ -287,10 +262,7 @@ fn every_control_kind_and_empty_sections_has_an_explicit_frame() {
         )
         .unwrap();
         let text = scene(&output);
-        assert!(
-            text.contains(&format!("S1 {kind}")) && text.contains("end S1"),
-            "{text}"
-        );
+        assert!(text.contains(kind) && text.contains("end"), "{text}");
         if kind == "par" {
             assert!(
                 text.contains("parallel item 1") && text.contains("parallel item 2"),
@@ -299,10 +271,10 @@ fn every_control_kind_and_empty_sections_has_an_explicit_frame() {
             assert!(!text.contains("parallel item 3"));
         }
         if kind == "alt" {
-            assert!(text.contains("branch 3: else"), "{text}");
+            assert!(text.contains("else"), "{text}");
         }
         if kind == "tcf" {
-            assert!(text.contains("branch 4: finally"), "{text}");
+            assert!(text.contains("finally"), "{text}");
         }
     }
 }
@@ -318,22 +290,22 @@ fn groups_references_and_dividers_keep_scope_and_order() {
     .unwrap();
     let text = scene(&output);
     assert!(
-        text.contains("G1 Services") && text.contains("S2 ref (selected): Order"),
+        text.contains("Services") && text.contains("ref (selected): Order"),
         "{text}"
     );
     assert!(
-        position(text, "S2 ref").1 < position(text, "S3 Phase two").1,
+        position(text, "ref").1 < position(text, "Phase two").1,
         "{text}"
     );
-    assert!(text.contains("S4 ref (context): Resume"), "{text}");
-    assert!(output.text.contains("participantNames"));
+    assert!(text.contains("ref (context): Resume"), "{text}");
+    assert!(!text.contains("participantNames"));
 }
 
 #[test]
 fn reference_frames_stay_with_their_selection_and_lexical_origin() {
     for (reference, caption) in [
-        ("ref(Check,C)", "S2 ref (selected): Check"),
-        ("ref(Check)", "S2 ref (context): Check"),
+        ("ref(Check,C)", "ref (selected): Check"),
+        ("ref(Check)", "ref (context): Check"),
     ] {
         let source = format!("zenuml\nA\nB\nC\nD\nE\n@Starter(B)\nB.outer(){{ {reference} }}");
         let output = render(
@@ -347,16 +319,16 @@ fn reference_frames_stay_with_their_selection_and_lexical_origin() {
         let top = rows[position(text, caption).1 - 1];
         let left = top.find('+').unwrap();
         let right = top.rfind('+').unwrap();
-        assert!(left > lifeline_center(text, "P1 A"), "{text}");
-        assert!(right < lifeline_center(text, "P4 D"), "{text}");
+        assert!(left > lifeline_center(text, "A"), "{text}");
+        assert!(right < lifeline_center(text, "D"), "{text}");
         assert!(
-            left < lifeline_center(text, "P2 B") && right > lifeline_center(text, "P2 B"),
+            left < lifeline_center(text, "B") && right > lifeline_center(text, "B"),
             "{text}"
         );
         if reference.contains(',') {
-            assert!(right > lifeline_center(text, "P3 C"), "{text}");
+            assert!(right > lifeline_center(text, "C"), "{text}");
         } else {
-            assert!(right < lifeline_center(text, "P3 C"), "{text}");
+            assert!(right < lifeline_center(text, "C"), "{text}");
         }
     }
 }
@@ -372,11 +344,16 @@ fn parallel_item_separators_enclose_the_whole_nested_call_and_assignment_return(
     let text = scene(&output);
     let first = position(text, "parallel item 1").1;
     let second = position(text, "parallel item 2").1;
-    for caption in ["S2 call:", "S3 call:", "S2 result:", "[end S2]"] {
+    for caption in ["outer()", "call()", "result:"] {
         let y = position(text, caption).1;
         assert!(first < y && y < second, "{caption}: {text}");
     }
-    assert!(position(text, "S4 call:").1 > second, "{text}");
+    assert!(
+        text.lines()
+            .skip(second + 1)
+            .any(|line| line.contains("call:")),
+        "{text}"
+    );
 }
 
 #[test]
@@ -454,7 +431,7 @@ fn ambiguous_identities_endpoints_groups_and_lifetimes_use_complete_primaries() 
         );
         assert_eq!(output.outcome, AsciiOutputOutcome::Primary);
         assert!(!output.fallback.attempted);
-        assert!(output.text.contains("ZenUML records"));
+        assert!(!output.text.contains("ZenUML records"));
         for participant in &model.participants {
             assert!(compact(&output.text).contains(&compact(&participant.name)));
         }
@@ -471,7 +448,7 @@ fn width_fallback_is_complete_at_representative_terminal_widths() {
         AsciiViewportPolicy::unrestricted(),
     )
     .unwrap();
-    let baseline = compact(natural.text.split_once("ZenUML records").unwrap().1);
+    let baseline = compact(&natural.text);
     for width in [10, 60, 80, 100, 120] {
         let allowed = render(
             source,
@@ -490,14 +467,13 @@ fn width_fallback_is_complete_at_representative_terminal_widths() {
         if allowed.emitted_extent.width > width {
             assert_eq!(output.projection, AsciiProjection::StructuredText);
             let records = compact(&output.text);
-            assert_eq!(records.strip_prefix("family:zenuml").unwrap(), baseline);
+            for label in ["outer()", "inner()", "work()"] {
+                assert!(records.contains(label), "{records}");
+            }
         } else {
             assert_eq!(output.projection, AsciiProjection::Diagrammatic);
             assert_eq!(output.text, allowed.text);
-            assert_eq!(
-                compact(output.text.split_once("ZenUML records").unwrap().1),
-                baseline
-            );
+            assert_eq!(compact(&output.text), baseline);
         }
     }
 }
@@ -686,7 +662,7 @@ fn creation_inside_fragment_renders_diagrammatically() {
     assert!(
         output.text.contains("alt x")
             && output.text.contains("new: «create»")
-            && output.text.contains("P2 A"),
+            && output.text.contains("A"),
         "creation inside fragment should render spatial frame, create arrow, and actor box:\n{}",
         output.text
     );

@@ -1,11 +1,12 @@
-//! Complete Agentflow reading records over the borrowed canonical model.
-//!
-//! Reading keys belong to source-ordered declarations, rather than authored IDs. Shared IDs
-//! retain every node, flow, and connector identity; references disclose all matching records.
-//! Containment and edges remain authored, including cycles, hidden members, and internal edges
-//! of collapsed flows.
-
 use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+const _: fn(
+    &merman_model::families::agentflow::AgentflowDiagramModel,
+    &crate::AsciiRenderOptions,
+    crate::options::GraphLayoutPolicy,
+    crate::AsciiSourceContext<'_>,
+    crate::operation::AsciiExecution<'_>,
+) -> crate::Result<RenderedPrimary> = super::retained::render_agentflow;
 
 pub(crate) fn render_primary(
     model: &merman_model::families::agentflow::AgentflowDiagramModel,
@@ -13,20 +14,124 @@ pub(crate) fn render_primary(
 ) -> crate::Result<RenderedPrimary> {
     let options = &ctx.policies.options;
 
-    super::retained::render_agentflow(
+    use merman_ascii_graph::AgentflowOverview;
+    let diagram = match merman_ascii_graph::render_agentflow_overview(
         model,
         options,
         ctx.policies.layout.agentflow,
-        ctx.source,
+        ctx.source.title.is_some(),
         ctx.execution,
-    )
+    )? {
+        AgentflowOverview::SpatialOnly(text) | AgentflowOverview::SpatialWithRecords(text) => {
+            Some(text)
+        }
+        AgentflowOverview::RecordsOnly => None,
+    };
+    if let Some(mut text) = diagram {
+        if let Some(title) = ctx
+            .source
+            .title
+            .or(model.title.as_deref())
+            .filter(|title| !title.is_empty())
+        {
+            let mut heading = ctx.reading(usize::MAX)?;
+            heading.title(title)?;
+            let mut prefix = heading.finish()?;
+            let resources = ctx
+                .execution
+                .new_resource_context(merman_model::OperationPhase::Emit);
+            if options.color_mode == crate::AsciiColorMode::Html {
+                prefix = crate::safe_text::encode_safe_html_document(&prefix, &resources)?;
+            }
+            let mut output = crate::resource::CheckedOutput::new(&resources);
+            output.push_str(&prefix)?;
+            output.push_char('\n')?;
+            output.push_str(&text)?;
+            text = output.finish();
+        }
+        return Ok(RenderedPrimary::diagrammatic(text));
+    }
+    let doc = reading(model, ctx, ctx.execution.max_width().unwrap_or(80))?;
+    let mut primary = RenderedPrimary::reading(doc)?;
+    if options.color_mode == crate::AsciiColorMode::Html {
+        let resources = ctx
+            .execution
+            .new_resource_context(merman_model::OperationPhase::Emit);
+        primary.text = crate::safe_text::encode_safe_html_document(&primary.text, &resources)?;
+    }
+    Ok(primary)
 }
 
 pub(crate) fn render_fallback(
-    _model: &merman_model::families::agentflow::AgentflowDiagramModel,
+    model: &merman_model::families::agentflow::AgentflowDiagramModel,
     ctx: FallbackContext<'_>,
 ) -> crate::Result<String> {
-    (ctx.legacy)()
+    reading(model, ctx.family, ctx.max_width)?.finish()
+}
+
+fn reading<'a>(
+    model: &merman_model::families::agentflow::AgentflowDiagramModel,
+    ctx: FamilyContext<'a>,
+    width: usize,
+) -> crate::Result<merman_ascii_core::reading::ReadingDoc<'a>> {
+    let mut doc = ctx.reading(width)?;
+    if let Some(title) = ctx.source.title.or(model.title.as_deref()) {
+        doc.title(title)?;
+    }
+    let arrow = merman_ascii_core::primitives::Glyphs::new(&ctx.policies.options).solid_arrow;
+    for group in &model.sub_graphs {
+        doc.line(group.title.as_deref().unwrap_or(&group.id))?;
+        for member in &group.nodes {
+            doc.indented(1, member)?;
+        }
+    }
+    for node in &model.vertices {
+        let role = match node.vertex_kind {
+            AgentflowVertexKind::Task => "task",
+            AgentflowVertexKind::Tool => "tool",
+            AgentflowVertexKind::Action => "action",
+            AgentflowVertexKind::Refdoc => "reference",
+            AgentflowVertexKind::Input => "input",
+            AgentflowVertexKind::Decision => "decision",
+            AgentflowVertexKind::Connector => "connector",
+        };
+        doc.line(&format!(
+            "{} [{role}] {}",
+            node.id,
+            node.label.as_deref().unwrap_or_default()
+        ))?;
+        for (key, value) in &node.metadata {
+            if key != "shape"
+                && let Some(value) = value.as_str()
+            {
+                doc.indented(1, &format!("{key}: {value}"))?;
+            }
+        }
+    }
+    for connector in &model.connectors {
+        doc.line(&format!(
+            "{} [connector] {}",
+            connector.id,
+            connector.title.as_deref().unwrap_or_default()
+        ))?;
+    }
+    for edge in &model.edges {
+        let glyph = match edge.edge_semantic {
+            AgentflowEdgeSemantic::Sequence => arrow,
+            AgentflowEdgeSemantic::Reference => "-.-",
+            AgentflowEdgeSemantic::Failure => "--x",
+        };
+        doc.line(&format!(
+            "{} {glyph} {} {}",
+            edge.start,
+            edge.end,
+            edge.label.as_deref().unwrap_or_default()
+        ))?;
+    }
+    for diagnostic in &model.diagnostics {
+        doc.line(&diagnostic.message)?;
+    }
+    Ok(doc)
 }
 
 use super::record::{

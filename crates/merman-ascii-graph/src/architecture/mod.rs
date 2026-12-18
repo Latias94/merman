@@ -28,8 +28,7 @@ pub fn render_architecture_overview(
         let scene_resources = resources.scoped();
         let scene_execution = execution
             .with_render_ledger(&scene_resources)
-            .with_trimmed_canvas()
-            .with_viewport(AsciiViewportPolicy::unrestricted());
+            .with_trimmed_canvas();
         let mut layout = scene_execution.resource_context(&scene_resources, OperationPhase::Layout);
         Some(render_topology(
             model,
@@ -52,7 +51,6 @@ fn render_topology(
     execution: AsciiExecution<'_>,
 ) -> Result<String> {
     let count = resources.checked_grid_add(model.nodes.len(), model.groups.len())?;
-    // Keys replace long route captions only in the overview. Complete fields follow below.
     let key_width = count.max(model.edges.len()).max(1).ilog10() as usize + 2;
     let mut generated = resources.checked_work_add(
         resources.checked_work_mul(
@@ -64,6 +62,8 @@ fn render_topology(
     for index in 0..count {
         resources.charge_layout_work(1)?;
         generated = resources.checked_work_add(generated, overview_title(model, index).len())?;
+        generated =
+            resources.checked_work_add(generated, icon(model, index).map_or(0, str::len))?;
     }
     resources.check(AsciiResourceLimitId::MaxOutputBytes, generated)?;
     resources.charge_layout_work(generated)?;
@@ -74,24 +74,35 @@ fn render_topology(
     for (index, node) in model.nodes.iter().enumerate() {
         let key = format!("N{}", index + 1);
         headings.push(if node.node_type == ArchitectureNodeKind::Junction {
-            format!("{key} [+]")
+            "[+]".to_owned()
         } else {
-            heading(&key, overview_title(model, index), resources)?
+            heading(model, index)
         });
         ids.push(key);
     }
     for index in 0..model.groups.len() {
         let key = format!("G{}", index + 1);
-        headings.push(heading(
-            &key,
-            overview_title(model, model.nodes.len() + index),
-            resources,
-        )?);
+        headings.push(heading(model, model.nodes.len() + index));
         ids.push(key);
     }
+    let mut captions = crate::graph::positioned::EdgeCaptions::new(
+        options,
+        execution.max_width().unwrap_or(80),
+        resources,
+    )?;
     let mut edge_keys = Vec::new();
     reserve(&mut edge_keys, model.edges.len())?;
-    for index in 0..model.edges.len() {
+    for (index, edge) in model.edges.iter().enumerate() {
+        let capacity = if matches!(edge.lhs_dir, 'L' | 'R') {
+            5
+        } else {
+            18
+        };
+        captions.push(
+            edge.title.as_deref().unwrap_or_default(),
+            capacity,
+            resources,
+        )?;
         edge_keys.push(format!("E{}", index + 1));
     }
     let profile = options.terminal_width_profile;
@@ -112,7 +123,7 @@ fn render_topology(
             profile,
             resources,
         )?;
-        let label = DeferredGraphNodeLabelPlan::single(section, None, FAMILY, profile, resources)?;
+        let label = DeferredGraphNodeLabelPlan::compact(section, FAMILY, profile, resources)?;
         admission.include_label(&label, resources)?;
         admission.include_copy_work(resources.checked_work_mul(ids[index].len(), 2)?, resources)?;
         if index >= model.nodes.len() {
@@ -126,7 +137,7 @@ fn render_topology(
         admission.include_copy_work(ids[from].len(), resources)?;
         admission.include_copy_work(ids[to].len(), resources)?;
         admission.include_copy_work(edge_keys[index].len(), resources)?;
-        admission.include_edge_label(&edge_keys[index], profile, resources)?;
+        admission.include_edge_label(captions.label(index), profile, resources)?;
         for anchor in [plan.anchors[index].0, plan.anchors[index].1]
             .into_iter()
             .flatten()
@@ -184,7 +195,7 @@ fn render_topology(
                 id: &edge_keys[index],
                 from: &ids[from],
                 to: &ids[to],
-                label: &edge_keys[index],
+                label: captions.label(index),
                 stroke: PositionedStroke::Normal,
                 start_marker: marker(edge.lhs_into),
                 end_marker: marker(edge.rhs_into),
@@ -200,7 +211,20 @@ fn render_topology(
             resources,
         )?;
     }
-    let bounds = plan.bounds(&minimums, resources)?;
+    let mut bounds = plan.bounds(&minimums, resources)?;
+    if model.edges.iter().all(|edge| {
+        matches!(
+            (edge.lhs_dir, edge.rhs_dir),
+            ('R', 'L') | ('B', 'T') | ('L', 'R') | ('T', 'B')
+        )
+    }) {
+        let left = bounds.iter().map(|item| item.x).min().unwrap_or_default();
+        let top = bounds.iter().map(|item| item.y).min().unwrap_or_default();
+        for item in &mut bounds {
+            item.x -= left;
+            item.y -= top;
+        }
+    }
     for (index, bounds) in bounds.into_iter().enumerate() {
         graph.set_bounds(
             elements[index].ok_or_else(invalid_projection)?,
@@ -208,7 +232,12 @@ fn render_topology(
             resources,
         )?;
     }
-    graph.render(options, resources, execution)
+    let diagram = graph.render(
+        options,
+        resources,
+        execution.with_viewport(AsciiViewportPolicy::unrestricted()),
+    )?;
+    captions.finish(diagram, resources)
 }
 
 fn overview_title(model: &ArchitectureDiagramModel, index: usize) -> &str {
@@ -225,26 +254,20 @@ fn overview_title(model: &ArchitectureDiagramModel, index: usize) -> &str {
     }
 }
 
-/// The complete intermediate batch was admitted before copying any authored title.
-fn heading(key: &str, title: &str, resources: &ResourceContext) -> Result<String> {
-    let capacity =
-        resources.checked_work_add(resources.checked_work_add(key.len(), 1)?, title.len())?;
-    let mut text = String::new();
-    text.try_reserve_exact(capacity)
-        .map_err(|_| AsciiError::allocation_failed("ascii_architecture"))?;
-    text.push_str(key);
-    text.push(' ');
-    let mut start = 0;
-    while start < title.len() {
-        resources.checkpoint()?;
-        let mut end = start.saturating_add(8 * 1024).min(title.len());
-        while !title.is_char_boundary(end) {
-            end -= 1;
-        }
-        text.push_str(&title[start..end]);
-        start = end;
+fn icon(model: &ArchitectureDiagramModel, index: usize) -> Option<&str> {
+    if let Some(node) = model.nodes.get(index) {
+        node.icon.as_deref().or(node.icon_text.as_deref())
+    } else {
+        model.groups[index - model.nodes.len()].icon.as_deref()
     }
-    Ok(text)
+}
+
+fn heading(model: &ArchitectureDiagramModel, index: usize) -> String {
+    let title = overview_title(model, index);
+    match icon(model, index).filter(|icon| !icon.is_empty()) {
+        Some(tag) => format!("{title} [{tag}]"),
+        None => title.to_owned(),
+    }
 }
 
 fn marker(into: Option<bool>) -> PositionedMarker {

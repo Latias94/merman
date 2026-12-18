@@ -18,10 +18,40 @@ pub(crate) fn render_primary(
 }
 
 pub(crate) fn render_fallback(
-    _model: &merman_model::families::usecase::UsecaseDiagramModel,
+    model: &merman_model::families::usecase::UsecaseDiagramModel,
     ctx: FallbackContext<'_>,
 ) -> crate::Result<String> {
-    (ctx.legacy)()
+    let mut doc = ctx.reading()?;
+    let arrow =
+        merman_ascii_core::primitives::Glyphs::new(&ctx.family.policies.options).solid_arrow;
+    for boundary in &model.boundaries {
+        doc.line(&boundary.label)?;
+        for member in &boundary.members {
+            doc.indented(1, member)?;
+        }
+    }
+    for node in &model.nodes {
+        doc.line(&format!("{}: {}", node.id, node.label))?;
+    }
+    for table in &model.json_nodes {
+        doc.line(&table.id)?;
+    }
+    for edge in &model.relationships {
+        let kind = match edge.relationship_type {
+            UsecaseRelationshipType::Include => "<<include>>",
+            UsecaseRelationshipType::Extend => "<<extend>>",
+            UsecaseRelationshipType::Generalization => "generalization",
+            UsecaseRelationshipType::Association => "",
+        };
+        doc.line(&format!("{} {kind} {arrow} {}", edge.source, edge.target))?;
+        if let Some(label) = &edge.label {
+            doc.indented(1, label)?;
+        }
+    }
+    for note in &model.notes {
+        doc.line(&format!("{}: {}", note.target, note.label))?;
+    }
+    doc.finish()
 }
 
 use super::record::{

@@ -176,7 +176,13 @@ impl GroupLayout {
         let block_x = (self.x + self.width.saturating_sub(1) / 2)
             .saturating_sub(self.title.width() / 2)
             .max(self.x + 1);
-        let x = if self.title_transform == OutputTransform::HorizontalMirror {
+        let on_border = self.style.border_title
+            && self.title.lines().len() == 1
+            && line_width <= self.width.saturating_sub(4)
+            && line_width > 0;
+        let x = if on_border {
+            self.x + (self.width - line_width) / 2
+        } else if self.title_transform == OutputTransform::HorizontalMirror {
             block_x + self.title.width() - line_width
         } else {
             block_x
@@ -188,7 +194,11 @@ impl GroupLayout {
         };
         Some(CanvasCoord {
             x,
-            y: self.y + 1 + row * (GRAPH_LABEL_LINE_GAP + 1),
+            y: match (on_border, self.title_transform) {
+                (true, OutputTransform::VerticalMirror) => self.bottom(),
+                (true, _) => self.y,
+                _ => self.y + 1 + row * (GRAPH_LABEL_LINE_GAP + 1),
+            },
         })
     }
 }

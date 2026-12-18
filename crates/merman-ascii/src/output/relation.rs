@@ -20,10 +20,39 @@ pub(crate) mod class {
     }
 
     pub(crate) fn render_fallback(
-        _model: &merman_model::families::class::ClassTopologyView<'_>,
+        model: &merman_model::families::class::ClassTopologyView<'_>,
         ctx: FallbackContext<'_>,
     ) -> crate::Result<String> {
-        (ctx.legacy)()
+        let mut doc = ctx.reading()?;
+        let source = model.model();
+        for (id, class) in &source.classes {
+            doc.line(id)?;
+            if class.text != *id {
+                doc.indented(1, &class.text)?;
+            }
+            for member in class.members.iter().chain(&class.methods) {
+                doc.indented(
+                    1,
+                    if member.display_text.is_empty() {
+                        &member.id
+                    } else {
+                        &member.display_text
+                    },
+                )?;
+            }
+        }
+        for note in &source.notes {
+            doc.line(&note.text)?;
+        }
+        for edge in &source.relations {
+            let start = super::class_marker(edge.relation.type1, &source.constants);
+            let end = super::class_marker(edge.relation.type2, &source.constants);
+            doc.line(&format!(
+                "{} [{start}] -- [{end}] {} {}",
+                edge.id1, edge.id2, edge.title
+            ))?;
+        }
+        doc.finish()
     }
 }
 
@@ -42,10 +71,38 @@ pub(crate) mod er {
     }
 
     pub(crate) fn render_fallback(
-        _model: &merman_model::families::er::ErDiagramModel,
+        model: &merman_model::families::er::ErDiagramModel,
         ctx: FallbackContext<'_>,
     ) -> crate::Result<String> {
-        (ctx.legacy)()
+        let mut doc = ctx.reading()?;
+        let mut names = std::collections::HashMap::new();
+        for (id, entity) in &model.entities {
+            names.insert(&entity.id, id);
+            doc.line(id)?;
+            if !entity.alias.is_empty() {
+                doc.indented(1, &entity.alias)?;
+            }
+            for attribute in &entity.attributes {
+                doc.indented(
+                    1,
+                    &format!(
+                        "{} {} {} {}",
+                        attribute.ty,
+                        attribute.name,
+                        attribute.keys.join(", "),
+                        attribute.comment
+                    ),
+                )?;
+            }
+        }
+        for edge in &model.relationships {
+            let from = names.get(&edge.entity_a).copied().unwrap_or(&edge.entity_a);
+            let to = names.get(&edge.entity_b).copied().unwrap_or(&edge.entity_b);
+            let left = super::er_cardinality(&edge.rel_spec.card_b).0;
+            let right = super::er_cardinality(&edge.rel_spec.card_a).0;
+            doc.line(&format!("{from} {left}--{right} {to}: {}", edge.role_a))?;
+        }
+        doc.finish()
     }
 }
 

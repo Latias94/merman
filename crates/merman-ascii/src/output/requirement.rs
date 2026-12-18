@@ -1,6 +1,12 @@
-//! Exact Requirement declarations and typed relationships, independent of spatial admission.
-
 use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+const _: fn(
+    &merman_model::families::requirement::RequirementDiagramModel,
+    &crate::AsciiRenderOptions,
+    crate::options::GraphLayoutPolicy,
+    crate::AsciiSourceContext<'_>,
+    crate::operation::AsciiExecution<'_>,
+) -> crate::Result<RenderedPrimary> = super::retained::render_requirement;
 
 pub(crate) fn render_primary(
     model: &merman_model::families::requirement::RequirementDiagramModel,
@@ -8,20 +14,86 @@ pub(crate) fn render_primary(
 ) -> crate::Result<RenderedPrimary> {
     let options = &ctx.policies.options;
 
-    super::retained::render_requirement(
+    let diagram = merman_ascii_graph::render_requirement_overview(
         model,
         options,
         ctx.policies.layout.requirement,
-        ctx.source,
         ctx.execution,
-    )
+    )?;
+    if let Some(mut text) = diagram {
+        if let Some(title) = ctx.source.title.filter(|title| !title.is_empty()) {
+            let mut heading = ctx.reading(usize::MAX)?;
+            heading.title(title)?;
+            let mut prefix = heading.finish()?;
+            let resources = ctx
+                .execution
+                .new_resource_context(merman_model::OperationPhase::Emit);
+            if options.color_mode == crate::AsciiColorMode::Html {
+                prefix = crate::safe_text::encode_safe_html_document(&prefix, &resources)?;
+            }
+            let mut output = crate::resource::CheckedOutput::new(&resources);
+            output.push_str(&prefix)?;
+            output.push_char('\n')?;
+            output.push_str(&text)?;
+            text = output.finish();
+        }
+        return Ok(RenderedPrimary::diagrammatic(text));
+    }
+    let doc = reading(model, ctx, ctx.execution.max_width().unwrap_or(80))?;
+    let mut primary = RenderedPrimary::reading(doc)?;
+    if options.color_mode == crate::AsciiColorMode::Html {
+        let resources = ctx
+            .execution
+            .new_resource_context(merman_model::OperationPhase::Emit);
+        primary.text = crate::safe_text::encode_safe_html_document(&primary.text, &resources)?;
+    }
+    Ok(primary)
 }
 
 pub(crate) fn render_fallback(
-    _model: &merman_model::families::requirement::RequirementDiagramModel,
+    model: &merman_model::families::requirement::RequirementDiagramModel,
     ctx: FallbackContext<'_>,
 ) -> crate::Result<String> {
-    (ctx.legacy)()
+    reading(model, ctx.family, ctx.max_width)?.finish()
+}
+
+fn reading<'a>(
+    model: &merman_model::families::requirement::RequirementDiagramModel,
+    ctx: FamilyContext<'a>,
+    width: usize,
+) -> crate::Result<merman_ascii_core::reading::ReadingDoc<'a>> {
+    let mut doc = ctx.reading(width)?;
+    if let Some(title) = ctx.source.title {
+        doc.title(title)?;
+    }
+    let arrow = merman_ascii_core::primitives::Glyphs::new(&ctx.policies.options).solid_arrow;
+    for node in &model.requirements {
+        doc.line(&format!(
+            "{} [{}] {}",
+            node.name, node.node_type, node.requirement_id
+        ))?;
+        if !node.text.is_empty() {
+            doc.indented(1, &node.text)?;
+        }
+        for (label, field) in [("risk", &node.risk), ("verify", &node.verify_method)] {
+            if !field.is_empty() {
+                doc.indented(1, &format!("{label}: {}", field.to_ascii_lowercase()))?;
+            }
+        }
+    }
+    for element in &model.elements {
+        doc.line(&format!(
+            "{} [{}] {}",
+            element.name, element.element_type, element.doc_ref
+        ))?;
+    }
+    for edge in &model.relationships {
+        doc.line(&format!(
+            "{} {} {arrow} {}",
+            edge.src, edge.rel_type, edge.dst
+        ))?;
+    }
+    Ok(doc)
 }
 
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};

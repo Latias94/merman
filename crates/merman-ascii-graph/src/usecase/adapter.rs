@@ -11,8 +11,8 @@ use crate::resource::{AsciiResourceLimitId, ResourceContext};
 use crate::safe_text::LabelBreakPolicy;
 use merman_model::OperationPhase;
 use merman_model::families::usecase::{
-    UsecaseActorType, UsecaseArrowType, UsecaseDiagramModel, UsecaseNode, UsecaseNodeKind,
-    UsecaseRelationship, UsecaseRelationshipType,
+    UsecaseArrowType, UsecaseDiagramModel, UsecaseNode, UsecaseNodeKind, UsecaseRelationship,
+    UsecaseRelationshipType,
 };
 use std::fmt::Write;
 
@@ -83,7 +83,7 @@ fn plan_texts<'a>(
     for (node_index, node) in model.nodes.iter().enumerate() {
         checkpoint(execution, node_index)?;
         let section = section(node_fragments(node), Some(&node.id), profile, resources)?;
-        let plan = DeferredGraphNodeLabelPlan::single(section, None, FAMILY, profile, resources)?;
+        let plan = DeferredGraphNodeLabelPlan::compact(section, FAMILY, profile, resources)?;
         work = resources.checked_work_add(work, plan.source_materialization_work_units())?;
         planned_cells = add_metric(
             resources,
@@ -177,14 +177,7 @@ fn plan_texts<'a>(
     for (boundary_index, boundary) in model.boundaries.iter().enumerate() {
         checkpoint(execution, boundary_index)?;
         let title = section(
-            [
-                boundary.label.as_str(),
-                if boundary.package {
-                    "[package]"
-                } else {
-                    "[boundary]"
-                },
-            ],
+            [boundary.label.as_str()],
             Some(&boundary.id),
             profile,
             resources,
@@ -278,7 +271,8 @@ fn materialize(
     for (node_index, plan) in plans.nodes.into_iter().enumerate() {
         checkpoint(execution, node_index)?;
         let shape = match model.nodes.get(node_index).map(|node| node.kind) {
-            Some(UsecaseNodeKind::UseCaseEllipse) => GraphNodeShape::Stadium,
+            Some(UsecaseNodeKind::Actor) => GraphNodeShape::Text,
+            Some(_) => GraphNodeShape::Rounded,
             _ => GraphNodeShape::Rect,
         };
         graph.add_node_with_prepared_text(
@@ -320,7 +314,7 @@ fn materialize(
             title.materialize_normalized_after_admission(resources)?,
             None,
             members,
-            GraphGroupStyle::default(),
+            GraphGroupStyle::default().with_border_title(),
         );
     }
     for (relationship_index, (relationship, label)) in model
@@ -368,38 +362,33 @@ fn materialize(
 }
 
 fn node_fragments(node: &UsecaseNode) -> impl Iterator<Item = &str> {
-    let role = match node.kind {
-        UsecaseNodeKind::Actor => match node.actor_type {
-            UsecaseActorType::Normal => "[actor]",
-            UsecaseActorType::Hollow => "[actor: hollow]",
-            UsecaseActorType::Awesome => "[actor: awesome]",
-            UsecaseActorType::Icon => "[actor: icon]",
-        },
-        UsecaseNodeKind::UseCaseEllipse => "[use case]",
-        UsecaseNodeKind::UseCaseRect => "[use case: rect]",
+    let figure = ["O", "/|\\", "/ \\"];
+    let name = if node.label.is_empty() {
+        node.id.as_str()
+    } else {
+        node.label.as_str()
     };
-    [
-        if node.label.is_empty() {
-            node.id.as_str()
+    figure
+        .into_iter()
+        .take(if node.kind == UsecaseNodeKind::Actor {
+            3
         } else {
-            node.label.as_str()
-        },
-        role,
-    ]
-    .into_iter()
-    .chain(node.business.then_some("[business]"))
-    .chain(
-        node.stereotype
-            .as_deref()
-            .into_iter()
-            .flat_map(|value| ["[stereotype]", value]),
-    )
-    .chain(
-        node.icon
-            .as_deref()
-            .into_iter()
-            .flat_map(|value| ["[icon]", value]),
-    )
+            0
+        })
+        .chain([name])
+        .chain(node.business.then_some("[business]"))
+        .chain(
+            node.stereotype
+                .as_deref()
+                .into_iter()
+                .flat_map(|value| ["[stereotype]", value]),
+        )
+        .chain(
+            node.icon
+                .as_deref()
+                .into_iter()
+                .flat_map(|value| ["[icon]", value]),
+        )
 }
 
 fn relationship_fragments(relationship: &UsecaseRelationship) -> impl Iterator<Item = &str> {
