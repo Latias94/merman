@@ -16,7 +16,7 @@ const MERGE: &str = concat!(
     "checkout main\ncommit id:\"B\"\nmerge feature id:\"M\" tag:\"v1\"\n",
 );
 
-fn parse(source: &str) -> ParsedSemanticDiagram {
+pub(super) fn parse(source: &str) -> ParsedSemanticDiagram {
     SemanticParser::new()
         .with_runtime_policy(RuntimePolicy::deterministic())
         .parse_diagram_sync(source)
@@ -30,7 +30,7 @@ fn model(parsed: &ParsedSemanticDiagram) -> &GitGraphDiagramModel {
     model
 }
 
-fn render(
+pub(super) fn render(
     parsed: &ParsedSemanticDiagram,
     options: AsciiRenderOptions,
     width: usize,
@@ -628,19 +628,3 @@ fn canonical_and_presentation_models_share_the_complete_projection() {
         assert_eq!(canonical.emitted_extent, output.emitted_extent);
     }
 }
-#[cfg(all(
-    feature = "diagram-journey",
-    feature = "diagram-kanban",
-    feature = "diagram-mindmap",
-    feature = "diagram-tree-view",
-    feature = "diagram-packet",
-    feature = "diagram-timeline",
-    feature = "diagram-info",
-    feature = "diagram-json",
-    feature = "diagram-event-modeling",
-    feature = "diagram-ishikawa",
-    feature = "diagram-cynefin",
-    feature = "diagram-railroad"
-))]
-#[path = "board_tree_projections.rs"]
-mod board_tree_projections;

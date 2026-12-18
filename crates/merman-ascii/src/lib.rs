@@ -50,9 +50,19 @@ pub use output::{
 };
 
 use merman_ascii_core::output::PrimaryDocument;
-use merman_ascii_core::{
-    color, error, layout_selection, operation, options, resource, safe_text, text,
-};
+#[cfg(any(
+    test,
+    feature = "diagram-agentflow",
+    feature = "diagram-architecture",
+    feature = "diagram-c4",
+    feature = "diagram-requirement",
+    feature = "diagram-zenuml",
+    feature = "diagram-git-graph"
+))]
+use merman_ascii_core::safe_text;
+use merman_ascii_core::{color, layout_selection, operation, options, resource};
+#[cfg(test)]
+use merman_ascii_core::{error, text};
 use merman_model::runtime::OperationContext;
 use merman_model::{ParsedSemanticDiagram, SemanticDiagramModel};
 use output::dispatch;
@@ -289,7 +299,7 @@ impl AsciiRenderer {
             }
         };
         let projection = facts.projection;
-        let record_primary = facts.document == PrimaryDocument::CompleteRecords;
+        let deferred_document = facts.document == PrimaryDocument::Deferred;
 
         let primary_extent = primary.metrics().extent;
         let overflowed = viewport
@@ -310,9 +320,9 @@ impl AsciiRenderer {
                 AsciiFallbackReason::PrimaryOverflow,
             );
         }
-        if record_primary {
+        if deferred_document {
             output_context.policy = viewport.trim(AsciiTrimPolicy::Preserve);
-            // Reading-record documents use candidate-local cell storage and shared work.
+            // Reading documents use candidate-local cell storage and shared work.
             // Commit only the selected document, after any width replacement has been decided.
             primary.admit_document(execution)?;
         }
@@ -551,14 +561,13 @@ mod tests {
         let fallback = FallbackContext {
             family,
             max_width: 2,
-            legacy: &|| panic!("clean fallback must not invoke legacy records"),
         };
         let mut doc = fallback.reading().unwrap();
         doc.line("abc").unwrap();
         let reading = RenderedPrimary::reading(doc).unwrap();
         assert_eq!(reading.text, "ab\nc");
         assert_eq!(reading.facts.projection, AsciiProjection::StructuredText);
-        assert_eq!(reading.facts.document, PrimaryDocument::CompleteRecords);
+        assert_eq!(reading.facts.document, PrimaryDocument::Deferred);
     }
 
     #[test]

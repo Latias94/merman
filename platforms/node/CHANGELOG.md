@@ -11,6 +11,8 @@ All notable changes to the `@mermanjs/node` package group will be documented in 
 
 ### Changed
 
+- ASCII and Unicode now draw 34 families without trailing record dumps and generate readable fallback text on demand.
+
 - Node N-API and Node-WASM prefer Shoal for 11 families. Competing labels use less vertical space and captions follow curved edges more closely.
 - Omitting `svg.profile` keeps Mermaid 12.4.1 Parity. Try Auto with `engine.renderSvg(source, { options: { svg: { profile: "auto" } } })`.
 - Auto selects Compact for plain diagrams and Parity for explicit HTML labels, Sankey gradients and hand-drawn looks. Compact draws sharper Class borders.

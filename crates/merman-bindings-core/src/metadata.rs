@@ -1732,6 +1732,15 @@ mod tests {
 
             assert_eq!(ascii_supported_diagrams(), supported.as_slice());
             assert!(supported.contains(&"zenuml"));
+            let diagrams: Vec<_> = supported
+                .into_iter()
+                .filter(|family| *family != "info")
+                .collect();
+            assert_eq!(ascii_diagrammatic_diagrams(), diagrams.as_slice());
+            assert_eq!(diagrams.len(), 34);
+            let info = ascii_capability(&capabilities, "info");
+            assert_eq!(info.primary_projection, "structured_text");
+            assert_eq!(info.support_level, "summary");
         } else {
             assert!(capabilities.is_empty());
             assert!(ascii_supported_diagrams().is_empty());

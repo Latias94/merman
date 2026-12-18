@@ -98,8 +98,19 @@ pub(crate) fn visit_lines(
         let mut start = 0;
         let mut used = 0;
         let mut boundary = None;
-        for (index, cluster) in text.grapheme_indices(true) {
-            let cells = grapheme_display_width(cluster, profile);
+        let mut clusters = text.grapheme_indices(true);
+        while let Some((index, cluster)) = clusters.next() {
+            let mut cells = grapheme_display_width(cluster, profile);
+            if cluster == "\\"
+                && let Some(hex) = text[index..].strip_prefix("\\u{")
+                && let Some(end) = hex.bytes().take(7).position(|byte| byte == b'}')
+                && end > 0
+                && hex.as_bytes()[..end].iter().all(u8::is_ascii_hexdigit)
+                && end + 4 <= cols
+            {
+                cells = end + 4;
+                clusters.nth(cells - 2);
+            }
             if cells > cols {
                 return Err(AsciiError::WidthOverflow {
                     max_width: cols,

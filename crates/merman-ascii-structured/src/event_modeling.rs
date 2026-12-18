@@ -76,7 +76,7 @@ fn visual(
             body: &details(frame),
             ..Default::default()
         }
-        .layout(cols, options, &resources)?;
+        .layout_padded(cols, options, &resources)?;
         heights[lane] = heights[lane].max(card.height());
         cards.push((lane, width, cols, card));
         width = resources.checked_grid_add(width, cols + 5)?;

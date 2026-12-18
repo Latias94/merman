@@ -1,4 +1,5 @@
-use super::{AsciiColorMode, AsciiProjection, AsciiRenderOptions, OverflowPolicy, parse, render};
+use super::git_graph_tracks::{parse, render};
+use merman_ascii::{AsciiColorMode, AsciiProjection, AsciiRenderOptions, OverflowPolicy};
 #[test]
 fn all_projections_are_clean_and_have_stable_extents() {
     let samples = [

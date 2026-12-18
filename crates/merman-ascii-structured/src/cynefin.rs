@@ -85,7 +85,7 @@ fn visual(
             body: &items[index],
             ..Default::default()
         }
-        .layout(size, options, &resources)?;
+        .layout_padded(size, options, &resources)?;
         cards.push(card);
     }
     let title = if let Some(title) = &model.title {

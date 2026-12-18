@@ -408,11 +408,7 @@ fn structured_text_resource_admission_observes_cancellation_before_layout_work_f
             resources,
         )
         .expect_err("scheduled cancellation must precede structured-text work exhaustion");
-        let expected_phase = if diagram_type == "gantt" {
-            OperationPhase::Semantic
-        } else {
-            OperationPhase::Layout
-        };
+        let expected_phase = OperationPhase::Layout;
         assert!(
             matches!(
                 cancelled,

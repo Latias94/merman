@@ -166,7 +166,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "diagram_type": "cynefin",
     "display_name": "Cynefin",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -188,9 +188,9 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "does not draw two-dimensional Cynefin framework region geometry"
+      "transitions appear below the domain grid"
     ]
   },
   {
@@ -228,7 +228,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "diagram_type": "eventmodeling",
     "display_name": "Event Modeling",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -250,9 +250,9 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "does not draw two-dimensional Event Modeling swimlane timeline geometry"
+      "wide sequences can exceed the viewport"
     ]
   },
   {
@@ -386,7 +386,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "diagram_type": "ishikawa",
     "display_name": "Ishikawa",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -408,16 +408,16 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "outline output does not draw fishbone spine-and-rib geometry"
+      "branch spacing follows terminal cell widths"
     ]
   },
   {
     "diagram_type": "journey",
     "display_name": "Journey",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -439,16 +439,16 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "does not draw Mermaid journey chart geometry"
+      "ratings use discrete terminal cells"
     ]
   },
   {
     "diagram_type": "json",
     "display_name": "JSON / YAML",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -470,16 +470,16 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "outline output does not draw Mermaid 13 two-dimensional box-and-edge JSON geometry"
+      "browser styles and color swatches are omitted"
     ]
   },
   {
     "diagram_type": "kanban",
     "display_name": "Kanban",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -501,16 +501,16 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "drag and board presentation metadata are not terminal output"
+      "nested groups share the available column width"
     ]
   },
   {
     "diagram_type": "mindmap",
     "display_name": "Mindmap",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -532,9 +532,9 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "icons and rich browser node shapes are disclosed as text rather than styled"
+      "node shapes use terminal glyphs"
     ]
   },
   {
@@ -603,7 +603,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "diagram_type": "quadrantchart",
     "display_name": "Quadrant",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -625,16 +625,16 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "does not draw two-dimensional scatter plot or quadrant box geometry"
+      "nearby coordinates can share a cell"
     ]
   },
   {
     "diagram_type": "radar",
     "display_name": "Radar",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -656,16 +656,16 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "does not draw polar graticule or polygon radar geometry"
+      "bars use a common scale in terminal cells"
     ]
   },
   {
     "diagram_type": "railroad",
     "display_name": "Railroad",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -687,9 +687,9 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "outline output does not draw two-dimensional track-and-loop railroad geometry"
+      "nested alternatives can produce wide tracks"
     ]
   },
   {
@@ -728,7 +728,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "diagram_type": "sankey",
     "display_name": "Sankey",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -750,9 +750,9 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "does not draw proportional curved flow-band SVG geometry"
+      "flow widths use discrete terminal cells"
     ]
   },
   {
@@ -858,7 +858,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "diagram_type": "timeline",
     "display_name": "Timeline",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -880,16 +880,16 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "does not draw Mermaid timeline geometry"
+      "milestone spacing follows label widths"
     ]
   },
   {
     "diagram_type": "treeView",
     "display_name": "TreeView",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -911,16 +911,16 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "outline output does not claim two-dimensional diagram geometry"
+      "icons and styles depend on terminal glyphs"
     ]
   },
   {
     "diagram_type": "treemap",
     "display_name": "Treemap",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -942,9 +942,9 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "outline output does not draw area-packed rectangle geometry"
+      "small regions have limited space for labels"
     ]
   },
   {
@@ -982,7 +982,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "diagram_type": "venn",
     "display_name": "Venn",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -1004,16 +1004,16 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "does not draw proportional overlapping circle SVG geometry"
+      "bar lengths approximate relative sizes"
     ]
   },
   {
     "diagram_type": "wardley",
     "display_name": "Wardley",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -1035,9 +1035,9 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "does not draw two-dimensional value-chain and evolution map geometry"
+      "coordinates are rounded to terminal cells"
     ]
   },
   {

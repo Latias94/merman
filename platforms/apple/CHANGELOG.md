@@ -13,6 +13,8 @@ The format is based on Keep a Changelog, and this package follows the merman wor
 
 ### Changed
 
+- ASCII and Unicode now draw 34 families without trailing record dumps and generate readable fallback text on demand.
+
 - Swift XCFramework builds prefer Shoal for 11 families. Competing labels use less vertical space and captions follow curved edges more closely.
 - Omitting `svg.profile` keeps Mermaid 12.4.1 Parity. Try Auto with `try client.renderSvg(source: source, optionsJson: #"{"svg":{"profile":"auto"}}"#)`.
 - Auto selects Compact for plain diagrams and Parity for explicit HTML labels, Sankey gradients and hand-drawn looks. Compact draws sharper Class borders.

@@ -1,9 +1,38 @@
 //! Canonical model preparation and complexity admission for terminal output.
 
 use crate::operation::AsciiExecution;
+#[cfg(any(
+    feature = "diagram-git-graph",
+    all(
+        test,
+        any(
+            feature = "diagram-class",
+            feature = "diagram-flowchart",
+            feature = "diagram-swimlane",
+            feature = "diagram-sequence",
+            feature = "diagram-architecture",
+            feature = "diagram-gantt"
+        )
+    )
+))]
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
 use crate::{AsciiDiagram, AsciiSourceContext, Result};
 use merman_model::SemanticDiagramModel;
+#[cfg(any(
+    feature = "diagram-class",
+    feature = "diagram-git-graph",
+    all(
+        test,
+        any(
+            feature = "diagram-class",
+            feature = "diagram-flowchart",
+            feature = "diagram-swimlane",
+            feature = "diagram-sequence",
+            feature = "diagram-architecture",
+            feature = "diagram-gantt"
+        )
+    )
+))]
 use merman_model::resources::ModelComplexity;
 
 pub(crate) fn prepare_model<'a>(
@@ -139,6 +168,20 @@ pub(crate) fn prepare_model<'a>(
     })
 }
 
+#[cfg(any(
+    feature = "diagram-git-graph",
+    all(
+        test,
+        any(
+            feature = "diagram-class",
+            feature = "diagram-flowchart",
+            feature = "diagram-swimlane",
+            feature = "diagram-sequence",
+            feature = "diagram-architecture",
+            feature = "diagram-gantt"
+        )
+    )
+))]
 pub(super) fn complexity(
     model: &AsciiDiagram<'_>,
     resources: &ResourceContext,

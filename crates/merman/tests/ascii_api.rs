@@ -39,7 +39,7 @@ fn deeply_nested_flowchart(depth: usize) -> String {
 
 #[cfg(feature = "diagram-git-graph")]
 #[test]
-fn gitgraph_facade_preserves_actual_projection_and_keyed_parent_records() {
+fn gitgraph_facade_preserves_actual_projection_and_merge_parents() {
     let body = "gitGraph LR:\ncommit id:\"A\"\nbranch feature\ncommit id:\"F\"\ncheckout main\ncommit id:\"B\"\nmerge feature id:\"M\" tag:\"v1\"\n";
     for (parallel, width) in [(false, 80), (false, 20), (true, 80)] {
         let source = if parallel {
@@ -72,15 +72,16 @@ fn gitgraph_facade_preserves_actual_projection_and_keyed_parent_records() {
         );
         assert_eq!(output.fallback.attempted, width == 20);
         assert!(output.emitted_extent.width <= width);
-        let records: String = output
-            .text
-            .split_once("GitGraph records")
-            .unwrap()
-            .1
-            .split_whitespace()
-            .collect();
-        assert_eq!(records.matches("[commit]").count(), 4);
-        assert!(records.contains("parents=[\"B\",\"F\"]"));
+        let text = output.text.as_str();
+        let compact: String = text.split_whitespace().collect();
+        assert!(!text.contains("GitGraph records"));
+        for field in ["main", "feature", "A", "F", "B", "M", "v1"] {
+            assert!(compact.contains(field), "{text}");
+        }
+        if parallel || width == 20 {
+            assert_eq!(compact.matches("Commit").count(), 4);
+            assert!(compact.contains("ParentBParentF"), "{text}");
+        }
     }
 }
 
@@ -204,7 +205,7 @@ fn facade_ascii_keeps_source_label_entities_in_primary_and_narrow_fallback() {
                 .lines()
                 .map(|line| line.strip_prefix("  ").unwrap_or(line))
                 .collect();
-            for expected in ["labelSources", "request", "returns &lt;T&gt;"] {
+            for expected in ["request", "&lt;T&gt;", "returns &lt;T&gt;"] {
                 assert!(
                     flattened.contains(expected),
                     "missing {expected:?}: {}",
@@ -312,8 +313,11 @@ fn packet_facade_retains_source_geometry_policy_and_actual_projection() {
         assert_eq!(output.projection.as_str(), projection);
         assert!(output.text.contains("Header"));
         if width == "16" {
-            assert!(output.text.contains("7..0"), "{}", output.text);
-            assert!(output.text.contains("15..8"));
+            assert!(
+                output.text.contains("5 4 3 2 1 0 9 8 7 6 5 4 3 2 1 0"),
+                "{}",
+                output.text
+            );
             assert!(output.text.contains("|     Body      |    Header     |"));
         }
     }
@@ -321,7 +325,7 @@ fn packet_facade_retains_source_geometry_policy_and_actual_projection() {
 
 #[cfg(all(feature = "presentation", feature = "diagram-gantt"))]
 #[test]
-fn gantt_ascii_matches_canonical_and_presentation_schedules_records_and_reports() {
+fn gantt_ascii_matches_canonical_and_presentation_schedules_readings_and_reports() {
     let body = concat!(
         "gantt\ntitle Release plan\naccTitle: Delivery plan\n",
         "dateFormat YYYY-MM-DD\naxisFormat %d\ntodayMarker off\n",
@@ -336,8 +340,7 @@ fn gantt_ascii_matches_canonical_and_presentation_schedules_records_and_reports(
         } else {
             body.to_string()
         };
-        let mut expected_records = None;
-        for width in [59, 60] {
+        for width in [20, 59, 60] {
             let semantic = renderer
                 .parse_semantic(&source, OperationControl::new())
                 .unwrap()
@@ -345,30 +348,9 @@ fn gantt_ascii_matches_canonical_and_presentation_schedules_records_and_reports(
             let merman::model::SemanticDiagramModel::Gantt(model) = semantic.model() else {
                 panic!("expected canonical Gantt model");
             };
-            let scheduled_fields: Vec<_> = model
-                .tasks
-                .iter()
-                .map(|task| {
-                    vec![
-                        format!("startTime:{}", task.start_ms),
-                        format!("endTime:{}", task.end_ms),
-                        format!(
-                            "renderEndTime:{}",
-                            serde_json::to_string(&task.render_end_ms).unwrap()
-                        ),
-                        format!(
-                            "startConstraint:{}",
-                            serde_json::to_string(&task.start_constraint).unwrap()
-                        ),
-                        format!(
-                            "endConstraint:{}",
-                            serde_json::to_string(&task.end_constraint).unwrap()
-                        ),
-                        format!("raw:{}", serde_json::to_string(&task.raw).unwrap()),
-                    ]
-                })
-                .collect();
-            assert_eq!(scheduled_fields.len(), 3);
+            assert_eq!(model.tasks.len(), 3);
+            assert_eq!(model.tasks[0].end_ms, model.tasks[1].start_ms);
+            assert_eq!(model.tasks[1].end_ms, model.tasks[2].start_ms);
             let presentation = renderer
                 .prepare_presentation(&source, OperationControl::new())
                 .unwrap()
@@ -396,7 +378,7 @@ fn gantt_ascii_matches_canonical_and_presentation_schedules_records_and_reports(
                 "compact {compact_mode}, width {width}"
             );
             assert_eq!(canonical.report(), full.report());
-            let fallback = !compact_mode && width < 60;
+            let fallback = width == 20;
             assert_eq!(full.family, "gantt");
             assert_eq!(full.encoding.as_str(), "plain");
             assert_eq!(full.requested_graph_presentation.as_str(), "strict");
@@ -413,7 +395,7 @@ fn gantt_ascii_matches_canonical_and_presentation_schedules_records_and_reports(
             );
             assert_eq!(
                 full.projection.as_str(),
-                if compact_mode || fallback {
+                if fallback {
                     "structured_text"
                 } else {
                     "diagrammatic"
@@ -421,120 +403,34 @@ fn gantt_ascii_matches_canonical_and_presentation_schedules_records_and_reports(
             );
             assert!(!full.emitted_overflowed);
             assert!(full.emitted_extent.width <= width);
-            assert_eq!(
-                full.text.contains("Gantt timeline (elapsed time)"),
-                !compact_mode && !fallback
-            );
-
-            // Remove only presentation continuation indents, preserving authored spaces.
-            let mut records: Vec<String> = Vec::new();
-            for line in full.text.lines() {
-                if let Some(continuation) = line.strip_prefix("  ")
-                    && let Some(record) = records.last_mut()
-                {
-                    record.push_str(continuation);
-                } else {
-                    records.push(line.to_string());
-                }
+            let compact: String = full.text.split_whitespace().collect();
+            assert!(!compact.contains("Ganttrecords"));
+            for field in ["Deliverywork", "Buildphase", "Reviewphase"] {
+                assert!(compact.contains(field), "missing {field}: {compact}");
             }
-            let records: Vec<_> = records
-                .into_iter()
-                .skip_while(|record| !record.starts_with("Keys: T1..Tn"))
-                .collect();
-            assert!(
-                !records.is_empty(),
-                "missing complete records: {}",
-                full.text
-            );
-            let task_keys: Vec<_> = records
-                .iter()
-                .filter(|record| record.contains(" [task] "))
-                .map(|record| record.split_once(' ').unwrap().0)
-                .collect();
-            assert_eq!(task_keys, ["T1", "T2", "T3"]);
-            for (index, (id, label, section, start, end)) in [
-                (
-                    "build",
-                    "Build phase",
-                    "Delivery work",
-                    "2026-01-01",
-                    "2026-01-03",
-                ),
-                (
-                    "review",
-                    "Review phase",
-                    "Review work",
-                    "2026-01-03",
-                    "2026-01-04",
-                ),
-                (
-                    "ship",
-                    "Ship phase",
-                    "Delivery work",
-                    "2026-01-04",
-                    "2026-01-04",
-                ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let key = format!("T{}", index + 1);
-                assert!(records.contains(&format!(
-                    "{key} [task] id=\"{id}\" label=\"{label}\" section=\"{section}\" sectionIndex={index} order={index}"
-                )));
-                assert!(records.iter().any(|record| {
-                    record.starts_with(&format!("{key} interval (UTC): {start} -> {end}"))
-                }));
-                let details = records
-                    .iter()
-                    .find(|record| record.starts_with(&format!("{key} details: {{")))
-                    .expect("each task retains its complete details");
-                for expected in &scheduled_fields[index] {
-                    assert!(
-                        details.contains(expected),
-                        "missing {expected:?}: {details}"
-                    );
-                }
+            assert!(compact.find("Buildphase") < compact.find("Reviewphase"));
+            if fallback {
                 for field in [
-                    "type:",
-                    "classes:",
-                    "active:",
-                    "done:",
-                    "crit:",
-                    "milestone:",
-                    "vert:",
-                    "prevTaskId:",
-                    "processed:true",
-                    "manualEndTime:",
+                    "(build)",
+                    "(review)",
+                    "2026-01-01to2026-01-03",
+                    "2026-01-03to2026-01-04",
+                    "Afterbuild",
+                    "done",
+                    "active,critical",
                 ] {
-                    assert!(details.contains(field), "missing {field:?}: {details}");
+                    assert!(compact.contains(field), "missing {field}: {compact}");
                 }
-            }
-            let metadata = records
-                .iter()
-                .find(|record| record.starts_with("gantt details: {"))
-                .expect("Gantt retains complete metadata");
-            for expected in [
-                "title:\"Release plan\"",
-                "accTitle:\"Delivery plan\"",
-                "sections:[\"Delivery work\",\"Review work\",\"Delivery work\"]",
-                "dateFormat:\"YYYY-MM-DD\"",
-                "axisFormat:\"%d\"",
-                "todayMarker:\"off\"",
-                "sourceConfig:",
-            ] {
-                assert!(
-                    metadata.contains(expected),
-                    "missing {expected:?}: {metadata}"
-                );
-            }
-            if let Some(expected) = &expected_records {
-                assert_eq!(
-                    &records, expected,
-                    "record reflow must preserve all content"
-                );
             } else {
-                expected_records = Some(records);
+                assert!(
+                    compact.contains("Jan1") && compact.contains("Jan4"),
+                    "{compact}"
+                );
+            }
+            assert!(compact.contains("Shipphase") && compact.contains("Releaseplan"));
+            assert_eq!(compact.matches("Deliverywork").count(), 2);
+            if fallback {
+                assert!(compact.contains("Afterreview") && compact.contains("milestone"));
             }
         }
     }
@@ -542,7 +438,7 @@ fn gantt_ascii_matches_canonical_and_presentation_schedules_records_and_reports(
 
 #[cfg(feature = "diagram-gantt")]
 #[test]
-fn gantt_ascii_uses_structured_text_primary_for_empty_zero_span_and_vertical_sources() {
+fn gantt_ascii_reports_empty_vertical_and_narrow_milestone_schedules() {
     for source in [
         "gantt\nsection Empty work\n",
         "gantt\ndateFormat YYYY-MM-DD\nsection Delivery work\nRelease marker: milestone, marker, 2026-01-01, 0d\n",
@@ -564,24 +460,30 @@ fn gantt_ascii_uses_structured_text_primary_for_empty_zero_span_and_vertical_sou
             panic!("expected Gantt ASCII output");
         };
         assert_eq!(output.projection.as_str(), "structured_text");
-        assert_eq!(output.outcome, AsciiOutputOutcome::Primary);
-        assert!(!output.fallback.attempted);
-        assert_eq!(output.primary_overflowed, Some(false));
+        let overflow = source.contains("milestone");
+        let expected = if overflow {
+            AsciiOutputOutcome::Fallback
+        } else {
+            AsciiOutputOutcome::Primary
+        };
+        assert_eq!(output.outcome, expected);
+        assert_eq!(output.fallback.attempted, overflow);
+        assert_eq!(output.primary_overflowed, Some(overflow));
         assert!(!output.emitted_overflowed);
         assert!(output.emitted_extent.width <= 10);
         let compact: String = output.text.split_whitespace().collect();
-        assert!(compact.contains("ganttdetails:{"));
         if source.contains("marker,") {
-            assert!(compact.contains("T1[task]id=\"marker\""));
-            assert!(compact.contains("T1details:{"));
-            assert!(compact.contains("T1interval(UTC):2026-01-01->"));
+            assert!(compact.contains("(marker)"));
+            assert!(compact.contains("2026-01-01to"));
+        } else {
+            assert!(compact.contains("Notasks"));
         }
     }
 }
 
 #[cfg(all(feature = "presentation", feature = "diagram-pie"))]
 #[test]
-fn pie_ascii_matches_canonical_and_presentation_records_and_projection() {
+fn pie_ascii_matches_canonical_and_presentation_readings_and_projection() {
     for (dogs, cats, primary_projection) in [(386, 85, "diagrammatic"), (0, 0, "structured_text")] {
         let source = format!("pie showData\ntitle Pets\n\"Dogs\": {dogs}\n\"Cats\": {cats}\n");
         let renderer = Renderer::new();
@@ -639,25 +541,26 @@ fn pie_ascii_matches_canonical_and_presentation_records_and_projection() {
             assert!(!full.emitted_overflowed);
             assert!(full.emitted_extent.width <= width);
             let compact: String = full.text.split_whitespace().collect();
-            for expected in [
-                format!("P1label=\"Dogs\"value={dogs}"),
-                format!("P2label=\"Cats\"value={cats}"),
-                "Pets".to_string(),
-            ] {
-                assert!(
-                    compact.contains(&expected),
-                    "missing {expected:?}: {}",
-                    full.text
-                );
+            assert!(compact.starts_with("Pets"), "{compact}");
+            let (dog_row, cat_row) = compact.split_once("Cats").unwrap();
+            assert!(
+                dog_row.contains("Dogs") && dog_row.ends_with(&dogs.to_string()),
+                "{compact}"
+            );
+            assert!(
+                cat_row.starts_with(&cats.to_string()) || cat_row.ends_with(&cats.to_string()),
+                "{compact}"
+            );
+            if width == 80 && dogs > 0 {
+                assert!(dog_row.contains("82%") && cat_row.contains("18%"));
             }
-            assert!(compact.find("P1label=").unwrap() < compact.find("P2label=").unwrap());
         }
     }
 }
 
 #[cfg(all(feature = "presentation", feature = "diagram-c4"))]
 #[test]
-fn c4_ascii_matches_canonical_and_presentation_records_and_projection() {
+fn c4_ascii_matches_canonical_and_presentation_readings_and_projection() {
     let source = concat!(
         "C4Dynamic\n",
         "Person(user, \"Customer\")\n",
@@ -712,9 +615,10 @@ fn c4_ascii_matches_canonical_and_presentation_records_and_projection() {
         assert!(full.emitted_extent.width <= width);
         let compact: String = full.text.split_whitespace().collect();
         for expected in [
-            "E1[relationship]type=\"rel_b\"source=[S2]alias=\"api\"target=[S1]alias=\"user\"heads=sourcerender-number=1",
-            "S2techn={text:\"Rust\"}",
-            "parentBoundary=[B2]alias=\"zone\"",
+            "Customer",
+            "API",
+            "Services",
+            "Rust",
             "Servesrequests",
             "Replies",
             "HTTPS",
@@ -730,7 +634,7 @@ fn c4_ascii_matches_canonical_and_presentation_records_and_projection() {
 
 #[cfg(all(feature = "presentation", feature = "diagram-architecture"))]
 #[test]
-fn architecture_ascii_matches_canonical_and_presentation_records_and_projection() {
+fn architecture_ascii_matches_canonical_and_presentation_readings_and_projection() {
     let source = concat!(
         "architecture-beta\n",
         "service api(server)[API]\n",
@@ -795,12 +699,7 @@ fn architecture_ascii_matches_canonical_and_presentation_records_and_projection(
             assert!(full.emitted_extent.width <= width);
         }
         let compact: String = full.text.split_whitespace().collect();
-        for expected in [
-            "N1[service]id=\"api\"title=\"API\"",
-            "N2[service]id=\"db\"title=\"Database\"",
-            "E1lhs=[N1]id=\"api\"lhsDir=\"R\"lhsInto=null",
-            "E1rhs=[N2]id=\"db\"rhsDir=\"L\"rhsInto=true",
-        ] {
+        for expected in ["API", "Database", "server", "database"] {
             assert!(
                 compact.contains(expected),
                 "missing {expected:?}: {}",
@@ -812,7 +711,7 @@ fn architecture_ascii_matches_canonical_and_presentation_records_and_projection(
 
 #[cfg(all(feature = "presentation", feature = "diagram-zenuml"))]
 #[test]
-fn zenuml_ascii_matches_canonical_and_presentation_records_and_projection() {
+fn zenuml_ascii_matches_canonical_and_presentation_readings_and_projection() {
     let source = "zenuml\nAlice->Bob: Hello\nBob-->Alice: Reply\n";
     let renderer = Renderer::new();
     for width in [None, Some(10)] {
@@ -872,18 +771,7 @@ fn zenuml_ascii_matches_canonical_and_presentation_records_and_projection() {
             assert!(full.emitted_extent.width <= width);
         }
         let compact: String = full.text.split_whitespace().collect();
-        for expected in [
-            "P1[participant]name=\"Alice\"",
-            "P2[participant]name=\"Bob\"",
-            "S1[message]id=\"zenuml-statement-0\"parent=nullsection=nullfrom=[P1]name=\"Alice\"to=[P2]name=\"Bob\"style=asynchronousassignment=nulllabel=\"Hello\"bodyCount=0",
-            "S2[return]id=\"zenuml-statement-1\"parent=nullsection=nullfrom=[P2]name=\"Bob\"to=[P1]name=\"Alice\"label=\"Reply\"",
-            "S1details:{",
-            "S2details:{",
-            "explicit_from:\"Alice\"",
-            "explicit_to:\"Alice\"",
-            "span:{",
-            "occurrences:[",
-        ] {
+        for expected in ["Alice", "Bob", "Hello", "Reply"] {
             assert!(
                 compact.contains(expected),
                 "missing {expected:?}: {}",
@@ -895,7 +783,7 @@ fn zenuml_ascii_matches_canonical_and_presentation_records_and_projection() {
 
 #[cfg(all(feature = "presentation", feature = "diagram-requirement"))]
 #[test]
-fn requirement_ascii_matches_canonical_and_presentation_records_and_projection() {
+fn requirement_ascii_matches_canonical_and_presentation_readings_and_projection() {
     let source = concat!(
         "---\ntitle: Traceability\n---\n",
         "requirementDiagram\n",
@@ -941,7 +829,7 @@ fn requirement_ascii_matches_canonical_and_presentation_records_and_projection()
             assert_eq!(canonical.text, full.text, "width {width}: {source}");
             assert_eq!(canonical.report(), full.report());
             assert_eq!(full.family, "requirement");
-            let fallback_expected = width == 4 && primary_projection == "diagrammatic";
+            let fallback_expected = width < 18 && primary_projection == "diagrammatic";
             assert_eq!(
                 full.outcome,
                 if fallback_expected {
@@ -960,25 +848,27 @@ fn requirement_ascii_matches_canonical_and_presentation_records_and_projection()
             );
             assert!(full.emitted_extent.width <= width);
             let compact: String = full.text.split_whitespace().collect();
-            for expected in [
-                "name=\"req\"id=\"R-1\"",
-                "text=\"Loginrequired\"risk=\"High\"verifyMethod=\"Test\"",
-                "N1[element]name=\"sys\"type=\"service\"docRef=\"spec.md\"",
-                "Traceability",
+            for field in [
+                "req",
+                "R-1",
+                "Loginrequired",
+                "risk:high",
+                "verify:test",
+                "sys",
+                "service",
+                "spec.md",
+                "satisfies",
             ] {
-                assert!(
-                    compact.contains(expected),
-                    "missing {expected:?}: {}",
-                    full.text
-                );
+                assert!(compact.contains(field), "missing {field}: {compact}");
             }
-            if primary_projection == "structured_text" {
-                assert!(
-                    compact
-                        .contains("source=[](unresolved)name=\"missing\"target=[R1]name=\"req\"")
-                );
-            } else {
-                assert!(compact.contains("source=[N1]name=\"sys\"target=[R1]name=\"req\""));
+            if primary_projection == "structured_text" || fallback_expected {
+                let source = if primary_projection == "structured_text" {
+                    "missing"
+                } else {
+                    "sys"
+                };
+                assert!(compact.contains(&format!("{source}satisfies")), "{compact}");
+                assert!(compact.ends_with("req"), "{compact}");
             }
         }
     }

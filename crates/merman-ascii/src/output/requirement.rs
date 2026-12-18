@@ -1,13 +1,5 @@
 use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
 
-const _: fn(
-    &merman_model::families::requirement::RequirementDiagramModel,
-    &crate::AsciiRenderOptions,
-    crate::options::GraphLayoutPolicy,
-    crate::AsciiSourceContext<'_>,
-    crate::operation::AsciiExecution<'_>,
-) -> crate::Result<RenderedPrimary> = super::retained::render_requirement;
-
 pub(crate) fn render_primary(
     model: &merman_model::families::requirement::RequirementDiagramModel,
     ctx: FamilyContext<'_>,
@@ -96,11 +88,18 @@ fn reading<'a>(
     Ok(doc)
 }
 
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(test)]
+use super::Result;
+#[cfg(test)]
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
-use super::{AsciiDiagram, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
+#[cfg(test)]
 use merman_ascii_graph::RequirementIdentities;
 
+#[cfg(test)]
 pub(super) fn write_if_requirement(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -189,6 +188,7 @@ pub(super) fn write_if_requirement(
     Ok(true)
 }
 
+#[cfg(test)]
 fn reference(
     name: &str,
     identities: &RequirementIdentities<'_>,
@@ -214,6 +214,7 @@ fn reference(
     record.quoted(name)
 }
 
+#[cfg(test)]
 fn disclose_identity(
     name: &str,
     identities: &RequirementIdentities<'_>,

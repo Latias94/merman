@@ -26,9 +26,7 @@ pub fn render_fallback(
             doc.indented(1, &actor.description)?;
         }
         for (key, value) in &actor.properties {
-            if let Some(value) = value.as_str() {
-                doc.line(&format!("{key}: {value}"))?;
-            }
+            doc.property(0, key, value)?;
         }
     }
     for message in &model.messages {

@@ -211,12 +211,7 @@ fn mindmap_circle_preserves_its_shape_without_a_details_tail() {
         edges: Vec::new(),
     }));
 
-    for expected in ["((Root))"] {
-        assert!(
-            rendered.contains(expected),
-            "missing {expected}: {rendered}"
-        );
-    }
+    assert!(rendered.contains("((Root))"), "{rendered}");
     assert!(!rendered.contains("bytes="));
 }
 
@@ -254,7 +249,7 @@ fn mindmap_tree_quotes_labels_that_would_lose_text_or_forge_annotations() {
         ("Root (cycle)", "\"Root (cycle)\""),
         ("Details:", "\"Details:\""),
         ("|-- fake child", "\"|-- fake child\""),
-        ("before\u{202e}after", r#""before\u{202e}after""#),
+        ("before\u{202e}after", r#""before\u{202E}after""#),
     ] {
         let mut root = mindmap_node("root", label, 0);
         if !label.is_empty() {

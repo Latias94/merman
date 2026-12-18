@@ -1,4 +1,4 @@
-//! Source-index identities and complete GitGraph records, including detached models.
+//! GitGraph tracks and reading fallback.
 
 use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
 
@@ -8,29 +8,33 @@ pub(crate) fn render_primary(
 ) -> crate::Result<RenderedPrimary> {
     let options = &ctx.policies.options;
 
-    if model.commits.is_empty() {
-        return super::retained::render_git_graph(model, options, ctx.source, ctx.execution);
-    }
     let resources = ctx
         .execution
         .new_resource_context(merman_model::OperationPhase::Layout);
     merman_ascii_structured::validate_git_graph_commit_types(&model.commits, &resources)?;
     super::preflight_semantic_model(&AsciiDiagram::GitGraph(model), ctx.source, ctx.execution)?;
-    let (text, projection) = merman_ascii_structured::render_git_graph_overview(
-        model,
-        options,
-        ctx.source.semantic_config,
-        &resources,
-        ctx.execution,
-    )?;
-    if projection == crate::AsciiProjection::Diagrammatic {
-        return Ok(RenderedPrimary::diagrammatic(text));
+    if !model.commits.is_empty() {
+        let (text, projection) = merman_ascii_structured::render_git_graph_overview(
+            model,
+            options,
+            ctx.source.semantic_config,
+            &resources,
+            ctx.execution,
+        )?;
+        if projection == crate::AsciiProjection::Diagrammatic {
+            return Ok(RenderedPrimary::diagrammatic(text));
+        }
     }
     let mut doc = ctx.reading(ctx.execution.max_width().unwrap_or(100))?;
     describe(model, &mut doc)?;
-    RenderedPrimary::reading(doc)
+    let mut primary = RenderedPrimary::reading(doc)?;
+    if options.color_mode == crate::AsciiColorMode::Html {
+        primary.text = crate::safe_text::encode_safe_html_document(&primary.text, &resources)?;
+    }
+    Ok(primary)
 }
-use super::{AsciiDiagram, Result};
+use super::AsciiDiagram;
+use super::Result;
 use merman_model::families::git_graph::GitGraphDiagramModel;
 fn describe(
     model: &GitGraphDiagramModel,
@@ -71,6 +75,7 @@ pub(crate) fn render_fallback(
     describe(model, &mut doc)?;
     doc.finish()
 }
+#[cfg(test)]
 pub(super) fn write_if_git_graph(
     model: &AsciiDiagram<'_>,
     _source: crate::AsciiSourceContext<'_>,

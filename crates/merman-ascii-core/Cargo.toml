@@ -58,6 +58,7 @@ test-support = []
 merman-model = { workspace = true, features = ["terminal-text", "html-entities"] }
 merman-theme-contract.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 unicode-segmentation.workspace = true
 unicode-width = { workspace = true, features = ["cjk"] }
@@ -65,4 +66,3 @@ unicode-width = { workspace = true, features = ["cjk"] }
 [dev-dependencies]
 merman-model = { workspace = true, features = ["test-support"] }
 merman-theme-contract = { workspace = true, features = ["presets"] }
-serde_json.workspace = true

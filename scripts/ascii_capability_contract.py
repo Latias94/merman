@@ -35,45 +35,7 @@ ASCII_REPORT = {
 ASCII_ENCODINGS = ["plain", "ansi16", "ansi256", "truecolor", "html"]
 ASCII_WIDTH_PROFILES = ["unicode", "cjk"]
 
-ASCII_DIAGRAMMATIC_FAMILIES = {
-    "agentflow",
-    "architecture",
-    "block",
-    "c4",
-    "class",
-    "er",
-    "flowchart",
-    "gantt",
-    "gitgraph",
-    "packet",
-    "pie",
-    "requirement",
-    "sequence",
-    "state",
-    "swimlane",
-    "usecase",
-    "xychart",
-    "zenuml",
-}
-ASCII_SUMMARY_FAMILIES = {
-    "cynefin",
-    "eventmodeling",
-    "info",
-    "ishikawa",
-    "journey",
-    "json",
-    "kanban",
-    "mindmap",
-    "quadrantchart",
-    "radar",
-    "railroad",
-    "sankey",
-    "timeline",
-    "treeView",
-    "treemap",
-    "venn",
-    "wardley",
-}
+ASCII_SUMMARY_FAMILIES = ["info"]
 ASCII_COMPACT_FAMILIES = {"flowchart", "sequence", "swimlane"}
 ASCII_FAMILIES = (
     "agentflow",
@@ -112,6 +74,7 @@ ASCII_FAMILIES = (
     "xychart",
     "zenuml",
 )
+ASCII_DIAGRAMMATIC_FAMILIES = set(ASCII_FAMILIES).difference(ASCII_SUMMARY_FAMILIES)
 ASCII_DETECTED_TYPE_MAPPINGS = (
     ("agentflow", "agentflow"),
     ("architecture", "architecture"),

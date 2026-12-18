@@ -20,6 +20,7 @@ pub struct CardLayout {
     top: String,
     rows: Vec<Option<(String, Role)>>,
     glyphs: Glyphs,
+    inset: usize,
     corners: [char; 4],
 }
 
@@ -30,10 +31,29 @@ impl Card<'_> {
         options: &AsciiRenderOptions,
         resources: &ResourceContext,
     ) -> Result<CardLayout> {
-        if cols < 3 {
+        self.layout_with_inset(cols, 1, options, resources)
+    }
+
+    pub fn layout_padded(
+        &self,
+        cols: usize,
+        options: &AsciiRenderOptions,
+        resources: &ResourceContext,
+    ) -> Result<CardLayout> {
+        self.layout_with_inset(cols, 2, options, resources)
+    }
+
+    fn layout_with_inset(
+        &self,
+        cols: usize,
+        inset: usize,
+        options: &AsciiRenderOptions,
+        resources: &ResourceContext,
+    ) -> Result<CardLayout> {
+        if cols <= 2 * inset {
             return Err(AsciiError::InvalidOption {
                 field: "card",
-                message: "a card requires at least three columns",
+                message: "a card requires at least one inner text column",
             });
         }
         let glyphs = Glyphs::new(options);
@@ -47,7 +67,7 @@ impl Card<'_> {
         )?;
         let mut rows = Vec::new();
         let mut append = |text: &str, role: Role, divide: bool| -> Result<()> {
-            let lines = wrap(text, cols - 2, options, resources)?;
+            let lines = wrap(text, cols - 2 * inset, options, resources)?;
             let divider = divide && self.dividers && !rows.is_empty();
             let added = resources.checked_grid_add(lines.len(), usize::from(divider))?;
             resources.grid_extent(cols, resources.checked_grid_add(rows.len() + 2, added)?)?;
@@ -82,6 +102,7 @@ impl Card<'_> {
             top,
             rows,
             glyphs,
+            inset,
             corners,
         })
     }
@@ -114,10 +135,15 @@ impl CardLayout {
             canvas.try_set_role(origin.x, at, left_edge, border)?;
             canvas.try_set_role(right, at, right_edge, border)?;
             match row {
-                Some((text, Role::Title)) => {
-                    canvas.write_text_style(origin.x + 1, at, text, CanvasStyle::bold_title())?
+                Some((text, Role::Title)) => canvas.write_text_style(
+                    origin.x + self.inset,
+                    at,
+                    text,
+                    CanvasStyle::bold_title(),
+                )?,
+                Some((text, role)) => {
+                    canvas.write_text_role(origin.x + self.inset, at, text, *role)?
                 }
-                Some((text, role)) => canvas.write_text_role(origin.x + 1, at, text, *role)?,
                 None => {
                     for col in origin.x + 1..right {
                         canvas.try_set_role(col, at, self.glyphs.horizontal, border)?;

@@ -36,10 +36,14 @@ pub(crate) fn render_fallback(
     doc.finish()
 }
 
+#[cfg(test)]
 use super::record::SemanticRecordWriter;
+#[cfg(test)]
 use super::{AsciiDiagram, Result, flatten_json_value};
+#[cfg(test)]
 use crate::AsciiSourceContext;
 
+#[cfg(test)]
 pub(super) fn write_if_packet(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,

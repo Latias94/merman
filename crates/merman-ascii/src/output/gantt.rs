@@ -119,19 +119,17 @@ fn read_schedule(
     Ok(())
 }
 
+#[cfg(test)]
+use super::AsciiDiagram;
+use super::Result;
+#[cfg(test)]
 use super::record::{RecordWriter, SemanticRecordWriter, sorted_map_entries, write_plain_record};
-use super::{AsciiDiagram, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
+#[cfg(test)]
 use merman_model::time::LocalTimeZone;
 
-const _: fn(
-    GanttTerminalView<'_>,
-    &crate::AsciiRenderOptions,
-    &LocalTimeZone,
-    AsciiSourceContext<'_>,
-    crate::operation::AsciiExecution<'_>,
-) -> Result<RenderedPrimary> = super::retained::render_gantt;
-
+#[cfg(test)]
 pub(super) fn write_if_gantt(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -432,7 +430,7 @@ mod tests {
             .map(|primary| primary.text)
         };
         let text = render(AsciiResourcePolicy::unbounded()).unwrap();
-        let topology_bytes = text.split_once("\n\nGantt records").unwrap().0.len();
+        let topology_bytes = text.split_once("\n\nGantt records").unwrap().0.len() + 1;
         let policy = AsciiResourcePolicy::unbounded();
         let peak = topology_bytes + text.len();
         for limit in [peak - 1, peak] {
@@ -554,7 +552,7 @@ mod tests {
                     })
                     .sum(),
             ),
-            (AsciiResourceLimitId::MaxGridCells, 80 * 3),
+            (AsciiResourceLimitId::MaxGridCells, 80 * 5),
             (AsciiResourceLimitId::MaxGraphemeBytes, "👩‍💻".len()),
         ] {
             let exact_policy = policy.with_limit(limit, exact).unwrap();

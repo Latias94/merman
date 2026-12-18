@@ -54,18 +54,16 @@ pub(crate) fn render_fallback(model: &PieDiagramModel, ctx: FallbackContext<'_>)
     doc.finish()
 }
 
+#[cfg(test)]
+use super::AsciiDiagram;
+use super::Result;
+#[cfg(test)]
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
-use super::{AsciiDiagram, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
 use merman_ascii_structured::ExactPieValue;
 
-const _: fn(
-    &PieDiagramModel,
-    &crate::AsciiRenderOptions,
-    AsciiSourceContext<'_>,
-    crate::operation::AsciiExecution<'_>,
-) -> Result<RenderedPrimary> = super::retained::render_pie;
-
+#[cfg(test)]
 pub(super) fn write_if_pie(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,

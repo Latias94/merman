@@ -189,6 +189,11 @@ mod tests {
         ),
         (
             "docs/rendering/ASCII_SUPPORT_MATRIX.md",
+            "diagrammatic-families",
+            "## Diagrammatic Families",
+        ),
+        (
+            "docs/rendering/ASCII_SUPPORT_MATRIX.md",
             "structured-text-outputs",
             "## Structured-Text Outputs",
         ),
@@ -266,26 +271,11 @@ mod tests {
         );
         assert_eq!(
             ascii_diagrammatic_diagram_types(),
-            &[
-                "agentflow",
-                "architecture",
-                "block",
-                "c4",
-                "class",
-                "er",
-                "flowchart",
-                "gantt",
-                "gitgraph",
-                "packet",
-                "pie",
-                "requirement",
-                "sequence",
-                "state",
-                "swimlane",
-                "usecase",
-                "xychart",
-                "zenuml",
-            ]
+            ascii_supported_diagram_types()
+                .iter()
+                .copied()
+                .filter(|family| *family != "info")
+                .collect::<Vec<_>>()
         );
     }
 
@@ -391,7 +381,7 @@ mod tests {
         assert_eq!(pie.support_level, AsciiSupportLevel::Partial);
         assert!(pie.structured_text_fallback);
         assert_eq!(pie.graph_presentations, STRICT_GRAPH_PRESENTATIONS);
-        assert_eq!(find("treeView").support_level, AsciiSupportLevel::Summary);
+        assert_eq!(find("treeView").support_level, AsciiSupportLevel::Partial);
         assert_eq!(find("gantt").support_level, AsciiSupportLevel::Partial);
         assert_eq!(
             find("gantt").primary_projection,
@@ -407,7 +397,6 @@ mod tests {
         for diagram_type in [
             "cynefin",
             "eventmodeling",
-            "info",
             "ishikawa",
             "journey",
             "json",
@@ -426,8 +415,9 @@ mod tests {
             let capability = find(diagram_type);
             assert_eq!(
                 capability.primary_projection,
-                AsciiPrimaryProjection::StructuredText
+                AsciiPrimaryProjection::Diagrammatic
             );
+            assert!(capability.structured_text_fallback);
             assert_eq!(
                 capability.semantic_coverage,
                 Some(AsciiSemanticCoverage::Partial)
@@ -637,42 +627,16 @@ mod tests {
     }
 
     #[test]
-    fn sectioned_structured_text_capabilities_disclose_injective_field_framing() {
-        for diagram_type in ["journey", "timeline"] {
-            assert!(
-                find(diagram_type)
-                    .supported_semantics
-                    .contains(&"length-framed authored report fields"),
-                "{diagram_type} should disclose its injective StructuredText field ownership",
-            );
-        }
-        assert!(
-            find("gantt")
-                .supported_semantics
-                .contains(&"quoted authored report fields")
-        );
-    }
-
-    #[test]
-    fn hierarchy_structured_text_capabilities_disclose_injective_field_framing() {
-        for diagram_type in ["kanban", "mindmap", "treeView"] {
-            assert!(
-                find(diagram_type)
-                    .supported_semantics
-                    .contains(&"length-framed authored report fields"),
-                "{diagram_type} should disclose its injective StructuredText field ownership",
-            );
-        }
-
-        assert!(
-            find("mindmap")
-                .supported_semantics
-                .contains(&"ASCII and Unicode tree connectors")
-        );
-        assert!(
-            find("kanban")
-                .supported_semantics
-                .contains(&"group parent ownership disclosure")
+    fn info_is_the_only_summary() {
+        let summaries: Vec<_> = ascii_capabilities()
+            .iter()
+            .filter(|cap| cap.support_level == AsciiSupportLevel::Summary)
+            .map(|cap| cap.diagram_type)
+            .collect();
+        assert_eq!(summaries, ["info"]);
+        assert_eq!(
+            find("info").primary_projection,
+            AsciiPrimaryProjection::StructuredText
         );
     }
 
@@ -751,10 +715,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("expected capability record for {dialect}"));
             assert_eq!(cap.diagram_type, "railroad");
             assert!(cap.is_supported());
-            assert_eq!(
-                cap.primary_projection,
-                AsciiPrimaryProjection::StructuredText
-            );
+            assert_eq!(cap.primary_projection, AsciiPrimaryProjection::Diagrammatic);
         }
 
         let swimlane = find("swimlane");

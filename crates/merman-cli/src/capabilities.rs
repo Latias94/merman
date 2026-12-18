@@ -610,6 +610,21 @@ mod tests {
     #[test]
     fn ascii_detector_mappings_preserve_public_metadata_ids() {
         let document = ascii_capability_document();
+        for capability in &document.families {
+            if capability.support_level != "unsupported" {
+                let expected = if capability.family == "info" {
+                    "structured_text"
+                } else {
+                    "diagrammatic"
+                };
+                assert_eq!(
+                    capability.primary_projection, expected,
+                    "{}",
+                    capability.family
+                );
+                assert!(capability.structured_text_fallback);
+            }
+        }
         for (detected_type, expected_family) in [
             ("gitGraph", "gitgraph"),
             ("quadrantChart", "quadrantchart"),

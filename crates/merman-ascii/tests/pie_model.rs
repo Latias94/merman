@@ -7,9 +7,6 @@ use merman_ascii::{
 };
 use merman_core::SemanticParser;
 use merman_model::families::pie::{PieDiagramModel, PieSection};
-#[cfg(feature = "all-diagrams")]
-#[path = "chart_projections.rs"]
-mod chart_projections;
 
 use merman_model::{
     MermaidConfig, OperationControl, ParsedSemanticDiagram, SemanticDiagramModel,
@@ -20,13 +17,13 @@ const SMALL: &str = "pie\ntitle Pets\n\"Dogs\": 386\n\"Cats\": 85\n";
 const TYPICAL: &str = "pie showData\ntitle Requests\n\"Read\": 7\n\"Write\": 2\n\"Delete\": 1\n";
 const DENSE: &str = "pie\ntitle Categories\n\"Direct\": 40\n\"Organic\": 20\n\"Paid\": 15\n\"Referral\": 10\n\"Email\": 5\n\"Social\": 4\n\"App\": 3\n\"QR\": 2\n\"Tiny\": 0.1\n\"Other\": 0.9\n\"Zero\": 0\n";
 
-fn parse(source: &str) -> ParsedSemanticDiagram {
+pub(super) fn parse(source: &str) -> ParsedSemanticDiagram {
     SemanticParser::new()
         .parse_diagram_sync(source)
         .expect("Pie parses")
 }
 
-fn report_with(
+pub(super) fn report_with(
     parsed: &ParsedSemanticDiagram,
     options: AsciiRenderOptions,
     viewport: AsciiViewportPolicy,
@@ -37,7 +34,7 @@ fn report_with(
     AsciiRenderer::new(options)?.render_parsed_report(parsed, viewport, control, &context, policy)
 }
 
-fn report(source: &str, options: AsciiRenderOptions, width: usize) -> AsciiOutput {
+pub(super) fn report(source: &str, options: AsciiRenderOptions, width: usize) -> AsciiOutput {
     report_with(
         &parse(source),
         options,

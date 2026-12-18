@@ -35,7 +35,7 @@ const STRUCTURED_CANDIDATES: &[StructuredCandidate] = &[
 ];
 
 #[test]
-fn structured_text_candidates_match_capability_catalog_and_dispatch() {
+fn diagrammatic_candidates_match_capability_catalog_and_dispatch() {
     let workspace_root = workspace_root();
     let engine = MermaidEngine::new();
     let supported = ascii_supported_diagram_types();
@@ -52,11 +52,12 @@ fn structured_text_candidates_match_capability_catalog_and_dispatch() {
         );
         assert_eq!(
             capability.primary_projection,
-            AsciiPrimaryProjection::StructuredText
+            AsciiPrimaryProjection::Diagrammatic
         );
-        assert_eq!(capability.support_level, AsciiSupportLevel::Summary);
+        assert_eq!(capability.support_level, AsciiSupportLevel::Partial);
         assert!(supported.contains(&candidate.capability_type));
-        assert!(!diagrammatic.contains(&candidate.capability_type));
+        assert!(capability.structured_text_fallback);
+        assert!(diagrammatic.contains(&candidate.capability_type));
 
         let source = read_fixture(&workspace_root, candidate.fixture);
         let parsed = engine
@@ -66,7 +67,7 @@ fn structured_text_candidates_match_capability_catalog_and_dispatch() {
         assert_eq!(parsed.model().kind(), candidate.render_kind);
 
         let rendered = render_model(parsed.model(), &AsciiRenderOptions::ascii())
-            .unwrap_or_else(|error| panic!("structured-text candidate should render: {error}"));
+            .unwrap_or_else(|error| panic!("diagrammatic candidate should render: {error}"));
         assert!(!rendered.is_empty(), "{}", candidate.capability_type);
     }
 }

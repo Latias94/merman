@@ -1,20 +1,40 @@
+#[cfg(any(
+    feature = "diagram-git-graph",
+    all(
+        test,
+        any(
+            feature = "diagram-flowchart",
+            feature = "diagram-swimlane",
+            feature = "diagram-sequence",
+            feature = "diagram-architecture",
+            feature = "diagram-gantt"
+        )
+    )
+))]
+use crate::AsciiSourceContext;
 use crate::color::AsciiColorMode;
 use crate::operation::AsciiExecution;
 use crate::options::TerminalWidthProfile;
-use crate::resource::{AsciiResourceLimitId, ResourceContext};
+#[cfg(any(test, feature = "diagram-git-graph"))]
+use crate::resource::AsciiResourceLimitId;
+#[cfg(test)]
+use crate::resource::ResourceContext;
 use crate::{
     AsciiDiagram, AsciiError, AsciiExtent, AsciiFallbackReason, AsciiOutputEncoding,
-    AsciiProjection, AsciiSourceContext, AsciiTrimPolicy, AsciiViewportPolicy, OverflowPolicy,
-    Result,
+    AsciiProjection, AsciiTrimPolicy, AsciiViewportPolicy, OverflowPolicy, Result,
 };
 use merman_ascii_core::output::MeasuredOutput;
 #[cfg(test)]
 use merman_ascii_core::output::OutputMetrics;
 use merman_model::OperationPhase;
 use serde::Serialize;
+#[cfg(test)]
 use serde_json::Value;
+#[cfg(test)]
 use serde_json::value::RawValue;
+#[cfg(test)]
 use std::collections::BTreeMap;
+#[cfg(test)]
 use std::io::{self, Write as IoWrite};
 
 #[cfg(feature = "diagram-agentflow")]
@@ -41,28 +61,21 @@ mod model;
 mod packet;
 #[cfg(feature = "diagram-pie")]
 mod pie;
+#[cfg(test)]
 mod record;
 #[cfg(any(feature = "diagram-class", feature = "diagram-er"))]
 mod relation;
 #[cfg(feature = "diagram-requirement")]
 mod requirement;
-#[cfg(any(
-    feature = "diagram-agentflow",
-    feature = "diagram-architecture",
-    feature = "diagram-c4",
-    feature = "diagram-requirement",
-    feature = "diagram-pie",
-    feature = "diagram-zenuml",
-    feature = "diagram-gantt",
-    feature = "diagram-git-graph"
-))]
-pub(crate) mod retained;
+#[cfg(all(test, any(feature = "diagram-architecture", feature = "diagram-gantt")))]
+mod retained;
 #[cfg(feature = "diagram-usecase")]
 mod usecase;
 #[cfg(feature = "diagram-zenuml")]
 pub(crate) mod zenuml;
 
 pub(crate) use model::prepare_model;
+#[cfg(test)]
 use record::SemanticRecordWriter;
 
 /// High-level outcome of an ASCII/Unicode render pass under the requested viewport policy.
@@ -202,7 +215,7 @@ pub(crate) struct OutputBuildContext<'a> {
     pub profile: TerminalWidthProfile,
     pub layout_profile: crate::options::AsciiLayoutProfile,
     pub policy: AsciiViewportPolicy,
-    pub execution: crate::operation::AsciiExecution<'a>,
+    pub execution: AsciiExecution<'a>,
 }
 
 /// Canonical metadata payload shared by CLI and binding transport adapters.
@@ -433,24 +446,11 @@ pub(crate) fn build_family_fallback(
             },
         });
     }
-    let legacy = || match &reading {
-        Some(primary) => reflow_text(primary.text(), max_width, profile, execution),
-        None => legacy_semantic_document(
-            family,
-            model,
-            render.source,
-            primary_extent,
-            max_width,
-            context,
-        )
-        .map(MeasuredOutput::into_text),
-    };
     let text = dispatch::render_fallback(
         model,
         merman_ascii_core::output::FallbackContext {
             family: render,
             max_width,
-            legacy: &legacy,
         },
     )?;
     let lossiness = if reading.is_some() {
@@ -622,6 +622,7 @@ pub(crate) fn build_semantic_fallback(
     )
 }
 
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-sequence")))]
 fn legacy_semantic_document(
     family: &str,
     model: &AsciiDiagram<'_>,
@@ -668,6 +669,7 @@ fn legacy_semantic_document(
     clippy::needless_bool,
     reason = "single-diagram slim feature sets leave only one active cfg branch before Ok(false)"
 )]
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-sequence")))]
 fn try_write_typed_semantic_document(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -733,6 +735,19 @@ fn try_write_typed_semantic_document(
 }
 
 /// Admits authored model and source-config depth before streaming their borrowed fields.
+#[cfg(any(
+    feature = "diagram-git-graph",
+    all(
+        test,
+        any(
+            feature = "diagram-flowchart",
+            feature = "diagram-swimlane",
+            feature = "diagram-sequence",
+            feature = "diagram-architecture",
+            feature = "diagram-gantt"
+        )
+    )
+))]
 fn preflight_semantic_model(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -758,6 +773,7 @@ fn preflight_semantic_model(
     execution.checkpoint(OperationPhase::Semantic)
 }
 
+#[cfg(test)]
 enum SemanticFallbackError {
     Cancelled(merman_model::OperationCancelled),
     Resource(AsciiError),
@@ -765,6 +781,7 @@ enum SemanticFallbackError {
 }
 
 #[derive(Serialize)]
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-sequence")))]
 struct SemanticFallbackEnvelope<'a, 'model> {
     #[serde(flatten)]
     model: &'a AsciiDiagram<'model>,
@@ -777,11 +794,13 @@ struct SemanticFallbackEnvelope<'a, 'model> {
 }
 
 #[derive(Serialize)]
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-sequence")))]
 struct SemanticFallbackTag<'a> {
     #[serde(rename = "type")]
     diagram_type: &'a str,
 }
 
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-sequence")))]
 fn semantic_fallback_projection(
     model: &AsciiDiagram<'_>,
     metadata: AsciiSourceContext<'_>,
@@ -814,6 +833,7 @@ fn semantic_fallback_projection(
 /// the detached candidate ledger can reject oversized intermediates before they reach the
 /// flattening writer. The detached ledger is admitted again by [`SemanticFallbackWriter`] when
 /// the terminal representation is constructed.
+#[cfg(test)]
 fn serialize_bounded_json<T: Serialize>(
     value: &T,
     execution: AsciiExecution<'_>,
@@ -833,6 +853,7 @@ fn serialize_bounded_json<T: Serialize>(
     Ok(writer.output)
 }
 
+#[cfg(test)]
 struct BoundedJsonWriter<'a> {
     output: Vec<u8>,
     resources: ResourceContext,
@@ -840,6 +861,7 @@ struct BoundedJsonWriter<'a> {
     error: Option<AsciiError>,
 }
 
+#[cfg(test)]
 impl BoundedJsonWriter<'_> {
     fn fail(&mut self, error: AsciiError) -> io::Result<usize> {
         self.error = Some(error);
@@ -849,6 +871,7 @@ impl BoundedJsonWriter<'_> {
     }
 }
 
+#[cfg(test)]
 impl IoWrite for BoundedJsonWriter<'_> {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.execution
@@ -886,6 +909,7 @@ impl IoWrite for BoundedJsonWriter<'_> {
     }
 }
 
+#[cfg(test)]
 fn map_semantic_fallback_error(error: AsciiError) -> SemanticFallbackError {
     match error {
         AsciiError::Cancelled(cancelled) => SemanticFallbackError::Cancelled(cancelled),
@@ -896,10 +920,12 @@ fn map_semantic_fallback_error(error: AsciiError) -> SemanticFallbackError {
     }
 }
 
+#[cfg(test)]
 struct BoundedPathBuffer {
     buffer: String,
 }
 
+#[cfg(test)]
 impl BoundedPathBuffer {
     fn try_new(root: &str, resources: &ResourceContext) -> Result<Self> {
         resources.check(AsciiResourceLimitId::MaxOutputBytes, root.len())?;
@@ -962,6 +988,7 @@ impl BoundedPathBuffer {
 }
 
 #[cfg(any(test, feature = "diagram-packet"))]
+#[cfg(test)]
 fn flatten_json_value(
     path: &str,
     value: &Value,
@@ -1020,6 +1047,7 @@ fn flatten_json_value(
 /// Flattens a bounded serialized projection while borrowing every nested value from the one
 /// policy-limited byte buffer. Objects use a sorted map of raw slices, so deterministic field
 /// ordering is retained without constructing a recursive `serde_json::Value` tree.
+#[cfg(test)]
 fn flatten_serialized_json(
     path: &str,
     bytes: &[u8],
@@ -1128,6 +1156,7 @@ fn flatten_serialized_json(
     visit(&mut path_buf, raw, lines, 0)
 }
 
+#[cfg(test)]
 fn reflow_text(
     text: &str,
     max_width: usize,
@@ -1137,6 +1166,7 @@ fn reflow_text(
     reflow_lines(text.split('\n'), max_width, profile, execution)
 }
 
+#[cfg(test)]
 fn reflow_lines<'a, I>(
     lines: I,
     max_width: usize,
@@ -1156,6 +1186,7 @@ where
 }
 
 #[cfg(all(test, feature = "diagram-timeline", feature = "diagram-git-graph"))]
+#[cfg(test)]
 fn capability_for(
     model: &merman_model::presentation::RenderSemanticModel,
 ) -> Option<crate::AsciiCapability> {
@@ -1167,6 +1198,7 @@ fn capability_for(
 }
 
 #[cfg(all(test, feature = "diagram-timeline", feature = "diagram-git-graph"))]
+#[cfg(test)]
 fn projection_for(capability: Option<crate::AsciiCapability>) -> AsciiProjection {
     match capability.map(|capability| capability.primary_projection) {
         Some(crate::AsciiPrimaryProjection::StructuredText) => AsciiProjection::StructuredText,
@@ -1398,7 +1430,7 @@ mod tests {
             merman_model::presentation::RenderSemanticModel::Timeline(Default::default());
         assert_eq!(
             projection_for(capability_for(&timeline)),
-            AsciiProjection::StructuredText
+            AsciiProjection::Diagrammatic
         );
 
         let parsed = merman_core::presentation::MermaidEngine::new()

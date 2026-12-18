@@ -106,15 +106,23 @@ pub(crate) mod er {
     }
 }
 
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(test)]
+use super::Result;
+#[cfg(test)]
 use super::record::{
     RecordPart, RecordWriter, SemanticRecordWriter, write_plain_record, write_record,
 };
-use super::{AsciiDiagram, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
+#[cfg(test)]
 use std::collections::BTreeMap;
 
+#[cfg(test)]
 type Identities<'a> = BTreeMap<&'a str, &'a str>;
 
+#[cfg(test)]
 pub(super) fn write_if_relation(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -131,6 +139,7 @@ pub(super) fn write_if_relation(
 }
 
 #[cfg(feature = "diagram-class")]
+#[cfg(test)]
 fn write_class(
     view: &merman_model::families::class::ClassTopologyView<'_>,
     source: AsciiSourceContext<'_>,
@@ -410,6 +419,7 @@ fn write_class(
 }
 
 #[cfg(feature = "diagram-class")]
+#[cfg(test)]
 fn default_class_constants() -> merman_model::families::class::ClassConstants {
     use merman_model::families::class::{
         ClassConstants, ClassLineTypeConstants, ClassRelationTypeConstants, LINE_DOTTED,
@@ -447,6 +457,7 @@ fn class_marker(marker: i32, constants: &merman_model::families::class::ClassCon
 }
 
 #[cfg(feature = "diagram-class")]
+#[cfg(test)]
 fn write_class_target(
     scope: &str,
     id: &str,
@@ -465,6 +476,7 @@ fn write_class_target(
 }
 
 #[cfg(feature = "diagram-class")]
+#[cfg(test)]
 fn class_reference(
     id: &str,
     identities: &Identities<'_>,
@@ -476,6 +488,7 @@ fn class_reference(
 }
 
 #[cfg(feature = "diagram-er")]
+#[cfg(test)]
 fn write_er(
     model: &merman_model::families::er::ErDiagramModel,
     source: AsciiSourceContext<'_>,
@@ -680,6 +693,7 @@ fn er_cardinality(value: &str) -> (&str, bool) {
     }
 }
 
+#[cfg(test)]
 fn quoted(scope: &str, text: &str, lines: &mut SemanticRecordWriter<'_>) -> Result<()> {
     write_record(
         &[
@@ -690,6 +704,7 @@ fn quoted(scope: &str, text: &str, lines: &mut SemanticRecordWriter<'_>) -> Resu
     )
 }
 
+#[cfg(test)]
 fn reference(
     id: &str,
     identities: &Identities<'_>,
@@ -703,6 +718,7 @@ fn reference(
 }
 
 #[cfg(feature = "diagram-class")]
+#[cfg(test)]
 fn write_reference_line(
     scope: &str,
     label: &str,
@@ -716,6 +732,7 @@ fn write_reference_line(
     record.finish()
 }
 
+#[cfg(test)]
 fn write_reference_list(
     scope: &str,
     label: &str,

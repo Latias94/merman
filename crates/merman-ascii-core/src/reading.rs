@@ -82,6 +82,24 @@ impl<'a> ReadingDoc<'a> {
             },
         )
     }
+    pub fn property(&mut self, depth: usize, key: &str, value: &serde_json::Value) -> Result<()> {
+        if let Some(text) = value.as_str() {
+            return self.pair(depth, key, ": ", text);
+        }
+        let complexity = merman_model::resources::ModelComplexity::try_from_json_with_checkpoint(
+            value,
+            |progress| {
+                self.resources.checkpoint()?;
+                self.resources.check_nesting_depth(progress.nesting_depth)?;
+                self.resources.check_usage(progress.items, 0)
+            },
+        )?;
+        self.resources.charge_layout_work(complexity.items)?;
+        let mut encoded = CheckedOutput::new(&self.resources);
+        encoded.write_fmt(format_args!("{value}"))?;
+        self.pair(depth, key, ": ", &encoded.finish())
+    }
+
     pub(crate) fn pair(
         &mut self,
         depth: usize,

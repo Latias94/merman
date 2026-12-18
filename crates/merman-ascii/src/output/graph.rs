@@ -114,16 +114,26 @@ pub(crate) mod swimlane {
     }
 }
 
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(all(test, feature = "diagram-state"))]
+use super::record::sorted_map_entries;
 #[cfg(feature = "diagram-state")]
-use super::record::{DetailRecord, RecordWriter, sorted_map_entries, write_plain_record};
+#[cfg(test)]
+use super::record::{DetailRecord, RecordWriter, write_plain_record};
+#[cfg(test)]
 use super::record::{RecordPart, SemanticRecordWriter, write_record};
-use super::{AsciiDiagram, AsciiError, Result};
+use super::{AsciiError, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
+#[cfg(test)]
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(test)]
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 
+#[cfg(test)]
 type Identities<'a> = HashMap<&'a str, String>;
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
@@ -166,7 +176,7 @@ fn read_flowchart(
     let mut labels = HashMap::new();
     let mut names = HashMap::new();
     for node in &model.nodes {
-        let label = node.label.as_deref().unwrap_or(&node.id);
+        let label = model.node_label_source(node).unwrap_or(&node.id);
         *names.entry(label).or_insert(0usize) += 1;
         labels.insert(node.id.as_str(), label);
     }
@@ -210,7 +220,7 @@ fn read_flowchart(
             edge.arrow.as_str()
         };
         caption.push_str(&format!("{from} {connector} {to}"));
-        if let Some(label) = &edge.label {
+        if let Some(label) = model.edge_label_source(index, edge) {
             caption.push_str(": ");
             caption.push_str(label);
         }
@@ -219,6 +229,7 @@ fn read_flowchart(
     doc.finish()
 }
 
+#[cfg(test)]
 pub(super) fn write_if_graph(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -235,6 +246,7 @@ pub(super) fn write_if_graph(
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(test)]
 fn write_flowchart(
     model: &merman_model::families::flowchart::FlowchartModel,
     source: AsciiSourceContext<'_>,
@@ -617,6 +629,7 @@ fn write_flowchart(
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(test)]
 fn write_flow_node_details(
     key: &str,
     node: &merman_model::families::flowchart::FlowNode,
@@ -669,6 +682,7 @@ fn write_flow_node_details(
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(test)]
 fn flow_marker_name(marker: merman_model::families::flowchart::FlowEdgeMarker) -> &'static str {
     use merman_model::families::flowchart::FlowEdgeMarker;
     match marker {
@@ -680,6 +694,7 @@ fn flow_marker_name(marker: merman_model::families::flowchart::FlowEdgeMarker) -
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(test)]
 fn flow_marker_glyph(
     marker: merman_model::families::flowchart::FlowEdgeMarker,
     start: bool,
@@ -695,6 +710,7 @@ fn flow_marker_glyph(
 }
 
 #[cfg(feature = "diagram-state")]
+#[cfg(test)]
 fn write_state(
     model: merman_model::families::state::StateTerminalView<'_>,
     source: AsciiSourceContext<'_>,
@@ -1078,6 +1094,7 @@ fn write_state(
 }
 
 #[cfg(feature = "diagram-state")]
+#[cfg(test)]
 fn format_owner_scope(
     prefix: String,
     ids: &str,
@@ -1094,6 +1111,7 @@ fn format_owner_scope(
     )
 }
 
+#[cfg(test)]
 fn append_graph_ids<'a>(
     mut line: String,
     ids: impl IntoIterator<Item = Result<&'a str>>,
@@ -1108,6 +1126,7 @@ fn append_graph_ids<'a>(
     Ok(line)
 }
 
+#[cfg(test)]
 fn extend_graph_record(
     line: &mut String,
     parts: &[&str],
@@ -1132,6 +1151,7 @@ fn extend_graph_record(
 }
 
 #[cfg(feature = "diagram-state")]
+#[cfg(test)]
 fn write_state_document_reference(
     scope: &str,
     doc_index: usize,
@@ -1144,6 +1164,7 @@ fn write_state_document_reference(
 }
 
 #[cfg(feature = "diagram-state")]
+#[cfg(test)]
 fn state_statement_has_details(state: &merman_model::families::state::StateStatementState) -> bool {
     !state.classes.is_empty()
         || state
@@ -1159,6 +1180,7 @@ fn state_statement_has_details(state: &merman_model::families::state::StateState
 }
 
 #[cfg(feature = "diagram-state")]
+#[cfg(test)]
 fn write_state_statement_details(
     state: &merman_model::families::state::StateStatementState,
     details: &mut DetailRecord<'_, '_>,
@@ -1199,6 +1221,7 @@ fn write_state_statement_details(
     Ok(())
 }
 
+#[cfg(test)]
 fn append_direction(kind: &mut String, direction: Option<&str>, explicit: bool) {
     if let Some(direction) = direction {
         if explicit {
@@ -1209,6 +1232,7 @@ fn append_direction(kind: &mut String, direction: Option<&str>, explicit: bool) 
     }
 }
 
+#[cfg(test)]
 fn identity<'a>(identities: &'a Identities<'_>, id: &str) -> Result<&'a str> {
     identities
         .get(id)
@@ -1216,10 +1240,12 @@ fn identity<'a>(identities: &'a Identities<'_>, id: &str) -> Result<&'a str> {
         .ok_or_else(invalid_projection)
 }
 
+#[cfg(test)]
 fn authored_identity<'a>(identities: &'a Identities<'_>, id: &'a str) -> &'a str {
     identities.get(id).map_or(id, String::as_str)
 }
 
+#[cfg(test)]
 fn invalid_projection() -> AsciiError {
     AsciiError::UnsupportedFeature {
         diagram_type: "graph",

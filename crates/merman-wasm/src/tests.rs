@@ -130,8 +130,8 @@ fn ascii_metadata_exposes_the_total_capability_contract() {
             .find(|capability| capability["diagram_type"] == "radar")
             .unwrap();
         assert_eq!(radar["semantic_coverage"], "partial");
-        assert_eq!(radar["primary_projection"], "structured_text");
-        assert_eq!(radar["support_level"], "summary");
+        assert_eq!(radar["primary_projection"], "diagrammatic");
+        assert_eq!(radar["support_level"], "partial");
         assert_eq!(radar["graph_presentations"], serde_json::json!(["strict"]));
     }
 }
@@ -1318,7 +1318,7 @@ fn wasm_ascii_result_reports_measured_width_fallback() {
     let result = execute_wasm_operation_result(
         "ascii",
         b"timeline\ntitle Basic\n2024 : Event with a long authored value",
-        br#"{"ascii":{"maxWidth":10,"overflow":"fallback"}}"#,
+        br#"{"ascii":{"maxWidth":8,"overflow":"fallback"}}"#,
         None,
     )
     .unwrap();
@@ -1330,8 +1330,8 @@ fn wasm_ascii_result_reports_measured_width_fallback() {
     assert_eq!(plan["fallback_reason"], "primary_overflow");
     assert_eq!(plan["primary_overflowed"], true);
     assert_eq!(plan["emitted_overflowed"], false);
-    assert!(plan["primary_width"].as_u64().unwrap() > 10);
-    assert!(plan["emitted_width"].as_u64().unwrap() <= 10);
+    assert!(plan["primary_width"].as_u64().unwrap() > 8);
+    assert!(plan["emitted_width"].as_u64().unwrap() <= 8);
     assert_eq!(plan["layout_profile"], "canonical");
 }
 

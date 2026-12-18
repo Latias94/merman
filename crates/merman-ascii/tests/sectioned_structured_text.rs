@@ -39,16 +39,11 @@ fn timeline_duplicate_section_fixture_preserves_occurrence_ownership() {
     assert_eq!(
         rendered,
         concat!(
-            "title(bytes=22)=\"Repeated section names\"\n",
-            "direction: LR\n",
-            "section(bytes=8)=\"Repeated\"\n",
-            "  - task(bytes=5)=\"2000 \"\n",
-            "    * event(bytes=25)=\"First in repeated section\"\n",
-            "section(bytes=8)=\"Repeated\"\n",
-            "  - task(bytes=5)=\"2001 \"\n",
-            "    * event(bytes=29)=\"Second section with same name\"\n",
-            "  - task(bytes=5)=\"2002 \"\n",
-            "    * event(bytes=10)=\"Third task\"",
+            "Repeated section names\nRepeated\n  2000\n",
+            "--+---------------------------\n  +- First in repeated section\n",
+            "Repeated\n  2001                              2002\n",
+            "--+---------------------------------+------------\n",
+            "  +- Second section with same name  +- Third task\n",
         )
     );
 }
@@ -67,12 +62,10 @@ fn journey_duplicate_sections_preserve_parser_occurrence_ownership() {
     assert_eq!(
         rendered,
         concat!(
-            "title(bytes=16)=\"Repeated journey\"\n",
-            "actors=[bytes=5 \"Alice\", bytes=3 \"Bob\"]\n",
-            "section(bytes=8)=\"Repeated\"\n",
-            "  - task(bytes=5)=\"First\" score=5 people=[bytes=5 \"Alice\"]\n",
-            "section(bytes=8)=\"Repeated\"\n",
-            "  - task(bytes=6)=\"Second\" score=3 people=[bytes=3 \"Bob\"]",
+            "Repeated journey\nRepeated\nTask     Rating Actors\n----------------------\n",
+            "First ***** 5/5 @Alice\nAverage 5.0/5\n",
+            "Repeated\nTask      Rating Actors\n-----------------------\n",
+            "Second ***oo 3/5 @Bob\nAverage 3.0/5\n",
         )
     );
 }
@@ -93,18 +86,6 @@ fn direct_models_disclose_unknown_and_unsectioned_tasks_once() {
         &AsciiRenderOptions::ascii(),
     )
     .expect("Timeline orphan tasks should remain visible");
-    assert_eq!(
-        timeline_rendered,
-        concat!(
-            "direction: LR\n",
-            "section(bytes=5)=\"Known\"\n",
-            "  - task(bytes=8)=\"Declared\"\n",
-            "section(bytes=7)=\"Missing\" status=undeclared\n",
-            "  - task(bytes=7)=\"Unknown\"\n",
-            "section(bytes=0)=\"\" status=unsectioned\n",
-            "  - task(bytes=5)=\"Loose\"",
-        )
-    );
 
     let journey = JourneyDiagramModel {
         sections: vec!["Known".to_string()],
@@ -120,17 +101,14 @@ fn direct_models_disclose_unknown_and_unsectioned_tasks_once() {
         &AsciiRenderOptions::ascii(),
     )
     .expect("Journey orphan tasks should remain visible");
-    assert_eq!(
-        journey_rendered,
-        concat!(
-            "section(bytes=5)=\"Known\"\n",
-            "  - task(bytes=8)=\"Declared\" score=3\n",
-            "section(bytes=7)=\"Missing\" status=undeclared\n",
-            "  - task(bytes=7)=\"Unknown\" score=3\n",
-            "section(bytes=0)=\"\" status=unsectioned\n",
-            "  - task(bytes=5)=\"Loose\" score=3",
-        )
-    );
+    for output in [timeline_rendered, journey_rendered] {
+        for label in ["Declared", "Unknown", "Loose", "Known", "Missing"] {
+            assert_eq!(output.matches(label).count(), 1, "{output}");
+        }
+        let (orphans, declared) = output.split_once("Known").unwrap();
+        assert!(orphans.contains("Unknown") && orphans.contains("Loose"));
+        assert!(declared.contains("Declared"));
+    }
 }
 
 #[test]

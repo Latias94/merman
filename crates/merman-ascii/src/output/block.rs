@@ -33,15 +33,23 @@ pub(crate) fn render_fallback(
     doc.finish()
 }
 
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(test)]
+use super::Result;
+#[cfg(test)]
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
-use super::{AsciiDiagram, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
+#[cfg(test)]
 use serde::Serialize;
 
 #[derive(Serialize)]
 #[serde(transparent)]
+#[cfg(test)]
 struct OptionalJsNumber(#[serde(with = "merman_model::number::serde_optional_number")] Option<f64>);
 
+#[cfg(test)]
 pub(super) fn write_if_block(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,

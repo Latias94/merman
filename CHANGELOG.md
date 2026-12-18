@@ -12,6 +12,8 @@ Merman 0.13.0 adopts Mermaid 13.0.0 input semantics and keeps Mermaid 12.4.1 as 
 
 ### Changed
 
+- ASCII and Unicode now draw 34 diagram families without trailing record dumps. Narrow terminals can request a readable fallback generated on demand.
+
 - **Rust and CLI default to Auto.** `Renderer::new()`, `SvgRequest::default()` and `merman-cli render` produce `NativeCompact` for bare diagrams in all 35 families.
 - **Smaller Rust defaults.** `merman` enables `all-diagrams`, `svg`, `layout-shoal` and `native-compact`. Its 125 normal packages on Windows x64 omit EPL-2.0 ELK, `roughr-merman` and the Parity emitter.
 - Auto uses SVG text and solid Sankey links for inherited settings. Explicit HTML labels, trusted `themeCSS` and `sankey.linkColor: gradient` require `parity-svg` or return `MissingCapability`.

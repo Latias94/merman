@@ -255,7 +255,6 @@ pub struct FamilyContext<'a> {
 pub struct FallbackContext<'a> {
     pub family: FamilyContext<'a>,
     pub max_width: usize,
-    pub legacy: &'a dyn Fn() -> Result<String>,
 }
 
 impl<'a> FamilyContext<'a> {
@@ -284,7 +283,7 @@ pub enum PrimaryDocument {
     /// The renderer has admitted its document through the shared ledger.
     Admitted,
     /// A complete reading document preserves authored whitespace and commits on selection.
-    CompleteRecords,
+    Deferred,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,7 +294,7 @@ pub struct PrimaryOutputFacts {
 
 impl RenderedPrimary {
     pub fn reading(doc: crate::reading::ReadingDoc<'_>) -> Result<Self> {
-        Ok(Self::records(
+        Ok(Self::deferred(
             doc.finish()?,
             AsciiProjection::StructuredText,
         ))
@@ -318,12 +317,12 @@ impl RenderedPrimary {
         }
     }
 
-    pub fn records(text: String, projection: AsciiProjection) -> Self {
+    pub fn deferred(text: String, projection: AsciiProjection) -> Self {
         Self {
             text,
             facts: PrimaryOutputFacts {
                 projection,
-                document: PrimaryDocument::CompleteRecords,
+                document: PrimaryDocument::Deferred,
             },
         }
     }

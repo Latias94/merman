@@ -18,10 +18,8 @@ spacing, and semantic disclosure; it must not be the only carrier of a relations
 Terminal geometry uses `TerminalWidthProfile::Unicode` by default. Select
 `TerminalWidthProfile::Cjk` when the target terminal renders East Asian ambiguous characters as
 wide. Measurement, wrapping, truncation, placement, and output use the selected profile together;
-the character set only selects structural glyphs and does not change authored-text width policy.
-Because Unicode box-drawing and marker glyphs are East Asian Ambiguous, the CJK profile uses
-single-cell ASCII structure even when `AsciiCharset::Unicode` was requested. Authored Unicode text
-is preserved. This deterministic fallback prevents borders and routes from occupying two grid
+chart labels can use visible Unicode escapes in ASCII mode. The CJK profile uses single-cell
+ASCII structure even when `AsciiCharset::Unicode` was requested. This prevents borders and routes from occupying two grid
 cells per structural token.
 
 Browser previews must also preserve terminal cell geometry. A CSS `monospace` family can use a
@@ -83,69 +81,34 @@ or reflowed. See [Graph Presentation Boundary](#graph-presentation-boundary).
 
 ## Supported Families
 
-ASCII support describes the quality of the terminal projection, not whether Merman can parse the Mermaid family. Query the runtime capability records when an application needs to populate an output picker.
+With `all-diagrams`, all **35/35** built-in families have terminal output. **34** default to
+diagrams. **Info** reports its flag as structured text. Query `ascii_diagrammatic_diagram_types()`
+for the diagram picker and `ascii_supported_diagram_types()` for every available output.
 
-| Semantic coverage | Primary projection | Families | Output contract |
-| --- | --- | --- | --- |
-| Partial | Diagrammatic | Flowchart, Swimlane, Sequence, State, Class, ER, Gantt, GitGraph, Packet, Pie, XYChart, Usecase, Block, C4, Architecture, Agentflow, Requirement, ZenUML | Core semantics render with documented limits; every admitted family can opt into one complete typed structured fallback for a bounded viewport. |
-| Partial | Structured text | Journey, Kanban, Mindmap, Timeline, TreeView | Ordered, readable reports or outlines instead of browser-oriented chart geometry; the same projection can be reflowed under an explicit viewport fallback policy. |
+| Layout | Families |
+| --- | --- |
+| Nodes and links | Agentflow, Architecture, Block, C4, Class, ER, Flowchart, Requirement, State, Swimlane, Usecase |
+| Messages and tracks | Event Modeling, Gantt, GitGraph, Railroad, Sequence, Timeline, ZenUML |
+| Trees and boards | Cynefin, Ishikawa, JSON/YAML, Kanban, Mindmap, TreeView |
+| Charts and grids | Journey, Packet, Pie, Quadrant Chart, Radar, Sankey, Treemap, Venn, Wardley, XYChart |
 
-Agentflow uses role-labelled spatial nodes and expanded flow frames for its admitted subset.
-Rich metadata, collapsed views, and ambiguous containment use complete keyed reading records as
-an explicitly reported StructuredText primary. Sequence, headless reference, and failure relationships
-remain distinct. See [Agentflow support](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/AGENTFLOW_SUPPORT.md) for the semantic boundary.
+For example, render a Timeline with the CLI.
 
-Requirement combines a shared-endpoint traceability graph with complete keyed node and relation
-records. Contains marks the source; other relation kinds retain dotted target arrows. Ambiguous
-names and unresolved references use explicit StructuredText primaries. See
-[Requirement support](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/REQUIREMENT_SUPPORT.md) for the field and presentation boundary.
+~~~powershell
+"timeline`ntitle Basic`n2024 : Event" | merman-cli render --format unicode -
+~~~
 
-C4 renders all five views with declaration-order rows, role-labelled rectangles, nested frames,
-and short relationship keys linked to complete records. The overview shows shape roles/names and
-boundary keys/names; technology, environment type, descriptions, and browser styles remain in
-records. Invalid detached models use honest StructuredText primaries. Canonical and Strict are
-the admitted profiles; routing failures remain errors, and width fallback is Plain-only. See
-[C4 support](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/C4_SUPPORT.md) for identity, arrows, and resource boundaries.
+~~~text
+Basic
+  2024
+──┬───────
+  └─ Event
+~~~
 
-Architecture borrows its canonical services, junctions, groups, edges, and layout hints directly.
-Spatial output preserves declared endpoint sides, arrow ownership, service-anchored group
-contacts, and Row/Column member order. Invalid or conflicting detached geometry uses complete
-StructuredText primaries. Canonical and Strict are admitted; routing and operation failures remain
-errors, and width fallback is Plain-only. See
-[Architecture support](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/ARCHITECTURE_SUPPORT.md) for the semantic boundary.
-
-Pie presents proportions as independent bars on one shared 0–100% scale, with complete keyed
-labels and exact values. Tiny positive categories retain an explicit marker; undefined
-distributions use StructuredText primaries. See [Pie support](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/PIE_SUPPORT.md)
-for the rounding, numeric, and presentation boundary.
-
-Gantt uses one continuous elapsed-time axis over resolved task facts, with visible-end bars,
-scheduled-midpoint milestones, and independent done/active/critical badges. Source-index T keys
-link rows to complete UTC dates, raw endpoints, literal typed dependencies, and metadata records.
-The timeline uses a 60–120-cell envelope (naturally 80) with a 26-cell key/status/label column;
-records reflow to the viewport. Non-spatial domains, including compact/unknown display modes,
-have StructuredText primaries. Canonical/Strict and Plain-only complete width fallback retain
-existing limits and errors. See [Gantt support](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/GANTT_SUPPORT.md) for
-admission, exact midpoint rounding, and the SVG styling/tick and dependency-arrow limits.
-
-Mindmap puts labels and hierarchy first. Distinct authored IDs, shapes, icons, and custom sections
-appear in a separate `Details:` block, referenced from the corresponding node. The standard
-branch palette is already expressed by the tree and is omitted when the complete graph follows
-that rule. Labels that could forge an annotation or lose whitespace are quoted and escaped.
-
-```text
-root
-|-- left
-|   \-- leaf
-\-- right
-```
-
-GitGraph has fixed branch tracks in LR/TB/BT with child-pointing arrows and explicit independent
-crossings. Source-index C and B keys link the overview to complete commit, branch, and metadata
-records. Cherry-picks disclose their picked source separately from ancestry. Parallel commits,
-ambiguous/non-tip histories, and unsafe overlaps retain StructuredText primaries; Plain width
-fallback uses the same complete records. See
-[GitGraph support](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/GITGRAPH_SUPPORT.md) for admission and tradeoffs.
+A fitting diagram ends with the diagram itself. For a narrow terminal, request Plain output with
+`--ascii-max-width 8 --ascii-overflow fallback`. The renderer creates a wrapped reading only
+when needed. The report distinguishes a width fallback from a structured primary such as a
+zero-total Pie or a parallel GitGraph history. Both paths enforce cancellation and resource limits.
 
 Every selected logical model family has one capability record, including unsupported terminal
 projections. These records describe this crate's local adapters even when another dependency selects
@@ -162,11 +125,8 @@ Agentflow, Flowchart, Requirement, Swimlane, and State; other supported families
 are rejected before routing, even if the input would fit. Other Mermaid families return
 `AsciiError::UnsupportedDiagram` through the typed model path. The tracked [ASCII/Unicode support matrix](https://github.com/Latias94/merman/blob/main/docs/rendering/ASCII_SUPPORT_MATRIX.md) is the user-facing source of truth for exact limits. The [ASCII documentation index](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/README.md) links family support notes, design comparisons, and maintained evidence.
 
-Packet uses two cells per bit for integer `packet.bitsPerRow` in `1..=64`, with full field records
-after the grid. Source rendering honors `bitsPerRow`, `bitOrder`, and `showBits`; detached models
-use 32 bits per row with ascending annotations and visible bit numbers. Labels never widen a field:
-`*` points to the exact record when a label or bit annotation cannot fit. Non-spatial numeric or
-overlapping models retain complete records and report `StructuredText` for that result.
+Packet uses two cells per bit for integer `packet.bitsPerRow` in `1..=64`. Source rendering honors
+`bitsPerRow`, `bitOrder` and `showBits`. Overlapping fields can use a structured primary.
 
 Swimlane reuses the Flowchart model kind. Use `render_parsed` or `render_parsed_report` to retain
 the parser-owned logical language identity, or provide the matching `AsciiSourceContext` when
@@ -222,7 +182,7 @@ are decoded once after authored line breaks are resolved, preserving literal tex
 `returns &lt;T&gt;` and preventing `&lt;br&gt;` from acquiring newline semantics. Markdown emphasis
 and strong markers do not occupy terminal cells; plain-label punctuation, code, and link notation
 remain authored text. The same projection feeds node sizing, edge routing, and group titles.
-Complete source spellings remain available in bounded Plain fallback records. Compatibility JSON
+Complete source spellings remain available in bounded Plain fallback. Compatibility JSON
 keeps its pinned Mermaid projection; its decoded label strings are not a replacement for these
 source facts.
 
@@ -313,31 +273,19 @@ also checks State/Swimlane selection, logical identity, complete fields and meas
 | State width request | Use Canonical and the same overflow policies; Compact and Auto are not admitted. |
 | Required planning ends with `RoutingSearchExhausted` | Strict returns the error. Adaptive may emit a complete graph document with reason `routing_search_exhausted`; the miss does not prove that no layout exists. |
 | Required planning ends with `PortCapacityExceeded` | Strict returns the error. Adaptive may emit a complete graph document with reason `port_capacity_exceeded`; the certificate applies only to the current fixed-terminal presentation. |
-| Adaptive recovery document exceeds an explicit width | Allow emits the complete natural records with `emitted_overflowed: true`; Error returns `WidthOverflow`; Fallback reflows complete records or returns `FallbackUnavailable` if they cannot fit. Successful recovery retains its planning reason and `outcome: fallback`. |
+| Adaptive recovery document exceeds an explicit width | Allow emits the the natural reading with `emitted_overflowed: true`; Error returns `WidthOverflow`; Fallback reflows the reading or returns `FallbackUnavailable` if they cannot fit. Successful recovery retains its planning reason and `outcome: fallback`. |
 | Parse/model error, unsupported semantics, resource/allocation failure, cancellation, or deadline | Return the corresponding error without partial output. Adaptive never catches arbitrary `UnsupportedFeature` errors. |
 
 Graph presentation and width overflow are independent policies. Adaptive requires neither a width
 bound nor `OverflowPolicy::Fallback`: without a bound, all three width policies accept the complete
-natural recovery document. With a bound, Allow and Error measure its natural records, while Fallback
+natural recovery document. With a bound, Allow and Error measure the natural reading, while Fallback
 reflows them. Strict width fallback requires a valid primary candidate and cannot bypass a required
 planning failure. All candidate, repair, rebuild, and document work shares the operation's cumulative
 ledger, cancellation control, and deadline; choosing Adaptive does not raise resource ceilings.
 
-Structured graph records preserve full labels, direct endpoints, relationship direction and
-multiplicity, typed connectors, membership, and per-edge conditions within the family's existing
-semantic contract. Flowchart uses first-use declarations and individually keyed relationships.
-Records do not reproduce spatial direction and can be taller than a valid diagram. State retains
-Canonical-only layout admission and full authored-detail disclosure, and the renderer has no
-maximum-height selection policy. Hosts that
-need a pager or alternate view own that presentation choice.
-
-Graph detail records use word-aware wrapping with indented continuation rows. A word that fits
-the viewport can use its full width when the usual two-cell indent would split it; longer atoms
-still wrap at grapheme boundaries. Authored spaces, escapes and independently owned records
-remain complete, including repeated State descriptions and relation records.
-Complete semantic fallback records, including non-graph serialized fields, preserve data spaces
-even under `TrimTrailingSpaces` and report `trimmed: false`; the requested trim policy still
-applies to diagram canvas padding.
+Reading documents wrap by word and split long words at grapheme boundaries. Flowchart and
+Swimlane retain endpoint labels and edge markers. Agentflow lists tasks, instructions and
+handoffs. A reading preserves authored spaces under `TrimTrailingSpaces`.
 
 ## Resource Policy
 
@@ -446,15 +394,12 @@ By default, vertical charts use a five-row value area and three-character catego
 
 Horizontal charts use a ten-character value axis by default; `AsciiRenderOptions::with_xychart_horizontal_plot_width` adjusts it. Multiple bar series receive independent rows per category, and horizontal line samples are connected rather than emitted as isolated points. Category labels come from the typed band axis when present; linear axes retain their typed numeric domain. The complete expanded plot extent is checked before row allocation.
 
-Charts with more than one series render a compact legend row before the plot. When a Mermaid plot statement includes a user-authored series title, the legend uses that typed model title; otherwise it falls back to stable terminal labels such as `Bar 1` and `Line 1`. Line series cycle through six distinct point markers, matched by the legend in Plain and styled output. Their connections and sample ownership are combined before painting, so series order cannot erase an earlier point or connection. A terminal cell containing samples from multiple line series uses `X`; its exact owners and values remain in the disclosure. Shared line segments use the axis role rather than claiming one series owns them. Quantization and marker reuse beyond six line series still require the exact records for disambiguation.
-
-The renderer consumes the typed XYChart display policy from `merman-core`. `xyChart.showTitle`, `xyChart.showDataLabel`, `xyChart.showDataLabelOutsideBar`, and `xyChart.xAxis/yAxis.showLabel/showTitle/showTick/showAxisLine` affect terminal output. Tick marks can render independently from axis lines. For a single bar series, data labels stay close to the bars and respect `showDataLabelOutsideBar`. For line and multi-series charts, `showDataLabel` emits injective `values:` rows with explicit series/sample indices, plot kind, title ownership, typed x coordinates, point labels, clipping state, and orphan labels. Every authored string is UTF-8 byte-length framed and quoted with terminal-safe escaping, so authored delimiters cannot forge renderer-owned fields. Multi-series identity, clipped samples, missing values, duplicate, normalized, alignment-changing, or over-wide categories, quantized point collisions, overlapping dense bars, same-row coordinate collisions, and insufficient grouped-bar lanes also trigger deterministic disclosure so semantic facts are not silently lost when terminal geometry is approximate.
-
-Exact disclosure follows the plot. A borrowed record plan emits separate rows for series headers, samples, and orphan point labels; measurement and painting replay those same records. Adding samples therefore increases the record count instead of producing one ever-wider series row. Long individual authored fields and large chart geometry can still exceed a viewport and use the host's existing overflow policy. Record rows retain the `values:` prefix, byte framing, and complete authored values; no truncation or resource-error fallback is introduced.
+Series legends associate markers with their labels. Multiple samples can resolve to the same
+terminal cell. The chart display policy controls titles, axis annotations and data labels.
 
 The public typed-model path accepts an empty orientation as the legacy vertical default and accepts `vertical` or `horizontal` case-insensitively. Other orientation strings and a Band y-axis return a precise `UnsupportedFeature` error instead of silently changing meaning. `accTitle` and `accDescr` remain browser/accessibility metadata and are intentionally omitted from terminal output.
 
-Header-only charts and typed plots with no terminal slots use an injective `xychart: empty` report instead of returning an empty document. The report preserves orientation, title, typed axes and categories, display policy, and any empty-series metadata through the same byte-length framing and resource limits as other StructuredText disclosures.
+Header-only charts use a text projection when there are no values to plot.
 
 ## Node padding and graph spacing
 
@@ -513,18 +458,8 @@ uses the existing complete summary.
 
 Class and ER diagrams fall back to readable `relations:` summary sections when bounded planning cannot produce a complete terminal grid, contacts do not fit, or route/overlay checks would damage another object. Simple relationships between sibling namespaces, a namespace and a root class, or nested sibling namespaces route through the nearest namespace facades; byte-length-framed fields disclose the authored member identity. Dense or colliding namespace scenes retain the complete summary. Default output hides the planning reason. Enable `AsciiRenderOptions::with_relation_summary_diagnostics(true)` to add `reason: route_collision` or `reason: overlay_collision` under `relations:`; contact and exhausted-channel failures use `route_collision`. Resource limits return `AsciiError::ResourceLimitExceeded` instead of selecting a summary.
 
-When the complete primary result exceeds an explicit viewport with Plain `Fallback`, Class and
-ER emit a family-owned reading document. Short keys identify classes/entities, namespaces/groups,
-interfaces, notes, and individual relationships. Class endpoints retain independent marker types
-and endpoint labels. Qualified class aliases identify their resolved class and preserve the
-authored reference; interface references reuse the primary topology's identities. ER endpoints
-use `1`, `0..1`, `1..*`, `0..*`, or `parent`, with an explicit
-identifying/non-identifying stroke legend. Member/method and attribute records remain with their
-owner, including keys and comments. Quoted fields wrap without truncating or rebinding identities.
-Known empty/default properties, duplicate labels, native generated ER IDs, and Class's derived
-topology cache are omitted. Nondefault styles, metadata, custom constant tables, source title, and
-source configuration remain disclosed. These records reuse the admitted bounded serialization and
-the same output/resource/cancellation rules as other viewport fallbacks.
+For narrow Plain output, Class and ER provide a reading of the types, members or attributes,
+and relationships. The viewport report identifies the selected projection and its measured width.
 
 ## Direct Model API
 

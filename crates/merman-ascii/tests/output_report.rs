@@ -122,16 +122,16 @@ fn default_report_preserves_text_projection_and_records_extent() {
 #[cfg(all(feature = "diagram-gantt", feature = "diagram-git-graph"))]
 #[test]
 fn family_reports_fit_the_single_render_work_boundary_without_replanning() {
-    for (source, max_expected_work, records) in [
+    for (source, max_expected_work, label) in [
         (
             "gantt\ndateFormat YYYY-MM-DD\nDesign: design,2026-01-01,1d\nBuild: build,after design,2d\n",
             19_651usize,
-            "Gantt records",
+            "Design",
         ),
         (
             "gitGraph LR:\ncommit id:\"A\" msg:\"Initial\"\nbranch feature\ncommit id:\"F\" msg:\"Work\"\ncheckout main\ncommit id:\"B\" msg:\"Base\"\nmerge feature id:\"M\" tag:\"v1\"\n",
             14_451usize,
-            "GitGraph records",
+            "v1",
         ),
     ] {
         let baseline = render_report(source, AsciiViewportPolicy::unrestricted()).unwrap();
@@ -167,7 +167,8 @@ fn family_reports_fit_the_single_render_work_boundary_without_replanning() {
                 assert_eq!(output.text, baseline.text);
                 assert_eq!(output.projection, AsciiProjection::Diagrammatic);
                 assert_eq!(output.outcome, AsciiOutputOutcome::Primary);
-                assert!(output.text.contains(records));
+                assert!(output.text.contains(label), "{}", output.text);
+                assert!(!output.text.contains(" records"));
             } else {
                 assert!(
                     matches!(result, Err(AsciiError::ResourceLimitExceeded(details))
@@ -196,7 +197,7 @@ fn er_group_reports_distinguish_genuine_geometry_from_the_reading_fallback() {
     assert_eq!(primary.primary_extent, Some(primary.emitted_extent));
     assert!(!primary.fallback.attempted);
     assert!(
-        primary.text.contains(r#"group(bytes=4)="Left""#),
+        primary.text.contains(r#"group: "Left""#),
         "{}",
         primary.text
     );
@@ -287,10 +288,10 @@ fn error_policy_returns_independent_width_error() {
 }
 
 #[test]
-fn structured_fallback_reflows_complete_text() {
+fn timeline_fallback_reflows_complete_text() {
     let report = render_report(
         "timeline\ntitle Basic\n2024 : Event with a long authored value",
-        AsciiViewportPolicy::with_max_width(10).overflow(OverflowPolicy::Fallback),
+        AsciiViewportPolicy::with_max_width(8).overflow(OverflowPolicy::Fallback),
     )
     .expect("structured text should have a bounded fallback");
     assert_eq!(report.outcome, AsciiOutputOutcome::Fallback);
@@ -300,14 +301,18 @@ fn structured_fallback_reflows_complete_text() {
         report.fallback.reason.map(|reason| reason.as_str()),
         Some("primary_overflow")
     );
-    assert!(report.emitted_extent.width <= 10);
+    assert!(report.emitted_extent.width <= 8);
     assert!(
         report.text.replace('\n', "").contains("Basic"),
         "{}",
         report.text
     );
     assert!(
-        report.text.replace('\n', "").contains("Event"),
+        report
+            .text
+            .split_whitespace()
+            .collect::<String>()
+            .contains("Eventwithalongauthoredvalue"),
         "{}",
         report.text
     );
@@ -338,10 +343,7 @@ fn diagrammatic_fallback_keeps_typed_flowchart_edge_markers() {
     .expect("typed flowchart fallback should preserve edge semantics");
     assert_eq!(report.outcome, AsciiOutputOutcome::Fallback);
     let flattened = report.text.replace('\n', "");
-    assert!(flattened.contains("startMarker"), "{}", report.text);
-    assert!(flattened.contains("circle"), "{}", report.text);
-    assert!(flattened.contains("endMarker"), "{}", report.text);
-    assert!(flattened.contains("cross"), "{}", report.text);
+    assert!(flattened.contains("A o--x B"), "{}", report.text);
 }
 
 #[test]
@@ -377,11 +379,7 @@ fn sequence_fallback_preserves_empty_authored_property_objects() {
     assert_eq!(report.lossiness.as_str(), "presentation_only");
     assert!(report.emitted_extent.width <= 12, "{}", report.text);
     let flattened = report.text.replace('\n', "");
-    assert!(
-        flattened.contains("model.actors.A.properties.payload: {}"),
-        "{}",
-        report.text
-    );
+    assert!(flattened.contains("payload: {}"), "{}", report.text);
 }
 
 #[test]
@@ -502,7 +500,7 @@ fn fallback_uses_the_render_wide_work_ledger() {
 
     let primary_work = find_exact_work(AsciiViewportPolicy::unrestricted());
     let fallback_viewport =
-        AsciiViewportPolicy::with_max_width(5).overflow(OverflowPolicy::Fallback);
+        AsciiViewportPolicy::with_max_width(2).overflow(OverflowPolicy::Fallback);
     let combined_work = find_exact_work(fallback_viewport);
     assert!(
         combined_work > primary_work,

@@ -234,8 +234,15 @@ fn every_current_family_preserves_complete_graphemes_in_both_width_profiles() {
                 let rendered = render_model(&model, &options)
                     .unwrap_or_else(|error| panic!("{family}/{profile:?} failed: {error}"));
 
+                let expected = if matches!(family, "gantt" | "xychart")
+                    && options.charset == merman_ascii::AsciiCharset::Ascii
+                {
+                    r"Cafe\u{301} \u{1f469}\u{200d}\u{1f4bb} \u{1f1fa}\u{1f1f8}"
+                } else {
+                    authored
+                };
                 assert!(
-                    rendered.contains(authored),
+                    rendered.contains(expected),
                     "{family}/{profile:?} split or dropped a grapheme:\n{rendered}"
                 );
             }
@@ -269,12 +276,7 @@ fn every_current_family_normalizes_authored_controls_in_every_encoder() {
                         "raw control {control:?} leaked from {family}/{mode:?}: {rendered:?}"
                     );
                 }
-                let visible_controls = if matches!(family, "gantt" | "gitGraph") {
-                    // Complete JSON metadata retains serde's escapes for C0 controls.
-                    [r"\u001b", r"\u0007", r"\u{9B}", r"\u{202E}"]
-                } else {
-                    [r"\u{1B}", r"\u{7}", r"\u{9B}", r"\u{202E}"]
-                };
+                let visible_controls = [r"\u{1B}", r"\u{7}", r"\u{9B}", r"\u{202E}"];
                 for visible in visible_controls {
                     assert!(
                         rendered.contains(visible),

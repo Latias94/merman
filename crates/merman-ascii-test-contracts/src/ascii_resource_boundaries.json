@@ -20,7 +20,7 @@
       "id": "max_ascii_document_cells",
       "phase": "ascii_document",
       "source": "gitGraph\n  commit id: \"A\"",
-      "exact": 780
+      "exact": 17
     },
     {
       "id": "max_ascii_output_bytes",

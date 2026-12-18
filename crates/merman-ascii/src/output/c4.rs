@@ -1,12 +1,5 @@
 use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
 
-const _: fn(
-    &merman_model::families::c4::C4DiagramModel,
-    &crate::AsciiRenderOptions,
-    crate::AsciiSourceContext<'_>,
-    crate::operation::AsciiExecution<'_>,
-) -> crate::Result<RenderedPrimary> = super::retained::render_c4;
-
 pub(crate) fn render_primary(
     model: &merman_model::families::c4::C4DiagramModel,
     ctx: FamilyContext<'_>,
@@ -107,25 +100,38 @@ fn reading<'a>(
     Ok(doc)
 }
 
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(test)]
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
-use super::{AsciiDiagram, AsciiError, Result};
+#[cfg(test)]
+use super::{AsciiError, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
+#[cfg(test)]
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
-use merman_model::families::c4::{C4DiagramModel, C4Text};
+#[cfg(test)]
+use merman_model::families::c4::C4DiagramModel;
+use merman_model::families::c4::C4Text;
+#[cfg(test)]
 use serde_json::Value;
+#[cfg(test)]
 use std::collections::HashMap;
 
 #[derive(Default)]
+#[cfg(test)]
 struct AliasKeys {
     shapes: Vec<usize>,
     boundaries: Vec<usize>,
 }
 
+#[cfg(test)]
 struct Identities<'a> {
     by_alias: HashMap<&'a str, AliasKeys>,
     resources: ResourceContext,
 }
 
+#[cfg(test)]
 pub(super) fn write_if_c4(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -323,6 +329,7 @@ pub(super) fn write_if_c4(
     Ok(true)
 }
 
+#[cfg(test)]
 fn write_parent(
     alias: &str,
     identities: &Identities<'_>,
@@ -337,6 +344,7 @@ fn write_parent(
     }
 }
 
+#[cfg(test)]
 fn extract_ordinary_text_from_value(value: &Value) -> Option<(&str, bool)> {
     match value {
         Value::String(text) => Some((text.as_str(), false)),
@@ -348,6 +356,7 @@ fn extract_ordinary_text_from_value(value: &Value) -> Option<(&str, bool)> {
     }
 }
 
+#[cfg(test)]
 fn write_c4_text(
     key: &str,
     name: &str,
@@ -369,6 +378,7 @@ fn write_c4_text(
     Ok(true)
 }
 
+#[cfg(test)]
 fn write_value_text(
     key: &str,
     name: &str,
@@ -382,6 +392,7 @@ fn write_value_text(
     Ok(true)
 }
 
+#[cfg(test)]
 fn write_text_record(
     key: &str,
     name: &str,
@@ -401,6 +412,7 @@ fn write_text_record(
     record.finish()
 }
 
+#[cfg(test)]
 impl<'a> Identities<'a> {
     fn new(model: &'a C4DiagramModel, lines: &SemanticRecordWriter<'_>) -> Result<Self> {
         let resources = lines.semantic_resources.clone();
@@ -528,6 +540,7 @@ impl<'a> Identities<'a> {
     }
 }
 
+#[cfg(test)]
 fn allocation_failed() -> AsciiError {
     AsciiError::allocation_failed("ascii_semantic_fallback")
 }

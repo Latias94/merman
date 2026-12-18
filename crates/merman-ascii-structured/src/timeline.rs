@@ -21,8 +21,9 @@ fn groups<'a>(
     let plan = plan_sectioned_text("timeline", &model.sections, &model.tasks, resources)?;
     let mut groups = Vec::new();
     let orphan = plan.orphan_task_indices();
-    if !orphan.is_empty() {
-        groups.push(("", orphan.iter().map(|&i| &model.tasks[i]).collect()));
+    for &index in orphan {
+        let task = &model.tasks[index];
+        groups.push((task.section.as_str(), vec![task]));
     }
     for (i, name) in model.sections.iter().enumerate() {
         groups.push((

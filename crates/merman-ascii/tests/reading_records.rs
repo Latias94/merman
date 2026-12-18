@@ -61,33 +61,17 @@ fn unfolded_records(text: &str) -> String {
 
 #[cfg(feature = "diagram-architecture")]
 #[test]
-fn architecture_records_reflow_without_wrapping_the_spatial_overview() {
+fn architecture_reflows_only_when_the_overview_overflows() {
     let parsed = parse(
         "architecture-beta\nservice a(server)[Gateway]\nservice b(database)[Storage]\na:R --> L:b\n",
     );
     let options = AsciiRenderOptions::ascii();
     let natural = render(&parsed, options, AsciiViewportPolicy::unrestricted());
     assert_eq!(natural.projection, AsciiProjection::Diagrammatic);
-    let (overview, records) = natural.text.split_once("Architecture records").unwrap();
-    let overview_width = support::terminal_extent_with_profile(overview, natural.width_profile).0;
-    assert!(overview_width <= 60, "fixture overview must fit 60 columns");
-    assert!(
-        natural.emitted_extent.width > 60,
-        "fixture records must need reflow"
-    );
-    let expected = unfolded_records(records);
-    for field in [
-        r#"N1 [service] id="a" title="Gateway" icon="server""#,
-        r#"N2 [service] id="b" title="Storage" icon="database""#,
-        r#"E1 lhs=[N1] id="a" lhsDir="R""#,
-        r#"E1 rhs=[N2] id="b" rhsDir="L""#,
-    ] {
-        assert!(
-            expected.contains(field),
-            "missing {field}:\n{}",
-            natural.text
-        );
-    }
+    let overview_width = natural.emitted_extent.width;
+    assert!(overview_width <= 60);
+    assert!(natural.text.contains("Gateway") && natural.text.contains("Storage"));
+    assert!(!natural.text.contains("Architecture records"));
 
     for width in [60, 80, 100, 120] {
         let output = render(
@@ -97,15 +81,7 @@ fn architecture_records_reflow_without_wrapping_the_spatial_overview() {
         );
         assert_primary(&output, AsciiProjection::Diagrammatic, width);
         assert_eq!(output.encoding, AsciiOutputEncoding::Plain);
-        let (actual_overview, records) = output.text.split_once("Architecture records").unwrap();
-        assert_eq!(
-            actual_overview, overview,
-            "overview changed at width {width}"
-        );
-        assert_eq!(unfolded_records(records), expected, "width {width}");
-        if width == 80 {
-            assert_eq!(output.text, natural.text);
-        }
+        assert_eq!(output.text, natural.text, "width {width}");
     }
 
     // A viewport narrower than the picture must report overflow, preserving whole rows.
@@ -116,11 +92,23 @@ fn architecture_records_reflow_without_wrapping_the_spatial_overview() {
     assert_eq!(overflow.primary_overflowed, Some(true));
     assert!(overflow.emitted_overflowed);
     assert!(!overflow.fallback.attempted);
-    let (actual_overview, records) = overflow.text.split_once("Architecture records").unwrap();
-    assert_eq!(actual_overview, overview);
+    assert_eq!(overflow.text, natural.text);
     assert_eq!(overflow.emitted_extent.width, overview_width);
-    assert!(support::terminal_extent_with_profile(records, overflow.width_profile).0 <= width);
-    assert_eq!(unfolded_records(records), expected);
+    let fallback = render(
+        &parsed,
+        options,
+        AsciiViewportPolicy::with_max_width(12).overflow(OverflowPolicy::Fallback),
+    );
+    assert_eq!(fallback.outcome, AsciiOutputOutcome::Fallback);
+    assert!(fallback.emitted_extent.width <= 12);
+    let reading = unfolded_records(&fallback.text);
+    for field in [
+        "a: Gateway [server]",
+        "b: Storage [database]",
+        "a.R --> b.L",
+    ] {
+        assert!(reading.contains(field), "{reading}");
+    }
 }
 
 #[cfg(feature = "diagram-agentflow")]
@@ -152,11 +140,12 @@ fn agentflow_metadata_reflows_as_a_structured_primary_at_each_requested_width() 
     assert_eq!(natural.projection, AsciiProjection::StructuredText);
     let expected = unfolded_records(&natural.text);
     for field in [
-        r#"N1 [task] id="A" label="客户 <&>""#,
-        r#"N2 [task] id="B" label="Archive""#,
-        r#"E1 [sequence -->] source=[N1] id="A" target=[N2] id="B"; id="handoff" label="store" explicit-id=true"#,
-        r#""params":{"attempts":[1,false,null]}"#,
-        r#""retry":2"#,
+        "A [task] 客户 <&>",
+        "B [task] Archive",
+        "A -> B store",
+        "id: handoff",
+        r#"params: {"attempts":[1,false,null]}"#,
+        "retry: 2",
     ] {
         assert!(
             expected.contains(field),
@@ -164,7 +153,7 @@ fn agentflow_metadata_reflows_as_a_structured_primary_at_each_requested_width() 
             natural.text
         );
     }
-    assert!(expected.contains(&format!(r#""instruction":"{INSTRUCTION}""#)));
+    assert!(expected.contains(&format!("instruction: {INSTRUCTION}")));
 
     for width in [60, 80, 100, 120] {
         let output = render(

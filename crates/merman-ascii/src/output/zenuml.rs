@@ -1,12 +1,5 @@
 use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
 
-const _: fn(
-    &merman_model::families::zenuml::ZenumlDiagramModel,
-    &crate::AsciiRenderOptions,
-    crate::AsciiSourceContext<'_>,
-    crate::operation::AsciiExecution<'_>,
-) -> crate::Result<RenderedPrimary> = super::retained::render_zenuml;
-
 pub(crate) fn render_primary(
     model: &merman_model::families::zenuml::ZenumlDiagramModel,
     ctx: FamilyContext<'_>,
@@ -113,22 +106,32 @@ fn reading<'a>(
     Ok(doc)
 }
 
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(test)]
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
-use super::{AsciiDiagram, AsciiError, Result};
+use super::{AsciiError, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
-use crate::resource::{AsciiResourceLimitId, ResourceContext};
+#[cfg(test)]
+use crate::resource::AsciiResourceLimitId;
+use crate::resource::ResourceContext;
 use merman_model::families::zenuml::{
     ZenumlDiagramModel, ZenumlFragmentSection, ZenumlMessageStyle, ZenumlStatement,
     ZenumlStatementKind,
 };
 use merman_model::resources::ModelComplexity;
+#[cfg(test)]
 use std::collections::HashMap;
 use std::slice;
 
 struct Statement<'a> {
     nesting: usize,
+    #[cfg(test)]
     ordinal: usize,
+    #[cfg(test)]
     parent: Option<usize>,
+    #[cfg(test)]
     section: Option<usize>,
     model: &'a ZenumlStatement,
 }
@@ -207,7 +210,7 @@ impl<'a, 'resources> Traversal<'a, 'resources> {
             let Some(frame) = self.frames.last_mut() else {
                 return Ok(None);
             };
-            let (model, parent, section, nesting) = match frame {
+            let (model, _parent, _section, nesting) = match frame {
                 Frame::Statements {
                     remaining,
                     parent,
@@ -245,9 +248,12 @@ impl<'a, 'resources> Traversal<'a, 'resources> {
             self.ordinal = self.resources.checked_work_add(self.ordinal, 1)?;
             let statement = Statement {
                 nesting,
+                #[cfg(test)]
                 ordinal: self.ordinal,
-                parent,
-                section,
+                #[cfg(test)]
+                parent: _parent,
+                #[cfg(test)]
+                section: _section,
                 model,
             };
             match &model.kind {
@@ -451,6 +457,7 @@ pub(crate) fn complexity(
     Ok(ModelComplexity::new(items, text_bytes, nesting_depth))
 }
 
+#[cfg(test)]
 pub(super) fn write_if_zenuml(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -569,6 +576,7 @@ pub(super) fn write_if_zenuml(
     Ok(true)
 }
 
+#[cfg(test)]
 fn write_statement(
     statement: &Statement<'_>,
     identities: &Identities<'_>,
@@ -742,6 +750,7 @@ fn write_statement(
     })
 }
 
+#[cfg(test)]
 fn kind_name(kind: &ZenumlStatementKind) -> &'static str {
     match kind {
         ZenumlStatementKind::Message { .. } => "message",
@@ -753,6 +762,7 @@ fn kind_name(kind: &ZenumlStatementKind) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn write_endpoints(
     from: Option<&str>,
     to: Option<&str>,
@@ -766,11 +776,13 @@ fn write_endpoints(
 }
 
 #[derive(Clone, Copy)]
+#[cfg(test)]
 enum IdentityKind {
     Participant,
     Group,
 }
 
+#[cfg(test)]
 impl IdentityKind {
     fn prefix(self) -> char {
         match self {
@@ -787,12 +799,14 @@ impl IdentityKind {
     }
 }
 
+#[cfg(test)]
 struct Identities<'a> {
     participants: HashMap<&'a str, Vec<usize>>,
     groups: HashMap<&'a str, Vec<usize>>,
     resources: ResourceContext,
 }
 
+#[cfg(test)]
 impl<'a> Identities<'a> {
     fn new(model: &'a ZenumlDiagramModel, lines: &SemanticRecordWriter<'_>) -> Result<Self> {
         let resources = lines.semantic_resources.clone();

@@ -54,14 +54,23 @@ pub(crate) fn render_fallback(
     doc.finish()
 }
 
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(test)]
 use super::record::{
     RecordPart, RecordWriter, SemanticRecordWriter, write_plain_record, write_record,
 };
-use super::{AsciiDiagram, AsciiError, Result};
+#[cfg(test)]
+use super::{AsciiError, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
-use merman_model::families::usecase::{UsecaseArrowType, UsecaseNodeKind, UsecaseRelationshipType};
+use merman_model::families::usecase::UsecaseRelationshipType;
+#[cfg(test)]
+use merman_model::families::usecase::{UsecaseArrowType, UsecaseNodeKind};
+#[cfg(test)]
 use std::collections::HashMap;
 
+#[cfg(test)]
 pub(super) fn write_if_usecase(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -313,6 +322,7 @@ pub(super) fn write_if_usecase(
     Ok(true)
 }
 
+#[cfg(test)]
 fn marker_names(arrow: UsecaseArrowType) -> (&'static str, &'static str) {
     match arrow {
         UsecaseArrowType::Point => ("open", "point"),
@@ -325,6 +335,7 @@ fn marker_names(arrow: UsecaseArrowType) -> (&'static str, &'static str) {
     }
 }
 
+#[cfg(test)]
 fn invalid_projection() -> AsciiError {
     AsciiError::UnsupportedFeature {
         diagram_type: "usecase",
@@ -332,6 +343,7 @@ fn invalid_projection() -> AsciiError {
     }
 }
 
+#[cfg(test)]
 fn allocation_failed() -> AsciiError {
     AsciiError::allocation_failed("ascii_semantic_fallback")
 }

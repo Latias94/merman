@@ -1,12 +1,5 @@
 use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
 
-const _: fn(
-    &merman_model::families::architecture::ArchitectureDiagramModel,
-    &crate::AsciiRenderOptions,
-    crate::AsciiSourceContext<'_>,
-    crate::operation::AsciiExecution<'_>,
-) -> crate::Result<RenderedPrimary> = super::retained::render_architecture;
-
 pub(crate) fn render_primary(
     model: &merman_model::families::architecture::ArchitectureDiagramModel,
     ctx: FamilyContext<'_>,
@@ -99,19 +92,29 @@ fn reading<'a>(
     Ok(doc)
 }
 
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(test)]
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
-use super::{AsciiDiagram, AsciiError, Result};
+#[cfg(test)]
+use super::{AsciiError, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
+#[cfg(test)]
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
+#[cfg(test)]
 use merman_model::families::architecture::{ArchitectureDiagramModel, ArchitectureNodeKind};
+#[cfg(test)]
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 enum IdentityKind {
     Node,
     Group,
 }
 
+#[cfg(test)]
 impl IdentityKind {
     fn prefix(self) -> char {
         match self {
@@ -129,16 +132,19 @@ impl IdentityKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 struct ReadingKey {
     kind: IdentityKind,
     index: usize,
 }
 
+#[cfg(test)]
 struct Identities<'a> {
     by_id: HashMap<&'a str, Vec<ReadingKey>>,
     resources: ResourceContext,
 }
 
+#[cfg(test)]
 pub(super) fn write_if_architecture(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -308,6 +314,7 @@ pub(super) fn write_if_architecture(
     Ok(true)
 }
 
+#[cfg(test)]
 fn write_parent(
     parent: Option<&str>,
     identities: &Identities<'_>,
@@ -322,6 +329,7 @@ fn write_parent(
     }
 }
 
+#[cfg(test)]
 impl<'a> Identities<'a> {
     fn new(model: &'a ArchitectureDiagramModel, lines: &SemanticRecordWriter<'_>) -> Result<Self> {
         let resources = lines.semantic_resources.clone();
@@ -457,6 +465,7 @@ impl<'a> Identities<'a> {
     }
 }
 
+#[cfg(test)]
 fn allocation_failed() -> AsciiError {
     AsciiError::allocation_failed("ascii_semantic_fallback")
 }

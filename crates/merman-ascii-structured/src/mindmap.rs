@@ -137,7 +137,11 @@ fn outline(
         let name = if presentation::label_needs_quoting(node.label, &resources)?
             || node.label.contains(['└', '├'])
         {
-            quoted = format!("{:?}", node.label);
+            quoted = merman_ascii_core::safe_text::SafeTextLine::try_build(
+                crate::TerminalWidthProfile::Unicode,
+                &resources,
+                |builder| builder.push_quoted_text(node.label),
+            )?;
             quoted.as_str()
         } else {
             node.label
