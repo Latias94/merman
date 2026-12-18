@@ -130,19 +130,6 @@ fn admit_svg_profile(
         request.environment.output_profile_selection = SvgOutputProfileSelection::Parity;
         request.output_profile = SvgOutputProfile::MermaidV12Parity;
     }
-    if family::parsed_render_requires_math(semantic.parsed())
-        && (!cfg!(feature = "math")
-            || !request
-                .environment
-                .capability_policy()
-                .allows(RenderCapability::Math))
-    {
-        return Err(Error::MissingCapability {
-            capability: RenderCapability::Math,
-            diagram_type: metadata.diagram_type.to_owned(),
-        }
-        .into());
-    }
     let selection = request.profile_selection();
     let phase = if document {
         OperationPhase::Export
@@ -206,6 +193,19 @@ fn admit_svg_profile(
                 .capability_policy()
                 .allows(RenderCapability::ParitySvg))
     {
+        if family::parsed_render_requires_math(semantic.parsed())
+            && (!cfg!(feature = "math")
+                || !request
+                    .environment
+                    .capability_policy()
+                    .allows(RenderCapability::Math))
+        {
+            return Err(Error::MissingCapability {
+                capability: RenderCapability::Math,
+                diagram_type: metadata.diagram_type.to_owned(),
+            }
+            .into());
+        }
         return Err(Error::MissingCapability {
             capability: RenderCapability::ParitySvg,
             diagram_type: metadata.diagram_type.to_owned(),

@@ -3095,6 +3095,7 @@ fn native_svg_operation_rejects_the_geometry_only_resource_override() {
 
 #[cfg(all(
     feature = "svg",
+    feature = "parity-svg",
     not(feature = "layout-cytoscape"),
     not(feature = "layout-dagre"),
     not(feature = "layout-elk"),

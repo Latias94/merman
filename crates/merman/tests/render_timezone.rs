@@ -160,8 +160,9 @@ fn assert_gantt_fold_identity(runtime_policy: RuntimePolicy) {
         )
         .expect("render repeated New York local time");
 
+    let axis_line = rendered.lines().next().unwrap_or_default();
     assert_eq!(
-        rendered.matches("01:30:00").count(),
+        axis_line.matches("01:30:00").count(),
         2,
         "the local timeline axis should span both repeated 01:30:00 DST instants:\n{rendered}"
     );

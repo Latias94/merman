@@ -1,6 +1,8 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
-use kurbo::{BezPath, ParamCurve, PathEl, Shape};
+#[cfg(feature = "layout-shoal")]
+use kurbo::ParamCurve;
+use kurbo::{BezPath, PathEl, Shape};
 use merman_model::{
     OperationPhase,
     families::block::{BlockDiagramRenderModel, BlockEdgePattern, BlockEdgeThickness},
