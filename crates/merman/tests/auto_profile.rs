@@ -669,4 +669,30 @@ mod compact {
             );
         }
     }
+
+    #[cfg(feature = "layout-shoal")]
+    #[test]
+    fn mermaid_13_root_curve_overlay_survives_auto_and_theme_defaults() {
+        let diagram = "flowchart TB\n  A --> B\n  A --> C\n  B --> D\n  C --> D\n";
+        let scoped = format!("---\nconfig:\n  flowchart:\n    curve: step\n---\n{diagram}");
+        let root = format!("---\nconfig:\n  curve: step\n---\n{diagram}");
+
+        let renderer = Renderer::new();
+        let scoped_svg = renderer.render_svg(&scoped).expect("scoped step curve");
+        let root_svg = renderer.render_svg(&root).expect("root step curve");
+        assert_eq!(
+            root_svg.output_profile(),
+            scoped_svg.output_profile(),
+            "top-level `curve: step` must not be rewritten to Auto's linear default"
+        );
+        assert_eq!(root_svg.svg(), scoped_svg.svg());
+
+        let themed = Renderer::builder()
+            .with_theme_preset(merman::theme::BuiltinPreset::Studio, None)
+            .build()
+            .unwrap();
+        let themed_scoped = themed.render_svg(&scoped).expect("themed scoped step");
+        let themed_root = themed.render_svg(&root).expect("themed root step");
+        assert_eq!(themed_root.svg(), themed_scoped.svg());
+    }
 }

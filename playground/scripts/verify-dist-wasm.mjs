@@ -19,8 +19,10 @@ import {
 } from "./opaque-realm-artifact-plan.mjs";
 import { verifyPreparedOpaqueRealmArtifacts } from "./opaque-realm-artifact-verifier.mjs";
 import {
+  PLAYGROUND_BUILD_SOURCES,
   inspectBenchmarkSourceBoundaries,
   inspectPlaygroundEmittedGraph,
+  partitionWasmManifestOwners,
 } from "./playground-build-policy.mjs";
 import {
   collectManifestClosure,
@@ -31,7 +33,6 @@ import {
   missingManifestOutputs,
   missingStaticStylesheets,
   parseViteManifest,
-  ownersOfAsset,
 } from "./vite-manifest-graph.mjs";
 import {
   createExpectedCspPolicies,
@@ -272,10 +273,22 @@ function verifyWasmOutput(graph, wasmKey, shimKey) {
       createHash("sha256").update(readFileSync(wasm)).digest("hex") !== expectedWasmSha256) {
     fail(["  Production WASM differs from the selected Web artifact's input receipt."]);
   }
-  const owners = ownersOfAsset(graph, relativeToDist(wasm));
+  const { pageOwners: owners, workerOwners } = partitionWasmManifestOwners(
+    graph,
+    relativeToDist(wasm),
+  );
   if (owners.length !== 1) {
     fail([
       `  Production WASM must have one manifest owner; found ${owners.length}.`,
+    ]);
+  }
+  const unexpectedWorkers = workerOwners.filter((key) => {
+    const chunk = manifestChunk(graph, key);
+    return !chunk.isWorkerEntry || chunk.src !== PLAYGROUND_BUILD_SOURCES.languageWorker;
+  });
+  if (unexpectedWorkers.length > 0 || workerOwners.length > 1) {
+    fail([
+      `  Production WASM worker ownership must be limited to ${PLAYGROUND_BUILD_SOURCES.languageWorker}; found ${workerOwners.join(", ")}.`,
     ]);
   }
   return {

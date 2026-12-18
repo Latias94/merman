@@ -218,7 +218,9 @@ impl<'a> PreparedFlowSwimlane<'a> {
                 .unwrap_or_else(|| {
                     if default_curve == "basis"
                         && source_curve.is_none()
-                        && !effective_config.explicit_config_owns_path("flowchart.curve")
+                        && !merman_render_core::config::flowchart_curve_is_explicit(
+                            effective_config,
+                        )
                     {
                         "rounded"
                     } else {

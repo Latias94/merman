@@ -217,8 +217,7 @@ pub(in crate::svg) fn elk_edge_curve<'a>(
             .filter(|curve| !curve.is_empty())
             .or_else(|| ctx.model.edge_defaults.as_ref()?.interpolate.as_deref())
             .or_else(|| {
-                ctx.config
-                    .explicit_config_owns_path("flowchart.curve")
+                merman_render_core::config::flowchart_curve_is_explicit(ctx.config)
                     .then(|| ctx.config.get_str("flowchart.curve"))
                     .flatten()
             })

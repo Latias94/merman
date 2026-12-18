@@ -211,6 +211,15 @@ impl HandDrawnSeedConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExplicitRootFlags(u16);
 
+/// Returns whether the author explicitly selected a flowchart edge curve either at
+/// `flowchart.curve` or through the Mermaid 13 top-level `curve` overlay.
+pub fn flowchart_curve_is_explicit(config: &PresentationConfig) -> bool {
+    config.explicit_config_owns_path("flowchart.curve")
+        || (config.compatibility_policy().is_mermaid_13()
+            && config.explicit_config_owns_path("curve")
+            && config.get_str("curve").is_some())
+}
+
 impl ExplicitRootFlags {
     const HAS_PROVENANCE: u16 = 1 << 0;
     const THEME_FONT_FAMILY: u16 = 1 << 1;
@@ -260,7 +269,7 @@ impl ExplicitRootFlags {
         if config.explicit_config_owns_path("themeVariables.edgeLabelBackground") {
             bits |= Self::THEME_EDGE_LABEL_BACKGROUND;
         }
-        if config.explicit_config_owns_path("flowchart.curve") {
+        if flowchart_curve_is_explicit(config) {
             bits |= Self::FLOWCHART_CURVE;
         }
         if config.explicit_config_owns_path("themeVariables.titleColor") {

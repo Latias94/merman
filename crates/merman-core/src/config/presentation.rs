@@ -542,7 +542,19 @@ pub fn project_presentation_defaults(
         } else {
             None
         };
+        let root_alias_owned = frozen.compatibility_policy().is_mermaid_13()
+            && crate::config::compatibility::ROOT_FALLBACKS
+                .iter()
+                .any(|(root, target)| {
+                    *target == *path
+                        && frozen.explicit_config_owns_path(root)
+                        && frozen.as_config().get(root).is_some_and(|value| {
+                            crate::config::compatibility::admits_root_overlay(root, value)
+                                == Some(true)
+                        })
+                });
         if frozen.explicit_config_owns_path(path)
+            || root_alias_owned
             || scoped
                 .as_deref()
                 .is_some_and(|path| frozen.explicit_config_owns_path(path))
