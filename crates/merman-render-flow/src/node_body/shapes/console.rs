@@ -1,13 +1,15 @@
 //! Flowchart v2 console shape.
 
-use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr, prepare_node_path};
+use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr};
 use super::rounded_rect_points;
+use crate::node_body::closed_path_d_from_points as path_from_points;
+#[cfg(feature = "rough-svg")]
+use crate::node_body::prepare_node_path;
 use crate::shape_geometry::details::{BandFrame, CONSOLE_FONT_SIZE, CONSOLE_PROMPT};
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::RoughGeometryTarget;
 use merman_render_core::{
-    number_format::canonical_number as fmt,
-    rough_svg::{closed_path_d_from_points as path_from_points, paths::RoughGeometryTarget},
-    svg_output::SvgOutput,
-    text::TextMetrics,
+    number_format::canonical_number as fmt, svg_output::SvgOutput, text::TextMetrics,
     xml::escape_xml_display,
 };
 
@@ -91,6 +93,7 @@ fn prepare_console_geometry(
     (frame, body_path)
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(
     geometry: NodeBodyGeometry<'_>,
     metrics: TextMetrics,

@@ -66,9 +66,15 @@ pub mod resources;
 #[cfg(feature = "root-viewport")]
 #[doc(hidden)]
 pub mod root_svg;
-#[cfg(feature = "rough-svg")]
+#[cfg(feature = "resources")]
+#[cfg_attr(not(feature = "rough-svg"), path = "rough_svg/stub.rs")]
 #[doc(hidden)]
 pub mod rough_svg;
+
+#[doc(hidden)]
+pub const fn rough_svg_available() -> bool {
+    cfg!(feature = "rough-svg")
+}
 #[doc(hidden)]
 pub mod route_types;
 
@@ -101,6 +107,9 @@ pub mod svg_fallback;
 #[cfg(feature = "svg-profile")]
 #[doc(hidden)]
 pub mod svg_output;
+#[cfg(feature = "svg-parse")]
+#[doc(hidden)]
+pub mod svg_report;
 #[cfg(feature = "svg-safety")]
 #[doc(hidden)]
 pub mod svg_safety;
@@ -144,3 +153,12 @@ pub use layout::{
 pub use layout::{layout_bounds, measure_layout_bounds};
 #[cfg(feature = "resources")]
 pub use render_error::{Error, RenderCapability, RenderCapabilityPolicy, Result};
+
+#[cfg(feature = "resources")]
+#[doc(hidden)]
+pub fn missing_rough_svg_capability(diagram_type: &str) -> Error {
+    Error::MissingCapability {
+        capability: RenderCapability::RoughSvg,
+        diagram_type: diagram_type.to_owned(),
+    }
+}

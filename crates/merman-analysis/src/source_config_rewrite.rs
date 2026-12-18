@@ -574,6 +574,47 @@ fn checkpoint_scan_offset(
 mod tests {
     use super::*;
 
+    fn capture_source_metadata_v12(source: &str) -> Option<merman_model::SemanticMetadata> {
+        match merman_core::SemanticParser::new()
+            .with_compatibility_policy(merman_model::config::CompatibilityPolicy::Mermaid12)
+            .capture_diagram_snapshot_sync(source)
+        {
+            merman_core::SemanticSnapshotCapture::Snapshot(snapshot)
+                if !snapshot.recovered_incomplete_directive() =>
+            {
+                Some(snapshot.into_parts().0)
+            }
+            _ => None,
+        }
+    }
+
+    fn migration_fix_v12(source: &str, source_map: &SourceMap) -> Option<DiagnosticFix> {
+        let control = merman_model::OperationControl::new();
+        let snapshot = match merman_core::SemanticParser::new()
+            .with_compatibility_policy(merman_model::config::CompatibilityPolicy::Mermaid12)
+            .capture_diagram_snapshot_controlled_sync(source, &control)
+            .expect("a private parse control cannot be cancelled")
+        {
+            merman_core::SemanticSnapshotCapture::Snapshot(snapshot)
+                if !snapshot.recovered_incomplete_directive() =>
+            {
+                snapshot
+            }
+            _ => return None,
+        };
+        let evidence = snapshot.source_config().clone();
+        let metadata = snapshot.into_parts().0;
+        let cancellation = AnalysisCancellationToken::new();
+        init_directives_to_frontmatter_fix_cancellable(
+            source,
+            source_map,
+            &metadata.config,
+            &evidence,
+            &cancellation,
+        )
+        .expect("a private analysis token cannot be cancelled")
+    }
+
     fn migration_fix(source: &str, source_map: &SourceMap) -> Option<DiagnosticFix> {
         let metadata = crate::test_support::capture_source_metadata(source)?;
         init_directives_to_frontmatter_fix(source, source_map, &metadata.config)
@@ -963,11 +1004,11 @@ mod tests {
         let source =
             format!("{existing}\n---\n%%{{ init: {{theme: 'dark'}} }}%%\nflowchart TD\nA-->B\n");
         let source_map = SourceMap::new(source.as_str());
-        let original =
-            crate::test_support::capture_source_metadata(&source).expect("source config");
-        let fix = migration_fix(&source, &source_map).expect("insert-only configuration migration");
+        let original = capture_source_metadata_v12(&source).expect("source config");
+        let fix =
+            migration_fix_v12(&source, &source_map).expect("insert-only configuration migration");
         let edited = apply_fix(&source, &fix);
-        let migrated = crate::test_support::capture_source_metadata(&edited).expect("new config");
+        let migrated = capture_source_metadata_v12(&edited).expect("new config");
 
         assert_eq!(migrated.config.as_value(), original.config.as_value());
         assert!(
@@ -1112,7 +1153,7 @@ mod tests {
                     value.replace('\n', newline),
                 );
                 let source_map = SourceMap::new(source.as_str());
-                let fix = migration_fix(&source, &source_map).expect("scoped config edit");
+                let fix = migration_fix_v12(&source, &source_map).expect("scoped config edit");
                 let start = before.len();
                 let end = start + value.replace('\n', newline).len();
                 assert_eq!(fix.edits[0].span, source_map.span(start, end).unwrap());
@@ -1123,8 +1164,8 @@ mod tests {
                         "{before}{newline}    theme: dark{after}flowchart TD{newline}A-->B{newline}"
                     )
                 );
-                let original = crate::test_support::capture_source_metadata(&source).unwrap();
-                let migrated = crate::test_support::capture_source_metadata(&edited).unwrap();
+                let original = capture_source_metadata_v12(&source).unwrap();
+                let migrated = capture_source_metadata_v12(&edited).unwrap();
                 assert_eq!(migrated.title, original.title);
                 assert_eq!(migrated.config.as_value(), original.config.as_value());
             }

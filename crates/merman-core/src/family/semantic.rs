@@ -42,6 +42,7 @@ pub(super) fn canonical_git_graph(
 pub(super) fn canonical_agentflow(
     code: &str,
     metadata: &crate::SemanticMetadata,
+    compatibility_policy: crate::CompatibilityPolicy,
     #[cfg(feature = "editor-facts")] editor_demand: super::EditorFactsDemand,
     control: &crate::OperationControl,
 ) -> crate::OperationControlResult<super::SemanticConstruction<crate::SemanticDiagramModel>> {
@@ -49,6 +50,7 @@ pub(super) fn canonical_agentflow(
         crate::diagrams::agentflow::parse_agentflow_semantic_model_controlled(
             code,
             metadata,
+            compatibility_policy,
             #[cfg(feature = "editor-facts")]
             editor_demand,
             control,
@@ -61,13 +63,15 @@ pub(super) fn canonical_agentflow(
 pub(super) fn canonical_kanban(
     code: &str,
     metadata: &crate::SemanticMetadata,
+    compatibility_policy: crate::CompatibilityPolicy,
     #[cfg(feature = "editor-facts")] editor_demand: super::EditorFactsDemand,
     control: &crate::OperationControl,
 ) -> crate::OperationControlResult<super::SemanticConstruction<crate::SemanticDiagramModel>> {
     Ok(
-        crate::diagrams::kanban::parse_kanban_semantic_model_controlled(
+        crate::diagrams::kanban::parse_kanban_semantic_model_with_policy_controlled(
             code,
             metadata,
+            compatibility_policy,
             #[cfg(feature = "editor-facts")]
             editor_demand,
             control,
@@ -188,6 +192,25 @@ pub(super) fn canonical_c4(
     .map_model(crate::SemanticDiagramModel::C4))
 }
 
+#[cfg(feature = "diagram-json")]
+pub(super) fn canonical_json(
+    code: &str,
+    metadata: &crate::SemanticMetadata,
+    compatibility_policy: crate::CompatibilityPolicy,
+    #[cfg(feature = "editor-facts")] editor_demand: super::EditorFactsDemand,
+    control: &crate::OperationControl,
+) -> crate::OperationControlResult<super::SemanticConstruction<crate::SemanticDiagramModel>> {
+    Ok(crate::diagrams::json::parse_json_semantic_model_controlled(
+        code,
+        metadata,
+        compatibility_policy,
+        #[cfg(feature = "editor-facts")]
+        editor_demand,
+        control,
+    )?
+    .map_model(crate::SemanticDiagramModel::Json))
+}
+
 #[cfg(feature = "diagram-tree-view")]
 pub(super) fn canonical_tree_view(
     code: &str,
@@ -230,12 +253,14 @@ pub(super) fn canonical_packet(
 pub(super) fn canonical_flowchart(
     code: &str,
     metadata: &crate::SemanticMetadata,
+    compatibility_policy: crate::CompatibilityPolicy,
     #[cfg(feature = "editor-facts")] editor_demand: super::EditorFactsDemand,
     control: &crate::OperationControl,
 ) -> crate::OperationControlResult<super::SemanticConstruction<crate::SemanticDiagramModel>> {
     Ok(crate::diagrams::flowchart::parse_semantic_model_controlled(
         code,
         metadata,
+        compatibility_policy,
         #[cfg(feature = "editor-facts")]
         editor_demand,
         control,
@@ -247,13 +272,15 @@ pub(super) fn canonical_flowchart(
 pub(super) fn canonical_sequence(
     code: &str,
     metadata: &crate::SemanticMetadata,
+    compatibility_policy: crate::CompatibilityPolicy,
     #[cfg(feature = "editor-facts")] editor_demand: super::EditorFactsDemand,
     control: &crate::OperationControl,
 ) -> crate::OperationControlResult<super::SemanticConstruction<crate::SemanticDiagramModel>> {
     Ok(
-        crate::diagrams::sequence::parse_sequence_semantic_model_controlled(
+        crate::diagrams::sequence::parse_sequence_semantic_model_with_policy_controlled(
             code,
             metadata,
+            compatibility_policy,
             #[cfg(feature = "editor-facts")]
             editor_demand,
             control,

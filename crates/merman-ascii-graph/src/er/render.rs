@@ -257,16 +257,13 @@ fn project_component(
             } => {
                 let mut title = SafeTextLine::try_present_label_lines_with_authored_disclosure(
                     &group.title,
-                    "authored(bytes=",
+                    "authored: ",
                     profile,
                     resources,
                 )?;
                 title.try_reserve(1).map_err(|_| allocation_failed())?;
-                title.push(SafeTextLine::try_framed_value(
-                    "group(bytes=",
-                    &group.id,
-                    profile,
-                    resources,
+                title.push(crate::graph::relation::named_value(
+                    "group: ", &group.id, profile, resources,
                 )?);
                 let mut member_ids = reserved(members.len())?;
                 for &member in members {
@@ -358,7 +355,7 @@ fn relationship_label(
     if relation.endpoints == relation.routes || relation.is_ancestor_member() {
         return Ok(SafeTextLine::try_label_lines_with_authored_disclosure(
             relation.role,
-            Some("authored(bytes="),
+            None,
             false,
             profile,
             resources,
@@ -367,8 +364,8 @@ fn relationship_label(
     }
     let mut lines = reserved(5)?;
     if !relation.role.is_empty() {
-        lines.push(SafeTextLine::try_framed_value(
-            "role(bytes=",
+        lines.push(crate::graph::relation::named_value(
+            "role: ",
             relation.role,
             profile,
             resources,
@@ -385,23 +382,23 @@ fn relationship_label(
         }
         let endpoint = &projection.endpoints[endpoint];
         let prefix = match (endpoint, index) {
-            (ErEndpoint::Entity(..), 0) => "source-entity(bytes=",
-            (ErEndpoint::Entity(..), _) => "target-entity(bytes=",
-            (ErEndpoint::Group { .. }, 0) => "source-group(bytes=",
-            (ErEndpoint::Group { .. }, _) => "target-group(bytes=",
+            (ErEndpoint::Entity(..), 0) => "source-entity: ",
+            (ErEndpoint::Entity(..), _) => "target-entity: ",
+            (ErEndpoint::Group { .. }, 0) => "source-group: ",
+            (ErEndpoint::Group { .. }, _) => "target-group: ",
         };
-        lines.push(SafeTextLine::try_framed_value(
+        lines.push(crate::graph::relation::named_value(
             prefix,
             endpoint.identity(),
             profile,
             resources,
         )?);
         let prefix = if index == 0 {
-            "source-via-group(bytes="
+            "source-via-group: "
         } else {
-            "target-via-group(bytes="
+            "target-via-group: "
         };
-        lines.push(SafeTextLine::try_framed_value(
+        lines.push(crate::graph::relation::named_value(
             prefix,
             projection.endpoints[route].identity(),
             profile,
@@ -437,11 +434,11 @@ fn build_summary(
         let endpoint = |index| {
             let endpoint: &ErEndpoint<'_> = &projection.endpoints[index];
             let prefix = match endpoint {
-                ErEndpoint::Entity(..) if group_free(&projection.endpoints) => "id(bytes=",
-                ErEndpoint::Entity(..) => "entity(bytes=",
-                ErEndpoint::Group { .. } => "group(bytes=",
+                ErEndpoint::Entity(..) if group_free(&projection.endpoints) => "id: ",
+                ErEndpoint::Entity(..) => "entity: ",
+                ErEndpoint::Group { .. } => "group: ",
             };
-            SafeTextLine::try_framed_value(prefix, endpoint.identity(), profile, resources)
+            crate::graph::relation::named_value(prefix, endpoint.identity(), profile, resources)
         };
         let [start, end] = relation.cardinalities;
         let connector = SafeTextLine::try_from_raw_fragments(profile, resources, |push| {
@@ -545,7 +542,7 @@ fn entity_sections(
         resources,
     )?);
     if disclose_display {
-        header.push(SafeTextLine::try_framed_value(
+        header.push(crate::graph::relation::named_value(
             display_owner,
             display_label,
             width_profile,
@@ -553,8 +550,8 @@ fn entity_sections(
         )?);
     }
     if disclose_identity {
-        header.push(SafeTextLine::try_framed_value(
-            "id(bytes=",
+        header.push(crate::graph::relation::named_value(
+            "id: ",
             authored_identity,
             width_profile,
             resources,
@@ -570,8 +567,14 @@ fn entity_sections(
     attributes
         .try_reserve_exact(entity.attributes.len())
         .map_err(|_| allocation_failed())?;
+    let mut columns = [0; 2];
     for attribute in &entity.attributes {
-        let line = build_er_attribute_line(attribute, width_profile, resources)?;
+        for (column, raw) in columns.iter_mut().zip([&attribute.ty, &attribute.name]) {
+            *column = (*column).max(attribute_field(raw, width_profile, resources)?.width());
+        }
+    }
+    for attribute in &entity.attributes {
+        let line = build_er_attribute_line(attribute, columns, width_profile, resources)?;
         if line.width() > 0 {
             attributes.push(line);
         }
@@ -585,9 +588,9 @@ fn entity_sections(
 
 fn entity_display(entity: &ErEntity) -> (&'static str, &str) {
     if entity.alias.is_empty() {
-        ("label(bytes=", &entity.label)
+        ("label: ", &entity.label)
     } else {
-        ("alias(bytes=", &entity.alias)
+        ("alias: ", &entity.alias)
     }
 }
 
@@ -595,46 +598,50 @@ fn entity_display_label(entity: &ErEntity) -> &str {
     entity_display(entity).1
 }
 
-fn build_er_attribute_line(
-    attribute: &ErAttribute,
-    width_profile: TerminalWidthProfile,
+fn attribute_field(
+    raw: &str,
+    profile: TerminalWidthProfile,
     resources: &ResourceContext,
 ) -> Result<SafeTextLine> {
-    resources.transaction(|resources| {
-        let ty =
-            SafeTextLine::try_framed_value("type(bytes=", &attribute.ty, width_profile, resources)?;
-        let name = SafeTextLine::try_framed_value(
-            " name(bytes=",
-            &attribute.name,
-            width_profile,
-            resources,
-        )?;
-        let keys = build_er_framed_keys(&attribute.keys, width_profile, resources)?;
-        let comment = SafeTextLine::try_framed_value(
-            " comment(bytes=",
-            &attribute.comment,
-            width_profile,
-            resources,
-        )?;
-        SafeTextLine::try_concat(&[&ty, &name, &keys, &comment], resources)
-    })
+    if raw.contains(char::is_whitespace) || raw.contains('"') {
+        SafeTextLine::try_build(profile, resources, |builder| builder.push_quoted_text(raw))
+    } else {
+        SafeTextLine::try_from_raw(raw, profile, resources)
+    }
 }
 
-fn build_er_framed_keys(
-    keys: &[String],
+fn build_er_attribute_line(
+    attribute: &ErAttribute,
+    columns: [usize; 2],
     width_profile: TerminalWidthProfile,
     resources: &ResourceContext,
 ) -> Result<SafeTextLine> {
+    let ty = attribute_field(&attribute.ty, width_profile, resources)?;
+    let name = attribute_field(&attribute.name, width_profile, resources)?;
     SafeTextLine::try_build(width_profile, resources, |builder| {
-        builder.push_static(" keys=[")?;
-        for (index, key) in keys.iter().enumerate() {
-            let key_line = SafeTextLine::try_from_raw(key, width_profile, resources)?;
-            builder.push_static(if index == 0 { "bytes=" } else { ", bytes=" })?;
-            builder.push_decimal(key.len())?;
+        builder.push_static(ty.as_str())?;
+        for _ in 0..=columns[0].saturating_sub(ty.width()) {
             builder.push_static(" ")?;
-            builder.push_quoted_line(&key_line)?;
         }
-        builder.push_static("]")
+        builder.push_static(name.as_str())?;
+        if !attribute.keys.is_empty() || !attribute.comment.is_empty() {
+            for _ in 0..=columns[1].saturating_sub(name.width()) {
+                builder.push_static(" ")?;
+            }
+        }
+        for (index, key) in attribute.keys.iter().enumerate() {
+            if index != 0 {
+                builder.push_static(", ")?;
+            }
+            builder.push_normalized(key)?;
+        }
+        if !attribute.comment.is_empty() {
+            if !attribute.keys.is_empty() {
+                builder.push_static(" ")?;
+            }
+            builder.push_quoted_text(&attribute.comment)?;
+        }
+        Ok(())
     })
 }
 
@@ -702,7 +709,7 @@ mod tests {
         resources.transaction(|resources| {
             let options = AsciiRenderOptions::ascii();
             let profile = options.terminal_width_profile;
-            let line = build_er_attribute_line(attribute, profile, resources)?;
+            let line = build_er_attribute_line(attribute, [0; 2], profile, resources)?;
             let mut styled = StyledLine::with_resources(profile, resources);
             styled.try_push_safe_line(&line, AsciiColorRole::Text)?;
             finish_surface_rows(
@@ -719,11 +726,7 @@ mod tests {
     #[test]
     fn er_attribute_composition_admits_exact_work_before_materializing() {
         let attribute = composite_attribute();
-        let expected = concat!(
-            "type(bytes=6)=\"string\" name(bytes=8)=\"owner_id\" ",
-            "keys=[bytes=2 \"PK\", bytes=2 \"FK\"] ",
-            "comment(bytes=12)=\"record owner\"\n",
-        );
+        let expected = "string owner_id PK, FK \"record owner\"\n";
         let prior_work = 2;
         let prior_document = 3;
         let expected_document = expected.len() - 1;
@@ -790,11 +793,7 @@ mod tests {
     #[test]
     fn er_attribute_composition_admits_exact_output_before_materializing() {
         let attribute = composite_attribute();
-        let expected = concat!(
-            "type(bytes=6)=\"string\" name(bytes=8)=\"owner_id\" ",
-            "keys=[bytes=2 \"PK\", bytes=2 \"FK\"] ",
-            "comment(bytes=12)=\"record owner\"\n",
-        );
+        let expected = "string owner_id PK, FK \"record owner\"\n";
         let prior_work = 2;
         let prior_document = 3;
         let expected_document = expected.len() - 1;
@@ -861,7 +860,7 @@ mod tests {
             attribute_text_with_probe(&attribute, &mut exact_resources, || exact_probe.set(true))
                 .expect("the exact raw grapheme limit should permit framed output");
         assert!(exact_probe.get());
-        assert!(rendered.contains(r#"name(bytes=2)="\u{301}""#));
+        assert!(rendered.contains(r#"\u{301}"#));
 
         let below_policy = unbounded_policy()
             .with_limit(AsciiResourceLimitId::MaxGraphemeBytes, 1)

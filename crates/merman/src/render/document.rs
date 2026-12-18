@@ -1290,8 +1290,7 @@ mod compact {
                                 };
                                 self.encode_direct(
                                     &input,
-                                    &groups,
-                                    markers,
+                                    (&groups, markers),
                                     &request.environment,
                                     control.clone(),
                                     matte,
@@ -1315,8 +1314,7 @@ mod compact {
         fn encode_direct<E: From<RenderError> + Send>(
             &self,
             input: &merman_export::DirectPaintScene<'_>,
-            groups: &[PaintGroup<'_>],
-            markers: &[SceneMarker<'_>],
+            (groups, markers): (&[PaintGroup<'_>], &[SceneMarker<'_>]),
             environment: &SvgEnvironment,
             control: OperationControl,
             matte: Option<Color>,

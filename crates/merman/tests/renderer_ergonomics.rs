@@ -61,7 +61,10 @@ fn renderer_builder_rejects_usize_max_as_an_input_ceiling() {
 mod graphical {
     use super::*;
     use merman::model::resources::{InputResourceLimitId, InputResourcePolicy, ResourceProfile};
-    use merman::svg::{RenderCapability, RenderResourcePolicy, ResourceLimitId};
+    #[cfg(feature = "parity-svg")]
+    use merman::svg::RenderCapability;
+    use merman::svg::{RenderResourcePolicy, ResourceLimitId};
+    #[cfg(feature = "parity-svg")]
     use merman::theme::{Appearance, BuiltinPreset, ThemeCompiler, ThemeMode, ThemeSelection};
     use merman::{
         MermaidEngine, OperationPhase, ParseOptions, RenderError, RenderOutput, RenderRequest,
@@ -78,6 +81,7 @@ mod graphical {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn renderer_builder_svg_matches_the_expert_request_without_decorating_explicit_targets() {
         let renderer = builder()
             .with_theme_preset(BuiltinPreset::Studio, Some(Appearance::Dark))
@@ -137,6 +141,7 @@ mod graphical {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn renderer_builder_accepts_a_compiled_theme() {
         let compiled = ThemeCompiler::new()
             .compile_preset(BuiltinPreset::Studio, Some(Appearance::Dark))

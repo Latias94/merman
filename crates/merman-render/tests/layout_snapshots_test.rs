@@ -303,7 +303,9 @@ fn fixtures_match_layout_golden_snapshots_when_present() {
     );
 
     // Keep time-dependent diagrams (e.g. Gantt) deterministic for fixtures.
+    // Pre-v0.13 layout goldens pin Mermaid 12.4.1 semantics; `json` is Mermaid 13-only.
     let engine = MermaidEngine::new()
+        .with_compatibility_policy(merman_model::config::CompatibilityPolicy::Mermaid12)
         .with_upstream_compat_site_config(legacy_init_theme_compat_config())
         .with_runtime_policy(runtime_policy);
     let layout_opts = LayoutOptions::default();
@@ -339,6 +341,15 @@ fn fixtures_match_layout_golden_snapshots_when_present() {
                 ),
             ),
             None => engine.clone(),
+        };
+        let fixture_engine = if mmd_path
+            .strip_prefix(&fixtures_root)
+            .is_ok_and(|rel| rel.starts_with("json"))
+        {
+            fixture_engine
+                .with_compatibility_policy(merman_model::config::CompatibilityPolicy::Mermaid13)
+        } else {
+            fixture_engine
         };
 
         let parsed =

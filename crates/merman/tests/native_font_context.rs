@@ -51,7 +51,8 @@ mod result_font_diagnostics {
             let request = SvgRequest {
                 environment,
                 ..Default::default()
-            };
+            }
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
             for use_prepared in [false, true] {
                 for document in [false, true] {
                     let target = if document {
@@ -94,7 +95,8 @@ mod result_font_diagnostics {
                 .with_native_font_context(context.clone())
                 .unwrap(),
             ..Default::default()
-        };
+        }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
         let renderer = Renderer::new();
         let first = renderer
             .render(RenderRequest::svg(
@@ -154,7 +156,8 @@ fn facade_replays_native_failure_without_poisoning_selected_font_assets() {
     let request = SvgRequest {
         environment,
         ..Default::default()
-    };
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     let output = Renderer::new().render(RenderRequest::new(
         "---\ntitle: Much too long\n---\nflowchart LR\nA-->B\n",
         RenderTarget::Svg(request),
@@ -182,10 +185,13 @@ fn facade_isolates_request_control_from_selected_font_assets() {
         control.cancel();
         let output = Renderer::new().render(RenderRequest::new(
             "flowchart LR\nA-->B\n",
-            RenderTarget::Svg(SvgRequest {
-                environment,
-                ..Default::default()
-            }),
+            RenderTarget::Svg(
+                SvgRequest {
+                    environment,
+                    ..Default::default()
+                }
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+            ),
             OperationControl::new(),
         ));
         assert!(
@@ -202,6 +208,7 @@ fn native_request() -> SvgRequest {
             .unwrap(),
         ..Default::default()
     }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
 }
 
 #[test]
@@ -241,6 +248,7 @@ fn layout_json_writer_checks_native_font_admission_before_emission() {
 
 #[cfg(feature = "diagram-class")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_class_rejects_relative_and_unsupported_theme_sizes() {
     for header in ["classDiagram", "classDiagram-v2"] {
         for size in [
@@ -272,7 +280,10 @@ fn native_class_rejects_relative_and_unsupported_theme_sizes() {
             assert!(error.to_string().contains("deterministic"), "{error}");
             let compatibility = Renderer::new().render(RenderRequest::new(
                 &source,
-                RenderTarget::Svg(SvgRequest::default()),
+                RenderTarget::Svg(
+                    SvgRequest::default()
+                        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+                ),
                 OperationControl::new(),
             ));
             assert!(
@@ -377,7 +388,10 @@ fn native_fonts_reject_css_injected_by_output_policy() {
 fn deterministic_fonts_preserve_existing_custom_typography() {
     let result = Renderer::new().render(RenderRequest::new(
         "flowchart LR\nA[Measured label]-->B\nstyle A letter-spacing:4px\n",
-        RenderTarget::Svg(SvgRequest::default()),
+        RenderTarget::Svg(
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+        ),
         OperationControl::new(),
     ));
     assert!(result.is_ok(), "{:?}", result.err());
@@ -425,6 +439,7 @@ fn native_fonts_check_other_families_structured_style_slots() {
 
 #[cfg(feature = "png")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_binary_fonts_apply_the_same_typography_admission() {
     for (source, accepted) in [
         (
@@ -522,7 +537,8 @@ mod binary_context_contract {
                 .with_native_font_context(measuring)
                 .unwrap(),
             ..Default::default()
-        };
+        }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
         for target in targets(svg, Some(painting)) {
             let error = render("flowchart LR\nA[Hello]", target).unwrap_err();
             assert!(
@@ -535,9 +551,11 @@ mod binary_context_contract {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn painting_only_context_participates_in_native_measurement() {
         for mut target in targets(
-            SvgRequest::default(),
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
             Some(context(
                 NativeFontLimits {
                     max_label_bytes: 1,
@@ -576,7 +594,8 @@ mod binary_context_contract {
     #[test]
     fn painting_only_context_runs_typography_admission_before_layout() {
         for target in targets(
-            SvgRequest::default(),
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
             Some(context(Default::default(), &OperationControl::new())),
         ) {
             let error =
@@ -622,7 +641,8 @@ mod binary_context_contract {
                 let svg = SvgRequest {
                     environment,
                     ..Default::default()
-                };
+                }
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
                 for target in targets(svg, Some(painting.clone())) {
                     let error = render("flowchart LR\nA[Hello]", target).unwrap_err();
                     assert!(
@@ -644,7 +664,8 @@ mod binary_context_contract {
                 .with_native_font_context(context.clone())
                 .unwrap(),
             ..Default::default()
-        };
+        }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
         for target in targets(svg, Some(context)) {
             let output = render("flowchart LR\nA[Hello]", target);
             assert!(output.is_ok(), "{:?}", output.err());
@@ -656,7 +677,11 @@ mod binary_context_contract {
         let control = OperationControl::new();
         let context = context(Default::default(), &control);
         control.cancel();
-        for target in targets(SvgRequest::default(), Some(context)) {
+        for target in targets(
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+            Some(context),
+        ) {
             let output = render("flowchart LR\nA[Hello]", target);
             assert!(output.is_ok(), "{:?}", output.err());
         }
@@ -670,11 +695,13 @@ mod binary_context_contract {
                 .with_native_font_context(context.clone())
                 .unwrap(),
             ..Default::default()
-        };
-        for target in targets(svg, None)
-            .into_iter()
-            .chain(targets(SvgRequest::default(), Some(context)))
-        {
+        }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
+        for target in targets(svg, None).into_iter().chain(targets(
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+            Some(context),
+        )) {
             let output = render("flowchart LR\nA[Hello]", target);
             assert!(output.is_ok(), "{:?}", output.err());
         }
@@ -682,7 +709,11 @@ mod binary_context_contract {
 
     #[test]
     fn absent_context_keeps_compatibility_typography_admission() {
-        for target in targets(SvgRequest::default(), None) {
+        for target in targets(
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+            None,
+        ) {
             let output = render("flowchart LR\nA[Hello]\nstyle A word-spacing:4px", target);
             if merman::svg::export::system_font_discovery_available() {
                 assert!(output.is_ok(), "{:?}", output.err());
@@ -721,7 +752,8 @@ mod document_context_contract {
                 SvgRequest {
                     environment,
                     ..Default::default()
-                },
+                }
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
             ))
             .unwrap();
         let merman::RenderOutput::Document(Some(document)) = output else {

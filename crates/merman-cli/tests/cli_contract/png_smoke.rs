@@ -147,6 +147,8 @@ fn cli_png_preserves_the_width_and_height_of_flowchart_html_label_boxes() {
         let output = support::run_with_stdin(
             &[
                 "render",
+                "--svg-profile",
+                "parity",
                 "--format",
                 "png",
                 "--font-measurement",
@@ -277,6 +279,8 @@ fn cli_png_paints_the_styled_flowchart_subgraph_frame() {
     let output = support::run_with_stdin(
         &[
             "render",
+            "--svg-profile",
+            "parity",
             "--format",
             "png",
             "--font-measurement",
@@ -346,7 +350,7 @@ fn cli_png_paints_flowchart_html_line_height() {
     ] {
         let source = format!("{base}{body}");
         for options in font_options {
-            let mut args = vec!["render", "--format", "png", "-"];
+            let mut args = vec!["render", "--svg-profile", "parity", "--format", "png", "-"];
             args.extend_from_slice(options);
             let output = support::run_with_stdin(&args, &source);
             assert!(

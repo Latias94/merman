@@ -2,6 +2,7 @@
 
 use kurbo::{Point, Rect, Size, Vec2};
 use merman_model::presentation::PresentationConfig;
+use merman_render_core::rough_svg::RoughRandomness;
 use merman_render_core::{
     LayoutCluster, Result,
     config::DiagramLook,
@@ -25,7 +26,6 @@ use merman_render_core::{
     xml::escape_attr_display,
 };
 use merman_theme_contract::v2::Color;
-use roughr::core::RoughRandomness;
 use rustc_hash::FxHashMap;
 
 use super::{
@@ -69,6 +69,7 @@ impl<'a> ClusterHandDrawn<'a> {
             stroke_width: styles.stroke_width.as_deref(),
             stroke_dasharray: styles.stroke_dasharray.as_deref(),
             solid_backing: false,
+            #[cfg(feature = "rough-svg")]
             paletted: false,
             work_meter,
             randomness,
@@ -89,10 +90,11 @@ impl<'a> FlowchartClusterShape<'a> {
         &self,
         look: DiagramLook<'_>,
         solid_backing: bool,
-        paletted: bool,
+        #[cfg_attr(not(feature = "rough-svg"), allow(unused_variables))] paletted: bool,
     ) -> Option<ClusterHandDrawn<'a>> {
         look.is_hand_drawn().then(|| ClusterHandDrawn {
             solid_backing,
+            #[cfg(feature = "rough-svg")]
             paletted,
             ..ClusterHandDrawn::for_compiled_styles(
                 &self.terminal.compiled,

@@ -1348,9 +1348,12 @@ fn frontmatter_alias_materialization_budget_suppresses_only_the_migration_fix() 
         ),
         scalar, aliases, padding,
     );
-    let analyzer = Analyzer::with_options(AnalysisOptions::default().with_rule_config(
-        AnalysisRuleConfig::default().with_profile(AnalysisRuleProfile::Recommended),
-    ));
+    let analyzer = Analyzer::with_options_and_policy(
+        AnalysisOptions::default().with_rule_config(
+            AnalysisRuleConfig::default().with_profile(AnalysisRuleProfile::Recommended),
+        ),
+        merman_model::config::CompatibilityPolicy::Mermaid12,
+    );
 
     let payload = analyzer.analyze(&source);
     let migration = payload
@@ -1762,9 +1765,12 @@ fn source_config_diagnostics_survive_init_config_detector_panic_without_metadata
 
 #[test]
 fn recovered_incomplete_directive_does_not_create_a_new_migration_fix() {
-    let analyzer = Analyzer::with_options(AnalysisOptions::default().with_rule_config(
-        AnalysisRuleConfig::default().with_profile(AnalysisRuleProfile::Recommended),
-    ));
+    let analyzer = Analyzer::with_options_and_policy(
+        AnalysisOptions::default().with_rule_config(
+            AnalysisRuleConfig::default().with_profile(AnalysisRuleProfile::Recommended),
+        ),
+        merman_model::config::CompatibilityPolicy::Mermaid12,
+    );
     let source = concat!(
         "%%{ init: {\"theme\":\"dark\"} }%%\n",
         "%%{ malformed\n",
@@ -1773,6 +1779,7 @@ fn recovered_incomplete_directive_does_not_create_a_new_migration_fix() {
     );
     assert!(
         merman_core::SemanticParser::new()
+            .with_compatibility_policy(merman_model::config::CompatibilityPolicy::Mermaid12)
             .parse_diagram_sync(source)
             .is_err(),
         "strict semantic parsing must reject the incomplete directive",

@@ -1,3 +1,8 @@
+use super::{
+    IshikawaDiagramLayout, IshikawaTextThemePlan, theme::IshikawaCssBinding, write_classic_svg_body,
+};
+#[cfg(feature = "rough-svg")]
+use super::{IshikawaRoughPaint, write_hand_drawn_svg_body};
 use merman_model::{OperationPhase, runtime::OperationContext};
 use merman_render_core::{
     Result,
@@ -5,12 +10,6 @@ use merman_render_core::{
     root_svg::{DiagramBounds, RootChrome, RootViewportContext, RootViewportSpec, RootedSvg},
     svg_css::{CssSelectorDiagramId, SvgId},
     svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
-};
-use roughr::core::{RoughJsSeed, RoughMathRandom, RoughRandomness};
-
-use super::{
-    IshikawaDiagramLayout, IshikawaRoughPaint, IshikawaTextThemePlan, theme::IshikawaCssBinding,
-    write_classic_svg_body, write_hand_drawn_svg_body,
 };
 
 /// Emits the complete Ishikawa SVG before shared canvas and terminal admission.
@@ -20,7 +19,7 @@ pub fn render_ishikawa_diagram_svg(
     diagram_id: SvgId<'_>,
     root_viewport: &RootViewportContext<'_>,
     work_meter: &OperationWorkMeter,
-    operation: &OperationContext,
+    _operation: &OperationContext,
 ) -> Result<RootedSvg> {
     let mut out = BoundedSvgOutput::new(work_meter);
     let theme = text_theme.css_binding();
@@ -46,7 +45,11 @@ pub fn render_ishikawa_diagram_svg(
     out.push_str(r#"</style><g/><g class="ishikawa">"#);
     out.checkpoint()?;
     if theme.look == "handDrawn" {
-        let randomness = rough_randomness(theme.hand_drawn_seed, operation);
+        #[cfg(not(feature = "rough-svg"))]
+        return Err(super::missing_rough_svg());
+        #[cfg(feature = "rough-svg")]
+        let randomness = rough_randomness(theme.hand_drawn_seed, _operation);
+        #[cfg(feature = "rough-svg")]
         write_hand_drawn_svg_body(
             &mut out,
             layout,
@@ -72,13 +75,15 @@ pub fn render_ishikawa_diagram_svg(
     root_document.complete(out.finish()?)
 }
 
-fn rough_randomness(configured_seed: Option<f64>, operation: &OperationContext) -> RoughRandomness {
-    let seed = configured_seed
-        .filter(|seed| *seed != 0.0)
-        .unwrap_or_else(|| operation.derive_nonzero_u64("render.root", 0).get() as f64);
-    RoughRandomness::new(
-        RoughJsSeed::new(seed),
-        RoughMathRandom::new(operation.derive_u64("render.ishikawa.roughjs", 0)),
+#[cfg(feature = "rough-svg")]
+fn rough_randomness(
+    configured_seed: Option<f64>,
+    operation: &OperationContext,
+) -> merman_render_core::rough_svg::RoughRandomness {
+    merman_render_core::rough_svg::operation_randomness(
+        operation,
+        configured_seed.unwrap_or(0.0),
+        "render.ishikawa.roughjs",
     )
 }
 
@@ -119,7 +124,7 @@ fn write_ishikawa_css(
     );
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rough-svg"))]
 mod tests {
     use merman_model::runtime::RuntimePolicy;
 

@@ -161,10 +161,7 @@ impl NativeFontOptions {
     /// Authorizes platform-managed discovery when system fonts are requested.
     /// Platform metadata access is outside Merman's acquisition limits; selected
     /// font bytes remain bounded and shared by measurement and painting.
-    #[cfg(all(
-        feature = "experimental-system-font-query",
-        not(target_family = "wasm")
-    ))]
+    #[cfg(all(feature = "platform-font-query", not(target_family = "wasm")))]
     pub fn load_platform(
         self,
         control: &OperationControl,
@@ -185,23 +182,14 @@ impl NativeFontOptions {
         let admission = checkpoint(control, OperationPhase::Admission);
         #[allow(unused_mut)]
         let mut builder = catalog_builder(&self.limits);
-        #[cfg(all(
-            feature = "experimental-system-font-query",
-            not(target_family = "wasm")
-        ))]
+        #[cfg(all(feature = "platform-font-query", not(target_family = "wasm")))]
         let platform = self.system_fonts && platform_requested;
-        #[cfg(not(all(
-            feature = "experimental-system-font-query",
-            not(target_family = "wasm")
-        )))]
+        #[cfg(not(all(feature = "platform-font-query", not(target_family = "wasm"))))]
         let platform = {
             let _ = platform_requested;
             false
         };
-        #[cfg(all(
-            feature = "experimental-system-font-query",
-            not(target_family = "wasm")
-        ))]
+        #[cfg(all(feature = "platform-font-query", not(target_family = "wasm")))]
         if platform {
             builder = builder.with_platform(fonttide::PlatformCatalog::open(&admission)?);
         }
@@ -456,10 +444,7 @@ impl NativeFontContext {
         self.0.strict_glyph_coverage
     }
 
-    #[cfg(all(
-        feature = "experimental-system-font-query",
-        not(target_family = "wasm")
-    ))]
+    #[cfg(all(feature = "platform-font-query", not(target_family = "wasm")))]
     pub(crate) fn uses_platform_discovery(&self) -> bool {
         self.0.registry.catalog().platform().is_some()
     }
@@ -657,10 +642,7 @@ impl NativeFontContext {
 
     /// Whether the explicitly authorized font set includes host-system discovery.
     pub fn uses_system_fonts(&self) -> bool {
-        #[cfg(all(
-            feature = "experimental-system-font-query",
-            not(target_family = "wasm")
-        ))]
+        #[cfg(all(feature = "platform-font-query", not(target_family = "wasm")))]
         if self.uses_platform_discovery() {
             return true;
         }
@@ -812,10 +794,7 @@ fn finish_catalog(
     } else {
         default_family
     };
-    #[cfg(all(
-        feature = "experimental-system-font-query",
-        not(target_family = "wasm")
-    ))]
+    #[cfg(all(feature = "platform-font-query", not(target_family = "wasm")))]
     let default_family = match (default_family, catalog.platform()) {
         (None, Some(platform)) => {
             let family = platform
@@ -830,10 +809,7 @@ fn finish_catalog(
     };
     let default_family = default_family.ok_or(NativeFontError::EmptyFontSet)?;
     hash.update(b"merman-native-text-v3/usvg-0.47/resolver-v3");
-    #[cfg(all(
-        feature = "experimental-system-font-query",
-        not(target_family = "wasm")
-    ))]
+    #[cfg(all(feature = "platform-font-query", not(target_family = "wasm")))]
     if catalog.platform().is_some() {
         hash.update(b"\0platform-query/native/v7");
     }

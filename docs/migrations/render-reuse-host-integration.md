@@ -101,13 +101,10 @@ The remaining Rust source migrations are:
 recovery, warnings and source-config evidence but no longer validate visual theme programs.
 Request full presentation when the host needs preview/theme validation. Terminal and diagnostic owners select `merman-model/terminal-text`, independently of diagram selection.
 
-The `complete-svg` and `complete-svg-elk` convenience features remain available on `merman`
-and `merman-rustdoc`. They now select `svg,layout-cytoscape` and
-`svg,layout-cytoscape,layout-elk`, respectively, without `math`. This is a behavior change from
-their published math-enabled definitions: add `math` explicitly to preserve mathematical-label
-rendering, for example `features = ["complete-svg-elk", "math"]`. Neither aggregate selects
-diagram families; with defaults disabled, also select `all-diagrams` or the required `diagram-*`
-features. Source defaults and exact artifact recipes continue to select direct capability leaves.
+In 0.13.0, `merman` and `merman-rustdoc` default to all families, Compact SVG and Shoal.
+Add `math` for formulas, `parity-svg` for retained SVG documents or HTML labels and individual
+layout features for legacy engines. With defaults disabled, select families and a producer.
+[Migration table](../release/V012X_TO_V0130_UPGRADE_GUIDE.md#upgrade-checklist)
 
 The snapshot freezes canonical semantics, effective configuration, parse options, the existing
 compiled theme binding, source size/model complexity, and the actual parse-time runtime context.

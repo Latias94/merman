@@ -65,7 +65,12 @@ impl FanGap {
             lower_guard: guards[1],
             ..Gap::default()
         };
-        gap.grade(&mut pieces, options, &mut Vec::new(), work)?;
+        gap.grade(
+            &mut pieces,
+            options,
+            &mut super::GapScratch::default(),
+            work,
+        )?;
         let top = gap.place_after(heights[0], options, work)?;
         Ok(Some(Self {
             gap,

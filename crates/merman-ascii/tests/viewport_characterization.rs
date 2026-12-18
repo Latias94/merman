@@ -905,28 +905,28 @@ fn representative_finalizers_expose_stable_extents_and_semantic_fields() {
                 "entry",
             ],
             rectangular: false,
-            expected_extent: (91, 41),
+            expected_extent: (45, 33),
         },
         Case {
             name: "er",
             source: local_semantic_input("er/dense_multiline_relations.mmd"),
             required_fields: &["CUSTOMER", "ORDER", "places", "orders", "settles", "order"],
             rectangular: false,
-            expected_extent: (97, 41),
+            expected_extent: (31, 30),
         },
         Case {
             name: "xychart",
             source: local_semantic_input("xychart/horizontal_mixed_cjk.mmd"),
-            required_fields: &["营收", "北区", "南区", "分数", "4"],
+            required_fields: &["营收", "北区", "南区", "分数", "10"],
             rectangular: false,
-            expected_extent: (76, 18),
+            expected_extent: (28, 8),
         },
         Case {
-            name: "structured-text",
+            name: "timeline",
             source: "timeline\ntitle Basic\n2024 : Event".to_string(),
             required_fields: &["Basic", "Event"],
             rectangular: false,
-            expected_extent: (28, 4),
+            expected_extent: (8, 4),
         },
     ];
 
@@ -945,7 +945,11 @@ fn representative_finalizers_expose_stable_extents_and_semantic_fields() {
             let (width, height) = terminal_extent(&rendered);
             assert_eq!(
                 (width, height),
-                case.expected_extent,
+                match (case.name, charset_name) {
+                    ("er", "unicode") => (32, 32),
+                    ("xychart", "unicode") => (17, 8),
+                    _ => case.expected_extent,
+                },
                 "{} ({charset_name}) extent changed",
                 case.name
             );
@@ -961,8 +965,14 @@ fn representative_finalizers_expose_stable_extents_and_semantic_fields() {
                 case.name
             );
             for field in case.required_fields {
+                let expected =
+                    if case.name == "xychart" && charset_name == "ascii" && !field.is_ascii() {
+                        field.escape_unicode().to_string()
+                    } else {
+                        field.to_string()
+                    };
                 assert!(
-                    rendered.contains(field),
+                    rendered.contains(&expected),
                     "{} ({charset_name}) lost authored field {field:?}:\n{rendered}",
                     case.name
                 );

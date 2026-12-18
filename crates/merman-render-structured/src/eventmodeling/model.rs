@@ -38,6 +38,8 @@ pub struct EventModelingRelationLayout {
     pub x2: f64,
     pub y2: f64,
     pub stroke: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<[f64; 2]>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

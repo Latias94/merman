@@ -30,22 +30,34 @@ pub(crate) fn local_handler_available(diagram_type: &str) -> bool {
         "block" => cfg!(feature = "diagram-block"),
         "c4" => cfg!(feature = "diagram-c4"),
         "class" => cfg!(feature = "diagram-class"),
+        "cynefin" => cfg!(feature = "diagram-cynefin"),
         "er" => cfg!(feature = "diagram-er"),
+        "eventmodeling" => cfg!(feature = "diagram-event-modeling"),
         "flowchart" => cfg!(feature = "diagram-flowchart"),
         "gantt" => cfg!(feature = "diagram-gantt"),
         "gitGraph" => cfg!(feature = "diagram-git-graph"),
+        "info" => cfg!(feature = "diagram-info"),
+        "ishikawa" => cfg!(feature = "diagram-ishikawa"),
         "journey" => cfg!(feature = "diagram-journey"),
+        "json" => cfg!(feature = "diagram-json"),
         "kanban" => cfg!(feature = "diagram-kanban"),
         "mindmap" => cfg!(feature = "diagram-mindmap"),
         "packet" => cfg!(feature = "diagram-packet"),
         "pie" => cfg!(feature = "diagram-pie"),
+        "quadrantChart" => cfg!(feature = "diagram-quadrant-chart"),
+        "radar" => cfg!(feature = "diagram-radar"),
+        "railroad" => cfg!(feature = "diagram-railroad"),
         "requirement" => cfg!(feature = "diagram-requirement"),
+        "sankey" => cfg!(feature = "diagram-sankey"),
         "sequence" => cfg!(feature = "diagram-sequence"),
         "state" => cfg!(feature = "diagram-state"),
         "swimlane" => cfg!(feature = "diagram-swimlane"),
         "timeline" => cfg!(feature = "diagram-timeline"),
         "treeView" => cfg!(feature = "diagram-tree-view"),
+        "treemap" => cfg!(feature = "diagram-treemap"),
         "usecase" => cfg!(feature = "diagram-usecase"),
+        "venn" => cfg!(feature = "diagram-venn"),
+        "wardley" => cfg!(feature = "diagram-wardley"),
         "xychart" => cfg!(feature = "diagram-xychart"),
         "zenuml" => cfg!(feature = "diagram-zenuml"),
         _ => false,
@@ -177,6 +189,11 @@ mod tests {
         ),
         (
             "docs/rendering/ASCII_SUPPORT_MATRIX.md",
+            "diagrammatic-families",
+            "## Diagrammatic Families",
+        ),
+        (
+            "docs/rendering/ASCII_SUPPORT_MATRIX.md",
             "structured-text-outputs",
             "## Structured-Text Outputs",
         ),
@@ -203,7 +220,7 @@ mod tests {
             })
             .collect::<BTreeSet<_>>();
 
-        assert_eq!(capabilities.len(), 34);
+        assert_eq!(capabilities.len(), 35);
         assert_eq!(capability_types.len(), capabilities.len());
         assert_eq!(capability_types, model_types);
         assert!(!capability_types.contains("error"));
@@ -220,48 +237,45 @@ mod tests {
                 "block",
                 "c4",
                 "class",
+                "cynefin",
                 "er",
+                "eventmodeling",
                 "flowchart",
                 "gantt",
                 "gitgraph",
+                "info",
+                "ishikawa",
                 "journey",
+                "json",
                 "kanban",
                 "mindmap",
                 "packet",
                 "pie",
+                "quadrantchart",
+                "radar",
+                "railroad",
                 "requirement",
+                "sankey",
                 "sequence",
                 "state",
                 "swimlane",
                 "timeline",
                 "treeView",
+                "treemap",
                 "usecase",
+                "venn",
+                "wardley",
                 "xychart",
                 "zenuml",
             ]
         );
         assert_eq!(
             ascii_diagrammatic_diagram_types(),
-            &[
-                "agentflow",
-                "architecture",
-                "block",
-                "c4",
-                "class",
-                "er",
-                "flowchart",
-                "gantt",
-                "gitgraph",
-                "packet",
-                "pie",
-                "requirement",
-                "sequence",
-                "state",
-                "swimlane",
-                "usecase",
-                "xychart",
-                "zenuml",
-            ]
+            ascii_supported_diagram_types()
+                .iter()
+                .copied()
+                .filter(|family| *family != "info")
+                .collect::<Vec<_>>()
         );
     }
 
@@ -308,12 +322,12 @@ mod tests {
             assert_eq!(capability.fallback_encodings, &[AsciiOutputEncoding::Plain]);
         }
 
-        let unsupported = find("wardley");
-        assert!(unsupported.layout_profiles.is_empty());
-        assert!(unsupported.width_profiles.is_empty());
-        assert!(unsupported.encodings.is_empty());
-        assert!(unsupported.fallback_encodings.is_empty());
-        assert!(unsupported.graph_presentations.is_empty());
+        let wardley = find("wardley");
+        assert_eq!(wardley.layout_profiles, &[AsciiLayoutProfile::Canonical]);
+        assert_eq!(wardley.width_profiles, TERMINAL_WIDTH_PROFILES);
+        assert_eq!(wardley.encodings, OUTPUT_ENCODINGS);
+        assert_eq!(wardley.fallback_encodings, &[AsciiOutputEncoding::Plain]);
+        assert_eq!(wardley.graph_presentations, STRICT_GRAPH_PRESENTATIONS);
     }
 
     #[test]
@@ -367,7 +381,7 @@ mod tests {
         assert_eq!(pie.support_level, AsciiSupportLevel::Partial);
         assert!(pie.structured_text_fallback);
         assert_eq!(pie.graph_presentations, STRICT_GRAPH_PRESENTATIONS);
-        assert_eq!(find("treeView").support_level, AsciiSupportLevel::Summary);
+        assert_eq!(find("treeView").support_level, AsciiSupportLevel::Partial);
         assert_eq!(find("gantt").support_level, AsciiSupportLevel::Partial);
         assert_eq!(
             find("gantt").primary_projection,
@@ -380,12 +394,30 @@ mod tests {
             AsciiPrimaryProjection::Diagrammatic
         );
 
-        for diagram_type in ["journey", "kanban", "mindmap", "timeline", "treeView"] {
+        for diagram_type in [
+            "cynefin",
+            "eventmodeling",
+            "ishikawa",
+            "journey",
+            "json",
+            "kanban",
+            "mindmap",
+            "quadrantchart",
+            "radar",
+            "railroad",
+            "sankey",
+            "timeline",
+            "treeView",
+            "treemap",
+            "venn",
+            "wardley",
+        ] {
             let capability = find(diagram_type);
             assert_eq!(
                 capability.primary_projection,
-                AsciiPrimaryProjection::StructuredText
+                AsciiPrimaryProjection::Diagrammatic
             );
+            assert!(capability.structured_text_fallback);
             assert_eq!(
                 capability.semantic_coverage,
                 Some(AsciiSemanticCoverage::Partial)
@@ -425,7 +457,7 @@ mod tests {
         assert!(
             class
                 .supported_semantics
-                .contains(&"length-framed namespace facade member identity")
+                .contains(&"member labels on routes that cross namespace boundaries")
         );
         assert!(
             class
@@ -595,42 +627,16 @@ mod tests {
     }
 
     #[test]
-    fn sectioned_structured_text_capabilities_disclose_injective_field_framing() {
-        for diagram_type in ["journey", "timeline"] {
-            assert!(
-                find(diagram_type)
-                    .supported_semantics
-                    .contains(&"length-framed authored report fields"),
-                "{diagram_type} should disclose its injective StructuredText field ownership",
-            );
-        }
-        assert!(
-            find("gantt")
-                .supported_semantics
-                .contains(&"quoted authored report fields")
-        );
-    }
-
-    #[test]
-    fn hierarchy_structured_text_capabilities_disclose_injective_field_framing() {
-        for diagram_type in ["kanban", "mindmap", "treeView"] {
-            assert!(
-                find(diagram_type)
-                    .supported_semantics
-                    .contains(&"length-framed authored report fields"),
-                "{diagram_type} should disclose its injective StructuredText field ownership",
-            );
-        }
-
-        assert!(
-            find("mindmap")
-                .supported_semantics
-                .contains(&"ASCII and Unicode tree connectors")
-        );
-        assert!(
-            find("kanban")
-                .supported_semantics
-                .contains(&"group parent ownership disclosure")
+    fn info_is_the_only_summary() {
+        let summaries: Vec<_> = ascii_capabilities()
+            .iter()
+            .filter(|cap| cap.support_level == AsciiSupportLevel::Summary)
+            .map(|cap| cap.diagram_type)
+            .collect();
+        assert_eq!(summaries, ["info"]);
+        assert_eq!(
+            find("info").primary_projection,
+            AsciiPrimaryProjection::StructuredText
         );
     }
 
@@ -677,19 +683,19 @@ mod tests {
     }
 
     #[test]
-    fn xychart_capability_discloses_injective_fields_and_direct_model_boundaries() {
+    fn xychart_capability_describes_compact_output_and_direct_model_boundaries() {
         let xychart = find("xychart");
 
         assert!(xychart.structured_text_fallback);
         assert!(
-            xychart
-                .supported_semantics
-                .contains(&"length-framed exact data labels and semantic disclosure")
+            xychart.supported_semantics.contains(
+                &"values beside bars or in series rows when show_data_label is enabled or point_labels are supplied"
+            )
         );
         assert!(
             xychart
                 .supported_semantics
-                .contains(&"length-framed empty-chart metadata disclosure")
+                .contains(&"structured empty-chart summary with declared axes and series names")
         );
         assert!(
             xychart
@@ -708,7 +714,8 @@ mod tests {
             let cap = capability_for_diagram_type(dialect)
                 .unwrap_or_else(|| panic!("expected capability record for {dialect}"));
             assert_eq!(cap.diagram_type, "railroad");
-            assert!(!cap.is_supported());
+            assert!(cap.is_supported());
+            assert_eq!(cap.primary_projection, AsciiPrimaryProjection::Diagrammatic);
         }
 
         let swimlane = find("swimlane");

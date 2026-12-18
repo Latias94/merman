@@ -20,6 +20,10 @@ pub struct SemanticMetadata {
 /// A typed semantic result for the selected built-in diagram families.
 #[non_exhaustive]
 #[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Feature subsets retain the public by-value family models."
+)]
 pub enum SemanticDiagramModel {
     /// Canonical infrastructure model for an explicit or suppressed parser error.
     Error(crate::families::error::ErrorDiagramModel),
@@ -47,6 +51,8 @@ pub enum SemanticDiagramModel {
     Packet(crate::families::packet::PacketDiagramModel),
     #[cfg(feature = "diagram-tree-view")]
     TreeView(crate::families::tree_view::TreeViewDiagramModel),
+    #[cfg(feature = "diagram-json")]
+    Json(crate::families::json::JsonDiagramModel),
     #[cfg(feature = "diagram-quadrant-chart")]
     QuadrantChart(crate::families::quadrant_chart::QuadrantChartDiagramModel),
     #[cfg(feature = "diagram-radar")]

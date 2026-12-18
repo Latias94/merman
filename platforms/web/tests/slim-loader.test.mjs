@@ -103,7 +103,6 @@ test("the standard SVG path sends the original flowchart and preserves wire opti
         assert.deepEqual(JSON.parse(json), {
           timeout_ms: 200,
           svg: { profile: "compact", diagram_id: "sample" },
-          layout: { backend: "shoal" },
         });
         return svg;
       },
@@ -117,7 +116,7 @@ test("the standard SVG path sends the original flowchart and preserves wire opti
   engine.dispose();
 });
 
-test("the typed shortcut selects Shoal for flowcharts and keeps sequence layout unset", async () => {
+test("the typed shortcut preserves an explicit Shoal backend and otherwise uses artifact defaults", async () => {
   const calls = [];
   const makeSession = () => ({
     renderSvg: assert.fail,
@@ -126,11 +125,29 @@ test("the typed shortcut selects Shoal for flowcharts and keeps sequence layout 
   const engine = createSlimEngine({ loadFlowchartSlim: makeSession, loadSequenceSlim: makeSession, loadFull: assert.fail });
   await engine.renderSvg(flow, { svg: { diagram_id: "sample" }, layout: { backend: "shoal" } });
   assert.deepEqual(calls[0], [flow, "sample", "shoal"]);
+  await engine.renderSvg(flow);
+  assert.deepEqual(calls[1], [flow, undefined, undefined]);
   assert.deepEqual(await engine.renderSvg(sequence), {
     svg, tier: "slim-sequence", upgraded: false, reason: "basic-sequence",
   });
-  assert.deepEqual(calls[1], [sequence, undefined, undefined]);
+  assert.deepEqual(calls[2], [sequence, undefined, undefined]);
   engine.dispose();
+});
+
+test("opting out of Shoal routes to the full renderer without rewriting the request", async () => {
+  const layout = { prefer_shoal: false };
+  using engine = createSlimEngine({
+    loadFlowchartSlim: assert.fail,
+    loadFull: () => ({
+      renderSvg(source, json) {
+        assert.equal(source, flow);
+        assert.deepEqual(JSON.parse(json), { svg: {}, layout });
+        return svg;
+      },
+    }),
+  });
+  const result = await engine.renderSvg(flow, { layout });
+  assert.equal(result.reason, "layout-preference");
 });
 
 test("basic sequence loads only the sequence tier and passes unmodified source", async () => {
@@ -172,7 +189,7 @@ Alice->>Bob: Hello<br/>雪`,
     },
   });
   using engine = createSlimEngine({
-    loadFlowchartSlim: makeSession(sources[0], "shoal"),
+    loadFlowchartSlim: makeSession(sources[0], undefined),
     loadSequenceSlim: makeSession(sources[1], undefined),
     loadFull: assert.fail,
     onUpgrade: assert.fail,
@@ -283,7 +300,7 @@ test("typed compact capability errors retry the original source, including its B
     loadFlowchartSlim: () => ({
       renderSvg: assert.fail,
       renderSvgCompact(input, id, layout) {
-        assert.deepEqual([input, id, layout], [source, "diagram-id", "shoal"]);
+        assert.deepEqual([input, id, layout], [source, "diagram-id", undefined]);
         throw error;
       },
     }),

@@ -43,6 +43,7 @@ pub const THEME_FAMILY_IDS: [&str; MAX_FAMILIES_PER_OVERRIDE] = [
     "cynefin",
     "usecase",
     "agentflow",
+    "json",
 ];
 
 pub(super) fn closest_id<'a>(

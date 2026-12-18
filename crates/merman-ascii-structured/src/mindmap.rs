@@ -1,3 +1,170 @@
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub fn render_primary(
+    model: merman_model::families::mindmap::MindmapTerminalView<'_>,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    visual(model, options, &ctx.execution).map(RenderedPrimary::diagrammatic)
+}
+
+use merman_ascii_core::{
+    AsciiColorRole as Role,
+    canvas::Canvas,
+    primitives::{Glyphs, label},
+};
+pub fn render_fallback(
+    model: merman_model::families::mindmap::MindmapTerminalView<'_>,
+    ctx: FallbackContext<'_>,
+) -> Result<String> {
+    let mut doc = ctx.reading()?;
+    outline(model, &ctx.family.execution, |depth, _, name| {
+        doc.indented(depth, name)
+    })?;
+    doc.finish()
+}
+fn visual(
+    model: merman_model::families::mindmap::MindmapTerminalView<'_>,
+    options: &AsciiRenderOptions,
+    execution: &AsciiExecution<'_>,
+) -> Result<String> {
+    let resources = execution.new_resource_context(merman_model::OperationPhase::Layout);
+    let glyphs = Glyphs::new(options);
+    let mut rows = Vec::new();
+    let mut width = 1;
+    let mut prefix = String::new();
+    outline(model, execution, |depth, last, name| {
+        let indent = resources.checked_grid_mul(depth, 4)?;
+        resources.charge_layout_work(indent)?;
+        prefix.truncate(
+            prefix
+                .char_indices()
+                .nth(indent.saturating_sub(4))
+                .map_or(prefix.len(), |(at, _)| at),
+        );
+        let mut branch = prefix.clone();
+        if depth > 0 {
+            branch.push(if last {
+                glyphs.sharp[2]
+            } else {
+                glyphs.tees[0]
+            });
+            branch.push(glyphs.horizontal);
+            branch.push(glyphs.horizontal);
+            branch.push(' ');
+            prefix.push(if last { ' ' } else { glyphs.vertical });
+            prefix.push_str("   ");
+        }
+        let available = execution
+            .max_width()
+            .unwrap_or(100)
+            .saturating_sub(indent)
+            .max(2);
+        for (i, line) in label::wrap(name, available, options, &resources)?
+            .into_iter()
+            .enumerate()
+        {
+            width = width.max(indent + label::width(&line, options));
+            resources.grid_extent(width, rows.len() + 1)?;
+            rows.push((
+                if i == 0 {
+                    branch.clone()
+                } else {
+                    prefix.clone()
+                },
+                indent,
+                line,
+                depth,
+            ));
+        }
+        Ok(())
+    })?;
+    execution.admit_primary_extent(width, rows.len(), options.terminal_width_profile)?;
+    let mut canvas = Canvas::try_with_controlled_resources(
+        width,
+        rows.len().max(1),
+        options.terminal_width_profile,
+        &resources,
+    )?;
+    for (y, (branch, x, name, depth)) in rows.iter().enumerate() {
+        canvas.write_text_role(0, y, branch, Role::EdgeLine)?;
+        canvas.write_text_role(
+            *x,
+            y,
+            name,
+            if *depth == 0 {
+                Role::Title
+            } else {
+                Role::ChartSeries(*depth - 1)
+            },
+        )?;
+    }
+    canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
+}
+fn outline(
+    model: merman_model::families::mindmap::MindmapTerminalView<'_>,
+    execution: &AsciiExecution<'_>,
+    mut emit: impl FnMut(usize, bool, &str) -> Result<()>,
+) -> Result<()> {
+    let mut resources = execution.new_resource_context(merman_model::OperationPhase::Layout);
+    let model = MindmapView::from(model);
+    let nodes = index_nodes(model, &mut resources, *execution)?;
+    let count = model.edge_count(&resources, *execution)?;
+    let children = build_children_map(model, count, &nodes, &mut resources, *execution)?;
+    let mut roots = root_ids(model, count, &mut resources, *execution)?;
+    append_disconnected_component_roots(
+        model,
+        &nodes,
+        &children,
+        &mut roots,
+        &mut resources,
+        *execution,
+    )?;
+    let mut stack = Vec::new();
+    let mut seen = HashSet::new();
+    for id in roots.into_iter().rev() {
+        stack.push((id, 0, true));
+    }
+    while let Some((id, depth, last)) = stack.pop() {
+        resources.check_nesting_depth(depth + 1)?;
+        let Some(index) = nodes.get(&id) else {
+            continue;
+        };
+        let node = model.node(*index)?;
+        resources.charge_layout_work(node.label.len() + 1)?;
+        let quoted;
+        let name = if presentation::label_needs_quoting(node.label, &resources)?
+            || node.label.contains(['└', '├'])
+        {
+            quoted = merman_ascii_core::safe_text::SafeTextLine::try_build(
+                crate::TerminalWidthProfile::Unicode,
+                &resources,
+                |builder| builder.push_quoted_text(node.label),
+            )?;
+            quoted.as_str()
+        } else {
+            node.label
+        };
+        if !seen.insert(id) {
+            emit(depth, last, &format!("{name} (reference)"))?;
+            continue;
+        }
+        match node.shape {
+            "mindmapCircle" | "circle" => emit(depth, last, &format!("(({name}))"))?,
+            "mindmapSquare" | "square" => emit(depth, last, &format!("[{name}]"))?,
+            _ => emit(depth, last, name)?,
+        }
+        if let Some(list) = children.get(&id) {
+            resources.charge_layout_work(list.len())?;
+            for (i, &child) in list.iter().enumerate().rev() {
+                stack.push((child, depth + 1, i + 1 == list.len()));
+            }
+        }
+    }
+    Ok(())
+}
+
 use crate::Result;
 use crate::error::AsciiError;
 use crate::operation::AsciiExecution;

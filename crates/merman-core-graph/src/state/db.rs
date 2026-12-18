@@ -864,11 +864,7 @@ fn insert_generated_node_typed(
 }
 
 #[cfg(feature = "presentation")]
-fn value_as_f64(v: &Value) -> Option<f64> {
-    v.as_f64()
-        .or_else(|| v.as_i64().map(|n| n as f64))
-        .or_else(|| v.as_u64().map(|n| n as f64))
-}
+use merman_model::json::finite_number;
 
 #[derive(Debug)]
 enum StateBuildError {
@@ -1143,7 +1139,7 @@ fn build_state_graph(
 
     #[cfg(feature = "presentation")]
     fn config_state_number(config: &MermaidConfig, key: &str) -> Option<f64> {
-        config.get_path(&["state", key]).and_then(value_as_f64)
+        config.get_path(&["state", key]).and_then(finite_number)
     }
 
     #[cfg(feature = "presentation")]
@@ -1361,7 +1357,7 @@ fn build_state_graph(
                 .then(|| {
                     config
                         .get_path(&["flowchart", "padding"])
-                        .and_then(value_as_f64)
+                        .and_then(finite_number)
                 })
                 .flatten();
 

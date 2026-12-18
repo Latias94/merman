@@ -786,6 +786,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn hand_drawn_starts_share_one_closed_fill_and_stroke_contour() {
         let svg = render_hand_drawn_choice("TB");
         let document = crate::xml_dom::Document::parse(&svg).unwrap();
@@ -817,6 +818,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn choice_spreads_opposing_transitions_along_the_diamond() {
         for direction in ["TB", "LR"] {
             let svg = render_hand_drawn_choice(direction);
@@ -858,6 +860,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn neo_group_endpoint_and_stitch_reach_the_painted_corner() {
         let source = "\
 ---

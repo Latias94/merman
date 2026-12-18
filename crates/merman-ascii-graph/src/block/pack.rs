@@ -11,7 +11,7 @@ use merman_model::OperationPhase;
 use merman_model::families::block::BlockDiagramModel;
 
 pub(super) const COLUMN_GAP: usize = 5;
-pub(super) const ROW_GAP: usize = 3;
+pub(super) const ROW_GAP: usize = 2;
 
 #[derive(Default)]
 struct Row {
@@ -30,6 +30,17 @@ pub(super) fn pack(
     resources: &ResourceContext,
     execution: AsciiExecution<'_>,
 ) -> Result<()> {
+    let row_gap = if model.edges.iter().all(|edge| {
+        edge.label.is_empty()
+            && edge
+                .arrow_type_start
+                .as_deref()
+                .is_none_or(|marker| matches!(marker, "arrow_open" | "none" | ""))
+    }) {
+        1
+    } else {
+        ROW_GAP
+    };
     for &index in hierarchy.preorder.iter().rev() {
         resources.charge_layout_work(1)?;
         execution.checkpoint(OperationPhase::Layout)?;
@@ -97,7 +108,7 @@ pub(super) fn pack(
         for (row_index, row) in rows.iter_mut().enumerate() {
             resources.charge_layout_work(1)?;
             if row_index > 0 {
-                content_height = resources.checked_grid_add(content_height, ROW_GAP)?;
+                content_height = resources.checked_grid_add(content_height, row_gap)?;
             }
             row.y = content_height;
             content_height = resources.checked_grid_add(content_height, row.height)?;

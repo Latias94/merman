@@ -44,6 +44,10 @@ const TYPST_OPERATIONS: &[OperationKey] = &[
     OperationKey::Svg,
 ];
 const TYPST_SUPPLEMENTAL_CAPABILITIES: &[CapabilityKey] = &[
+    #[cfg(feature = "parity-svg")]
+    CapabilityKey::ParitySvg,
+    #[cfg(feature = "rough-svg")]
+    CapabilityKey::RoughSvg,
     #[cfg(feature = "layout-cytoscape")]
     CapabilityKey::LayoutCytoscape,
     #[cfg(feature = "layout-dagre")]

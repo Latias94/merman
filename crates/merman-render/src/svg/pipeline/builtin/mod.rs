@@ -4,10 +4,13 @@ pub mod css_sanitize;
 pub mod foreign_object;
 pub(crate) mod gitgraph_label;
 pub(crate) mod id_rebase;
+#[cfg(feature = "parity-svg")]
 pub(crate) mod id_suffix;
+#[cfg(feature = "parity-svg")]
 pub(crate) mod quadrant_resvg_fallback;
 pub mod root_background;
 pub mod scoped_css;
+#[cfg(feature = "parity-svg")]
 pub(crate) mod timeline_marker;
 
 pub use css_override::{CssOverridePolicy, CssOverridePostprocessor};

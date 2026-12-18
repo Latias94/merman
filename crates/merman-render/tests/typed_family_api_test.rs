@@ -30,6 +30,7 @@ fn render_session() -> RenderSession {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn public_native_finalization_records_host_output_mutation() {
     use merman_render::svg::{RootBackgroundPostprocessor, SvgPipeline};
 
@@ -122,6 +123,7 @@ fn architecture_reports_the_missing_cytoscape_layout_capability() {
 
 #[cfg(not(feature = "layout-cytoscape"))]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn mindmap_tidy_tree_renders_without_cytoscape_layout() {
     let theme = ThemeCompiler::new()
         .compile_json(
@@ -177,6 +179,7 @@ fn mindmap_tidy_tree_renders_without_cytoscape_layout() {
     feature = "layout-elk",
     feature = "layout-shoal"
 ))]
+#[cfg(feature = "parity-svg")]
 fn state_prepared_artifact_renders_the_typed_family() {
     let source = if cfg!(any(feature = "layout-dagre", feature = "layout-elk")) {
         "stateDiagram-v2\n[*] --> Active\n"
@@ -204,6 +207,7 @@ fn state_prepared_artifact_renders_the_typed_family() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn every_catalog_variant_prepares_its_declared_family_or_exact_missing_capability() {
     use merman_model::family::{
         DiagramFamilyId, diagram_type_family_id, model_family_capabilities,

@@ -33,6 +33,7 @@ all-diagrams = [
     "diagram-info",
     "diagram-ishikawa",
     "diagram-journey",
+    "diagram-json",
     "diagram-kanban",
     "diagram-mindmap",
     "diagram-packet",
@@ -85,6 +86,7 @@ diagram-block = ["dep:indexmap"]
 diagram-info = []
 diagram-ishikawa = []
 diagram-journey = []
+diagram-json = []
 diagram-kanban = []
 diagram-packet = []
 diagram-pie = []

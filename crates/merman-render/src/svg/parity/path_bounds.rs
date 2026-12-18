@@ -8,6 +8,7 @@ mod tests {
         feature = "diagram-agentflow"
     ))]
     #[test]
+    #[cfg(feature = "rough-svg")]
     fn rough_operation_bounds_match_serialized_path_bounds() {
         use merman_render_core::rough_svg::{
             ops_to_svg_path_d, paths::svg_path_bounds_from_rough_ops,

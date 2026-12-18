@@ -1,19 +1,12 @@
-//! Pie values on a shared percentage scale, with complete keyed labels and numeric records.
-
-use crate::operation::AsciiExecution;
-use crate::resource::ResourceContext;
-use crate::safe_text::{
-    BudgetedTextDocument, terminal_line_display_width, visit_quoted_terminal_text,
-};
 use crate::{
-    AsciiCharset, AsciiColorMode, AsciiProjection, AsciiRenderOptions, Result, TerminalWidthProfile,
+    AsciiColorRole as Role, AsciiProjection, AsciiRenderOptions, Result, canvas::Canvas,
+    operation::AsciiExecution, resource::ResourceContext,
 };
-use merman_model::OperationPhase;
-use merman_model::families::pie::PieDiagramModel;
+use merman_ascii_core::primitives::{Bar, CellPoint, Direction, Glyphs};
+use merman_model::{OperationPhase, families::pie::PieDiagramModel};
 use std::fmt;
-
-const BAR_CELLS: usize = 50;
-const RECORD_WIDTH: usize = 80;
+mod label;
+use label::label;
 
 // A finite binary64 value needs at most 2098 bits in units of 2^-1074. Summing at
 // most usize::MAX sections and multiplying by at most 2000 needs these extra bits.
@@ -103,7 +96,7 @@ impl Proportions {
         scale: usize,
         resources: &ResourceContext,
     ) -> Result<usize> {
-        // Bars use 50 units; percentages use 1000 tenths of a percent. Compare exact
+        // Bars use up to 400 units; percentages use 1000 tenths of a percent. Compare exact
         // thresholds instead of rounding an approximate quotient. This also avoids total
         // overflow, subnormal underflow, and division errors near ties. Ties round up.
         debug_assert!(scale <= 1000);
@@ -127,7 +120,7 @@ impl Proportions {
 }
 
 /// The canonical f64 value, rather than JSON's null replacement for non-finite numbers.
-/// Keep negative zero explicit; NaN payload bits are disclosed independently in the records.
+/// Keep negative zero explicit.
 pub struct ExactValue(pub f64);
 
 impl fmt::Display for ExactValue {
@@ -146,137 +139,100 @@ pub fn render_pie_overview(
     source_title: Option<&str>,
     execution: AsciiExecution<'_>,
 ) -> Result<(String, AsciiProjection)> {
-    let resources = execution
-        .new_resource_context(OperationPhase::Layout)
-        .scoped();
+    let resources = execution.new_resource_context(OperationPhase::Layout);
+    let title = label(
+        model.title.as_deref().or(source_title).unwrap_or_default(),
+        options,
+        &resources,
+    )?;
     let proportions = Proportions::measure(model, &resources)?;
-    let projection = if proportions.is_ok() {
-        AsciiProjection::Diagrammatic
-    } else {
-        AsciiProjection::StructuredText
-    };
-    let mut chart = BudgetedTextDocument::from_resources(
-        resources,
-        &options.with_color_mode(AsciiColorMode::Plain),
-    );
-    if let Some(title) = model.title.as_deref().or(source_title) {
-        chart.push_wrapped_prefixed_line_with("", "  ", RECORD_WIDTH, |line| {
-            line.push_quoted_text(title)
-        })?;
-        chart.push_line("")?;
-    }
-    match proportions {
-        Ok(proportions) => write_bars(model, proportions, options, &mut chart)?,
-        Err(reason) => chart.push_line_with(|line| {
-            line.write_fmt(format_args!("Proportions unavailable: {reason}."))
-        })?,
-    }
-    let chart = chart.finish()?;
-    Ok((chart, projection))
-}
-
-fn write_bars(
-    model: &PieDiagramModel,
-    proportions: Proportions,
-    options: &AsciiRenderOptions,
-    document: &mut BudgetedTextDocument,
-) -> Result<()> {
-    let key_width = 1 + model.sections.len().to_string().len();
-    document
-        .resources_mut()
-        .grid_extent(BAR_CELLS, model.sections.len())?;
-    document.push_line("Pie proportions (50 cells = 100%)")?;
-    document.push_line("Bars round to 2% cells. Full labels and exact values follow by key.")?;
-    document.push_line_with(|line| {
-        line.write_fmt(format_args!(
-            "{:>width$}0%                       50%                      100%",
-            "",
-            width = key_width + 2
-        ))
-    })?;
-    let glyph = match options.structural_charset() {
-        AsciiCharset::Ascii => '#',
-        _ => '█',
-    };
-    let mut has_tiny = false;
-    let mut has_keyed_label = false;
-    for (index, section) in model.sections.iter().enumerate() {
-        document.resources_mut().checkpoint()?;
-        document.resources_mut().charge_layout_work(BAR_CELLS)?;
-        let cells =
-            proportions.rounded_units(section.value, BAR_CELLS, document.resources_mut())?;
-        let key = format!("P{}", index + 1);
-        let tiny = cells == 0 && section.value > 0.0;
-        has_tiny |= tiny;
-        let percentage =
-            proportions.rounded_units(section.value, 1000, document.resources_mut())?;
-        let percentage = if percentage == 0 && section.value > 0.0 {
-            "<0.1%".to_string()
+    let mut rows = Vec::new();
+    let mut names = 0;
+    let mut values = 0;
+    for section in &model.sections {
+        let name = label(&section.label, options, &resources)?;
+        names = names.max(name.width());
+        let value = if model.show_data || proportions.is_err() {
+            format!("  {}", ExactValue(section.value))
         } else {
-            format!("{}.{}%", percentage / 10, percentage % 10)
+            String::new()
         };
-        let exact = ExactValue(section.value).to_string();
-        let inline_limit = RECORD_WIDTH.saturating_sub(
-            key_width
-                + 2
-                + BAR_CELLS
-                + 2
-                + 6
-                + 1
-                + if model.show_data { exact.len() + 3 } else { 0 },
-        );
-        let inline = quoted_width(
-            &section.label,
-            options.terminal_width_profile,
-            document.resources_mut(),
-        )? <= inline_limit;
-        has_keyed_label |= !inline;
-        document.push_line_with(|line| {
-            line.write_fmt(format_args!("{key:>key_width$} |"))?;
-            for cell in 0..BAR_CELLS {
-                line.write_fmt(format_args!(
-                    "{}",
-                    if cell < cells {
-                        glyph
-                    } else if cell == 0 && tiny {
-                        '*'
-                    } else {
-                        ' '
-                    }
-                ))?;
-            }
-            line.write_fmt(format_args!("| {percentage:>6} "))?;
-            if inline {
-                line.push_quoted_text(&section.label)?;
+        values = values.max(value.len());
+        rows.push((name, value, section.value));
+    }
+    let header = usize::from(title.width() > 0);
+    let fixed = resources.checked_grid_add(names, values + 10)?;
+    let capacity = execution
+        .max_width()
+        .unwrap_or(80)
+        .saturating_sub(fixed)
+        .clamp(10, 50);
+    let mut width = title
+        .width()
+        .max(resources.checked_grid_add(fixed, capacity)?);
+    if let Err(reason) = proportions {
+        width = width.max(reason.len());
+    }
+    let height = rows.len() + header + usize::from(proportions.is_err());
+    let mut canvas = Canvas::try_with_controlled_resources(
+        width,
+        height,
+        options.terminal_width_profile,
+        &resources,
+    )?;
+    canvas.write_text_role(0, 0, title.as_str(), Role::Title)?;
+    let glyphs = Glyphs::new(options);
+    for (index, (name, value, raw)) in rows.iter().enumerate() {
+        let row = header + index;
+        let role = Role::ChartSeries(index);
+        canvas.write_text_role(0, row, name.as_str(), Role::Text)?;
+        let start = names + 2;
+        if let Ok(scale) = &proportions {
+            let tenths = scale.rounded_units(*raw, 1000, &resources)?;
+            let percent = if tenths == 0 && *raw > 0.0 {
+                "<0.1%".to_owned()
             } else {
-                line.write_fmt(format_args!("[P{}]", index + 1))?;
+                format!("{}%", tenths as f64 / 10.0)
+            };
+            let units = if glyphs.horizontal == '-' { 1 } else { 8 };
+            let total = capacity * units;
+            let filled = scale.rounded_units(*raw, total, &resources)?;
+            let cells = Bar {
+                direction: Direction::Horizontal,
+                capacity,
+                maximum: total as f64,
+                fractional: true,
+                role,
             }
-            if model.show_data {
-                line.write_fmt(format_args!(" [{exact}]"))?;
+            .draw(
+                &mut canvas,
+                CellPoint { x: start, y: row },
+                filled as f64,
+                options,
+                &resources,
+            )?;
+            for col in cells..capacity {
+                let mark = if col == 0 && *raw > 0.0 {
+                    glyphs.bullet
+                } else {
+                    glyphs.shade
+                };
+                canvas.try_set_role(start + col, row, mark, Role::MutedText)?;
             }
-            Ok(())
-        })?;
+            canvas.write_text_role(start + capacity + 8 - percent.len(), row, &percent, role)?;
+            canvas.write_text_role(width - value.len(), row, value, Role::Text)?;
+        } else {
+            canvas.write_text_role(names, row, value, role)?;
+        }
     }
-    if has_tiny {
-        document.push_line("* = a positive share below one rounded cell; it is not a 2% bar.")?;
-    }
-    if has_keyed_label {
-        document.push_line("[P#] refers to the complete label in Pie data.")?;
-    }
-    Ok(())
-}
-
-fn quoted_width(
-    text: &str,
-    profile: TerminalWidthProfile,
-    resources: &ResourceContext,
-) -> Result<usize> {
-    let mut width = 0;
-    visit_quoted_terminal_text(text, resources, |fragment| {
-        resources.charge_layout_work(fragment.len())?;
-        width =
-            resources.checked_grid_add(width, terminal_line_display_width(fragment, profile))?;
-        Ok(())
-    })?;
-    Ok(width)
+    let projection = if let Err(reason) = proportions {
+        canvas.write_text_role(0, height - 1, reason, Role::Diagnostic)?;
+        AsciiProjection::StructuredText
+    } else {
+        AsciiProjection::Diagrammatic
+    };
+    Ok((
+        canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())?,
+        projection,
+    ))
 }

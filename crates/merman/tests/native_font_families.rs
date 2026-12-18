@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(feature = "native-fonts")]
 
 use merman::svg::export::{NativeFontContext, NativeFontOptions};
@@ -44,6 +45,7 @@ mod er_native_regressions {
                 .unwrap(),
             ..Default::default()
         }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
     }
 
     fn single_font_context() -> NativeFontContext {
@@ -78,7 +80,8 @@ A ||--|| B : \"<span style='letter-spacing:20px'>AAAA</span>\"
                 RenderCapabilityPolicy::unrestricted().with_denied(RenderCapability::LayoutGrid),
             ),
             ..request.clone()
-        };
+        }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
         let plan = renderer
             .render(RenderRequest::svg_plan(
                 source,
@@ -283,7 +286,8 @@ fn render_with_pipeline(
                 environment,
                 pipeline,
                 ..Default::default()
-            },
+            }
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .unwrap_or_else(|error| panic!("render failed for {source:?}: {error}"))
     {
@@ -329,7 +333,8 @@ fn layout(source: &str, context: Option<NativeFontContext>) -> serde_json::Value
             SvgRequest {
                 environment,
                 ..Default::default()
-            },
+            }
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .expect("layout inspection succeeds")
     {
@@ -399,7 +404,7 @@ fn timeline_wrap_probes_use_native_computed_length() {
 #[test]
 fn architecture_uses_native_canvas_advances() {
     let output = render(
-        "architecture-beta\nservice worker [Worker service with a long label]\n",
+        "---\nconfig:\n  layout: cose-bilkent\n---\narchitecture-beta\nservice worker [Worker service with a long label]\n",
         Some(font_context()),
     );
     assert_native_without_fallback(&output, "architecture");
@@ -542,7 +547,8 @@ fn treemap_native_admission_ignores_unused_classes_but_rejects_selected_styles()
                         .with_native_font_context(context.clone())
                         .unwrap(),
                     ..Default::default()
-                },
+                }
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
             ))
             .expect_err("selected unsupported Treemap text styles must still be rejected");
         assert!(
@@ -740,7 +746,8 @@ fn mindmap_icon_label_viewports_contain_the_selected_font_glyphs() {
             .unwrap(),
         pipeline: Some(merman::svg::SvgPipeline::resvg_safe()),
         ..Default::default()
-    };
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     request.options.diagram_id = Some("mindmap-font-bounds".to_owned());
     let RenderOutput::Svg(Some(output)) = Renderer::new()
         .render(RenderRequest::svg(source, OperationControl::new(), request))
@@ -791,6 +798,7 @@ fn mindmap_icon_label_viewports_contain_the_selected_font_glyphs() {
     }
 }
 
+#[cfg(feature = "parity-svg")]
 #[test]
 fn rich_text_fallback_shapes_selected_faces_without_svg_only_style_interference() {
     let context = font_context();

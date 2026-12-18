@@ -44,6 +44,7 @@ all-diagrams = [
     "diagram-info",
     "diagram-ishikawa",
     "diagram-journey",
+    "diagram-json",
     "diagram-kanban",
     "diagram-mindmap",
     "diagram-packet",
@@ -83,6 +84,7 @@ diagram-git-graph = ["merman/diagram-git-graph", "merman-bindings-core/diagram-g
 diagram-info = ["merman/diagram-info", "merman-bindings-core/diagram-info"]
 diagram-ishikawa = ["merman/diagram-ishikawa", "merman-bindings-core/diagram-ishikawa"]
 diagram-journey = ["merman/diagram-journey", "merman-bindings-core/diagram-journey"]
+diagram-json = ["merman/diagram-json", "merman-bindings-core/diagram-json"]
 diagram-kanban = ["merman/diagram-kanban", "merman-bindings-core/diagram-kanban"]
 diagram-mindmap = ["merman/diagram-mindmap", "merman-bindings-core/diagram-mindmap"]
 diagram-packet = ["merman/diagram-packet", "merman-bindings-core/diagram-packet"]
@@ -110,6 +112,9 @@ native-runtime = ["merman-bindings-core/native-runtime"]
 analysis = ["merman-bindings-core/analysis"]
 ascii = ["merman-bindings-core/ascii"]
 outlined-svg = ["svg", "system-fonts", "merman-bindings-core/outlined-svg"]
+native-compact = ["svg", "merman-bindings-core/native-compact"]
+parity-svg = ["svg", "merman-bindings-core/parity-svg"]
+rough-svg = ["svg", "merman-bindings-core/rough-svg"]
 svg = ["merman-bindings-core/svg"]
 draw-list = ["svg", "merman-bindings-core/draw-list"]
 png = ["svg", "merman-bindings-core/png"]

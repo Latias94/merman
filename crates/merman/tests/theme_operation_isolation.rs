@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(all(
     feature = "svg",
     any(
@@ -32,7 +33,6 @@ fn renderer() -> Renderer {
             SourcePresentationConfig::from_value(json!({
                 "theme": "dark",
                 "look": "classic",
-                "layout": "dagre",
                 "htmlLabels": false,
                 "flowchart": { "htmlLabels": false },
                 "themeVariables": { "primaryColor": "#123456" }
@@ -93,6 +93,7 @@ fn document(renderer: &Renderer, source: &str, family: &str) -> RenderedDocument
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn source_theme_layers_do_not_leak_between_families_or_render_targets() {
     let reused = renderer();
     for &(family, body) in FAMILIES {

@@ -556,6 +556,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "directive-config")]
     fn frontmatter_projection_preserves_original_source_coordinates() {
         let source = "\u{feff}  ---\r\n  title: @invalid\r\n  ---\r\nerror\r\n";
         let start = source.find('@').unwrap();

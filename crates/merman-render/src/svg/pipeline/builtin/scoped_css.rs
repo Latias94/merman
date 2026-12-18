@@ -1,6 +1,7 @@
 use super::css_override::CssOverridePolicy;
 use crate::Result;
 use crate::svg::pipeline::{SvgPostprocessContext, SvgPostprocessor};
+#[cfg(feature = "parity-svg")]
 use merman_render_core::svg_css::apply_scoped_css;
 use std::borrow::Cow;
 
@@ -53,19 +54,28 @@ impl SvgPostprocessor for ScopedCssPostprocessor {
         svg: Cow<'a, str>,
         ctx: &SvgPostprocessContext<'_>,
     ) -> Result<Cow<'a, str>> {
-        ctx.check_css_override(self.override_policy)?;
-        apply_scoped_css(
-            svg,
-            &self.css,
-            ctx.svg_id(),
-            self.override_policy,
-            self.merge_into_existing_style,
-            ctx.execution().work_meter(),
-        )
+        #[cfg(not(feature = "parity-svg"))]
+        {
+            let _ = svg;
+            Err(super::super::missing_parity(ctx.diagram_type()))
+        }
+        #[cfg(feature = "parity-svg")]
+        {
+            ctx.check_css_override(self.override_policy)?;
+            apply_scoped_css(
+                svg,
+                &self.css,
+                ctx.svg_id(),
+                self.override_policy,
+                self.merge_into_existing_style,
+                ctx.execution().work_meter(),
+            )
+        }
     }
 }
 
 #[cfg(test)]
+#[cfg(feature = "parity-svg")]
 mod tests {
     use super::*;
     use crate::Error;

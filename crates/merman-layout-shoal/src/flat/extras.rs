@@ -457,14 +457,17 @@ pub(super) fn finish(
 }
 
 /// Route explicit shell endpoints in the final coordinate frame.
+#[cfg_attr(not(feature = "lanes"), allow(dead_code))]
 pub(crate) struct BoundaryRoutes(Obstacles);
 
 #[derive(Clone, Copy)]
+#[cfg_attr(not(feature = "lanes"), allow(dead_code))]
 struct ForeignLane {
     shaft: Bounds,
     marker: Bounds,
 }
 
+#[cfg_attr(not(feature = "lanes"), allow(dead_code))]
 impl ForeignLane {
     fn new(lane: Rect, gap: f64, shaft_width: f64) -> LayoutResult<Self> {
         let wall = |margin: f64| {
@@ -494,6 +497,7 @@ impl ForeignLane {
     }
 }
 
+#[cfg_attr(not(feature = "lanes"), allow(dead_code))]
 impl BoundaryRoutes {
     pub(crate) fn new() -> Self {
         Self(Obstacles::new())
@@ -821,6 +825,7 @@ impl BoundaryRoutes {
     }
 }
 
+#[cfg_attr(not(feature = "lanes"), allow(dead_code))]
 fn reserved_port(spec: &EdgeSpec, end: usize) -> MarkerMetrics {
     MarkerMetrics {
         length: [spec.start_marker, spec.end_marker][end].length.max(1.0),
@@ -828,6 +833,7 @@ fn reserved_port(spec: &EdgeSpec, end: usize) -> MarkerMetrics {
     }
 }
 
+#[cfg_attr(not(feature = "lanes"), allow(dead_code))]
 fn bypass_probe(runway: PortRunway, gap: f64) -> LayoutResult<MarkerMetrics> {
     Ok(MarkerMetrics {
         length: finite(runway.preferred + gap)?,

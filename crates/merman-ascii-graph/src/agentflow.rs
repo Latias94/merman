@@ -103,19 +103,24 @@ pub fn render_agentflow_overview(
     }
 }
 
-/// Admit only scenes whose visible geometry can carry their domain facts. Rich metadata and
-/// collapsed/ambiguous containment remain explicit reading records, not a Flowchart conversion.
-/// Scenes with valid geometry plus non-spatial titles or style/link records render spatially with
-/// appended complete records so neither geometry nor authored metadata is lost.
 fn spatial_eligibility(
     model: &AgentflowDiagramModel,
     has_source_title: bool,
     resources: &ResourceContext,
 ) -> Result<SpatialEligibility> {
     resources.checkpoint()?;
+    resources.charge_layout_work(
+        resources.checked_work_add(model.diagnostics.len(), model.warning_facts.len())?,
+    )?;
     if direction(&model.direction).is_none()
-        || !model.diagnostics.is_empty()
-        || !model.warning_facts.is_empty()
+        || model
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.id != "SHAPE_REMOVED")
+        || model
+            .warning_facts
+            .iter()
+            .any(|warning| warning.rule_id != "merman.semantic.agentflow.shape_removed")
     {
         return Ok(SpatialEligibility::RecordsOnly);
     }
@@ -315,8 +320,12 @@ pub(crate) fn project(
     {
         resources.checkpoint()?;
         let title = label.unwrap_or(id);
-        let section = joined([title, role(kind)], profile, resources)?;
-        let plan = DeferredGraphNodeLabelPlan::single(section, None, FAMILY, profile, resources)?;
+        let section = if kind == AgentflowVertexKind::Task {
+            joined([title], profile, resources)?
+        } else {
+            joined([title, role(kind)], profile, resources)?
+        };
+        let plan = DeferredGraphNodeLabelPlan::compact(section, FAMILY, profile, resources)?;
         work = resources.checked_work_add(work, plan.source_materialization_work_units())?;
         node_cells = resources.checked_grid_add(node_cells, plan.document_cells())?;
         bytes = resources.checked_grid_add(
@@ -497,7 +506,7 @@ fn shape(kind: AgentflowVertexKind) -> GraphNodeShape {
 
 fn shape_matches_role(shape: &str, kind: AgentflowVertexKind) -> bool {
     match kind {
-        AgentflowVertexKind::Task => matches!(shape, "roundedRect" | "square"),
+        AgentflowVertexKind::Task => matches!(shape, "roundedRect" | "square" | "circle"),
         AgentflowVertexKind::Tool => matches!(
             shape,
             "subroutine" | "subprocess" | "subproc" | "framed-rectangle"

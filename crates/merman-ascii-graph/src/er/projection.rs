@@ -257,6 +257,10 @@ impl Cardinality {
 
     pub(super) fn glyphs(self, unicode: bool) -> &'static GraphMarkerGlyphs {
         match self {
+            Self::One if unicode => &const { marker_glyphs("╪", "╪", "╪") },
+            Self::Optional if unicode => &const { marker_glyphs("│o", "o│", "o│") },
+            Self::OneOrMore if unicode => &const { marker_glyphs("∋│", "│∈", "│Λ") },
+            Self::ZeroOrMore if unicode => &const { marker_glyphs("∋o", "o∈", "oΛ") },
             Self::One => &const { marker_glyphs("||", "||", "||") },
             Self::Optional => &const { marker_glyphs("|o", "o|", "o|") },
             Self::OneOrMore => &const { marker_glyphs("}|", "|{", "|{") },

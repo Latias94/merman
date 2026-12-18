@@ -16,7 +16,7 @@ def validate_rejection(code, message):
     """Recognize diagram-parser diagnostics from the public Node products and CLI tools."""
     # Merman reports maxEdges through MERMAN_PARSE_ERROR as well. A code (or CLI
     # exit 1) identifies a candidate; the diagnostic must describe a grammar error.
-    candidate = code in (None, "MERMAN_PARSE_ERROR", "syntax", "SYNTAX") or (type(code) is int and code == 1)
+    candidate = code in (None, "MermaidError", "MERMAN_PARSE_ERROR", "syntax", "SYNTAX") or (type(code) is int and code == 1)
     rejected = False
     if candidate and isinstance(message, str):
         text = message.strip().replace("\r\n", "\n")
@@ -28,7 +28,7 @@ def validate_rejection(code, message):
             rejected = bool(re.fullmatch(
                 r"Diagram parse error \([^()]+\): unexpected (?:end of input|"
                 r"(?:extra )?(?:token|identifier|statement separator|edge operator|`[^`]+`))(?:; expected .+)?"
-                r"|Error at line [0-9]+, column [0-9]+: Expected .+, got .+"  # Mermaid v13
+                r"|Error at line [0-9]+, column [0-9]+: (?:Expected .+, got .+|Unexpected .+)"  # Mermaid v13
                 r"|Lexical error on line [0-9]+\. Unrecognized text\.",
                 header,
             ))
@@ -84,12 +84,26 @@ def valid_expected_labels(labels) -> bool:
     return True
 
 
+def _hidden(element):
+    properties = {key: element.get(key, "") for key in ("display", "visibility", "opacity")}
+    for rule in element.get("style", "").split(";"):
+        key, _, value = rule.partition(":")
+        key = key.strip().lower()
+        if key in properties:
+            properties[key] = re.sub(r"!\s*important\s*$", "", value, flags=re.I)
+    display, visibility, opacity = (value.strip().lower() for value in properties.values())
+    if display == "none" or visibility in ("hidden", "collapse") or "hidden" in element.attrib:
+        return True
+    number = opacity.removesuffix("%")
+    return bool(re.fullmatch(_NUMBER, number) and float(number) <= 0)
+
+
 def label_text(element):
     """Collect text runs, lines and joined inline text within one SVG/HTML label."""
 
     def parts(node):
         tag = node.tag.rsplit("}", 1)[-1]
-        if tag in {"defs", "style", "script", "title", "desc", "metadata", "template"}:
+        if _hidden(node) or tag in {"defs", "style", "script", "title", "desc", "metadata", "template"}:
             return
         if node.text:
             yield node.text
@@ -150,7 +164,7 @@ def validate_svg(svg, expected_labels=(), expected_outcome="draw"):
             facts_by_text.setdefault(" ".join(text.split()), []).append(index)
     while elements:
         element = elements.pop()
-        if element in visited:
+        if element in visited or _hidden(element):
             continue
         visited.add(element)
         tag = element.tag.removeprefix(namespace)
@@ -217,7 +231,20 @@ def _validate_job(job):
         if outcome != "reject":
             verdict["status"] = "render-error"
         return verdict
-    return validate_svg(job.get("svg"), job.get("expected_labels", ()), outcome)
+    verdict = validate_svg(job.get("svg"), job.get("expected_labels", ()), outcome)
+    if verdict["status"] == "ok" and job.get("family"):
+        if __package__:
+            from .topology import svg_topology
+        else:
+            from topology import svg_topology
+        try:
+            observed = svg_topology(ET.fromstring(job["svg"]), job["family"])
+        except ValueError as error:
+            observed = dict(status="unavailable", reason=str(error))
+        verdict["topology"] = observed
+        if "expected_topology" in job and observed != job["expected_topology"]:
+            verdict["status"] = "topology-mismatch"
+    return verdict
 
 
 if __name__ == "__main__":

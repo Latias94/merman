@@ -56,11 +56,13 @@ const PARALLEL: &str = r#"
 "#;
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn nested_namespaces_and_uml_relations() {
     check(NAMESPACES, "TB", 3, 3, 3);
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn parallel_uml_relations_in_all_four_directions() {
     for direction in ["TB", "BT", "LR", "RL"] {
         check(PARALLEL, direction, 2, 0, 0);

@@ -67,6 +67,10 @@ MATH_FREE_SVG_PROFILE_IDS = frozenset({
     "rust-native-svg", "rust-render-native-svg", "rust-static-svg",
     "rustdoc-static-svg",
 })
+FULL_SHOAL_PROFILE_IDS = NATIVE_BINDING_PROFILE_IDS | MATH_FREE_SVG_PROFILE_IDS | {
+    "rust-native-sdk",
+    *(f"sdk-{kind}-{flavor}" for kind in ("native", "wasi") for flavor in ("standard", "math", "full")),
+}
 MATH_BACKEND_PACKAGES = (
     "ratex-font", "ratex-font-loader", "ratex-katex-fonts", "ratex-layout",
     "ratex-lexer", "ratex-parser", "ratex-svg", "ratex-types",
@@ -223,7 +227,7 @@ def _sdk_claim(kind: str, variant: str) -> ClosureClaim:
             "ureq", "web-time",
         ))
         host_features = (
-            "experimental-system-font-query", "native-runtime", "network-icons",
+            "platform-font-query", "native-runtime", "network-icons",
             "system-clock", "system-fonts", "system-random", "system-timezone", "system-timing",
         )
         exclusions.extend(
@@ -527,8 +531,11 @@ SEMANTIC_CLAIMS = (
         forbidden_packages=(
             "chrono",
             "console_error_panic_hook",
+            "dugong",
+            "dugong-graphlib",
             "getrandom",
             "js-sys",
+            "manatee",
             "merman-elk-layered",
             "merman-layout-elk",
             "pest",
@@ -542,10 +549,22 @@ SEMANTIC_CLAIMS = (
             "web-time",
         ),
         forbidden_features=(
-            PackageFeatureExclusion("merman-typst-plugin", ("layout-elk",)),
-            PackageFeatureExclusion("merman-bindings-core", ("layout-elk",)),
-            PackageFeatureExclusion("merman", ("layout-elk",)),
-            PackageFeatureExclusion("merman-render", ("layout-elk",)),
+            PackageFeatureExclusion(
+                "merman-typst-plugin",
+                ("layout-cytoscape", "layout-dagre", "layout-elk"),
+            ),
+            PackageFeatureExclusion(
+                "merman-bindings-core",
+                ("layout-cytoscape", "layout-dagre", "layout-elk"),
+            ),
+            PackageFeatureExclusion(
+                "merman",
+                ("layout-cytoscape", "layout-dagre", "layout-elk"),
+            ),
+            PackageFeatureExclusion(
+                "merman-render",
+                ("layout-cytoscape", "layout-dagre", "layout-elk"),
+            ),
         ),
     ),
 ) + FONTTIDE_CLAIMS + tuple(_sdk_claim(kind, variant)
@@ -1252,6 +1271,7 @@ def check_case(
             failures.append("forbidden proc-macro packages present: " + ", ".join(sorted(closure.proc_macro_packages)))
 
     explicit_dagre = not normal_build and "layout-dagre" in recipe_features
+    full_shoal = not normal_build and profile_id in FULL_SHOAL_PROFILE_IDS
     if explicit_dagre:
         required.update((*DAGRE_PACKAGES, "merman-render"))
     if not normal_build:
@@ -1289,8 +1309,25 @@ def check_case(
         failures.append("forbidden packages present: " + ", ".join(present))
 
     features = (
-        closure.features_by_package if explicit_dagre or claim.forbidden_features or fonttide_features is not None else {}
+        closure.features_by_package
+        if explicit_dagre or full_shoal or claim.forbidden_features or fonttide_features is not None
+        else {}
     )
+    if full_shoal:
+        owners = {case.recipe.package, "merman-render"}
+        if case.recipe.package != "merman-render":
+            owners.add("merman")
+        if profile_id in NATIVE_BINDING_PROFILE_IDS or profile_id.startswith("sdk-"):
+            owners.add("merman-bindings-core")
+        if "layout-shoal" not in recipe_features:
+            failures.append("recipe must explicitly select 'layout-shoal'")
+        for owner in sorted(owners):
+            if "layout-shoal" not in features.get(owner, ()):
+                failures.append(f"package {owner!r} must enable feature 'layout-shoal'")
+        engine = features.get("merman-layout-shoal", frozenset())
+        missing_shoal = {"flat", "compound", "lanes", "grid", "card-grid", "adaptive", "orthogonal-refinement"} - engine
+        if missing_shoal:
+            failures.append("full Shoal engine features missing: " + ", ".join(sorted(missing_shoal)))
     if fonttide_features is not None and "fonttide" in features and features["fonttide"] != fonttide_features:
         failures.append(
             f"package 'fonttide' must enable exactly {sorted(fonttide_features)!r}; "

@@ -34,6 +34,7 @@ export const PLAYGROUND_BUILD_SOURCES = Object.freeze({
   benchmarkMermanAdapter: "src/benchmark/realm/engines/merman.ts",
   benchmarkMermaidAdapter: "src/benchmark/realm/engines/mermaid.ts",
   compareArtifact: "src/runtime/realm/opaque-compare-artifact.ts",
+  languageWorker: "src/editor/merman-language.worker.ts",
   wasmBinary:
     "../platforms/web/packages/full/artifacts/wasm/merman_wasm_bg.wasm",
   wasmShim: "../platforms/web/packages/full/artifacts/wasm/merman_wasm.js",
@@ -335,7 +336,8 @@ export function inspectPlaygroundEmittedGraph(manifest) {
     violations,
   );
   const wasmFile = manifestChunk(graph, wasmBinary).file;
-  const wasmOwners = ownersOfAsset(graph, wasmFile);
+  const { pageOwners: wasmOwners, workerOwners: wasmWorkerOwners } =
+    partitionWasmManifestOwners(graph, wasmFile);
   if (wasmOwners.length !== 1) {
     violations.push(
       `Production WASM must have exactly one manifest owner for ${wasmFile}; found ${wasmOwners.length}.`,
@@ -343,6 +345,15 @@ export function inspectPlaygroundEmittedGraph(manifest) {
   } else if (!benchmarkMermanStatic.has(wasmOwners[0])) {
     violations.push(
       `Production WASM owner ${wasmOwners[0]} is outside the Merman artifact closure.`,
+    );
+  }
+  const unexpectedWorkers = wasmWorkerOwners.filter((key) => {
+    const chunk = manifestChunk(graph, key);
+    return !chunk.isWorkerEntry || chunk.src !== PLAYGROUND_BUILD_SOURCES.languageWorker;
+  });
+  if (unexpectedWorkers.length > 0 || wasmWorkerOwners.length > 1) {
+    violations.push(
+      `Production WASM worker ownership for ${wasmFile} must be limited to ${PLAYGROUND_BUILD_SOURCES.languageWorker}; found ${wasmWorkerOwners.join(", ")}.`,
     );
   }
 
@@ -359,6 +370,22 @@ export function inspectPlaygroundEmittedGraph(manifest) {
     wasmBinary,
     wasmShim,
   };
+}
+
+export function partitionWasmManifestOwners(graph, assetFile) {
+  const pageOwners = [];
+  const workerOwners = [];
+  for (const key of ownersOfAsset(graph, assetFile)) {
+    if (manifestChunk(graph, key).isWorker === true) {
+      workerOwners.push(key);
+    } else {
+      pageOwners.push(key);
+    }
+  }
+  return Object.freeze({
+    pageOwners: Object.freeze(pageOwners),
+    workerOwners: Object.freeze(workerOwners),
+  });
 }
 
 function asManifestGraph(value) {

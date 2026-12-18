@@ -14,7 +14,17 @@ fn mmdc_respects_an_explicit_static_svg_pipeline() {
     let source =
         "---\nconfig:\n  theme: redux-color\n  look: classic\n---\nflowchart LR\nA --> B\n";
     let render = |options: &[&str]| {
-        let mut args = vec!["mmdc", "-i", "-", "-e", "svg", "-o", "-"];
+        let mut args = vec![
+            "mmdc",
+            "--svg-profile",
+            "parity",
+            "-i",
+            "-",
+            "-e",
+            "svg",
+            "-o",
+            "-",
+        ];
         args.extend_from_slice(options);
         let output = run_with_stdin(&args, source);
         assert!(

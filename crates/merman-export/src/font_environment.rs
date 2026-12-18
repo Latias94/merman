@@ -706,7 +706,7 @@ fn load_retained_system_fonts(
     options: crate::NativeFontOptions,
     control: &OperationControl,
 ) -> std::result::Result<crate::NativeFontContext, crate::NativeFontError> {
-    #[cfg(feature = "experimental-system-font-query")]
+    #[cfg(feature = "platform-font-query")]
     {
         match options.clone().load_platform(control) {
             Err(crate::NativeFontError::PlatformDiscoveryUnavailable { .. }) => {
@@ -715,7 +715,7 @@ fn load_retained_system_fonts(
             result => result,
         }
     }
-    #[cfg(not(feature = "experimental-system-font-query"))]
+    #[cfg(not(feature = "platform-font-query"))]
     {
         options.load(control)
     }
@@ -1515,10 +1515,7 @@ mod tests {
         assert!(plan.is_host_dependent());
     }
 
-    #[cfg(all(
-        feature = "experimental-system-font-query",
-        not(target_family = "wasm")
-    ))]
+    #[cfg(all(feature = "platform-font-query", not(target_family = "wasm")))]
     #[test]
     fn retained_system_context_prefers_platform_discovery_when_available() {
         let control = OperationControl::new();

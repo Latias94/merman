@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(all(feature = "svg", feature = "diagram-flowchart"))]
 
 use merman::svg::{SvgPipeline, ThemePortabilityRequirement};
@@ -19,6 +20,7 @@ fn theme_with_font() -> ThemeSelection {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn resource_free_cyberpunk_renders_through_the_public_facade() {
     let request = SvgRequest::default()
         .with_native_theme(ThemeSelection::preset(BuiltinPreset::Cyberpunk, None));
@@ -32,6 +34,7 @@ fn resource_free_cyberpunk_renders_through_the_public_facade() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_font_stack_stays_valid_in_svg_and_has_a_separate_portability_result() {
     let renderer = Renderer::new();
     let mut request = SvgRequest {

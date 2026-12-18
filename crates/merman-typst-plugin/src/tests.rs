@@ -1266,7 +1266,8 @@ fn render_svg_json_uses_typst_resource_profile_by_default() {
 fn render_svg_json_mindmap_uses_default_and_explicit_layout_work_allowances() {
     use std::fmt::Write as _;
 
-    let mut source = String::from("mindmap\n  root[Root]\n");
+    let mut source =
+        String::from("---\nconfig:\n  layout: cose-bilkent\n---\nmindmap\n  root[Root]\n");
     for branch in 0..8 {
         writeln!(source, "    branch{branch}[Branch {branch}]").unwrap();
         for leaf in 0..8 {

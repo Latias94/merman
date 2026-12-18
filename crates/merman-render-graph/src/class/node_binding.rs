@@ -128,6 +128,7 @@ pub(crate) struct ClassNodeVisualBinding {
     stroke_dasharray_override: Option<String>,
     pub(crate) style: String,
     pub(crate) opacity_style: String,
+    #[cfg(any(feature = "layout-shoal", feature = "rough-svg", test))]
     pub(crate) fill_opacity: Option<String>,
     pub(crate) rough_outline_style: String,
     pub(crate) svg_label_style: String,
@@ -195,6 +196,7 @@ impl ClassNodeVisualBinding {
             stroke_dasharray_override: source.stroke_dasharray.map(str::to_owned),
             style: source.style_attr.trim().trim_end_matches(';').to_owned(),
             opacity_style: source.opacity_style,
+            #[cfg(any(feature = "layout-shoal", feature = "rough-svg", test))]
             fill_opacity: source.fill_opacity.map(str::to_owned),
             rough_outline_style,
             svg_label_style,

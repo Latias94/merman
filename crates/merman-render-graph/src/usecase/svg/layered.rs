@@ -7,9 +7,10 @@ use super::super::{
 use super::*;
 use kurbo::{Point, Size};
 use merman_model::OperationPhase;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::roughjs_hand_drawn_stroke_path_for_svg_path;
 use merman_render_core::{
     LayoutPoint,
-    rough_svg::paths::roughjs_hand_drawn_stroke_path_for_svg_path,
     route_types::RoutePoint,
     svg_bounds::svg_path_bounds_from_d,
     svg_edge_parity::{
@@ -82,13 +83,16 @@ pub(super) fn paint_edges(
         let mut json = String::new();
         json_stringify_axis_points_into(&mut json, &points, &axes, &mut number);
         work.charge_emit_work(json.len())?;
-        let mut path = layered_route::path(
+        let path = layered_route::path(
             &route_points,
             routes.curve,
             marker_trim(plan, true, css.marker_style),
             marker_trim(plan, false, css.marker_style),
             work,
         )?;
+        #[cfg(feature = "rough-svg")]
+        let mut path = path;
+        #[cfg(feature = "rough-svg")]
         if let Some(randomness) = &randomness {
             if sketch {
                 path = constrained_rough_edge_path(&path, Default::default(), work, randomness)?;

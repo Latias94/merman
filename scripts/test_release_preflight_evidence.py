@@ -331,7 +331,10 @@ class PreflightWorkflowTests(unittest.TestCase):
             versions,
         )
         self.assertIsNotNone(command)
-        self.assertEqual(set(command.group(1).split(",")), {"svg", "all-diagrams", "layout-dagre"})
+        self.assertEqual(
+            set(command.group(1).split(",")),
+            {"svg", "parity-svg", "rough-svg", "all-diagrams", "layout-dagre"},
+        )
 
     def test_native_theme_consumers_enable_all_families_and_required_fonts(self):
         workflow = (ROOT / ".github/workflows/release-preflight.yml").read_text()
@@ -347,7 +350,7 @@ class PreflightWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(
             set(re.findall(r"--test ([^\s]+)", step)),
-            {"native_theme", "render_operation", "prepared_source"},
+            {"v013_shoal_default_smoke", "native_theme", "render_operation", "prepared_source"},
         )
         fonts = versions.split(
             "      - name: Install CLI validators and native font dependencies\n", 1,

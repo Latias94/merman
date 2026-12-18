@@ -153,9 +153,8 @@ Compact and Shoal require builds with `native-compact` and `layout-shoal`, respe
 
 The default AAR is deterministic and does not bundle native clock, time-zone, or random adapters. A source build may enable the atomic `native-runtime` feature and then select `"runtime_policy":"native"`; requesting native policy from the default AAR fails with a typed unsupported-operation error. Runtime discovery reports concrete adapter IDs only when the loaded artifact contains them.
 
-The `android-native` recipe selects Dagre, ELK, and Cytoscape. For an experimental Shoal build,
-enable `layout-shoal` in `merman-android-jni` with the diagram families you need. The default AAR
-does not include Shoal.
+The `android-native` recipe includes Shoal, Dagre, ELK, and Cytoscape. Shoal is preferred for
+supported diagram families; pass `layout.prefer_shoal: false` to opt out of this default.
 
 Use `Merman.runtimeCatalogJson()` to inspect the loaded artifact's options and payload schemas, operations, capabilities, constructor services, and resource limits. Use `Merman.themeCatalogJson()` to discover native presets, their appearances, classic Mermaid theme IDs, and native capabilities by family. A custom Android build that changes the selected SKU must regenerate and package its matching Kotlin artifact contract with the native library.
 

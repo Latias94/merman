@@ -205,14 +205,7 @@ fn shoal_hand_drawn_options(randomness: &RoughRandomness) -> Option<Options> {
         .ok()
 }
 
-pub(super) fn normalized_rounded_rect_radius(w: f64, h: f64, radius: f64) -> f64 {
-    let max_radius = (w.abs() / 2.0).min(h.abs() / 2.0);
-    if !radius.is_finite() || !max_radius.is_finite() || max_radius <= 0.0 {
-        0.0
-    } else {
-        radius.clamp(0.0, max_radius)
-    }
-}
+pub(super) use super::node::{normalized_rounded_rect_radius, state_choice_points};
 
 #[cfg(feature = "layout-shoal")]
 fn shoal_rounded_rect_path_data(w: f64, h: f64, radius: f64) -> String {
@@ -310,15 +303,6 @@ fn mermaid_rounded_rect_path_data(w: f64, h: f64, radius: f64) -> String {
 
 fn mermaid_choice_diamond_path_data(w: f64, h: f64) -> String {
     closed_path_d_from_points(&state_choice_points(w, h))
-}
-
-pub(super) fn state_choice_points(w: f64, h: f64) -> [(f64, f64); 4] {
-    [
-        (0.0, h / 2.0),
-        (w / 2.0, 0.0),
-        (0.0, -h / 2.0),
-        (-w / 2.0, 0.0),
-    ]
 }
 
 fn mermaid_rough_operations_for_svg_path(

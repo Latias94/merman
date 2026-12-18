@@ -100,7 +100,9 @@ impl merman::svg::HostTextMeasurer for FontMetrics {
 }
 
 #[test]
+#[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
 fn the_same_snapshot_uses_each_outputs_actual_host_font_metrics() {
+    #[cfg(feature = "layout-dagre")]
     assert_prepared_flowchart_uses_host_metrics("dagre");
     #[cfg(feature = "layout-shoal")]
     assert_prepared_flowchart_uses_host_metrics("shoal");

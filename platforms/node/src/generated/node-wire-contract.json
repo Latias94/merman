@@ -12,6 +12,8 @@
       "layout-elk",
       "layout-shoal",
       "math",
+      "parity-svg",
+      "rough-svg",
       "svg"
     ],
     "output_ids": [
@@ -50,6 +52,7 @@
     ],
     "option_group_ids": [
       "background",
+      "compatibility",
       "draw_list",
       "environment",
       "fixed_local_offset_minutes",

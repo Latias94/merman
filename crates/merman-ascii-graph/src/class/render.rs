@@ -273,21 +273,21 @@ fn project_component(
         for (end, route) in edge.ends.into_iter().zip(edge.routes) {
             if end.multiplicity == Some("") {
                 let prefix = if end.authored_position == 1 {
-                    "endpoint1: authored(bytes="
+                    "endpoint1: authored: "
                 } else {
-                    "endpoint2: authored(bytes="
+                    "endpoint2: authored: "
                 };
                 try_push(
                     &mut lines,
-                    SafeTextLine::try_framed_value(prefix, "", profile, resources)?,
+                    crate::graph::relation::named_value(prefix, "", profile, resources)?,
                 )?;
             }
             let resolved_id = projection.endpoints[end.index].id();
             if end.authored_id != resolved_id {
                 try_push(
                     &mut lines,
-                    SafeTextLine::try_framed_value(
-                        "endpointRef(bytes=",
+                    crate::graph::relation::named_value(
+                        "endpointRef: ",
                         end.authored_id,
                         profile,
                         resources,
@@ -297,8 +297,8 @@ fn project_component(
             if end.index != route {
                 try_push(
                     &mut lines,
-                    SafeTextLine::try_framed_value(
-                        "member(bytes=",
+                    crate::graph::relation::named_value(
+                        "member: ",
                         resolved_id,
                         profile,
                         resources,

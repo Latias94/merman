@@ -19,6 +19,7 @@ pub(crate) const NO_CORRIDOR: LayoutError =
 pub(super) const PRECISION: LayoutError =
     LayoutError::Precision("extra route exceeds coordinate precision");
 
+#[cfg_attr(not(feature = "lanes"), allow(dead_code))]
 pub(super) fn boundary_port_gap(spacing: &Spacing) -> f64 {
     (spacing.edge * 0.5).max(PORT_INK_GAP)
 }
@@ -103,6 +104,7 @@ pub(super) enum Owner {
     Node,
     Middle(u32),
     Marker(u32, Side),
+    #[cfg_attr(not(feature = "lanes"), allow(dead_code))]
     LaneMarker(u32, Side),
     Stroke(u32),
     LaneStroke(u32, u64, Option<(Axis, u64)>),
@@ -117,6 +119,7 @@ impl Owner {
         }
     }
 
+    #[cfg_attr(not(feature = "lanes"), allow(dead_code))]
     fn stroke_half_width(self) -> f64 {
         match self {
             Self::LaneStroke(_, width, _) => f64::from_bits(width),
@@ -124,6 +127,7 @@ impl Owner {
         }
     }
 
+    #[cfg_attr(not(feature = "lanes"), allow(dead_code))]
     fn axial_centerline(self, mut bounds: Bounds, axis: Axis) -> Option<Bounds> {
         match self {
             Self::LaneStroke(_, _, Some((stored, line))) if stored == axis => {
@@ -140,6 +144,7 @@ impl Owner {
     }
 }
 
+#[cfg_attr(not(feature = "lanes"), allow(dead_code))]
 fn parallel_ink_distance(half_width: f64, other_half_width: f64, gap: f64) -> f64 {
     (half_width + other_half_width + gap).max(1.0)
 }
@@ -381,10 +386,12 @@ impl Obstacles {
         Ok(())
     }
 
+    #[cfg_attr(not(feature = "lanes"), allow(dead_code))]
     pub(super) fn has_stroked_routes(&self) -> bool {
         self.max_stroke_half_width > 0.0
     }
 
+    #[cfg_attr(not(feature = "lanes"), allow(dead_code))]
     pub(super) fn block_parallel_contacts(
         &self,
         id: u32,
@@ -426,6 +433,7 @@ impl Obstacles {
         Ok(())
     }
 
+    #[cfg_attr(not(feature = "lanes"), allow(dead_code))]
     fn parallel_leg_conflict(
         &self,
         id: u32,
@@ -472,6 +480,7 @@ impl Obstacles {
             .is_break())
     }
 
+    #[cfg_attr(not(feature = "lanes"), allow(dead_code))]
     fn parallel_stroke_conflict(
         &self,
         id: u32,
@@ -489,6 +498,7 @@ impl Obstacles {
         Ok(false)
     }
 
+    #[cfg_attr(not(feature = "lanes"), allow(dead_code))]
     pub(super) fn separate_boundary_strokes(
         &self,
         (id, edge): (u32, &mut EdgeGeometry),
@@ -625,6 +635,7 @@ impl Obstacles {
         Ok(RouteWalls(rects))
     }
 
+    #[cfg_attr(not(feature = "lanes"), allow(dead_code))]
     pub(super) fn blocked_contacts(
         &self,
         id: u32,
@@ -681,6 +692,7 @@ impl Obstacles {
         Ok(())
     }
 
+    #[cfg_attr(not(feature = "lanes"), allow(dead_code))]
     pub(super) fn block_marker_contacts(
         &self,
         edge: u32,
@@ -716,6 +728,7 @@ impl Obstacles {
         Ok(())
     }
 
+    #[cfg_attr(not(feature = "lanes"), allow(dead_code))]
     pub(super) fn clear_lane_marker(
         &self,
         edge: u32,
@@ -1053,6 +1066,7 @@ impl<'a> WallLookup<'a> {
     }
 }
 
+#[cfg_attr(not(feature = "compound"), allow(dead_code))]
 pub(crate) fn route_corridor(
     start: Point,
     end: Point,

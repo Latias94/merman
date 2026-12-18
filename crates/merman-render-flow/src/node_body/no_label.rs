@@ -1,28 +1,33 @@
 //! Flowchart v2 node shapes that do not emit a label group.
 
+use crate::node_body::closed_path_d_from_points as path_from_points;
+#[cfg(feature = "rough-svg")]
 use merman_model::OperationPhase;
-use merman_render_core::{
-    rough_svg::{
-        RoughRectSpec, closed_path_d_from_points as path_from_points,
-        paths::{
-            RoughGeometryTarget, roughjs_paths_for_circle, roughjs_prepare_paths_for_circle,
-            roughjs_prepare_paths_for_svg_path,
-        },
-        roughjs_circle_operations, roughjs_paths_for_rect, roughjs_rect_operations,
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::{
+    RoughRectSpec,
+    paths::{
+        RoughGeometryTarget, roughjs_paths_for_circle, roughjs_prepare_paths_for_circle,
+        roughjs_prepare_paths_for_svg_path,
     },
-    svg_output::SvgOutput,
-    xml::escape_attr_display,
+    roughjs_circle_operations, roughjs_paths_for_rect, roughjs_rect_operations,
 };
+use merman_render_core::{svg_output::SvgOutput, xml::escape_attr_display};
 
+#[cfg(feature = "rough-svg")]
+use crate::shapes::FlowchartShape;
 use crate::{
-    document::FlowchartDocumentScope, node_geometry::fork_join_bar, shapes::FlowchartShape,
+    document::FlowchartDocumentScope, node_geometry::fork_join_bar,
     theme::FlowchartCompatibilityBinding,
 };
 
-use super::{
-    NodeBodyGeometry, NodeBodySvg, PathLayerStyles, basic::write_rough_circle_paths,
-    circle_outline, escape_attr, fmt, write_raw_filled_stroked_path,
-};
+#[cfg(feature = "rough-svg")]
+use super::basic::write_rough_circle_paths;
+#[cfg(feature = "rough-svg")]
+use super::circle_outline;
+#[cfg(feature = "rough-svg")]
+use super::write_raw_filled_stroked_path;
+use super::{NodeBodyGeometry, NodeBodySvg, PathLayerStyles, escape_attr, fmt};
 
 pub(crate) const SMALL_CIRCLE_DIAMETER: f64 = 14.0;
 
@@ -72,7 +77,7 @@ pub fn try_write_no_label(
         // `node.label` and does not emit a label group.
         "anchor" => {
             let d = body
-                .timed_rough(|geometry| geometry.rough_circle_path(2.0))
+                .timed_rough(|geometry| geometry.circle_path(2.0))
                 .unwrap_or_else(|| "M0,0".to_string());
             let fill = if compatibility.is_native() {
                 compatibility.line_color.as_str()
@@ -90,6 +95,7 @@ pub fn try_write_no_label(
         // Flowchart v2 "rendering-elements" aliases for state diagram start/end nodes.
         // Mermaid ignores `node.label` for these shapes and does not emit a label group.
         "sm-circ" | "small-circle" | "start" => {
+            #[cfg(feature = "rough-svg")]
             if body.geometry.hand_drawn && body.rough_backing.is_some() {
                 let radius = SMALL_CIRCLE_DIAMETER / 2.0;
                 let paths = body.timed_rough(|geometry| {
@@ -139,10 +145,10 @@ pub fn try_write_no_label(
             let inner_fill = &compatibility.state_inner_fill;
 
             let outer_d = body
-                .timed_rough(|geometry| geometry.rough_circle_path(14.0))
+                .timed_rough(|geometry| geometry.circle_path(14.0))
                 .unwrap_or_else(|| "M0,0".to_string());
             let inner_d = body
-                .timed_rough(|geometry| geometry.rough_circle_path(5.0))
+                .timed_rough(|geometry| geometry.circle_path(5.0))
                 .unwrap_or_else(|| "M0,0".to_string());
 
             let styles = body.path_layer_styles();
@@ -179,6 +185,7 @@ pub fn try_write_no_label(
         "fork" | "join" => {
             let bar = fork_join_bar(body.geometry.width, body.geometry.height);
             let line_color = &compatibility.line_color;
+            #[cfg(feature = "rough-svg")]
             let (fill_d, stroke_d) = body
                 .timed_rough(|geometry| {
                     roughjs_paths_for_rect(RoughRectSpec {
@@ -193,6 +200,12 @@ pub fn try_write_no_label(
                     })
                 })
                 .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()));
+            #[cfg(not(feature = "rough-svg"))]
+            let (fill_d, stroke_d) = {
+                use kurbo::Shape as _;
+                let path = bar.to_path(0.05).to_svg();
+                (path.clone(), path)
+            };
             let styles = body.path_layer_styles();
             let _ = write!(out, "<g{}>", styles.group_attr());
             styles.write(
@@ -248,7 +261,7 @@ pub fn try_write_no_label(
         // paths (roughness=0), which have a slightly asymmetric bbox in Chromium.
         "f-circ" | "junction" | "filled-circle" => {
             let d = body
-                .timed_rough(|geometry| geometry.rough_circle_path(14.0))
+                .timed_rough(|geometry| geometry.circle_path(14.0))
                 .unwrap_or_else(|| "M0,0".into());
             let styles = PathLayerStyles::new(style.junction_style, body.rough_backing.is_some());
             let _ = write!(out, "<g{}>", styles.group_attr());
@@ -260,7 +273,7 @@ pub fn try_write_no_label(
         // label group.
         "cross-circ" | "summary" | "crossed-circle" => {
             let circle_d = body
-                .timed_rough(|geometry| geometry.rough_circle_path(crossed_circle_radius * 2.0))
+                .timed_rough(|geometry| geometry.circle_path(crossed_circle_radius * 2.0))
                 .unwrap_or_else(|| "M0,0".into());
 
             let line_path = crossed_circle_line_path(crossed_circle_radius);
@@ -323,6 +336,7 @@ pub(crate) fn crossed_circle_lines(radius: f64) -> [[(f64, f64); 2]; 2] {
 }
 
 /// Advances the same RoughJS stream for layout/math queries without an SVG sink or scope.
+#[cfg(feature = "rough-svg")]
 pub fn advance_no_label_rough_geometry(
     shape: FlowchartShape,
     geometry: NodeBodyGeometry<'_>,

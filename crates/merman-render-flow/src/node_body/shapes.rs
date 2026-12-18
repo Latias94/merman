@@ -9,11 +9,14 @@ pub(crate) use person::PersonGeometry;
 pub(crate) use stacked_rectangle::StackedRectangleGeometry;
 pub(crate) use tag_rect::tag_rect_points;
 
+#[cfg(feature = "rough-svg")]
+use super::NodeBodyGeometry;
 use super::{
-    NodeBodyGeometry, NodeBodySvg, RectangleWithDivider, advance_datastore, advance_hourglass,
-    advance_subroutine, escape_attr, label_container::notched_rectangle_body, write_datastore,
-    write_hourglass, write_notched_rectangle, write_subroutine,
+    NodeBodySvg, RectangleWithDivider, escape_attr, label_container::notched_rectangle_body,
+    write_datastore, write_hourglass, write_notched_rectangle, write_subroutine,
 };
+#[cfg(feature = "rough-svg")]
+use super::{advance_datastore, advance_hourglass, advance_subroutine};
 
 mod browser;
 mod bucket;
@@ -115,6 +118,7 @@ impl LayoutNodeBody<'_> {
         }
     }
 
+    #[cfg(feature = "rough-svg")]
     pub fn advance_rough_geometry(
         self,
         geometry: NodeBodyGeometry<'_>,
@@ -160,6 +164,7 @@ pub enum MeasuredNodeBody<'a> {
 
 impl MeasuredNodeBody<'_> {
     /// Selects the shapes whose query needs the caller's label measurement in this look.
+    #[cfg(feature = "rough-svg")]
     pub fn queries_rough(&self, hand_drawn: bool) -> bool {
         hand_drawn || matches!(self, Self::PaperTape { .. } | Self::TaggedRectangle { .. })
     }
@@ -194,6 +199,7 @@ impl MeasuredNodeBody<'_> {
     }
 
     /// Advances the Rough stream after the caller has selected this shape with `queries_rough`.
+    #[cfg(feature = "rough-svg")]
     pub fn advance_rough_geometry(
         self,
         geometry: NodeBodyGeometry<'_>,

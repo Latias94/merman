@@ -1,3 +1,91 @@
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub fn render_primary(
+    model: &merman_model::families::sequence::SequenceDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    crate::render_sequence_model(model, options, ctx.policies.layout.sequence, &ctx.execution)
+        .map(RenderedPrimary::diagrammatic)
+}
+
+pub fn render_fallback(
+    model: &merman_model::families::sequence::SequenceDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    let mut doc = ctx.reading()?;
+    let arrow =
+        merman_ascii_core::primitives::Glyphs::new(&ctx.family.policies.options).solid_arrow;
+    if let Some(title) = ctx.family.source.title {
+        doc.title(title)?;
+    }
+    for (id, actor) in &model.actors {
+        doc.line(id)?;
+        if !actor.description.is_empty() && &actor.description != id {
+            doc.indented(1, &actor.description)?;
+        }
+        for (key, value) in &actor.properties {
+            doc.property(0, key, value)?;
+        }
+    }
+    use merman_model::families::sequence::{
+        SequenceControlRole as Control, SequenceMessageKind as Kind,
+        SequenceNotePlacement as Placement,
+    };
+    let resources = ctx
+        .family
+        .execution
+        .new_resource_context(merman_model::OperationPhase::Semantic);
+    for message in &model.messages {
+        let label = message.message_text();
+        let from = message.from.as_deref().unwrap_or_default();
+        let to = message.to.as_deref().unwrap_or_default();
+        resources.charge_layout_work(from.len() + to.len() + label.len() + 1)?;
+        match message.semantic_kind() {
+            Kind::Note => {
+                let placement = match message.note_placement() {
+                    Some(Placement::LeftOf) => "left of",
+                    Some(Placement::RightOf) => "right of",
+                    _ => "over",
+                };
+                let actors = if from.is_empty() {
+                    to.to_owned()
+                } else if to.is_empty() || from == to {
+                    from.to_owned()
+                } else {
+                    format!("{from}, {to}")
+                };
+                doc.line(&format!("Note ({placement} {actors}): {label}"))?;
+            }
+            kind @ (Kind::ActivationStart | Kind::ActivationEnd) => {
+                let action = if kind == Kind::ActivationStart {
+                    "activate"
+                } else {
+                    "deactivate"
+                };
+                let actor = if from.is_empty() { to } else { from };
+                doc.line(&format!("{action} {actor}"))?;
+            }
+            Kind::Control => {
+                if let Some(control) = message.control_semantics() {
+                    let keyword = match control.role {
+                        Control::Start => control.kind.keyword(),
+                        Control::Separator => control.kind.separator_keyword().unwrap_or("else"),
+                        Control::End => "end",
+                    };
+                    doc.line(format!("{keyword} {label}").trim_end())?;
+                }
+            }
+            Kind::Signal => doc.line(format!("{from} {arrow} {to}: {label}").trim_end())?,
+            Kind::Autonumber => doc.line("autonumber")?,
+            _ if !label.is_empty() => doc.line(label)?,
+            _ => {}
+        }
+    }
+    doc.finish()
+}
+
 mod boxes;
 mod chars;
 mod control;

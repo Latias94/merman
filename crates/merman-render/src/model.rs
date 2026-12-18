@@ -1,4 +1,4 @@
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 use merman_render_core::json_output::write_bounded_layout_json;
 #[cfg(any(
     feature = "diagram-flowchart",
@@ -59,7 +59,7 @@ impl EdgePaintGeometryOutput {
     /// Encodes geometry with exact byte admission and cooperative cancellation.
     ///
     /// Typed geometry construction does not consume this encoded-output budget.
-    #[cfg(feature = "parity-svg")]
+    #[cfg(feature = "svg-runtime")]
     pub fn write_json_controlled(
         &self,
         writer: &mut impl std::io::Write,
@@ -85,7 +85,7 @@ impl EdgePaintGeometryOutput {
 }
 
 /// Writes a full layout snapshot on the managed, nonrecursive JSON path.
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 #[doc(hidden)]
 pub fn write_layout_snapshot_json(
     snapshot: &merman_model::ManagedJson,
@@ -106,7 +106,7 @@ pub fn write_layout_snapshot_json(
     })
 }
 
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 pub(crate) fn write_layout_projection_json(
     layout: &impl Serialize,
     writer: impl std::io::Write,
@@ -123,7 +123,7 @@ pub(crate) fn write_layout_projection_json(
     })
 }
 
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 struct GeometryJsonWriter<'a, W> {
     writer: &'a mut W,
     meter: &'a crate::resources::OperationWorkMeter,
@@ -131,7 +131,7 @@ struct GeometryJsonWriter<'a, W> {
     terminal: Option<crate::resources::OperationWorkError>,
 }
 
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 impl<W: std::io::Write> std::io::Write for GeometryJsonWriter<'_, W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         for chunk in bytes.chunks(1024) {
@@ -330,6 +330,10 @@ pub use merman_render_graph::gitgraph::{
     GitGraphArrowLayout, GitGraphBranchLayout, GitGraphCommitLayout, GitGraphDiagramLayout,
 };
 
+#[cfg(feature = "diagram-json")]
+pub use merman_render_structured::json::{
+    JsonBoxLayout, JsonDiagramLayout, JsonEdgeLayout, JsonPalette, JsonRowKind, JsonRowLayout,
+};
 #[cfg(feature = "diagram-tree-view")]
 pub use merman_render_structured::tree_view::{
     TreeViewDiagramLayout, TreeViewLineLayout, TreeViewNodeLayout,
@@ -369,10 +373,10 @@ pub use merman_render_graph::c4::{
     C4BoundaryLayout, C4DiagramLayout, C4ImageLayout, C4RelLayout, C4ShapeLayout, C4TextBlockLayout,
 };
 
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-runtime")]
 pub use merman_render_core::error_diagram::ErrorDiagramLayout;
 
-#[cfg(all(test, feature = "parity-svg"))]
+#[cfg(all(test, feature = "svg-runtime"))]
 mod layout_json_tests {
     use super::write_layout_snapshot_json;
     use crate::resources::{RenderResourcePolicy, ResourceLimitId};

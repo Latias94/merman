@@ -580,7 +580,7 @@ fn shape_data_free_collection_replays_statement_and_chain_checkpoints() {
         for budget in 0..=checkpoints {
             let control = OperationControl::new().for_phase(OperationPhase::Semantic);
             control.cancel_after_checkpoints(budget);
-            let result = prepare_flowchart_shape_data(&ast, use_grid, &control)
+            let result = prepare_flowchart_shape_data(&ast, use_grid, false, &control)
                 .map(|documents| documents.len());
             let expected = if budget < checkpoints {
                 Err(cancelled)
@@ -610,7 +610,7 @@ fn single_large_chain_observes_cancellation_in_post_parse_projections() {
     let shape_data_control = OperationControl::new();
     shape_data_control.cancel_after_checkpoints(2);
     assert!(matches!(
-        prepare_flowchart_shape_data(&ast, false, &shape_data_control),
+        prepare_flowchart_shape_data(&ast, false, false, &shape_data_control),
         Err(OperationCancelled { .. })
     ));
 

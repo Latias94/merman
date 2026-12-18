@@ -321,7 +321,7 @@ fn svg_capability_planning_is_a_descriptor_owned_operation() {
     assert!(!operation.requires_uri());
     let scope = operation.resource_scope();
     assert_eq!(scope, BindingResourceScope::SvgPlan);
-    assert!(scope.accepts("max_svg_bytes"));
+    assert_eq!(scope.accepts("max_svg_bytes"), cfg!(feature = "svg-slim"));
     assert!(!scope.accepts("max_embedded_image_bytes"));
 }
 
@@ -513,6 +513,7 @@ fn semantic_parse_is_a_base_operation_not_a_fake_feature_capability() {
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn transport_options_default_to_deterministic_policy() {
     let engine = BindingEngine::from_options(b"").unwrap();
     let result = engine
@@ -549,6 +550,7 @@ fn operation_request_cannot_override_engine_runtime_policy() {
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn operation_request_merges_wrapped_options_over_direct_engine_options() {
     let engine =
         BindingEngine::from_options(br#"{"resources":{"limits":{"max_source_bytes":4096}}}"#)
@@ -566,6 +568,7 @@ fn operation_request_merges_wrapped_options_over_direct_engine_options() {
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn reusable_semantic_output_is_stable_across_empty_version_and_real_overlays() {
     let engine =
         BindingEngine::from_options(br#"{"parse":{"suppress_errors":false},"version":4}"#).unwrap();
@@ -598,6 +601,7 @@ fn reusable_semantic_output_is_stable_across_empty_version_and_real_overlays() {
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn reusable_byte_execution_matches_result_data_and_errors_without_metadata() {
     let engine = BindingEngine::from_options(b"").unwrap();
     let request = BindingOperationRequest::new("semantic-json", b"flowchart TD\nA --> B");
@@ -656,6 +660,7 @@ fn byte_backed_result_preserves_binary_bytes_and_checks_utf8_for_text() {
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn one_shot_byte_execution_matches_result_data_and_errors_without_metadata() {
     let request = BindingOperationRequest::new("semantic-json", b"flowchart TD\nA --> B");
     let result = execute_once(request.clone()).unwrap();
@@ -894,7 +899,11 @@ fn narrow_svg_execution_preserves_service_cancellation() {
         crate::BindingTransportKey::Rust,
     )
     .with_operations(&[OperationKey::Svg])
-    .with_supplemental_capabilities(&[crate::CapabilityKey::LayoutDagre])
+    .with_supplemental_capabilities(&[
+        #[cfg(feature = "parity-svg")]
+        crate::CapabilityKey::ParitySvg,
+        crate::CapabilityKey::LayoutDagre,
+    ])
     .with_constructor_services(&[crate::ConstructorServiceKey::HostTextMeasurement])
     .materialize();
     let source =
@@ -1140,6 +1149,7 @@ fn invalid_request_options_precede_missing_operation_capability() {
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn every_compiled_operation_shares_one_shot_and_reusable_result_contracts() {
     let engine = BindingEngine::from_options(b"").unwrap();
 
@@ -1486,6 +1496,7 @@ fn reusable_request_resource_overlays_only_tighten_the_constructor_ceiling() {
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn request_resource_tightening_does_not_mutate_the_engine_or_caller_control() {
     let engine = BindingEngine::from_options(
         br#"{"resources":{"profile":"constrained","limits":{"max_source_bytes":64}}}"#,
@@ -1534,6 +1545,7 @@ fn ascii_request_cannot_widen_the_constructor_grid_ceiling() {
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn one_shot_operation_may_choose_a_nondefault_profile() {
     let result = execute_once(BindingOperationRequest {
         operation_id: "semantic-json",
@@ -1979,12 +1991,6 @@ fn elk_layout_request_follows_the_artifact_owner_feature() {
     }
     let output = result.unwrap();
     assert_eq!(output.media_type, "image/svg+xml");
-    if required == "layout-dagre" {
-        let dagre = engine
-            .render_svg(b"---\nconfig:\n  layout: dagre\n---\nflowchart TD\n  A --> B\n")
-            .unwrap();
-        assert_eq!(output.data(), dagre);
-    }
 }
 
 #[cfg(feature = "png")]

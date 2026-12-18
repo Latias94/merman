@@ -23,13 +23,24 @@ pub(crate) mod postprocess;
 mod prepared;
 #[cfg(any(feature = "svg-identity", feature = "svg-validation"))]
 mod resource_urls;
-#[cfg(feature = "svg-css-postprocess")]
+#[cfg(any(
+    feature = "svg-css-postprocess",
+    all(feature = "svg-identity", feature = "svg-validation")
+))]
 mod root_background;
 #[cfg(feature = "svg-css-postprocess")]
 mod scoped_css;
 
 #[cfg(feature = "svg-css-postprocess")]
-pub use css_override::{CssOverridePolicy, strip_css_important};
+pub use css_override::strip_css_important;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CssOverridePolicy {
+    #[default]
+    Preserve,
+    StripExistingImportant,
+}
+
 #[cfg(feature = "css-style")]
 pub use id::available_local_svg_id;
 pub use id::{
@@ -49,7 +60,10 @@ pub use look_defs::PreparedLookDefs;
 pub use prepared::{PreparedCommonCss, PreparedCommonNeoCss};
 #[cfg(any(feature = "svg-identity", feature = "svg-validation"))]
 pub use resource_urls::{CssResourceScanError, CssResourceUrl, visit_css_resource_urls};
-#[cfg(feature = "svg-css-postprocess")]
+#[cfg(any(
+    feature = "svg-css-postprocess",
+    all(feature = "svg-identity", feature = "svg-validation")
+))]
 pub use root_background::set_root_background_color;
 #[cfg(feature = "svg-css-postprocess")]
 pub use scoped_css::apply_scoped_css;

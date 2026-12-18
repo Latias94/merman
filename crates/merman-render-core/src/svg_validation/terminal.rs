@@ -24,11 +24,12 @@ use quick_xml::name::{NamespaceResolver, ResolveResult};
 use quick_xml::reader::NsReader;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::ops::Range;
+
 use std::rc::Rc;
 use svgtypes::{FuncIRI, IRI, Length, SimplePathSegment, SimplifyingPathParser};
 
-use super::text_tracking::{SvgFontSeal, SvgTextContentTracker};
+use super::SvgFontSeal;
+use super::text_tracking::SvgTextContentTracker;
 use super::{CssReferenceScope, SvgResourceClosure, SvgResourceClosureBuilder, SvgValidation};
 use crate::svg_safety::{
     CssValidationError, is_data_url, matches_active_svg_element,
@@ -342,34 +343,7 @@ pub(crate) fn plan_svg_occurrences_for_receipt_with_checkpoints(
     }
 }
 
-/// Reference-expansion work retained by a sealed resvg-compatible SVG.
-///
-/// The occurrence slice is ordered by source-document element encounter order. Exporters use it
-/// to charge each inline resource once for every `<use>`-expanded instance before asking usvg to
-/// decode that resource.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SvgReferencePlan {
-    expanded_elements: usize,
-    max_tree_depth: usize,
-    raw_element_occurrences: Box<[usize]>,
-}
-
-impl SvgReferencePlan {
-    /// Returns the element count after same-document `<use>` expansion.
-    pub const fn expanded_elements(&self) -> usize {
-        self.expanded_elements
-    }
-
-    /// Returns the maximum resolved XML-tree depth after `<use>` expansion.
-    pub const fn max_tree_depth(&self) -> usize {
-        self.max_tree_depth
-    }
-
-    /// Returns expanded instance counts for source elements in document encounter order.
-    pub fn raw_element_occurrences(&self) -> &[usize] {
-        &self.raw_element_occurrences
-    }
-}
+use crate::svg_report::{InlineRasterHref, InlineRasterSources, SvgReferencePlan};
 
 #[inline(never)]
 fn validate_resvg_compatible_svg_after_xml_with_structure(
@@ -622,45 +596,6 @@ fn validate_resvg_compatible_svg_after_xml_with_structure(
 
 struct OpenStyle {
     css: String,
-}
-
-/// A normalized href usually borrows the SVG input. Keep only its range in the sealed artifact.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum InlineRasterHref {
-    Source(Range<usize>),
-    Normalized(Box<str>),
-}
-
-impl InlineRasterHref {
-    fn new(source: &str, value: &str) -> Self {
-        if let Some(start) = value.as_ptr().addr().checked_sub(source.as_ptr().addr())
-            && let Some(end) = start.checked_add(value.len())
-            && end <= source.len()
-        {
-            return Self::Source(start..end);
-        }
-        Self::Normalized(value.into())
-    }
-
-    fn as_str<'a>(&'a self, source: &'a str) -> &'a str {
-        match self {
-            Self::Source(range) => &source[range.clone()],
-            Self::Normalized(value) => value,
-        }
-    }
-}
-
-/// Inline raster references collected from the validated document.
-#[derive(Debug, Clone, Default)]
-pub struct InlineRasterSources(Box<[(usize, InlineRasterHref)]>);
-
-impl InlineRasterSources {
-    /// Iterates resource occurrences in the same SVG bytes that were validated.
-    pub fn iter<'a>(&'a self, svg: &'a str) -> impl Iterator<Item = (usize, &'a str)> + 'a {
-        self.0
-            .iter()
-            .map(move |(index, href)| (*index, href.as_str(svg)))
-    }
 }
 
 #[derive(Debug)]

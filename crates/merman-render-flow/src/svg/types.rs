@@ -269,7 +269,7 @@ pub struct FlowchartRenderCtx<'a> {
         std::cell::OnceCell<super::edge_geom::PaintedObstacleBounds>,
     pub(in crate::svg) palette: super::agentflow::ContainerPalette<'a>,
     pub(in crate::svg) synthetic_lane_color_slot: Option<usize>,
-    pub hand_drawn_seed: roughr::core::RoughRandomness,
+    pub hand_drawn_seed: merman_render_core::rough_svg::RoughRandomness,
     pub work_meter: &'a merman_render_core::resources::OperationWorkMeter,
     pub(in crate::svg) work_phase: merman_model::OperationPhase,
     pub(in crate::svg) math_renderer:
@@ -332,6 +332,11 @@ impl<'a> FlowchartRenderCtx<'a> {
             })
     }
 
+    #[cfg(any(
+        feature = "canonical-edge-paint",
+        feature = "layout-shoal-flat",
+        feature = "rough-svg"
+    ))]
     pub(super) fn marker_metrics(
         &self,
         key: crate::projection::FlowchartEdgeKey,
@@ -363,7 +368,7 @@ impl<'a> FlowchartRenderCtx<'a> {
         domain: &str,
         id: &str,
         phase: merman_model::OperationPhase,
-    ) -> merman_render_core::Result<Option<roughr::core::RoughRandomness>> {
+    ) -> merman_render_core::Result<Option<merman_render_core::rough_svg::RoughRandomness>> {
         if self.layout.route_contract.is_canonical_axis() && self.compatibility.look.is_hand_drawn()
         {
             self.work_meter.charge_work(id.len(), phase)?;

@@ -10,6 +10,10 @@ use super::RenderError;
 #[cfg(feature = "svg")]
 use super::profile::SvgOutputProfileSelection;
 
+pub(super) const fn default_prefer_shoal_layout() -> bool {
+    cfg!(any(feature = "layout-shoal", feature = "layout-shoal-flat"))
+}
+
 #[cfg(all(
     feature = "native-fonts",
     any(
@@ -73,11 +77,9 @@ pub struct SvgEnvironment {
     backend: BackendRenderEnvironment,
     #[cfg(feature = "svg")]
     pub(super) output_profile_selection: SvgOutputProfileSelection,
-    #[cfg(feature = "svg")]
     pub(super) prefer_shoal_layout: bool,
     #[cfg(feature = "svg")]
     pub(super) export_pipeline_is_default: bool,
-    #[cfg(feature = "svg")]
     pub(super) projected_config: Option<merman_model::presentation::PresentationConfig>,
     #[cfg(feature = "svg")]
     pub(super) native_theme: Option<crate::theme::ThemeSelection>,
@@ -123,12 +125,10 @@ impl SvgEnvironment {
     pub fn deterministic() -> Self {
         Self {
             #[cfg(feature = "svg")]
-            output_profile_selection: SvgOutputProfileSelection::Parity,
-            #[cfg(feature = "svg")]
-            prefer_shoal_layout: false,
+            output_profile_selection: SvgOutputProfileSelection::default(),
+            prefer_shoal_layout: default_prefer_shoal_layout(),
             #[cfg(feature = "svg")]
             export_pipeline_is_default: false,
-            #[cfg(feature = "svg")]
             projected_config: None,
             #[cfg(feature = "svg")]
             native_theme: None,
@@ -337,6 +337,8 @@ impl SvgEnvironment {
 
         // Apply the facade's own selection even when dependencies unify renderer features.
         for (capability, available) in [
+            (RenderCapability::ParitySvg, cfg!(feature = "parity-svg")),
+            (RenderCapability::RoughSvg, cfg!(feature = "rough-svg")),
             (
                 RenderCapability::LayoutShoal,
                 cfg!(any(feature = "layout-shoal", feature = "layout-shoal-flat"))
@@ -359,7 +361,11 @@ impl SvgEnvironment {
         self
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     pub(super) const fn capability_policy(&self) -> RenderCapabilityPolicy {
         self.backend.capability_policy()
     }
@@ -379,6 +385,12 @@ impl SvgEnvironment {
     #[cfg(feature = "svg")]
     pub fn with_icon_registry(mut self, registry: merman_render::svg::IconRegistry) -> Self {
         self.backend = self.backend.with_icon_registry(registry);
+        self
+    }
+
+    /// Controls whether supported graphical families prefer Shoal when no layout is authored.
+    pub fn with_prefer_shoal_layout(mut self, prefer: bool) -> Self {
+        self.prefer_shoal_layout = prefer;
         self
     }
 

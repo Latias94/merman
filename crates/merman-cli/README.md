@@ -10,22 +10,31 @@ The commands in this guide target the current source checkout. Use `merman-cli -
 
 | Use case | Command |
 | --- | --- |
-| Browser SVG with Mermaid HTML labels | `merman-cli render diagram.mmd` |
+| Auto SVG for plain diagrams | `merman-cli render diagram.mmd` |
+| Browser SVG with Mermaid HTML labels | `merman-cli render diagram.mmd --svg-profile parity` |
 | SVG for viewers without the original fonts | `merman-cli render diagram.mmd --svg-outlines` |
 | SVG for resvg/usvg or fixed markup | `merman-cli render diagram.mmd --svg-pipeline resvg-safe` (defaults to `Static` generation). Use `--svg-pipeline static` for fixed browser markup. |
-| Renderer-neutral DrawList v1 JSON (`flowchart`, `sequence`, `class`, `state`, `er`) | `merman-cli render diagram.mmd --format draw-list-json` (add `--draw-list-expand-markers` to bake endpoint markers into paths) |
+| Renderer-neutral DrawList v1 JSON for admitted scenes across all 35 families | `merman-cli render diagram.mmd --format draw-list-json` (add `--draw-list-expand-markers` to bake endpoint markers into paths) |
 | PNG, JPEG, or vector PDF | `merman-cli render diagram.mmd --format png`. Use `--format jpg` or `--format pdf` for the other formats. |
 | Mermaid fences in Markdown | `merman-cli batch README.md` or `merman-cli mmdc -i README.md -o rendered.md` for mmdc compatibility |
-| Terminal ASCII, Unicode, or ANSI color | `merman-cli render diagram.mmd --format ascii -o -`. Use `--format unicode --ascii-color ansi16` for colored Unicode. |
+| ASCII, Unicode or ANSI color for [35 families](https://github.com/Latias94/merman/blob/main/docs/rendering/ASCII_SUPPORT_MATRIX.md) | `merman-cli render diagram.mmd --format ascii -o -`. Use `--format unicode --ascii-color ansi16` for color. 34 families draw diagrams and `Info` emits text. Narrow fallback is on demand in `Plain` only. |
 
-Use `--layout shoal` (and optional `--fit-width --width 720`) to select the bundled [Shoal layout engine](https://github.com/Latias94/merman/blob/main/docs/rendering/SHOAL_LAYOUT.md). For native exports (`--svg-outlines`, `resvg-safe`, PNG, JPEG, PDF, or `draw-list-json`) containing unavailable formulas, pass `--native-math-fallback strict|source-text|drop` (defaults to `strict`). See the [DrawList v1 guide](https://github.com/Latias94/merman/blob/main/docs/rendering/DRAW_LIST.md) for schema and compact-admission rules.
+`render` and `batch` prefer the bundled [Shoal layout engine](https://github.com/Latias94/merman/blob/main/docs/rendering/SHOAL_LAYOUT.md) for eligible diagrams. Use `--layout <BACKEND>` to select a compiled backend or `--compat mermaid12` to use Mermaid 12 semantics and parity SVG without the implicit Shoal preference. Use `--fit-width --width 720` to fit a Shoal layout to a target width.
+
+For native exports (`--svg-outlines`, `resvg-safe`, PNG, JPEG, PDF, or `draw-list-json`) containing unavailable formulas, pass `--native-math-fallback strict|source-text|drop` (defaults to `strict`). See the [DrawList v1 guide](https://github.com/Latias94/merman/blob/main/docs/rendering/DRAW_LIST.md) for schema and compact-admission rules.
 
 Raw SVG input requires a compiled PNG, JPEG, or PDF encoder and one of those output formats.
 In encoder-enabled builds, `render` infers SVG from `.svg` filenames. Use `--input-kind svg` for SVG on stdin or `--input-kind mermaid` to override the filename.
 
 ## Install
 
-Install the CLI from crates.io:
+For the upcoming 0.13.0 features in this guide, install from the repository root.
+
+```sh
+cargo install --path crates/merman-cli --locked
+```
+
+The latest published release is 0.12.5. Install it from crates.io with Cargo.
 
 ```sh
 cargo install merman-cli --version 0.12.5 --locked
@@ -262,7 +271,9 @@ merman-cli render diagram.mmd --output diagram.svg --font-measurement native
 
 Both default Cargo source builds and official `cli-release` archives enable
 `platform-system-font-default`, offering `--font-system platform` and `--font-system bounded`.
-`--font-system on` uses the build's default provider (Platform). On Linux,
+In custom builds, `platform-system-font-query` enables `--font-system platform` while keeping
+bounded discovery as the default. `platform-system-font-default` enables the query feature and
+makes Platform the default. `--font-system on` uses the build's default provider. On Linux,
 the default and `on` retry with bounded discovery if the Fontconfig runtime cannot
 load. An explicit `platform` request reports the load error. An available service
 with an empty catalog and font budget failures are reported directly. Platform
@@ -674,6 +685,8 @@ Use repeatable `--rule RULE_ID` or `--fix STABLE_FIX_ID` selectors when automati
 
 ## Choose A Build
 
+In 0.13.0, source defaults and distribution builds compile `parity-svg` and `rough-svg`. Rendering starts in Auto. Use `--svg-profile parity` for v12 markup or `--compat mermaid12` for v12 input and layout behavior too. The `rustdoc` feature enables Parity for DOM rewriting.
+
 The source defaults to the standard diagram CLI with `all-diagrams` and the Rustdoc authoring command. For a slim binary, disable defaults and select the required `diagram-*` families plus operation leaves. Use `all-diagrams` to retain the full language surface. The recipes below select families explicitly:
 
 | Build | Capabilities |
@@ -681,19 +694,19 @@ The source defaults to the standard diagram CLI with `all-diagrams` and the Rust
 | `--no-default-features --features all-diagrams` | `detect`, `parse`, and `capabilities` |
 | `--no-default-features --features all-diagrams,analysis` | Lint and rule metadata without render dependencies or replacement generation |
 | `--no-default-features --features all-diagrams,fixes` | Lint, the fix command, and rule metadata without render dependencies |
-| `--no-default-features --features diagram-sequence,diagram-pie,svg` | Deterministic SVG using the diagram families’ own layouts |
-| `--no-default-features --features all-diagrams,native-fonts,layout-dagre` | SVG with explicit-font measurement and the Dagre adapter |
+| `--no-default-features --features diagram-sequence,diagram-pie,draw-list` | Deterministic SVG using the diagram families’ own layouts |
+| `--no-default-features --features all-diagrams,native-fonts,parity-svg,layout-dagre` | SVG with explicit-font measurement and the Dagre adapter |
 | `--no-default-features --features all-diagrams,ascii` | ASCII/Unicode without SVG |
-| `--no-default-features --features all-diagrams,markdown,layout-dagre` | Sequential native Markdown batch and SVG with Dagre |
+| `--no-default-features --features all-diagrams,markdown,parity-svg,layout-dagre` | Sequential native Markdown batch and SVG with Dagre |
 | `--no-default-features --features all-diagrams,rustdoc,layout-dagre` | Static Rustdoc fragment build/check with Dagre and Cytoscape. Add `math` for mathematical labels |
-| `--no-default-features --features all-diagrams,icons,layout-dagre` | SVG plus bounded local Iconify packs |
-| `--no-default-features --features all-diagrams,png,layout-dagre` | SVG and PNG with Dagre |
-| `--no-default-features --features all-diagrams,pdf,layout-dagre` | SVG and vector PDF with Dagre |
+| `--no-default-features --features all-diagrams,icons,parity-svg,layout-dagre` | SVG plus bounded local Iconify packs |
+| `--no-default-features --features all-diagrams,png,parity-svg,layout-dagre` | SVG and PNG with Dagre |
+| `--no-default-features --features all-diagrams,pdf,parity-svg,layout-dagre` | SVG and vector PDF with Dagre |
 
-Install a lint-only binary:
+Build a lint-only binary from the 0.13.0 checkout.
 
 ```sh
-cargo install merman-cli --version 0.12.5 --locked \
+cargo install --path crates/merman-cli --locked \
   --no-default-features --features all-diagrams,analysis
 ```
 
@@ -707,7 +720,7 @@ to allow a retry after a recoverable Layered error.
 
 The current source build requires an explicit layout leaf for defaults-off recipes that render
 ordinary graph diagrams. Default and release CLI builds include Dagre, ELK, Cytoscape, and Shoal
-(selected explicitly with `layout: shoal`). Defaults-off builds can omit `layout-shoal` or select it
+(preferred for 11 families). Defaults-off builds can omit `layout-shoal` or select it
 explicitly. [Graph layout feature recipes](https://github.com/Latias94/merman/blob/main/docs/FEATURES.md#svg-without-general-purpose-layout-engines)
 
 Use `merman-cli capabilities --json` as the machine-readable authority for the installed artifact. The document reports `schema_version: 2` and `cli_contract_version: 9`, package and pinned compatibility versions, descriptor digest, compiled commands, `diagram_families`, capabilities, and outputs. `diagram_families` lists the compiled parser families. Use the corresponding output capabilities to determine SVG or ASCII availability. SVG-enabled artifacts expose `theme list --json` for the shared theme catalog.
@@ -732,8 +745,9 @@ The contract preserves the native `-f` spelling, text-first `lint`, narrowed `de
 
 `merman-cli render diagram.mmd --format svg --svg-pipeline static` writes SVG for fixed markup.
 It emits the Flowchart-family container palette slots used by the diagram and preserves the
-rendered links, accessibility metadata, viewBox, and authored styles. Native PNG, JPEG, and PDF
-rendering uses static generation followed by resvg-safe conversion. Ordinary SVG and `mmdc`
+rendered links, accessibility metadata, viewBox, and authored styles. For PNG, JPEG and PDF,
+Auto uses `DirectPaint` for admitted scenes. The `SealedSvg` fallback requires `parity-svg`
+and converts static SVG to `resvg-safe` markup before export. Ordinary SVG and `mmdc`
 default to the complete stylesheet. For the Rust API and publication contracts, see the
 [SVG output pipeline](https://github.com/Latias94/merman/blob/main/docs/rendering/SVG_OUTPUT_PIPELINE.md).
 
@@ -753,7 +767,11 @@ merman-cli render diagram.mmd --format unicode --ascii-color plain \
 
 `--ascii-graph-presentation` is available from 0.11.0.
 
-PNG/JPEG use a bounded Rust raster pipeline. PDF keeps vector geometry and bounds localized filter and embedded-image raster work. They are not Chromium screenshots. ASCII/Unicode support is family-specific; see the [support matrix](https://github.com/Latias94/merman/blob/main/docs/rendering/ASCII_SUPPORT_MATRIX.md).
+PNG/JPEG use a bounded Rust raster pipeline. PDF keeps vector geometry and bounds localized filter and embedded-image raster work.
+
+ASCII and Unicode support [35 terminal families](https://github.com/Latias94/merman/blob/main/docs/rendering/ASCII_SUPPORT_MATRIX.md).
+34 produce diagrams and `Info` produces structured text. Narrow terminals can request a
+readable fallback on demand in `Plain` mode only.
 
 For Flowchart, Swimlane, and State, `--ascii-node-padding-y 0` removes blank rows inside
 ordinary node frames. `--ascii-node-padding 0` sets both axes; `--ascii-node-padding-x` and
@@ -792,7 +810,7 @@ the requested output target remain unpublished.
 
 Graph presentation defaults to `strict`. Agentflow, Flowchart, Requirement, Swimlane, and State
 may opt into `adaptive` with Plain output to recover an admitted routing/capacity miss as a
-complete keyed graph document.
+human-readable graph document.
 The report records `requested_graph_presentation` and a reason of `routing_search_exhausted` or
 `port_capacity_exceeded`; `primary_overflow` remains the separate width-fallback reason. Adaptive
 Auto may try Compact after a Canonical planning miss, while State remains Canonical-only.

@@ -20,13 +20,13 @@
 //! | Analyze diagnostics or Markdown fences | `analysis` | `analysis::Analyzer` |
 //! | Generate requested diagnostic fixes | `fixes` | `analysis::AnalysisOptions::with_fix_generation` |
 //! | Build parser-backed editor snapshots | `editor` | `editor::analyze_document_snapshot_with_shared_text` |
-//! | Render Mermaid-like SVG | `svg` | `Renderer::render_svg` |
+//! | Render Compact SVG or DrawList v1 for all 35 admitted families | `native-compact` (default) | `Renderer::render_svg` or `Renderer::render_draw_list` |
+//! | Render Mermaid 12.4.1 Parity SVG or HTML labels | `parity-svg` | `SvgRequest::with_output_profile` |
 //! | Render font-independent SVG | `outlined-svg` | `Renderer::render_outlined_svg` |
-//! | Render terminal-friendly text | `ascii` | `Renderer::render_ascii` |
+//! | Render ASCII or Unicode for 35 families | `ascii` | `Renderer::render_ascii` |
 //! | Render PNG from Rust | `png` | `Renderer::render_png` |
 //! | Render JPEG from Rust | `jpeg` | `Renderer::render_jpeg` |
 //! | Render a vector PDF from Rust | `pdf` | `Renderer::render_pdf` |
-//! | Paint a Flowchart, Sequence, Class, State, or ER diagram in a custom canvas | `draw-list` | `Renderer::render_draw_list` or `Renderer::render_draw_list_json` |
 //!
 //! 1. **One-shot defaults.** Start with `Renderer::new().render_svg(source)`, or use
 //!    `render_outlined_svg`, `render_png`, `render_jpeg`, `render_pdf`, or `render_ascii`.
@@ -60,29 +60,29 @@
 //! - `editor-facts`: optional parser-backed source facts without presentation.
 //! - `editor`: parser-backed editor snapshots and queries through `merman::editor`; this implies
 //!   `analysis`.
-//! - `svg`: layout plus SVG rendering through `merman::svg`.
-//! - `draw-list`: opt-in renderer-neutral `DrawList` v1 output (`Renderer::render_draw_list`,
-//!   `Renderer::render_draw_list_json`, and `merman::draw_list`) for Flowchart, Sequence, Class,
-//!   State, and ER diagrams. Implies `native-compact` and `svg`; omitted from defaults.
-//! - `native-compact`: compact native SVG (`SvgOutputProfile::NativeCompact`) and renderer-neutral
-//!   `DrawList v1` (`merman::draw_list`). Implies `svg`.
+//! - `svg` provides the shared SVG runtime. Select an emitter to produce SVG.
+//! - `native-compact` enables `NativeCompact` SVG and renderer-neutral DrawList v1 for all 35
+//!   admitted families. It includes `svg` and is enabled by default. `draw-list` is an alias.
+//! - `parity-svg` adds the Mermaid 12.4.1 Parity emitter and HTML labels. Opt in to `rough-svg`
+//!   as well for hand-drawn SVG paths. Both features are optional.
 //! - `outlined-svg`: SVG export with glyph outlines for font-independent viewing. Implies `svg` and `native-fonts`.
 //! - `ascii`: ASCII/Unicode text rendering through `merman::ascii`.
 //! - `png`, `jpeg`, and `pdf`: bounded binary export through `merman::svg::export`; each
 //!   implies `svg` but does not imply either of the other binary formats.
 //! - `native-fonts`, `bundled-fonts`, and `system-fonts`: explicit `NativeFontContext` loading,
 //!   bundled Cousine fallback bytes, and host OS font discovery for shared measurement and export.
-//! - `layout-dagre`, `layout-elk`, `layout-cytoscape`, `layout-shoal`, `layout-grid`, and
-//!   `layout-layered`: selectable layout engines; each implies `svg`.
+//! - `layout-shoal` enables full Shoal for both lean scenes and SVG builds.
+//! - `layout-dagre`, `layout-elk`, `layout-cytoscape`, `layout-grid`, and `layout-layered`
+//!   each imply `svg`.
 //! - `math`: opt-in pure-Rust math label rendering for the SVG path; this implies
 //!   `svg` and is not included in defaults.
 //!
-//! Defaults select `all-diagrams`, `svg`, `layout-cytoscape`, `layout-dagre`, and `layout-elk`.
-//! Mermaid 12 selects ELK for ordinary graph diagrams and Cytoscape for Architecture and Mindmap.
-//! Enable `math` explicitly to render math labels.
-//! Distributed artifacts must retain the ELK implementation's EPL-2.0 notices and source provenance.
-//! To use Dagre without ELK, set `default-features = false` and select the required family features
-//! and `layout-dagre`. Add `layout-cytoscape` for Architecture and the default Mindmap layout.
+//! Defaults select `all-diagrams`, `svg`, `layout-shoal`, and `native-compact`.
+//! Shoal handles 11 families by default. Mindmap uses the built-in tidy tree layout.
+//! Add `layout-dagre` or `layout-cytoscape` to request those engines explicitly. For full
+//! Mermaid 12 replay, enable `parity-svg` and `layout-mermaid-legacy` and use
+//! `Renderer::parity_v12()`. ELK's EPL-2.0 notices and source provenance apply only when
+//! `layout-elk` is compiled, including through `layout-mermaid-legacy`.
 //!
 //! Parser-only applications should depend on `merman-core` directly. If they need this facade's
 //! re-exports instead, set `default-features = false` and select the required `diagram-*` features
@@ -90,15 +90,15 @@
 //!
 //! # Quick start
 //!
-//! ```no_run
-//! # #[cfg(all(feature = "svg", feature = "diagram-flowchart", feature = "layout-dagre"))]
+//! ```rust
+//! # #[cfg(all(feature = "svg", feature = "diagram-flowchart", feature = "layout-shoal", feature = "native-compact"))]
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! use merman::Renderer;
 //! let svg = Renderer::new().render_svg("flowchart TD\nA[Start] --> B[Done]")?;
-//! println!("{}", svg.svg());
+//! assert!(svg.svg().contains("<svg"));
 //! # Ok(())
 //! # }
-//! # #[cfg(not(all(feature = "svg", feature = "diagram-flowchart", feature = "layout-dagre")))]
+//! # #[cfg(not(all(feature = "svg", feature = "diagram-flowchart", feature = "layout-shoal", feature = "native-compact")))]
 //! # fn main() {}
 //! ```
 //!
@@ -149,7 +149,9 @@ pub use merman_core::{
     validate_untrusted_site_config_ordered,
 };
 pub use merman_model::baseline;
-pub use merman_model::config::{MermaidThemeId, MermaidThemeIdParseError};
+pub use merman_model::config::{
+    CompatibilityPolicy, CompatibilityPolicyParseError, MermaidThemeId, MermaidThemeIdParseError,
+};
 pub use merman_model::family::{DiagramFamilyId, diagram_family_selectors};
 #[cfg(feature = "lean-presentation")]
 pub use merman_model::presentation::ThemeEvaluationLimitExceeded;

@@ -56,8 +56,10 @@ const DEFAULT_CAPABILITIES: &[&str] = &[
     "native-fonts",
     "outlined-svg",
     "parallel-markdown",
+    "parity-svg",
     "pdf",
     "png",
+    "rough-svg",
     "rustdoc",
     "shell-completions",
     "svg",
@@ -173,32 +175,46 @@ fn expected_capabilities(case: &str) -> Vec<&'static str> {
     match case {
         "base" => vec![],
         "analysis" => vec!["analysis"],
-        "svg" => vec!["layout-dagre", "svg"],
+        "svg" => vec!["layout-dagre", "parity-svg", "svg"],
         "ascii" => vec!["ascii"],
-        "local-icons" => vec!["icons", "layout-dagre", "svg"],
-        "markdown" => vec!["layout-dagre", "markdown", "svg"],
-        "parallel-markdown" => vec!["layout-dagre", "markdown", "parallel-markdown", "svg"],
-        "network-icons" => vec!["icons", "layout-dagre", "network-icons", "svg"],
-        "png" => vec!["layout-dagre", "native-fonts", "png", "svg"],
-        "jpeg" => vec!["jpeg", "layout-dagre", "native-fonts", "svg"],
-        "pdf" => vec!["layout-dagre", "native-fonts", "pdf", "svg"],
+        "local-icons" => vec!["icons", "layout-dagre", "parity-svg", "svg"],
+        "markdown" => vec!["layout-dagre", "markdown", "parity-svg", "svg"],
+        "parallel-markdown" => vec![
+            "layout-dagre",
+            "markdown",
+            "parallel-markdown",
+            "parity-svg",
+            "svg",
+        ],
+        "network-icons" => vec![
+            "icons",
+            "layout-dagre",
+            "network-icons",
+            "parity-svg",
+            "svg",
+        ],
+        "png" => vec!["layout-dagre", "native-fonts", "parity-svg", "png", "svg"],
+        "jpeg" => vec!["jpeg", "layout-dagre", "native-fonts", "parity-svg", "svg"],
+        "pdf" => vec!["layout-dagre", "native-fonts", "parity-svg", "pdf", "svg"],
         "parallel-pdf" => vec![
             "layout-dagre",
             "markdown",
             "native-fonts",
             "parallel-markdown",
+            "parity-svg",
             "pdf",
             "svg",
         ],
-        "cytoscape-layout" => vec!["layout-cytoscape", "svg"],
-        "elk-layout" => vec!["layout-elk", "svg"],
-        "grid-layout" => vec!["layout-grid", "svg"],
-        "layered-layout" => vec!["layout-layered", "svg"],
-        "math" => vec!["layout-dagre", "math", "svg"],
+        "cytoscape-layout" => vec!["layout-cytoscape", "parity-svg", "svg"],
+        "elk-layout" => vec!["layout-elk", "parity-svg", "svg"],
+        "grid-layout" => vec!["layout-grid", "parity-svg", "svg"],
+        "layered-layout" => vec!["layout-layered", "parity-svg", "svg"],
+        "math" => vec!["layout-dagre", "math", "parity-svg", "svg"],
         "rustdoc" => vec![
             "layout-cytoscape",
             "layout-dagre",
             "markdown",
+            "parity-svg",
             "rustdoc",
             "svg",
         ],
@@ -284,10 +300,14 @@ fn compiled_capabilities_for_auto_detection() -> Vec<&'static str> {
         "outlined-svg",
         #[cfg(feature = "parallel-markdown")]
         "parallel-markdown",
+        #[cfg(feature = "parity-svg")]
+        "parity-svg",
         #[cfg(feature = "pdf")]
         "pdf",
         #[cfg(feature = "png")]
         "png",
+        #[cfg(feature = "rough-svg")]
+        "rough-svg",
         #[cfg(feature = "rustdoc")]
         "rustdoc",
         #[cfg(feature = "shell-completions")]
@@ -609,7 +629,8 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
             ("svg", "--background"),
             ("ascii", "--ascii-charset"),
             ("draw-list", "--draw-list-expand-markers"),
-            ("draw-list", "--layout <BACKEND>"),
+            ("svg", "--layout <BACKEND>"),
+            ("svg", "--compat <POLICY>"),
             ("icons", "--icon-pack-source"),
             ("network-icons", "--allow-network"),
             ("pdf", "--pdf-filter-scale"),
@@ -628,7 +649,9 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
                 .find_map(|line| line.strip_prefix("[possible values: "))
                 .and_then(|line| line.strip_suffix(']'))
                 .unwrap_or_default();
-            let expected = expected_draw_list_layouts().collect::<Vec<_>>().join(", ");
+            let expected = expected_layouts(capabilities)
+                .collect::<Vec<_>>()
+                .join(", ");
             assert_eq!(values, expected, "{case}:\n{help}");
         }
         assert_eq!(
@@ -658,6 +681,8 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
         let help = command_help("batch");
         assert!(!help.contains("draw-list-json"));
         assert!(!help.contains("--draw-list-expand-markers"));
+        assert!(help.contains("--layout <BACKEND>"));
+        assert!(help.contains("--compat <POLICY>"));
         assert_eq!(
             help.contains("--jobs"),
             capabilities.contains("parallel-markdown"),
@@ -685,13 +710,15 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
     }
 }
 
-fn expected_draw_list_layouts() -> impl Iterator<Item = &'static str> {
+fn expected_layouts(capabilities: &BTreeSet<&str>) -> impl Iterator<Item = &'static str> {
     [
-        ("dagre", cfg!(feature = "layout-dagre")),
-        ("elk", cfg!(feature = "layout-elk")),
-        ("grid", cfg!(feature = "layout-grid")),
-        ("layered", cfg!(feature = "layout-layered")),
-        ("shoal", cfg!(feature = "layout-shoal")),
+        ("dagre", capabilities.contains("layout-dagre")),
+        ("elk", capabilities.contains("layout-elk")),
+        ("shoal", capabilities.contains("layout-shoal")),
+        ("cose-bilkent", capabilities.contains("layout-cytoscape")),
+        ("tidy-tree", cfg!(feature = "diagram-mindmap")),
+        ("grid", capabilities.contains("layout-grid")),
+        ("layered", capabilities.contains("layout-layered")),
     ]
     .into_iter()
     .filter_map(|(backend, enabled)| enabled.then_some(backend))
@@ -1422,16 +1449,15 @@ fn workflow_completions() {
             .collect::<BTreeSet<_>>();
             assert_eq!(format_values, expected_formats);
 
+            assert!(render.contains("--layout"));
+            assert!(render.contains("--compat"));
+            let layout_capabilities = capabilities.iter().copied().collect();
             assert_eq!(
-                render.contains("--layout"),
-                capabilities.contains(&"draw-list")
+                bash_completion_values(&script, "render", "--layout"),
+                expected_layouts(&layout_capabilities)
+                    .map(str::to_owned)
+                    .collect()
             );
-            if render.contains("--layout") {
-                assert_eq!(
-                    bash_completion_values(&script, "render", "--layout"),
-                    expected_draw_list_layouts().map(str::to_owned).collect()
-                );
-            }
 
             for option in ["--theme", "--appearance", "--theme-precedence"] {
                 assert!(render.contains(option));

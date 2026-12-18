@@ -10,6 +10,7 @@ use super::*;
 use crate::class::{ClassRenderPlan, ClassRoutePlan};
 use merman_render_core::svg_output::timing::RenderTimings;
 
+use merman_render_core::rough_svg::RoughRandomness;
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::{
     LayoutEdge, LayoutPoint,
@@ -17,7 +18,6 @@ use merman_render_core::{
     route_types::Marker,
 };
 use merman_render_core::{resources::OperationWorkMeter, svg_output::timing::RenderTiming};
-use roughr::core::RoughRandomness;
 
 #[cfg(feature = "layout-shoal")]
 pub struct ClassCanonicalEdge {
@@ -99,6 +99,10 @@ pub fn render_class_diagram_svg_with_title_cutouts(
     options: ClassSvgContext<'_>,
     #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
 ) -> Result<root_svg::RootedSvg> {
+    crate::require_rough_svg(
+        &model.model().diagram_type,
+        plan.render_config.look == "handDrawn" || plan.relation_theme.sketch_edges,
+    )?;
     let timing = options.timing;
     let total_timer = timing.start();
     let mut timings = RenderTimings::default();
@@ -207,6 +211,7 @@ pub(super) fn paint_class<'title>(
     let aria_roledescription = model.model().diagram_type.as_str();
 
     let build_ctx_guard = timing.section(&mut timings.build_ctx);
+    #[cfg(feature = "rough-svg")]
     let hand_drawn_seed = options.hand_drawn_seed.clone();
     #[cfg(feature = "layout-shoal")]
     let canonical_routes = match options.route {
@@ -455,6 +460,7 @@ pub(super) fn paint_class<'title>(
         mermaid_config: Some(mermaid_config),
         math_renderer: options.math_renderer,
         look: settings.look.as_str(),
+        #[cfg(feature = "rough-svg")]
         hand_drawn_seed: hand_drawn_seed.clone(),
         timing,
         uses_elk_adapter_dom: elk_parity,
@@ -506,6 +512,7 @@ pub(super) fn paint_class<'title>(
         note_by_id: &note_by_id,
         iface_by_id: &iface_by_id,
         settings,
+        #[cfg(feature = "rough-svg")]
         hand_drawn_seed: &hand_drawn_seed,
         diagram_id,
         measurer,

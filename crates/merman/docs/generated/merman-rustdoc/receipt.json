@@ -5,7 +5,7 @@
     "version": "0.12.5",
     "merman_version": "0.12.5",
     "mermaid_version": "12.4.1",
-    "capability_digest": "sha256:6755b6a5ae6ed6e5b8212766a310674c38dd47b9b4ca32c2920f4526acbb2325",
+    "capability_digest": "sha256:1adeedc1fe979f2b31914679ea4987efb72e21d5ce46124a0ac2b2a42699326c",
     "profile": "rustdoc-static-v1"
   },
   "inputs": [
@@ -30,7 +30,7 @@
       "fragment": "crate-overview",
       "source": "docs/rustdoc-src/crate-overview.md",
       "path": "crate-overview.md",
-      "sha256": "bf1c5f2980fecac00e2d6a584ee80041d87fd1257d7fbb9db4e1b6e7aa25f990"
+      "sha256": "b0c0f15782d5a160be5f741666d4dc25a7a076dc8d970094bc0f2ac9a5312b43"
     },
     {
       "fragment": "render-module",

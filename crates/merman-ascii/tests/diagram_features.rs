@@ -9,6 +9,15 @@ fn capabilities_follow_selected_model_families() {
     let capabilities = merman_ascii::ascii_capabilities();
     let families = merman_model::family::model_family_capabilities();
     for capability in capabilities {
+        if capability.is_supported() {
+            let expected = if capability.diagram_type == "info" {
+                "structured_text"
+            } else {
+                "diagrammatic"
+            };
+            assert_eq!(capability.primary_projection.as_str(), expected);
+            assert!(capability.structured_text_fallback);
+        }
         assert!(
             families.iter().any(|family| {
                 merman_model::family::diagram_type_metadata_id(family.logical_family_kind)

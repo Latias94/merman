@@ -8,7 +8,9 @@ use crate::architecture::ArchitectureDiagramLayout;
 use crate::architecture::metrics::ARCHITECTURE_SHOAL_CAPTION_PADDING;
 use base64::Engine as _;
 use merman_render_core::resources::OperationWorkMeter;
-use merman_render_core::rough_svg::{RoughCenterlineAttribute, RoughRandomness};
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::RoughCenterlineAttribute;
+use merman_render_core::rough_svg::RoughRandomness;
 use merman_render_core::svg_output::cutout;
 use merman_render_core::theme_svg::marker::CanonicalMarkerSpec;
 use merman_render_core::xml::escape_attr_into;
@@ -85,7 +87,9 @@ impl<'a> Shaft<'a> {
             out.push('"');
         }
         let _ = write!(out, r#" data-points="{points_base64}""#);
+        #[cfg(feature = "rough-svg")]
         let centerline = self.painted.sketch.as_ref().map(|(d, _)| d.as_str());
+        #[cfg(feature = "rough-svg")]
         let _ = write!(out, "{}", RoughCenterlineAttribute(centerline));
         if let Some(id) = clip_id {
             cutout::write_reference(out, id);

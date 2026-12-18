@@ -18,15 +18,16 @@ to select a matching header and library.
 
 The descriptor-owned `c-abi-native` profile is the complete host reference recipe. Flutter
 packaging uses its own target-set recipes; see [package surfaces](../release/PACKAGE_SURFACES.md).
-Those recipes and the native C SDKs omit Shoal. Custom `merman-ffi` builds can enable
-`layout-shoal`, which implies `svg` and does not add ABI slots or change the ABI version.
+The 0.13.0 C and Flutter builds include Shoal. In custom `merman-ffi` builds, `layout-shoal`
+enables the SVG runtime. Choose `draw-list` for Compact support or `parity-svg` for v12 markup.
+Add `rough-svg` for hand-drawn paths. [Profile selection](OPTIONS_JSON.md)
 
 ```sh
 # Complete C ABI reference artifact; platform prebuilts use their own default SKU.
 python3 scripts/artifact_profile_recipe.py c-abi-native --build --locked
 
 # Smaller explicit artifacts.
-cargo build -p merman-ffi --release --no-default-features --features svg,diagram-flowchart,layout-dagre
+cargo build -p merman-ffi --release --no-default-features --features parity-svg,diagram-flowchart,layout-dagre
 cargo build -p merman-ffi --release --no-default-features --features analysis,diagram-flowchart
 ```
 

@@ -21,6 +21,7 @@ const FIRST_CLASS_LSP_DIAGRAM_TYPES: &[&str] = &[
     "info",
     "ishikawa",
     "journey",
+    "json",
     "kanban",
     "mindmap",
     "packet",

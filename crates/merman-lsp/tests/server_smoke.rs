@@ -8,20 +8,21 @@ mod prelude {
     pub use tokio::time::{Duration, timeout};
     pub use tower::{Service, ServiceExt};
     pub use tower_lsp_server::jsonrpc::{ErrorCode, Request};
+    #[cfg(feature = "fixes")]
+    pub use tower_lsp_server::ls_types::CodeActionOrCommand;
     pub use tower_lsp_server::ls_types::{
-        CodeActionContext, CodeActionKind, CodeActionOrCommand, CodeActionParams,
-        DiagnosticServerCapabilities, DidChangeConfigurationParams, DidChangeTextDocumentParams,
-        DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
-        DocumentChanges, DocumentDiagnosticParams, DocumentDiagnosticReport,
-        DocumentDiagnosticReportResult, DocumentSymbolParams, FoldingRange, FoldingRangeKind,
-        FoldingRangeParams, GotoDefinitionParams, HoverContents, HoverParams, InitializeParams,
-        LogMessageParams, NumberOrString, Position, PrepareRenameResponse,
-        PublishDiagnosticsParams, Range, ReferenceContext, ReferenceParams, RenameParams,
-        SelectionRange, SelectionRangeParams, SemanticTokensDeltaParams,
-        SemanticTokensFullDeltaResult, SemanticTokensParams, SemanticTokensRangeParams,
-        SemanticTokensRangeResult, SemanticTokensResult, TextDocumentContentChangeEvent,
-        TextDocumentIdentifier, TextDocumentItem, TextDocumentPositionParams,
-        VersionedTextDocumentIdentifier,
+        CodeActionContext, CodeActionKind, CodeActionParams, DiagnosticServerCapabilities,
+        DidChangeConfigurationParams, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
+        DidOpenTextDocumentParams, DidSaveTextDocumentParams, DocumentChanges,
+        DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentDiagnosticReportResult,
+        DocumentSymbolParams, FoldingRange, FoldingRangeKind, FoldingRangeParams,
+        GotoDefinitionParams, HoverContents, HoverParams, InitializeParams, LogMessageParams,
+        NumberOrString, Position, PrepareRenameResponse, PublishDiagnosticsParams, Range,
+        ReferenceContext, ReferenceParams, RenameParams, SelectionRange, SelectionRangeParams,
+        SemanticTokensDeltaParams, SemanticTokensFullDeltaResult, SemanticTokensParams,
+        SemanticTokensRangeParams, SemanticTokensRangeResult, SemanticTokensResult,
+        TextDocumentContentChangeEvent, TextDocumentIdentifier, TextDocumentItem,
+        TextDocumentPositionParams, VersionedTextDocumentIdentifier,
     };
 }
 

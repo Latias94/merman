@@ -150,17 +150,20 @@
 )
 
 #let layout-work-source = {
-  let lines = ("mindmap", "  root[Root]")
-  for branch in range(8) {
-    lines.push("    branch" + str(branch) + "[Branch " + str(branch) + "]")
-    for leaf in range(8) {
-      lines.push("      leaf" + str(branch) + "_" + str(leaf) + "[Leaf " + str(leaf) + "]")
+  let lines = ("flowchart LR",)
+  for layer in range(4) {
+    for left in range(12) {
+      for right in range(12) {
+        if calc.rem(left + right, 2) == 0 {
+          lines.push("  n" + str(layer) + "_" + str(left) + " --> n" + str(layer + 1) + "_" + str(right))
+        }
+      }
     }
   }
   lines.join("\n") + "\n"
 }
 #let default-layout-result = mermaid-result(layout-work-source, id: "api-layout-work")
-#assert(default-layout-result.ok, message: "Mindmap should fit the default interactive layout allowance")
+#assert(default-layout-result.ok, message: "Shoal flowchart should fit the default interactive layout allowance")
 
 #let stricter-layout-result = mermaid-result(
   layout-work-source,
@@ -304,17 +307,21 @@
   message: "capabilities should stay exported",
 )
 #assert(
-  ("layout-cytoscape", "layout-dagre", "layout-shoal").all(
+  ("layout-shoal", "parity-svg", "rough-svg").all(
     id => id in capabilities.capabilities.capability_ids,
   ),
-  message: "the packaged runtime should expose Cytoscape, Dagre, and Shoal",
+  message: "the packaged runtime should expose Shoal, Parity SVG, and Rough SVG",
 )
 #assert(
-  not ("layout-elk" in capabilities.capabilities.capability_ids),
-  message: "the packaged runtime should exclude ELK to stay within Typst size budgets",
+  ("layout-cytoscape", "layout-dagre", "layout-elk").all(
+    id => not (id in capabilities.capabilities.capability_ids),
+  ),
+  message: "the packaged runtime should exclude legacy Cytoscape, Dagre, and ELK to stay under Typst's 15 MiB limit",
 )
 #let dagre-result = mermaid-result(source, site-config: (layout: "dagre"))
-#assert(dagre-result.ok, message: "the packaged runtime should render an explicit Dagre request")
+#assert(not dagre-result.ok, message: "an uncompiled legacy Dagre request should fail closed")
+#assert.eq(dagre-result.kind, "missing-capability")
+#assert.eq(dagre-result.capability_id, "layout-dagre")
 #let shoal-result = mermaid-result(source, site-config: (layout: "shoal"))
 #assert(shoal-result.ok, message: "the packaged runtime should render an explicit Shoal request")
 #assert.eq(

@@ -2,7 +2,9 @@
 
 use crate::config::{ConfigResolutionMode, ConfigResolutionPipeline, SiteConfigState};
 use crate::preprocess::{preprocess_builtin_semantic_controlled, validate_grid_for_parser};
-use crate::{Error, MermaidConfig, OperationControl, OperationControlResult, Result};
+use crate::{
+    CompatibilityPolicy, Error, MermaidConfig, OperationControl, OperationControlResult, Result,
+};
 
 #[cfg(feature = "editor-facts")]
 mod snapshot;
@@ -47,6 +49,7 @@ fn remap_semantic_source_positions(
 pub struct SemanticParser {
     site_config: MermaidConfig,
     site: SiteConfigState,
+    compatibility_policy: CompatibilityPolicy,
     runtime_policy: merman_model::runtime::RuntimePolicy,
 }
 
@@ -79,8 +82,11 @@ impl SemanticTiming {
 impl Default for SemanticParser {
     fn default() -> Self {
         Self {
-            site_config: crate::generated::default_site_config(),
+            site_config: crate::config::compatibility::semantic_site_defaults(
+                CompatibilityPolicy::default(),
+            ),
             site: SiteConfigState::default(),
+            compatibility_policy: CompatibilityPolicy::default(),
             runtime_policy: merman_model::runtime::RuntimePolicy::deterministic(),
         }
     }
@@ -90,6 +96,19 @@ impl SemanticParser {
     /// Creates a parser with Mermaid defaults and Merman's hardened source-config policy.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Selects the input contract used before preprocessing, detection, and parsing.
+    pub fn with_compatibility_policy(mut self, policy: CompatibilityPolicy) -> Self {
+        if self.compatibility_policy != policy {
+            self.compatibility_policy = policy;
+            self.site_config = self.site.semantic_config(policy);
+        }
+        self
+    }
+
+    pub const fn compatibility_policy(&self) -> CompatibilityPolicy {
+        self.compatibility_policy
     }
 
     /// Replaces the runtime policy used to begin future parse operations.
@@ -227,6 +246,8 @@ impl SemanticParser {
                 input,
                 diagram_type,
                 editor_demand,
+                self.compatibility_policy,
+                &self.site_config,
                 control,
             )?;
             let mut source_config = captured.source_config;
@@ -253,6 +274,7 @@ impl SemanticParser {
                     Some(diagram_type) => diagram_type,
                     None => match crate::detect::detect_builtin_precleaned_controlled(
                         pre.code(),
+                        self.compatibility_policy,
                         control,
                     )? {
                         Ok(fact) => fact.id,
@@ -297,7 +319,13 @@ impl SemanticParser {
             let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 control.checkpoint()?;
                 match crate::family::canonical_parser(&metadata.diagram_type) {
-                    Some(parser) => parser(source.text(), &metadata, family_demand, control),
+                    Some(parser) => parser(
+                        source.text(),
+                        &metadata,
+                        self.compatibility_policy,
+                        family_demand,
+                        control,
+                    ),
                     None => Ok(crate::family::SemanticConstruction {
                         model: Err(Error::UnsupportedDiagram {
                             diagram_type: metadata.diagram_type.clone(),
@@ -382,7 +410,7 @@ impl SemanticParser {
     /// each update. Explicit `secure` arrays add locks to the defaults and earlier host layers.
     pub fn with_site_config(mut self, overrides: MermaidConfig) -> Self {
         if self.site.append(overrides) {
-            self.site_config = self.site.semantic_config();
+            self.site_config = self.site.semantic_config(self.compatibility_policy);
         }
         self
     }
@@ -390,7 +418,7 @@ impl SemanticParser {
     /// Replaces the host layers with an optional config over the hardened defaults.
     pub fn with_exact_site_config(mut self, config: Option<MermaidConfig>) -> Self {
         self.site = SiteConfigState::exact(config);
-        self.site_config = self.site.semantic_config();
+        self.site_config = self.site.semantic_config(self.compatibility_policy);
         self
     }
 
@@ -467,7 +495,12 @@ impl SemanticParser {
                 DirectiveRecoveryMode::Strict
             };
             let pre = match preprocess_builtin_semantic_with_directive_recovery_controlled(
-                input, None, recovery, &control,
+                input,
+                None,
+                recovery,
+                self.compatibility_policy,
+                &self.site_config,
+                &control,
             )? {
                 Ok(pre) => pre,
                 Err(Error::DetectType(_)) if missing_is_none => return Ok(Ok(None)),
@@ -476,12 +509,15 @@ impl SemanticParser {
             if let Some(error) = pre.unclosed_frontmatter_controlled(&control)? {
                 return Ok(Err(error));
             }
-            let diagram_type =
-                match crate::detect::detect_builtin_precleaned_controlled(pre.code(), &control)? {
-                    Ok(fact) => fact.id,
-                    Err(Error::DetectType(_)) if missing_is_none => return Ok(Ok(None)),
-                    Err(error) => return Ok(Err(error)),
-                };
+            let diagram_type = match crate::detect::detect_builtin_precleaned_controlled(
+                pre.code(),
+                self.compatibility_policy,
+                &control,
+            )? {
+                Ok(fact) => fact.id,
+                Err(Error::DetectType(_)) if missing_is_none => return Ok(Ok(None)),
+                Err(error) => return Ok(Err(error)),
+            };
             Ok(self
                 .parse_preprocessed_controlled(input, diagram_type, pre, options, &control)?
                 .map(Some))
@@ -528,7 +564,13 @@ impl SemanticParser {
         };
         let timing = SemanticTiming::new(&context, input);
         let result = crate::runtime::with_operation_context(&context, || {
-            let pre = match preprocess_builtin_semantic_controlled(input, diagram_type, control)? {
+            let pre = match preprocess_builtin_semantic_controlled(
+                input,
+                diagram_type,
+                self.compatibility_policy,
+                &self.site_config,
+                control,
+            )? {
                 Ok(pre) => pre,
                 Err(error) => return Ok(Err(error)),
             };
@@ -538,8 +580,11 @@ impl SemanticParser {
             let diagram_type = match diagram_type {
                 Some(diagram_type) => diagram_type,
                 None => {
-                    match crate::detect::detect_builtin_precleaned_controlled(pre.code(), control)?
-                    {
+                    match crate::detect::detect_builtin_precleaned_controlled(
+                        pre.code(),
+                        self.compatibility_policy,
+                        control,
+                    )? {
                         Ok(fact) => fact.id,
                         Err(error) => return Ok(Err(error)),
                     }
@@ -582,6 +627,7 @@ impl SemanticParser {
                 parser(
                     source.text(),
                     &metadata,
+                    self.compatibility_policy,
                     #[cfg(feature = "editor-facts")]
                     crate::family::EditorFactsDemand::Omit,
                     control,
@@ -646,6 +692,7 @@ impl SemanticParser {
             diagram_type,
             pre.config,
             pre.title.as_deref(),
+            self.compatibility_policy,
         )
         .resolve_operation_config(
             ConfigResolutionMode::SemanticOnly {
@@ -1714,6 +1761,7 @@ mod tests {
     #[test]
     fn semantic_host_updates_rebuild_from_cumulative_overrides() {
         let parser = SemanticParser::new()
+            .with_compatibility_policy(CompatibilityPolicy::Mermaid12)
             .with_site_config(MermaidConfig::from_value(json!({
                 "maxEdges": {"ignored": true}
             })))

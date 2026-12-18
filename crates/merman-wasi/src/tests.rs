@@ -247,6 +247,12 @@ fn no_font_feature_constructor_returns_typed_missing_capability() {
     assert_eq!(error["kind"], "missing-capability");
     assert_eq!(error["capability_id"], "native-fonts");
     assert_eq!(runtime.counts().0, 0);
+    assert_eq!(runtime.engine_close(1), wire::INVALID_HANDLE);
+    let result = runtime.execute(1, offset, len, 0, 0);
+    assert_eq!(
+        error_json(&runtime, result)["code_name"],
+        "MERMAN_INVALID_ARGUMENT"
+    );
 }
 
 #[cfg(feature = "native-fonts")]

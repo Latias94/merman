@@ -232,6 +232,7 @@ impl FlowchartMarkerViewport {
         (self.size[0] / self.view_box[0]).min(self.size[1] / self.view_box[1])
     }
 
+    #[cfg(any(feature = "canonical-edge-paint", feature = "rough-svg", test))]
     pub(crate) fn point_tip_outset(self, base: FlowchartMarkerBase) -> f64 {
         base.point_start().map_or(0.0, |start| {
             let x = if start {
@@ -260,6 +261,7 @@ impl FlowchartMarkerViewport {
 }
 
 impl FlowchartMarkerShapeSpec {
+    #[cfg(any(feature = "canonical-edge-paint", feature = "rough-svg", test))]
     pub(crate) fn viewport_for(
         self,
         point_width: FlowchartPointMarkerWidth,

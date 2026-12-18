@@ -66,6 +66,7 @@ pub(crate) fn hourglass_geometry(width: f64, height: f64) -> ([(f64, f64); 4], (
     )
 }
 
+#[cfg(feature = "rough-svg")]
 pub fn advance_hourglass(geometry: NodeBodyGeometry<'_>) {
     hourglass_body(&geometry).advance_rough_geometry(geometry);
 }

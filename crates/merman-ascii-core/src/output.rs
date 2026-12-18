@@ -244,6 +244,54 @@ pub struct OutputMetrics {
     pub encoded_bytes: usize,
 }
 
+#[derive(Clone, Copy)]
+pub struct FamilyContext<'a> {
+    pub policies: &'a crate::options::ResolvedAsciiPolicies,
+    pub source: crate::AsciiSourceContext<'a>,
+    pub local_time_zone: &'a merman_model::time::LocalTimeZone,
+    pub execution: AsciiExecution<'a>,
+}
+
+pub struct FallbackContext<'a> {
+    pub family: FamilyContext<'a>,
+    pub max_width: usize,
+}
+
+impl<'a> FamilyContext<'a> {
+    /// Keep the primary measurable even when one grapheme exceeds the viewport.
+    /// Only the selected fallback must wrap strictly to the requested width.
+    pub fn reading_primary(
+        self,
+        default_width: usize,
+        build: impl Fn(usize) -> Result<crate::reading::ReadingDoc<'a>>,
+    ) -> Result<RenderedPrimary> {
+        let resources = self.execution.new_resource_context(OperationPhase::Emit);
+        let width = self.execution.max_width().unwrap_or(default_width);
+        let doc = match resources.transaction_preserving_layout_work(|_| build(width)) {
+            Err(AsciiError::WidthOverflow { .. }) => build(usize::MAX)?,
+            result => result?,
+        };
+        let mut primary = RenderedPrimary::reading(doc)?;
+        if self.policies.options.color_mode == AsciiColorMode::Html {
+            primary.text = crate::safe_text::encode_safe_html_document(&primary.text, &resources)?;
+        }
+        Ok(primary)
+    }
+
+    pub fn reading(self, max_width: usize) -> Result<crate::reading::ReadingDoc<'a>> {
+        let resources = self
+            .execution
+            .new_resource_context(OperationPhase::Semantic);
+        crate::reading::ReadingDoc::new(&self.policies.options, max_width, &resources)
+    }
+}
+
+impl<'a> FallbackContext<'a> {
+    pub fn reading(&self) -> Result<crate::reading::ReadingDoc<'a>> {
+        self.family.reading(self.max_width)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct RenderedPrimary {
     pub text: String,
@@ -255,7 +303,7 @@ pub enum PrimaryDocument {
     /// The renderer has admitted its document through the shared ledger.
     Admitted,
     /// A complete reading document preserves authored whitespace and commits on selection.
-    CompleteRecords,
+    Deferred,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +313,20 @@ pub struct PrimaryOutputFacts {
 }
 
 impl RenderedPrimary {
+    pub fn reading(doc: crate::reading::ReadingDoc<'_>) -> Result<Self> {
+        Ok(Self::deferred(
+            doc.finish()?,
+            AsciiProjection::StructuredText,
+        ))
+    }
+
+    pub fn diagrammatic(text: String) -> Self {
+        Self::new(text, AsciiProjection::Diagrammatic)
+    }
+
+    pub fn structured(text: String) -> Self {
+        Self::new(text, AsciiProjection::StructuredText)
+    }
     pub fn new(text: String, projection: AsciiProjection) -> Self {
         Self {
             text,
@@ -275,12 +337,12 @@ impl RenderedPrimary {
         }
     }
 
-    pub fn records(text: String, projection: AsciiProjection) -> Self {
+    pub fn deferred(text: String, projection: AsciiProjection) -> Self {
         Self {
             text,
             facts: PrimaryOutputFacts {
                 projection,
-                document: PrimaryDocument::CompleteRecords,
+                document: PrimaryDocument::Deferred,
             },
         }
     }

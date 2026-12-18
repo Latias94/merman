@@ -177,6 +177,20 @@ fn plain_identifier(value: &str) -> bool {
     chars.all(|character| starts_name(character) || character.is_ascii_digit() || character == '-')
 }
 
+/// User-agent font defaults for the inline HTML elements modeled by label measurement.
+/// Author declarations override these values; relative values use the element's parent.
+pub fn xhtml_font_default(element: &str, property: &str) -> Option<&'static str> {
+    match (element, property) {
+        ("strong" | "b", "font-weight") => Some("bolder"),
+        ("cite" | "dfn" | "em" | "i" | "var", "font-style") => Some("italic"),
+        ("code" | "kbd" | "samp" | "tt", "font-family") => Some("monospace"),
+        ("big", "font-size") => Some("1.2em"),
+        ("small", "font-size") => Some("0.8333333333333334em"),
+        ("sub" | "sup", "font-size") => Some("0.8em"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,19 +216,5 @@ mod tests {
         ] {
             assert!(parse_plain_font_stack(value).is_none(), "{value}");
         }
-    }
-}
-
-/// User-agent font defaults for the inline HTML elements modeled by label measurement.
-/// Author declarations override these values; relative values use the element's parent.
-pub fn xhtml_font_default(element: &str, property: &str) -> Option<&'static str> {
-    match (element, property) {
-        ("strong" | "b", "font-weight") => Some("bolder"),
-        ("cite" | "dfn" | "em" | "i" | "var", "font-style") => Some("italic"),
-        ("code" | "kbd" | "samp" | "tt", "font-family") => Some("monospace"),
-        ("big", "font-size") => Some("1.2em"),
-        ("small", "font-size") => Some("0.8333333333333334em"),
-        ("sub" | "sup", "font-size") => Some("0.8em"),
-        _ => None,
     }
 }

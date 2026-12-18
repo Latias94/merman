@@ -1,5 +1,7 @@
 //! Headless ZenUML geometry derived from the selected ZenUML Core SVG pipeline.
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod icon_ids;
 mod native_theme;
 mod svg;
@@ -20,6 +22,8 @@ use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_zenuml_compact_scene;
 pub use svg::{ZenumlSvgContext, render_zenuml_diagram_svg_model};
 pub use theme::ZenumlSourceStyle;
 

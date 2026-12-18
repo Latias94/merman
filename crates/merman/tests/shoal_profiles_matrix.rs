@@ -3,12 +3,19 @@
 
 use std::sync::Arc;
 
-use merman::svg::{LayoutAdaptation, LayoutAdaptationObservation, LayoutOptions, SvgPipeline};
+use merman::svg::LayoutOptions;
+#[cfg(all(feature = "parity-svg", feature = "rough-svg"))]
+use merman::svg::SvgPipeline;
+#[cfg(feature = "parity-svg")]
+use merman::svg::{LayoutAdaptation, LayoutAdaptationObservation};
+#[cfg(feature = "parity-svg")]
 use merman::theme::{Appearance, ThemeCompiler, ThemeMode, ThemeSelection};
 use merman::{OperationControl, Renderer, SvgOutput, SvgRequest};
 
+#[cfg(feature = "parity-svg")]
 const HOST_WIDTH: f64 = 480.0;
 
+#[cfg(feature = "parity-svg")]
 const FAMILIES: &[(&str, &str)] = &[
     #[cfg(feature = "diagram-flowchart")]
     (
@@ -78,6 +85,7 @@ fn shoal(body: &str) -> String {
     format!("---\nconfig:\n  layout: shoal\n  look: classic\n  htmlLabels: false\n---\n{body}")
 }
 
+#[cfg(feature = "parity-svg")]
 fn fit_width(width: f64) -> LayoutOptions {
     LayoutOptions::headless_svg_defaults()
         .with_container_size(width, 600.0)
@@ -85,6 +93,7 @@ fn fit_width(width: f64) -> LayoutOptions {
         .with_fold_wide_ranks(true)
 }
 
+#[cfg(feature = "parity-svg")]
 fn assert_fit_width(
     adaptation: Option<LayoutAdaptationObservation>,
     requested_width: f64,
@@ -142,6 +151,8 @@ fn view_box(root: roxmltree::Node<'_, '_>, case: &str) -> [f64; 4] {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn sketch_fit_width_is_resvg_safe_in_both_appearances() {
     #[cfg(feature = "all-diagrams")]
     assert_eq!(FAMILIES.len(), 11);
@@ -202,6 +213,7 @@ fn sketch_fit_width_is_resvg_safe_in_both_appearances() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn shoal_frames_capture_and_replay_across_families() {
     let renderer = Renderer::new();
     for &(family, body) in FAMILIES {
@@ -330,7 +342,11 @@ fn empty_edge_geometry_admits_shoal_without_running_layout() {
     ));
 }
 
-#[cfg(all(feature = "native-compact", feature = "diagram-flowchart"))]
+#[cfg(all(
+    feature = "parity-svg",
+    feature = "native-compact",
+    feature = "diagram-flowchart"
+))]
 mod compact {
     use super::*;
     use merman::draw_list::{DrawItem, DrawPathCommand, DrawRole};
@@ -485,6 +501,7 @@ G --> H
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn flowchart_draw_list_v1_matches_compact_and_parity_geometry() {
         let renderer = Renderer::new();
         let theme = ThemeSelection::compiled(ThemeCompiler::new().compile_json(

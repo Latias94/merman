@@ -22,6 +22,7 @@ crate::scratch::retention_weights! {
     crate::RankConstraint => 20,
 }
 
+#[cfg_attr(not(feature = "compound"), allow(dead_code))]
 const MAX_BYTES: usize = 64 * 1024;
 
 type Tier = (u64, bool);
@@ -215,8 +216,10 @@ impl CaptionOrder {
 /// Hold the ranked graph of a single probed leaf until the width trials choose a placement.
 /// Backed by a 0-or-1-element `Vec` so storing an entry is fallibly allocated without `Box::new`.
 #[derive(Default)]
+#[cfg_attr(not(feature = "compound"), allow(dead_code))]
 pub(crate) struct LevelOrder(Vec<Entry>);
 
+#[cfg_attr(not(feature = "compound"), allow(dead_code))]
 struct Entry {
     key: Options,
     graph: Graph,
@@ -234,11 +237,13 @@ pub(in crate::flat) struct Prepared {
 }
 
 pub(in crate::flat) struct Positioned {
+    #[cfg_attr(not(feature = "compound"), allow(dead_code))]
     spacing: (f64, f64),
     pub(in crate::flat) x: Vec<f64>,
     pub(in crate::flat) offsets: [Vec<f64>; 2],
 }
 
+#[cfg_attr(not(feature = "compound"), allow(dead_code))]
 fn reuse_key(options: &Options) -> Options {
     let mut key = *options;
     key.spacing.node = 0.0;
@@ -247,10 +252,12 @@ fn reuse_key(options: &Options) -> Options {
     key
 }
 
+#[cfg_attr(not(feature = "compound"), allow(dead_code))]
 fn spacing(options: &Options) -> (f64, f64) {
     (options.spacing.node, options.spacing.rank)
 }
 
+#[cfg_attr(not(feature = "compound"), allow(dead_code))]
 impl Entry {
     fn bytes(&self) -> usize {
         ENTRY_WEIGHT
@@ -276,6 +283,7 @@ impl Entry {
     }
 }
 
+#[cfg_attr(not(feature = "compound"), allow(dead_code))]
 impl Expanded {
     fn with_leaf_temporaries<T>(
         &mut self,
@@ -322,6 +330,7 @@ impl Expanded {
     }
 }
 
+#[cfg_attr(not(feature = "compound"), allow(dead_code))]
 impl LevelOrder {
     pub(crate) fn body_width(
         &mut self,

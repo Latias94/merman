@@ -25,6 +25,7 @@ fn geometry(svg: &str) -> Vec<(String, Vec<(String, String)>)> {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_timeline_shared_sizes_keep_known_geometry_and_measurement_routes() {
     let fonts =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../merman-export/tests/fonts");
@@ -38,7 +39,8 @@ fn native_timeline_shared_sizes_keep_known_geometry_and_measurement_routes() {
             .with_native_font_context(context)
             .unwrap(),
         ..Default::default()
-    };
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     for theme in ["default", "redux"] {
         for direction in ["LR", "TD"] {
             for root_size in [0, 32] {

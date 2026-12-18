@@ -196,6 +196,10 @@ impl RenderOperationConfig {
         self.plan.outlines()
     }
 
+    pub(crate) fn is_mermaid_12(&self) -> bool {
+        self.plan.is_mermaid_12()
+    }
+
     pub(crate) fn validate_svg_outlines(
         &self,
         operation: crate::OperationKey,
@@ -246,7 +250,7 @@ impl RenderOperationConfig {
         let plan = self.plan.materialize(services, artifact);
         #[cfg(feature = "native-compact")]
         let plan = if self.web_compact_defaults {
-            plan.with_web_compact_defaults(artifact)
+            plan.with_web_compact_defaults()
         } else {
             plan
         };
@@ -573,19 +577,8 @@ mod tests {
             b"---\nconfig:\n  layout: elk\n---\nflowchart TD\nA[Hello] --> B[World]",
             b"",
         );
-        let (required, ready) = crate::svg_plan::expected_elk_request();
-        if !ready {
-            let error = result.expect_err("the selected layout requires an artifact capability");
-            assert_eq!(error.capability_id(), Some(required));
-            return;
-        }
-        let fallback = result.expect("an unregistered ELK loader uses the family fallback");
-        let dagre = render_svg(
-            b"---\nconfig:\n  layout: dagre\n---\nflowchart TD\nA[Hello] --> B[World]",
-            b"",
-        )
-        .unwrap();
-        assert_eq!(fallback, dagre);
+        let error = result.expect_err("Mermaid 13 requires the explicitly selected ELK backend");
+        assert_eq!(error.capability_id(), Some("layout-elk"));
     }
 
     #[cfg(feature = "svg-slim")]
@@ -595,7 +588,10 @@ mod tests {
             return;
         }
 
-        let result = render_svg(b"architecture-beta\n  service api(server)[API]", b"");
+        let result = render_svg(
+            b"architecture-beta\n  service api(server)[API]",
+            br#"{"layout":{"prefer_shoal":false}}"#,
+        );
         let err = result.expect_err("ambient Cytoscape must not widen the artifact contract");
         assert_eq!(err.status(), BindingStatus::UnsupportedOperation);
         assert_eq!(err.capability_id(), Some("layout-cytoscape"));
@@ -1423,21 +1419,37 @@ Missing ref: id2,after missing,1d
     #[cfg(all(feature = "draw-list", feature = "layout-dagre"))]
     #[test]
     fn draw_list_json_matches_prepared_source_for_supported_families() {
-        const CONFIG: &str = "---\nconfig:\n  layout: dagre\n  look: classic\n  theme: default\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n  class:\n    htmlLabels: false\n  state:\n    htmlLabels: false\n---\n";
+        const CONFIG_BODY: &str = "  look: classic\n  theme: default\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n  class:\n    htmlLabels: false\n  state:\n    htmlLabels: false\n---\n";
         let engine = crate::BindingEngine::new(b"").unwrap();
         let services = crate::BindingEngineServices::new();
-        for (family, diagram) in [
-            ("flowchart", "flowchart LR\nAlpha --> Beta"),
+        for (family, layout_line, diagram) in [
+            (
+                "flowchart",
+                "  layout: dagre\n",
+                "flowchart LR\nAlpha --> Beta",
+            ),
             #[cfg(feature = "diagram-sequence")]
-            ("sequence", "sequenceDiagram\nAlpha->>Beta: Ready"),
+            ("sequence", "", "sequenceDiagram\nAlpha->>Beta: Ready"),
             #[cfg(feature = "diagram-class")]
-            ("class", "classDiagram\nAlpha --> Beta : uses"),
+            (
+                "class",
+                "  layout: dagre\n",
+                "classDiagram\nAlpha --> Beta : uses",
+            ),
             #[cfg(feature = "diagram-state")]
-            ("state", "stateDiagram-v2\nAlpha --> Beta : next"),
+            (
+                "state",
+                "  layout: dagre\n",
+                "stateDiagram-v2\nAlpha --> Beta : next",
+            ),
             #[cfg(feature = "diagram-er")]
-            ("er", "erDiagram\nAlpha ||--o{ Beta : owns"),
+            (
+                "er",
+                "  layout: dagre\n",
+                "erDiagram\nAlpha ||--o{ Beta : owns",
+            ),
         ] {
-            let source = format!("{CONFIG}{diagram}");
+            let source = format!("---\nconfig:\n{layout_line}{CONFIG_BODY}{diagram}");
             let source = source.as_bytes();
             let prepared = engine
                 .prepare_source(source, crate::OperationControl::new())

@@ -106,6 +106,10 @@ macro_rules! native_sdk_artifact_contract {
         const SUPPLEMENTAL_CAPABILITIES: &[$crate::CapabilityKey] = $crate::mermaid_layout_capabilities![
             #[cfg(feature = "fixes")]
             $crate::CapabilityKey::Fixes,
+            #[cfg(feature = "parity-svg")]
+            $crate::CapabilityKey::ParitySvg,
+            #[cfg(feature = "rough-svg")]
+            $crate::CapabilityKey::RoughSvg,
             #[cfg(feature = "layout-cytoscape")]
             $crate::CapabilityKey::LayoutCytoscape,
             #[cfg(feature = "layout-dagre")]
@@ -904,6 +908,14 @@ impl ValidatedArtifactContract {
             (
                 CapabilityKey::LayoutShoal,
                 merman::svg::RenderCapability::LayoutShoal,
+            ),
+            (
+                CapabilityKey::ParitySvg,
+                merman::svg::RenderCapability::ParitySvg,
+            ),
+            (
+                CapabilityKey::RoughSvg,
+                merman::svg::RenderCapability::RoughSvg,
             ),
             (CapabilityKey::Math, merman::svg::RenderCapability::Math),
         ] {

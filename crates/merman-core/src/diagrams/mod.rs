@@ -52,6 +52,8 @@ pub(crate) mod info;
 pub(crate) mod ishikawa;
 #[cfg(feature = "diagram-journey")]
 pub(crate) mod journey;
+#[cfg(feature = "diagram-json")]
+pub(crate) mod json;
 #[cfg(feature = "diagram-kanban")]
 pub(crate) mod kanban;
 #[cfg(any(

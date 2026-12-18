@@ -22,11 +22,7 @@ mod css_font;
 #[cfg(any(feature = "lean-text-layout", feature = "css-style"))]
 #[doc(hidden)]
 pub use css_font::font_family_css;
-#[cfg(any(
-    feature = "lean-text-layout",
-    feature = "css-style",
-    feature = "scene-svg-writer"
-))]
+#[cfg(any(feature = "lean-text-layout", feature = "scene-svg-writer"))]
 pub(crate) use css_font::serialize_font_family_name;
 #[cfg(any(feature = "lean-text-layout", feature = "css-style"))]
 mod spacing;
@@ -137,8 +133,9 @@ pub use fonts::{
 pub use heuristic::HeuristicTextWidth;
 #[cfg(feature = "lean-text-layout")]
 pub use heuristic::{
-    append_monospace_text_width_em, append_text_width_em, estimate_monospace_text_width_em,
-    estimate_text_width_em, is_monospace_font_family,
+    ARIMO_ASCENT_EM, ARIMO_DESCENT_EM, ARIMO_LINE_GAP_EM, append_monospace_text_width_em,
+    append_text_width_em, estimate_monospace_text_width_em, estimate_text_width_em,
+    is_arimo_font_family, is_monospace_font_family,
 };
 #[cfg(feature = "lean-text-layout")]
 #[doc(hidden)]

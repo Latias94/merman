@@ -104,7 +104,7 @@ jobs:
           cargo test --lib --no-run --locked \
             --features dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity,merman-cli/network-icons
           cargo build --locked -p merman-cli --bin merman-cli \
-            --no-default-features --features all-diagrams,layout-shoal,native-fonts
+            --no-default-features --features all-diagrams,layout-shoal,native-fonts,parity-svg,rough-svg
 
       - name: Warm Linux SVG parity dependencies
         if: matrix.pool == 'ci-linux-core-release'

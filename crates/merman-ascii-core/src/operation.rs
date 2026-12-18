@@ -124,6 +124,7 @@ pub struct AsciiExecution<'a> {
     control: &'a OperationControl,
     resources: &'a AsciiResourcePolicy,
     viewport: AsciiViewportPolicy,
+    unix_millis: Option<i64>,
     optional_layout_candidate: bool,
     trim_canvas_padding: bool,
     render_ledger: Option<&'a ResourceContext>,
@@ -138,10 +139,22 @@ impl<'a> AsciiExecution<'a> {
             resources,
             viewport: AsciiViewportPolicy::unrestricted(),
             render_ledger: None,
+            unix_millis: None,
             optional_layout_candidate: false,
             trim_canvas_padding: false,
             graph_planning: None,
         }
+    }
+
+    /// Shares the caller's clock snapshot across layout candidates and fallback.
+    pub const fn with_unix_millis(mut self, instant: i64) -> Self {
+        self.unix_millis = Some(instant);
+        self
+    }
+
+    /// Standalone executions without a clock omit time-dependent markers.
+    pub const fn unix_millis(self) -> Option<i64> {
+        self.unix_millis
     }
 
     pub const fn with_viewport(mut self, viewport: AsciiViewportPolicy) -> Self {

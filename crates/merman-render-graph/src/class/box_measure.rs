@@ -198,8 +198,8 @@ pub(super) fn class_box_dimensions(
         } else {
             html_calc_text_style
         };
-        let max_width_px = class_html_create_text_width_px(text, measurer, calc_style)?;
         Ok(if use_html_labels {
+            let max_width_px = class_html_create_text_width_px(text, measurer, calc_style)?;
             let prepared =
                 ctx.prepare_html((role, id, index), text, style, label_ink, max_width_px)?;
             (prepared.metrics, Some(prepared))

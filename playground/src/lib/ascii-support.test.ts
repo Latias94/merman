@@ -12,7 +12,7 @@ import {
 
 test("fallback uses the complete generated binding capability projection", () => {
   assert.equal(FALLBACK_ASCII_CAPABILITIES, GENERATED_ASCII_CAPABILITIES);
-  assert.equal(FALLBACK_ASCII_CAPABILITIES.length, 34);
+  assert.equal(FALLBACK_ASCII_CAPABILITIES.length, 35);
   assert.equal(
     new Set(FALLBACK_ASCII_CAPABILITIES.map(({ diagram_type }) => diagram_type))
       .size,
@@ -31,22 +31,34 @@ test("fallback uses the complete generated binding capability projection", () =>
     "block",
     "c4",
     "class",
+    "cynefin",
     "er",
+    "eventmodeling",
     "flowchart",
     "gantt",
     "gitgraph",
+    "info",
+    "ishikawa",
     "journey",
+    "json",
     "kanban",
     "mindmap",
     "packet",
     "pie",
+    "quadrantchart",
+    "radar",
+    "railroad",
     "requirement",
+    "sankey",
     "sequence",
     "state",
     "swimlane",
     "timeline",
     "treeView",
+    "treemap",
     "usecase",
+    "venn",
+    "wardley",
     "xychart",
     "zenuml",
   ]);
@@ -65,13 +77,22 @@ test("fallback uses the complete generated binding capability projection", () =>
   ]);
   assert.deepEqual(flowchart?.fallback_encodings, ["plain"]);
 
-  for (const diagramType of ["wardley"]) {
+  for (const diagramType of ["cynefin", "json", "wardley"]) {
     const capability = FALLBACK_ASCII_CAPABILITIES.find(
       ({ diagram_type }) => diagram_type === diagramType
     );
     assert.ok(capability, `${diagramType} is included in the total matrix`);
-    assert.equal(asciiSupportLabelKey(capability), "asciiSupport.unsupported");
+    assert.equal(asciiSupportLabelKey(capability), "asciiSupport.levels.partial");
+    assert.equal(capability.primary_projection, "diagrammatic");
+    assert.ok(FALLBACK_ASCII_SUPPORTED_TYPES.includes(diagramType));
   }
+  const info = FALLBACK_ASCII_CAPABILITIES.find(
+    ({ diagram_type }) => diagram_type === "info"
+  );
+  assert.ok(info, "info is included in the total matrix");
+  assert.equal(asciiSupportLabelKey(info), "asciiSupport.structuredText");
+  assert.equal(info.primary_projection, "structured_text");
+  assert.equal(asciiSupportLabelKey(null), "asciiSupport.unsupported");
   const agentflow = FALLBACK_ASCII_CAPABILITIES.find(
     ({ diagram_type }) => diagram_type === "agentflow"
   );
@@ -233,14 +254,19 @@ test("support labels follow the generated projection kind", () => {
   );
   assert.equal(
     asciiSupportLabelKey(byType.get("wardley") ?? null),
-    "asciiSupport.unsupported"
+    "asciiSupport.levels.partial"
   );
+  assert.equal(
+    asciiSupportLabelKey(byType.get("info") ?? null),
+    "asciiSupport.structuredText"
+  );
+  assert.equal(asciiSupportLabelKey(null), "asciiSupport.unsupported");
 });
 
 test("canonicalAsciiDiagramType normalizes railroad dialects and gitGraph", () => {
   for (const dialect of ["railroadEbnf", "railroadAbnf", "railroadPeg"]) {
     assert.equal(canonicalAsciiDiagramType(dialect), "railroad");
-    assert.equal(isAsciiSupported(dialect), false);
+    assert.equal(isAsciiSupported(dialect), true);
   }
   assert.equal(canonicalAsciiDiagramType("gitGraph"), "gitgraph");
   assert.equal(isAsciiSupported("gitGraph"), true);

@@ -132,7 +132,7 @@ fn exact_site_config_replaces_host_layers_for_both_parser_entrypoints() {
         );
     }
     assert_eq!(semantic.semantic_config.get_str("look"), Some("classic"));
-    assert_eq!(semantic.semantic_config.get("maxEdges"), Some(&json!(500)));
+    assert_eq!(semantic.semantic_config.get("maxEdges"), Some(&json!(5000)));
 }
 
 #[test]
@@ -443,7 +443,7 @@ fn legacy_init_uses_upstream_detector_keys_before_source_admission() {
 #[test]
 fn mindmap_compatibility_projection_retains_the_final_layout_selection() {
     for (site, prefix, expected) in [
-        (json!({}), "", json!("cose-bilkent")),
+        (json!({}), "", json!("tidy-tree")),
         (json!({"layout": "dagre"}), "", json!("dagre")),
         (json!({"mindmap": {"layout": "elk"}}), "", json!("elk")),
         (

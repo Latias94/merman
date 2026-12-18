@@ -1,14 +1,16 @@
 //! Flowchart v2 lined wave-edged rectangle.
 
-use merman_render_core::{
-    number_format::canonical_number as fmt,
-    rough_svg::paths::{
-        RoughGeometryTarget, roughjs_paths_for_polygon, roughjs_prepare_paths_for_polygon,
-    },
-    svg_output::SvgOutput,
+#[cfg(feature = "rough-svg")]
+use crate::node_body::prepare_node_path;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::{
+    RoughGeometryTarget, roughjs_paths_for_polygon, roughjs_prepare_paths_for_polygon,
 };
+use merman_render_core::{number_format::canonical_number as fmt, svg_output::SvgOutput};
 
-use super::super::{NodeBodyGeometry, NodeBodySvg, OuterPathTranslation, prepare_node_path};
+#[cfg(feature = "rough-svg")]
+use super::super::NodeBodyGeometry;
+use super::super::{NodeBodySvg, OuterPathTranslation};
 use super::{DocumentLabelOffset, SINE_WAVE_POINT_COUNT, full_sine_wave_points, path_from_points};
 
 pub struct LinedWaveDocumentBody {
@@ -84,6 +86,7 @@ impl LinedWaveDocumentBody {
             return;
         }
 
+        #[cfg(feature = "rough-svg")]
         let (fill_d, stroke_d) = body
             .timed_rough(|geometry| {
                 roughjs_paths_for_polygon(
@@ -94,6 +97,8 @@ impl LinedWaveDocumentBody {
                 )
             })
             .unwrap_or_else(|| (path.clone(), path));
+        #[cfg(not(feature = "rough-svg"))]
+        let (fill_d, stroke_d) = (path.clone(), path);
         let styles = body.path_layer_styles();
         let translation = fmt(-wave_amplitude / 2.0);
         let _ = write!(
@@ -105,6 +110,7 @@ impl LinedWaveDocumentBody {
         out.push_str("</g>");
     }
 
+    #[cfg(feature = "rough-svg")]
     pub fn advance_rough_geometry(self, geometry: NodeBodyGeometry<'_>) {
         let points = self.points();
         let path = path_from_points(&points);

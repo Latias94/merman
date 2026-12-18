@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(all(
     feature = "svg",
     feature = "diagram-flowchart",
@@ -40,7 +41,8 @@ fn render(source: &str, config: Value, pipeline: Option<SvgPipeline>) -> String 
             SvgRequest {
                 pipeline,
                 ..Default::default()
-            },
+            }
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .expect("diagram should render");
     let RenderOutput::Svg(Some(svg)) = output else {
@@ -50,6 +52,7 @@ fn render(source: &str, config: Value, pipeline: Option<SvgPipeline>) -> String 
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn core_svg_omits_canvas_background_across_families_themes_and_sizing() {
     for &(family, source) in CASES {
         for theme in ["default", "dark", "base"] {
@@ -81,6 +84,7 @@ fn core_svg_omits_canvas_background_across_families_themes_and_sizing() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn explicit_canvas_policy_preserves_diagram_colors_and_geometry() {
     for &(family, source) in CASES {
         let core = render(source, json!({"htmlLabels": false}), None);

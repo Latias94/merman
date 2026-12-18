@@ -26,22 +26,17 @@ pub fn is_safe_css_font_family_value(value: &str) -> bool {
 
 /// Returns whether a declaration belongs to the paint-only subset used by source-style evidence.
 pub fn is_safe_paint_declaration(s: &str) -> bool {
-    let Some((property, _)) = parse_safe_style_decl(s) else {
+    let Some((property, value)) = parse_safe_style_decl(s) else {
         return false;
     };
-    matches!(
-        property.trim().to_ascii_lowercase().as_str(),
-        "color"
-            | "fill"
-            | "fill-opacity"
-            | "opacity"
-            | "stroke"
-            | "stroke-dasharray"
-            | "stroke-linecap"
-            | "stroke-linejoin"
-            | "stroke-opacity"
-            | "stroke-width"
-    )
+    match property.trim().to_ascii_lowercase().as_str() {
+        "color" | "fill" | "fill-opacity" | "opacity" | "stroke" | "stroke-dasharray"
+        | "stroke-linecap" | "stroke-linejoin" | "stroke-opacity" | "stroke-width" => true,
+        "mix-blend-mode" => {
+            value.eq_ignore_ascii_case("normal") || value.eq_ignore_ascii_case("multiply")
+        }
+        _ => false,
+    }
 }
 
 /// Returns whether a declaration belongs to the layout-affecting typography subset.
@@ -121,6 +116,11 @@ mod tests {
         assert!(!is_safe_paint_declaration("font-size: 24px"));
         assert!(is_safe_typography_declaration("font-size: 24px"));
         assert!(!is_safe_typography_declaration("fill: #123456"));
+        assert!(is_safe_paint_declaration("mix-blend-mode: normal"));
+        assert!(is_safe_paint_declaration("mix-blend-mode: MULTIPLY"));
+        assert!(!is_safe_paint_declaration("mix-blend-mode: screen"));
+        assert!(!is_safe_paint_declaration("mix-blend-mode: difference"));
+        assert!(!is_safe_paint_declaration("mix-blend-mode: "));
     }
 
     #[test]

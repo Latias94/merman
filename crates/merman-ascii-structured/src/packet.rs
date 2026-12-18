@@ -2,11 +2,13 @@
 
 mod grid;
 
+#[cfg(test)]
+use crate::AsciiProjection;
 use crate::operation::AsciiExecution;
 use crate::options::AsciiRenderOptions;
 use crate::resource::ResourceContext;
-use crate::safe_text::{BudgetedTextDocument, push_optional_document_field};
-use crate::{AsciiError, AsciiProjection, Result};
+use crate::safe_text::BudgetedTextDocument;
+use crate::{AsciiError, Result};
 use merman_model::families::packet::{PacketDiagramModel, validate_packet_bits_per_row};
 use merman_model::{MermaidConfig, OperationPhase};
 
@@ -46,91 +48,36 @@ pub(super) fn render_packet_diagram(
     let settings = PacketSettings::resolve(config)?;
     let layout_resources = execution.new_resource_context(OperationPhase::Layout);
     let last_bit = grid::last_bit(model, settings, &layout_resources)?;
-    let mut document = BudgetedTextDocument::from_resources(layout_resources, options);
-    let wrap_width = last_bit.map(|_| execution.max_width().unwrap_or(80));
-    write_metadata(model, &mut document, wrap_width)?;
     if let Some(last_bit) = last_bit {
-        grid::write_grid(model, last_bit, settings, options, &mut document, execution)?;
-        document.push_line("Field records:")?;
+        return grid::draw(
+            model,
+            last_bit,
+            settings,
+            options,
+            &layout_resources,
+            execution,
+        )
+        .map(crate::output::RenderedPrimary::diagrammatic);
     }
-    execution.rebind_resource_context(document.resources_mut(), OperationPhase::Emit);
-    write_records(model, &mut document, wrap_width, execution)?;
-    let projection = if last_bit.is_some() {
-        AsciiProjection::Diagrammatic
-    } else {
-        AsciiProjection::StructuredText
-    };
+    let mut document = BudgetedTextDocument::from_resources(layout_resources, options);
+    if let Some(title) = &model.title {
+        document.push_line(title)?;
+    }
+    for block in model.packet.iter().flatten() {
+        document.resources_mut().charge_layout_work(1)?;
+        document.push_line_with(|line| {
+            line.write_fmt(format_args!(
+                "{}..{} ({} bits)  ",
+                ryu_js::Buffer::new().format(block.start),
+                ryu_js::Buffer::new().format(block.end),
+                ryu_js::Buffer::new().format(block.bits)
+            ))?;
+            line.push_str(&block.label)
+        })?;
+    }
     document
         .finish_with_execution(execution)
-        .map(|text| crate::output::RenderedPrimary::new(text, projection))
-}
-
-fn write_metadata(
-    model: &PacketDiagramModel,
-    document: &mut BudgetedTextDocument,
-    wrap_width: Option<usize>,
-) -> Result<()> {
-    for (key, value) in [
-        ("title", model.title.as_deref()),
-        ("accTitle", model.acc_title.as_deref()),
-        ("accDescr", model.acc_descr.as_deref()),
-    ] {
-        if let (Some(width), Some(value)) = (wrap_width, value) {
-            document.push_wrapped_prefixed_line_with("", "  ", width, |line| {
-                line.write_fmt(format_args!("{key}(bytes={})=", value.len()))?;
-                line.push_quoted_text(value)
-            })?;
-        } else {
-            push_optional_document_field(document, key, value)?;
-        }
-    }
-    Ok(())
-}
-
-fn write_records(
-    model: &PacketDiagramModel,
-    document: &mut BudgetedTextDocument,
-    wrap_width: Option<usize>,
-    execution: AsciiExecution<'_>,
-) -> Result<()> {
-    for (row_idx, row) in model.packet.iter().enumerate() {
-        execution.checkpoint(merman_model::OperationPhase::Emit)?;
-        document.resources_mut().charge_layout_work(1)?;
-        document.push_line_with(|line| line.write_fmt(format_args!("row {}:", row_idx + 1)))?;
-        for block in row {
-            execution.checkpoint(merman_model::OperationPhase::Emit)?;
-            document.resources_mut().charge_layout_work(1)?;
-            let mut start = ryu_js::Buffer::new();
-            let mut end = ryu_js::Buffer::new();
-            let mut bits = ryu_js::Buffer::new();
-            let (start, end, bits) = (
-                start.format(block.start),
-                end.format(block.end),
-                bits.format(block.bits),
-            );
-            if let Some(width) = wrap_width {
-                document.push_wrapped_prefixed_line_with("  - ", "    ", width, |line| {
-                    line.write_fmt(format_args!(
-                        "range=[{start}..{end}] bits={bits} label(bytes={})=",
-                        block.label.len(),
-                    ))?;
-                    line.push_quoted_text(&block.label)
-                })?;
-            } else {
-                document.push_line_with(|line| {
-                    line.write_fmt(format_args!(
-                        "  - range=[{}..{}] bits={} label(bytes={})=",
-                        start,
-                        end,
-                        bits,
-                        block.label.len(),
-                    ))?;
-                    line.push_quoted_text(&block.label)
-                })?;
-            }
-        }
-    }
-    Ok(())
+        .map(crate::output::RenderedPrimary::structured)
 }
 
 #[cfg(test)]
@@ -165,9 +112,10 @@ mod tests {
             .lines()
             .filter_map(|line| line.strip_prefix('|')?.strip_suffix('|'));
         assert_eq!(markers.filter(|row| row.trim() == "*").count(), 500);
-        assert!(rendered.text.contains("* label/range in field records."));
-        assert!(rendered.text.contains("range=[0..15999] bits=16000"));
-        assert!(rendered.text.contains("label(bytes=10000)="));
+        assert!(rendered.text.contains("15968..15999"));
+        assert!(rendered.text.contains("* 0.."));
+        assert_eq!(rendered.text.matches('X').count(), 10000);
+        assert!(rendered.text.contains("XXXX"));
     }
 
     #[test]
@@ -308,7 +256,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            !rendered.text.contains("* label/range in field records."),
+            !rendered.text.contains("* 0.."),
             "literal '*' label that fits inline must not trigger fallback legend:\n{}",
             rendered.text
         );
@@ -330,9 +278,7 @@ mod tests {
         )
         .unwrap();
         assert!(
-            rendered_overflow
-                .text
-                .contains("* label/range in field records."),
+            rendered_overflow.text.contains("* 0.."),
             "substituted label must still emit fallback legend:\n{}",
             rendered_overflow.text
         );

@@ -78,7 +78,7 @@ fn sequence_semantic_fallback_preserves_property_spaces_under_a_trim_request() {
                 assert!(!report.trimmed);
                 let complete = report.text.replace('\n', "");
                 assert!(
-                    complete.contains(&format!("model.actors.A.properties.payload: \"{payload}\"")),
+                    complete.contains(&format!("payload: {payload}")),
                     "{}",
                     report.text
                 );

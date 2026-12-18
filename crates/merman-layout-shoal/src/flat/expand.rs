@@ -409,6 +409,7 @@ fn sublayers(
                 label_place::InlineLabel {
                     edge: index,
                     gap: gap as u32,
+                    competing: false,
                 },
             )?;
         }
@@ -418,7 +419,10 @@ fn sublayers(
     }
     if !g.inline_labels.is_empty() {
         work.charge(g.inline_labels.len())?;
-        g.inline_labels.retain(|label| !split[label.gap as usize]);
+        g.inline_labels.retain_mut(|label| {
+            label.competing = label_counts[label.gap as usize] > 1;
+            !split[label.gap as usize]
+        });
     }
     let splits = split.iter().filter(|&&yes| yes).count();
     let levels = add(occupied.len(), splits)?;

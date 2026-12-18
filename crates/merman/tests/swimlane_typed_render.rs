@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(feature = "svg")]
 
 use merman::svg::{LayoutOptions, RenderResourcePolicy, SvgRenderOptions};
@@ -25,6 +26,7 @@ fn svg_request(diagram_id: &str) -> SvgRequest {
         },
         ..Default::default()
     }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
 }
 
 fn try_render_swimlane(source: &str, diagram_id: &str) -> Result<String, String> {
@@ -119,11 +121,12 @@ fn line_hop_work_budget_is_reported_by_the_typed_render_operation() {
                 environment: merman::SvgEnvironment::deterministic()
                     .with_resource_policy(resources),
                 ..Default::default()
-            };
+            }
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
             match Renderer::new().render(RenderRequest::svg(
                 &without_line_hops,
                 OperationControl::new(),
-                request,
+                request.with_prefer_shoal_layout(false),
             )) {
                 Ok(RenderOutput::Svg(Some(_))) => true,
                 Ok(RenderOutput::Svg(None)) => panic!("expected swimlane diagram"),
@@ -143,12 +146,13 @@ fn line_hop_work_budget_is_reported_by_the_typed_render_operation() {
                 .unwrap(),
         ),
         ..Default::default()
-    };
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     let error = Renderer::new()
         .render(RenderRequest::svg(
             DOCS_BASIC,
             OperationControl::new(),
-            request,
+            request.with_prefer_shoal_layout(false),
         ))
         .expect_err("line-hop segment inspection must consume the remaining operation budget");
     assert!(
@@ -166,12 +170,13 @@ fn line_hop_work_budget_is_reported_by_the_typed_render_operation() {
                 .unwrap(),
         ),
         ..Default::default()
-    };
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     Renderer::new()
         .render(RenderRequest::svg(
             &without_line_hops,
             OperationControl::new(),
-            request,
+            request.with_prefer_shoal_layout(false),
         ))
         .expect("the same budget must admit rendering when line-hop inspection is disabled");
 }
@@ -216,7 +221,7 @@ fn docs_basic_layout() -> Value {
             RenderRequest::layout_json(
                 DOCS_BASIC,
                 OperationControl::new(),
-                svg_request("swimlane-layout"),
+                svg_request("swimlane-layout").with_prefer_shoal_layout(false),
             )
             .with_parse_options(ParseOptions::strict()),
         )
@@ -452,6 +457,7 @@ fn docs_basic_geometry_preserves_swimlane_topology() {
 }
 
 #[test]
+#[cfg(feature = "layout-dagre")]
 fn explicit_dagre_override_uses_the_flowchart_artifact() {
     let source = format!("---\nconfig:\n  layout: dagre\n---\n{}", DOCS_BASIC);
     let semantic = Renderer::new()
@@ -600,6 +606,7 @@ fn line_hops_use_rendered_endpoints_without_mutating_data_points() {
 }
 
 #[test]
+#[cfg(feature = "rough-svg")]
 fn line_hops_run_after_neo_and_hand_drawn_edge_construction() {
     let neo = rendered_edges(&render_swimlane(
         &car_sales_with("arc", Some("neo")),

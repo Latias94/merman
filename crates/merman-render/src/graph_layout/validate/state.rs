@@ -14,6 +14,7 @@ use roxmltree::{Document, Node};
 use std::collections::HashMap;
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn state_mixed_direction_and_circle_ports_keep_geometric_contract() {
     for (look, html_labels) in [("classic", false), ("neo", true)] {
         let source = format!(
@@ -45,6 +46,7 @@ stateDiagram-v2
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn state_concurrent_regions_keep_the_composite_title_clear() {
     for (look, direction) in [
         ("classic", "LR"),

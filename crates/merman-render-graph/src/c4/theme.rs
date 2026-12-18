@@ -182,9 +182,10 @@ pub(super) fn literal_color(value: &str) -> Option<Color> {
     merman_render_core::theme_svg::parse_css_to_color(value)
 }
 
-pub(super) fn classic_canvas(config: &serde_json::Value) -> Color {
-    config
-        .pointer("/themeVariables/background")
+pub(super) fn classic_canvas(
+    config: &(impl merman_render_core::config::ConfigLookup + ?Sized),
+) -> Color {
+    merman_render_core::config::value_at(config, &["themeVariables", "background"])
         .and_then(serde_json::Value::as_str)
         .and_then(|fill| {
             if fill.trim().eq_ignore_ascii_case("none") {

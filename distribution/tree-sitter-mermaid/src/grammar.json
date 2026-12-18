@@ -165,6 +165,10 @@
                 },
                 {
                   "type": "SYMBOL",
+                  "name": "json_diagram"
+                },
+                {
+                  "type": "SYMBOL",
                   "name": "packet_diagram"
                 },
                 {
@@ -19989,6 +19993,150 @@
               "value": "[^\\r\\n]*"
             }
           ]
+        }
+      }
+    },
+    "json_diagram": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "FIELD",
+          "name": "header",
+          "content": {
+            "type": "SYMBOL",
+            "name": "json_header"
+          }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SEQ",
+              "members": [
+                {
+                  "type": "SYMBOL",
+                  "name": "_langium_body_boundary"
+                },
+                {
+                  "type": "CHOICE",
+                  "members": [
+                    {
+                      "type": "FIELD",
+                      "name": "body",
+                      "content": {
+                        "type": "SYMBOL",
+                        "name": "json_body"
+                      }
+                    },
+                    {
+                      "type": "BLANK"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        }
+      ]
+    },
+    "json_header": {
+      "type": "FIELD",
+      "name": "keyword",
+      "content": {
+        "type": "ALIAS",
+        "content": {
+          "type": "TOKEN",
+          "content": {
+            "type": "PREC",
+            "value": 20,
+            "content": {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": "json-beta"
+                },
+                {
+                  "type": "STRING",
+                  "value": "yaml-beta"
+                },
+                {
+                  "type": "STRING",
+                  "value": "json"
+                },
+                {
+                  "type": "STRING",
+                  "value": "yaml"
+                }
+              ]
+            }
+          }
+        },
+        "named": true,
+        "value": "diagram_keyword"
+      }
+    },
+    "json_body": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "REPEAT1",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_json_terminated_body_item"
+          }
+        },
+        {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "REPEAT",
+              "content": {
+                "type": "SYMBOL",
+                "name": "_json_terminated_body_item"
+              }
+            },
+            {
+              "type": "SYMBOL",
+              "name": "json_payload_line"
+            }
+          ]
+        }
+      ]
+    },
+    "_json_terminated_body_item": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "SYMBOL",
+          "name": "_langium_newline"
+        },
+        {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "json_payload_line"
+            },
+            {
+              "type": "SYMBOL",
+              "name": "_langium_newline"
+            }
+          ]
+        }
+      ]
+    },
+    "json_payload_line": {
+      "type": "TOKEN",
+      "content": {
+        "type": "PREC",
+        "value": 1,
+        "content": {
+          "type": "PATTERN",
+          "value": "[^ \\t\\f\\u00a0\\r\\n][^\\r\\n]*"
         }
       }
     },

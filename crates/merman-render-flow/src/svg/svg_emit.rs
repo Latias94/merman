@@ -99,7 +99,7 @@ pub fn render_parity(
             let FlowchartViewboxBounds {
                 diagram_title,
                 title_anchor_x,
-                mut source_paint_bounds,
+                source_paint_bounds,
                 mut bbox_min_x,
                 mut bbox_min_y,
                 mut bbox_max_x,
@@ -119,8 +119,11 @@ pub fn render_parity(
                 },
                 hierarchy_plan,
             )?;
+            #[cfg(feature = "rough-svg")]
+            let mut source_paint_bounds = source_paint_bounds;
 
             let cutout_labels = super::edge_label_cutout::applies(ctx, services);
+            #[cfg(feature = "rough-svg")]
             if super::paint::paints_rough_edges_first(ctx, adaptive_edges, cutout_labels)
                 && let Some(rough) = super::paint::prepare_rough_edge_paths(
                     ctx,

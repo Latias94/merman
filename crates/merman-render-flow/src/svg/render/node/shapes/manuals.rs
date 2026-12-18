@@ -7,7 +7,6 @@ use crate::{
 
 use super::super::geom::path_from_points;
 use super::super::helpers;
-use super::super::roughjs::roughjs_paths_for_svg_path;
 
 pub(in crate::svg::render::node) fn render_manual_file(
     out: &mut impl crate::svg::SvgOutput,
@@ -40,15 +39,7 @@ pub(in crate::svg::render::node) fn render_manual_file(
             escape_attr_display(common.style),
         );
     } else if let Some((fill_d, stroke_d)) =
-        super::super::helpers::timed_node_roughjs(common.timing, details, || {
-            roughjs_paths_for_svg_path(
-                &path_data,
-                common.stroke_width,
-                common.stroke_dasharray,
-                common.work_meter,
-                common.hand_drawn_seed,
-            )
-        })
+        super::body_svg(common, details).mermaid_path_pair(&path_data)
     {
         let body = super::body_svg(common, details);
         let styles = body.path_layer_styles();
@@ -121,15 +112,7 @@ pub(in crate::svg::render::node) fn render_manual_input(
             escape_attr_display(common.style),
         );
     } else if let Some((fill_d, stroke_d)) =
-        super::super::helpers::timed_node_roughjs(common.timing, details, || {
-            roughjs_paths_for_svg_path(
-                &path_data,
-                common.stroke_width,
-                common.stroke_dasharray,
-                common.work_meter,
-                common.hand_drawn_seed,
-            )
-        })
+        super::body_svg(common, details).mermaid_path_pair(&path_data)
     {
         let body = super::body_svg(common, details);
         let styles = body.path_layer_styles();
@@ -217,6 +200,7 @@ fn prepare_manual_input_geometry(
     )
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_manual_file_rough_geometry(
     ctx: &crate::svg::types::FlowchartRenderCtx<'_>,
     common: &super::super::FlowchartNodeGeometry<'_>,
@@ -231,6 +215,7 @@ pub(super) fn advance_manual_file_rough_geometry(
     );
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_manual_input_rough_geometry(
     ctx: &crate::svg::types::FlowchartRenderCtx<'_>,
     common: &super::super::FlowchartNodeGeometry<'_>,

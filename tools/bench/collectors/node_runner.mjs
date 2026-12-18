@@ -9,15 +9,17 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 
-const { node_products: products, node_fixed_layouts: fixedLayouts } =
+const { node_products: products, node_fixed_layouts: fixedLayouts,
+  node_site_layouts: SITE_LAYOUTS, mermaid_output_modes: outputModes, merman_apis: mermanApis } =
   JSON.parse(readFileSync(new URL("../workloads.json", import.meta.url), "utf8"));
 const sha256 = (value) => createHash("sha256").update(value).digest("hex");
-const errorMessage = (error) => String(error?.message ?? error);
+const errorMessage = (error) => String(error?.message ?? error)
+  .replace(/(?:file:\/\/\/)?[a-z]:[\\/][^'"\n]*/giu, (file) => "<local>/" + path.basename(file));
 const validator = fileURLToPath(new URL("../merman_bench/svg.py", import.meta.url));
 const DEFAULT_WARMUP = { max_calls: 20, max_ms: 150 };
 const PEAK_RSS_BOUNDARY = "after-final-render-before-validation";
 const VALIDATION_BATCH_BYTES = 32 * 1024 * 1024;
-const SITE_LAYOUTS = ["dagre", "elk", "shoal"];
+
 const posixProcessGroups = process.platform !== "win32";
 const SCENARIO_LIFETIME_FD = 4;
 
@@ -56,8 +58,8 @@ function installedPackage(specifier, engine) {
         if (product.major && version.split(".")[0] !== String(product.major)) {
           throw new Error(`Expected ${name} ${product.major}.x for ${engine}, found ${version}`);
         }
-        if (engine === "mermaid-v13" && entry !== realpathSync(resolveImport(name, directory))) {
-          throw new Error(`Expected the public Node export of ${name}@${version}, got ${entry}`);
+        if (engine.startsWith("mermaid-v13") && entry !== realpathSync(resolveImport(name, directory))) {
+          throw new Error(`Expected the public Node export of ${name}@${version}, got a different module`);
         }
         const nativePackages = backend === "napi"
           ? Object.keys(optionalDependencies ?? {}).filter((dep) => dep.startsWith("@mermanjs/node-")) : [];
@@ -164,7 +166,7 @@ function consumerProject() {
     const resolved = path.join(cwd, file);
     if (existsSync(resolved)) digests[file] = sha256(readFileSync(resolved));
   }
-  return { cwd, digests };
+  return { cwd: sha256(cwd), digests };
 }
 
 function validExpectedLabels(labels) {
@@ -204,7 +206,7 @@ function readPlan(file, retainAllDrawings) {
       }
       const drawing_required = Object.hasOwn(request, "drawing_facts");
       if (drawing_required || retainAllDrawings) drawingIndices.push(position);
-      return { fixture, diagram_id, source, source_sha256: digest, expected_labels, expected_outcome, drawing_required };
+      return { fixture, diagram_id, source, expected_topology: request.expected_topology, source_sha256: digest, expected_labels, expected_outcome, drawing_required };
     });
     return { index, id: scenario.id, origin: scenario.origin, requests, drawingIndices };
   });
@@ -212,9 +214,10 @@ function readPlan(file, retainAllDrawings) {
 }
 
 function scenarioIdentity({ index, id, origin, requests }) {
-  const identities = requests.map(({ fixture, diagram_id, source_sha256, expected_outcome, expected_labels, drawing_required, drawing_artifact }) => ({
+  const identities = requests.map(({ fixture, diagram_id, source_sha256, expected_outcome, expected_labels, expected_topology, drawing_required, drawing_artifact }) => ({
     fixture, diagram_id, source_sha256, expected_outcome,
     ...(expected_labels.length ? { expected_labels } : {}),
+    ...(expected_topology ? { expected_topology } : {}),
     ...(drawing_required ? { drawing_required } : {}),
     ...(drawing_artifact ? { drawing_artifact } : {}),
   }));
@@ -265,8 +268,9 @@ function observedOutput(attempt) {
   }
   return {
     elapsed_ms,
-    output_bytes: typeof svg === "string" ? Buffer.byteLength(svg) : 0,
-    output_sha256: typeof svg === "string" ? sha256(svg) : null,
+    ...(attempt.warnings ? { warnings: attempt.warnings.map((warning) => warning.code) } : {}),
+    output_bytes: typeof svg === "string" || Buffer.isBuffer(svg) ? Buffer.byteLength(svg) : 0,
+    output_sha256: typeof svg === "string" || Buffer.isBuffer(svg) ? sha256(svg) : null,
   };
 }
 
@@ -278,9 +282,9 @@ async function measureBatch(requests, render, { now, asyncSvg, importStart }) {
     const start = now();
     try {
       const output = render(requests[index]);
-      const svg = asyncSvg ? (await output)?.svg : output;
+      const result = asyncSvg ? await output : output;
       const end = now();
-      attempts[index] = { elapsed_ms: end - start, svg };
+      attempts[index] = { elapsed_ms: end - start, result };
       if (index === 0 && importStart !== undefined) firstReturnMs = end - importStart;
     } catch (error) {
       attempts[index] = { elapsed_ms: now() - start, error };
@@ -289,12 +293,12 @@ async function measureBatch(requests, render, { now, asyncSvg, importStart }) {
   return { elapsed_ms: now() - batchStart, firstReturnMs, attempts };
 }
 
-async function warmRenderer(requests, render, { now, asyncSvg, max_calls, max_ms }) {
+async function warmRenderer(requests, render, { now, asyncSvg, max_calls, max_ms, min_calls = 0 }) {
   let calls = 0;
   let elapsed_ms = 0;
   if (max_calls === 0 || max_ms === 0) return { calls, elapsed_ms };
   const start = now();
-  while (calls < max_calls && elapsed_ms < max_ms) {
+  while (calls < max_calls && (calls < min_calls || elapsed_ms < max_ms)) {
     try {
       const output = render(requests[calls % requests.length]);
       if (asyncSvg) await output;
@@ -307,12 +311,31 @@ async function warmRenderer(requests, render, { now, asyncSvg, max_calls, max_ms
   return { calls, elapsed_ms };
 }
 
+function stripLeadingPreamble(source) {
+  if (typeof source !== "string") return "";
+  let s = source.replace(/^\uFEFF/, "");
+  const fm = s.match(/^[ \t]*---[ \t]*\r?\n[\s\S]*?\r?\n[ \t]*---[ \t]*(?:\r?\n|$)/);
+  if (fm) s = s.slice(fm[0].length);
+  while (true) {
+    s = s.replace(/^[ \t]*(?:\r?\n)+/, "");
+    const dir = s.match(/^[ \t]*%%\{[\s\S]*?\}%%[^\r\n]*(?:\r?\n|$)/);
+    if (dir) { s = s.slice(dir[0].length); continue; }
+    const cmt = s.match(/^[ \t]*%%[^\r\n]*(?:\r?\n|$)/);
+    if (cmt) { s = s.slice(cmt[0].length); continue; }
+    break;
+  }
+  return s;
+}
+
 function deferredValidation(requests, validate, directory, maxBytes) {
   const resultsByCheck = new Map();
   const files = [];
-  const checks = requests.map(({ expected_labels, expected_outcome = "draw" }) => {
-    const policy = JSON.stringify([expected_outcome, expected_labels ?? []]);
-    return { expected_labels, expected_outcome, digest: sha256(policy), bytes: Buffer.byteLength(policy) };
+  const checks = requests.map(({ source, expected_labels, expected_outcome = "draw", expected_topology }) => {
+    const header = stripLeadingPreamble(source).match(/^\s*(flowchart(?:-elk)?|graph|sequenceDiagram|classDiagram)\b/mu)?.[1];
+    const family = header === "sequenceDiagram" ? "sequence" : header ? "graph" : null;
+    const policy = JSON.stringify([expected_outcome, expected_labels ?? [],
+      ...(family || expected_topology ? [expected_topology, family] : [])]);
+    return { expected_labels, expected_outcome, expected_topology, family, digest: sha256(policy), bytes: Buffer.byteLength(policy) };
   });
   let jobs = [];
   let bytes = 0;
@@ -329,6 +352,10 @@ function deferredValidation(requests, validate, directory, maxBytes) {
   return {
     observe({ attempts, ...batch }) {
       const results = attempts.map((attempt, index) => {
+        // Decode only after all batch clocks and the RSS observation.
+        const output = attempt.result;
+        attempt.svg = output && Object.hasOwn(output, "svg") ? output.svg : output;
+        attempt.warnings = output?.warnings;
         const result = observedOutput(attempt);
         const check = checks[index];
         const { expected_labels, expected_outcome } = check;
@@ -337,7 +364,7 @@ function deferredValidation(requests, validate, directory, maxBytes) {
 
         const error = failed ? { code: result.code, message: result.message } : null;
         const diagnostic = error && JSON.stringify(error);
-        const svg = result.output_sha256 === null ? null : attempt.svg;
+        const svg = result.output_sha256 === null ? null : attempt.svg.toString("utf8");
         if (svg !== null && (requests[index].expected_root_id !== undefined || requests[index].omits_diagram_id)) {
           result.svg_root_id = rootId(svg);
         }
@@ -357,7 +384,9 @@ function deferredValidation(requests, validate, directory, maxBytes) {
         if (error) {
           jobs.push({ error, expected_outcome });
         } else {
-          jobs.push({ svg, expected_labels, expected_outcome });
+          jobs.push({ svg, expected_labels, expected_outcome,
+            ...(check.family ? { family: check.family } : {}),
+            ...(check.expected_topology ? { expected_topology: check.expected_topology } : {}) });
         }
         bytes += jobBytes;
         if (bytes > maxBytes) spill();
@@ -437,7 +466,7 @@ function summarizeBatch(requests, { elapsed_ms, firstReturnMs, results }, import
 }
 
 function noOptionsBridge(engine, variant) {
-  return engine === "merman" && variant?.options_json === null && !variant?.direct_id;
+  return engine === "merman" && variant?.options_json === null && !variant?.direct_id && !variant?.api;
 }
 
 function expectedLayoutCapabilities(diagramType, siteLayout) {
@@ -493,14 +522,14 @@ function optionsWithPlanId(text = "{}") {
   return insertId(prefix, suffix);
 }
 
-async function runScenario({ product, engine, variant, scenario, samples, warmup, drawingDir, validationDirectory }) {
+async function runScenario({ product, engine, variant, scenario, execution, samples, warmup, drawingDir, validationDirectory }) {
   const merman = engine === "merman";
   const siteLayout = variant?.site_layout;
   const directId = variant?.direct_id;
   const omitId = noOptionsBridge(engine, variant);
-  const planOptions = merman && !omitId && !directId ? optionsWithPlanId(variant?.options_json) : null;
-  const requests = scenario.requests.map(({ source, diagram_id, expected_labels, expected_outcome }) => {
-    const request = { source, diagram_id, expected_labels, expected_outcome };
+  const planOptions = merman && !omitId && !directId ? optionsWithPlanId(variant?.options_json ?? "{}") : null;
+  const requests = scenario.requests.map(({ source, diagram_id, expected_labels, expected_outcome, expected_topology }) => {
+    const request = { source, diagram_id, expected_labels, expected_outcome, expected_topology };
     if (directId || planOptions) {
       request.options = directId ? { diagramId: diagram_id } : planOptions(diagram_id);
       if (preservesRootId(diagram_id)) request.expected_root_id = diagram_id;
@@ -514,50 +543,114 @@ async function runScenario({ product, engine, variant, scenario, samples, warmup
   const previousModules = merman ? new Set(Object.keys(createRequire(entry).cache)) : null;
   const start = performance.now();
   const api = await import(entry);
+  const wireSiteLayout = siteLayout === "cytoscape" ? "cose-bilkent" : siteLayout;
+  const engineOptions = variant?.engine_options_json ? JSON.parse(variant.engine_options_json) : null;
+  if (engineOptions && wireSiteLayout) {
+    engineOptions.site_config = { ...(engineOptions.site_config ?? {}), layout: wireSiteLayout };
+  }
+  const createArg = engineOptions
+    ? { bindingOptions: engineOptions }
+    : (wireSiteLayout ? { bindingOptions: { site_config: { layout: wireSiteLayout } } } : null);
   const instance = merman
-    ? await (siteLayout ? api.createNodeEngine({ bindingOptions: { site_config: { layout: siteLayout } } }) : api.createNodeEngine())
+    ? await (createArg ? api.createNodeEngine(createArg) : api.createNodeEngine())
     : null;
-  const init_ms = performance.now() - start;
+  const handles = new Map();
+  const setup = {};
   try {
+    const asyncSvg = execution.execution_mode === "async";
     let render;
-    if (merman && typeof instance?.renderSvgSync === "function") {
-      render = omitId
-        ? ({ source }) => instance.renderSvgSync(source)
-        : ({ source, options }) => instance.renderSvgSync(source, options);
-    } else if (engine === "pele" && typeof api.render === "function") {
+    if (merman) {
+      if (execution.execution_mode === "prepared") {
+        const prepareStart = performance.now();
+        for (const request of requests) {
+          if (!handles.has(request.source)) {
+            const before = performance.now();
+            const handle = instance.prepare(request.source);
+            setup.first_prepare_ms ??= performance.now() - before;
+            handles.set(request.source, handle);
+          }
+          request.handle = handles.get(request.source);
+        }
+        setup.prepare_ms = performance.now() - prepareStart;
+        setup.prepared_sources = handles.size;
+        render = ({ handle, options }) => handle.renderSvgSync(options);
+      } else {
+        const method = execution.execution_mode === "sync-buffer" ? "renderSvgBufferSync" : "renderSvgSync";
+        if (typeof instance[method] !== "function") throw new Error("Missing " + execution.render_api);
+        render = omitId
+          ? ({ source }) => instance[method](source)
+          : ({ source, options }) => instance[method](source, options);
+      }
+    } else if (engine === "pele") {
       render = ({ source, options }) => api.render(source, options).svg;
-    } else if (engine === "mermaid-v13" && typeof api.default?.render === "function") {
-      render = ({ diagram_id, source }) => api.default.render(diagram_id, source);
     } else {
-      throw new Error(`Missing ${products[engine].render_api} in ${product.entry}`);
+      const mermaid = api.default;
+      if (execution.mermaid_output_mode !== "default") mermaid.initialize({ output: execution.output });
+      if (asyncSvg) {
+        render = ({ diagram_id, source }) => mermaid.render(diagram_id, source, { now: 0 });
+      } else {
+        const before = performance.now();
+        const types = [...new Set(requests.map(({ source }) => mermaid.detectType(source)))];
+        await mermaid.preload({ types, math: requests.some(({ source }) => source.includes("$$")) });
+        setup.preload_ms = performance.now() - before;
+        setup.preload_types = types;
+        render = ({ diagram_id, source }) => mermaid.renderSync(source, { id: diagram_id, now: 0 });
+      }
     }
+    const init_ms = performance.now() - start;
     const options = {
-      samples, warmup, validationDirectory, asyncSvg: engine === "mermaid-v13", importStart: start,
+      samples, warmup, validationDirectory, asyncSvg, importStart: start,
       validate: (jobs) => validateOutputs(jobs, posixProcessGroups ? SCENARIO_LIFETIME_FD : undefined),
     };
     if (drawingDir && scenario.drawingIndices.length) {
       options.afterLastBatch = (attempts, results) => {
-        mkdirSync(drawingDir, { recursive: true });
+        try {
+          mkdirSync(drawingDir, { recursive: true });
+        } catch (error) {
+          throw new Error(`Could not prepare drawing directory ${path.basename(drawingDir)}: ${error.code ?? error.message}`);
+        }
         for (const index of scenario.drawingIndices) {
           if (results[index].output_sha256 === null) continue;
           const basename = `${scenario.index}-${index}.svg`;
-          writeFileSync(path.join(drawingDir, basename), attempts[index].svg, { encoding: "utf8", flag: "wx" });
+          try {
+            writeFileSync(path.join(drawingDir, basename), attempts[index].svg, { encoding: "utf8", flag: "wx" });
+          } catch (error) {
+            throw new Error(`Could not write drawing ${basename}: ${error.code ?? error.message}`);
+          }
           scenario.requests[index].drawing_artifact = basename;
         }
       };
     }
     const measured = await measureScenario(requests, render, options);
     const { cold_batch, warm_samples } = measured;
-    const layoutPlans = siteLayout && requests.map(({ source, options, diagram_id }, index) => {
-      if (!["ok", "diagram-id-not-applied"].includes(cold_batch.results[index].status)) return null;
+    const layoutPlans = merman && requests.map(({ source, options, diagram_id }, index) => {
+      if (!cold_batch.results[index].output_sha256) return null;
+      if (!siteLayout && !instance.svgPlanJsonSync) return null;
       const planJson = directId ? instance.svgPlanJsonSync(source) : instance.svgPlanJsonSync(source, options);
       const { ready, diagram_type, required_capability_ids } = JSON.parse(planJson);
       const layouts = required_capability_ids.filter((id) => id.startsWith("layout-"));
-      if (!ready || !isDeepStrictEqual(layouts, expectedLayoutCapabilities(diagram_type, siteLayout))) {
+      if (!ready || (siteLayout && !isDeepStrictEqual(layouts, expectedLayoutCapabilities(diagram_type, siteLayout)))) {
         const capabilities = required_capability_ids.join(", ") || "no required capabilities";
         throw new Error(`${diagram_id}: requested ${siteLayout}. SVG plan reports ${capabilities}.`);
       }
       return { diagram_type, required_capability_ids };
+    });
+    const realized = merman && requests.map(({ source, options, diagram_id }, index) => {
+      const result = cold_batch.results[index];
+      const plan = layoutPlans[index];
+      if (!plan) return { status: "unavailable", reason: result.message ?? "Missing SVG plan" };
+      const capability = plan.required_capability_ids.find((id) => id.startsWith("layout-"));
+      const layout = capability?.slice(7) ?? (plan.diagram_type === "mindmap" ? "tidy-tree" : "fixed");
+      if (!instance.executeOperationSync) return { layout, status: "unavailable", reason: "Missing SVG metadata" };
+      // Attribute a generic operation's producer only when it reproduces the timed bytes.
+      const probe = instance.executeOperationSync({ operationId: "svg", source,
+        ...(directId ? { options: { svg: { diagram_id } } } : options) });
+      const { svg_profile } = JSON.parse(probe.metadata_json);
+      const output_profile = { parity: "mermaid-v12-parity", compact: "native-compact" }[svg_profile];
+      if (!output_profile || sha256(probe.data) !== result.output_sha256) {
+        return { layout, status: "unavailable", reason: "SVG producer probe did not identify the measured bytes" };
+      }
+      return { status: "recorded", layout, svg_profile, output_profile };
     });
     const catalog = instance?.runtimeCatalog;
     if (merman && catalog?.package_version !== product.version) {
@@ -579,8 +672,8 @@ async function runScenario({ product, engine, variant, scenario, samples, warmup
     }
     const first = cold_batch.results[0];
     return {
-      ...scenarioIdentity(scenario), init_ms,
-      ...(layoutPlans ? { layout_plans: layoutPlans } : {}),
+      ...scenarioIdentity(scenario), init_ms, ...setup,
+      ...(layoutPlans ? { layout_plans: layoutPlans, realized } : {}),
       artifact_identity: await productArtifacts(product, previousModules),
       first_render_ms: first.status === "ok" ? first.elapsed_ms : null,
       transport_api_version: catalog?.transport_api_version ?? null,
@@ -598,6 +691,7 @@ async function runScenario({ product, engine, variant, scenario, samples, warmup
       },
     };
   } finally {
+    for (const handle of handles.values()) handle.dispose();
     if (instance) await instance.dispose();
   }
 }
@@ -642,7 +736,7 @@ function superviseScenario() {
 }
 
 function isolatedScenario(input, timeoutSeconds) {
-  const validationDirectory = mkdtempSync(path.join(tmpdir(), "merman-node-validation-"));
+  const validationDirectory = mkdtempSync(path.join(process.env.MERMAN_BENCH_TMPDIR || tmpdir(), "merman-node-validation-"));
   let onInterrupt;
   let interruptedBy;
   return new Promise((resolve, reject) => {
@@ -716,8 +810,10 @@ function isolatedScenario(input, timeoutSeconds) {
 async function main() {
   const { values } = parseArgs({ options: {
     plan: { type: "string" }, engine: { type: "string" }, module: { type: "string" },
-    "variant-label": { type: "string" }, "options-json": { type: "string" }, "direct-id": { type: "boolean" },
+    "variant-label": { type: "string" }, "options-json": { type: "string" }, "engine-options-json": { type: "string" }, "direct-id": { type: "boolean" },
     "site-layout": { type: "string" },
+    "merman-api": { type: "string" }, "mermaid-output-mode": { type: "string" },
+    "warmup-min-calls": { type: "string", default: "0" },
     "drawing-dir": { type: "string" }, "all-drawings": { type: "boolean" },
     samples: { type: "string", default: "3" }, "timeout-seconds": { type: "string", default: "300" },
     "warmup-calls": { type: "string", default: String(DEFAULT_WARMUP.max_calls) },
@@ -726,15 +822,19 @@ async function main() {
   const samples = Number(values.samples);
   const timeoutSeconds = Number(values["timeout-seconds"]);
   const warmup = { max_calls: Number(values["warmup-calls"]), max_ms: Number(values["warmup-ms"]) };
+  const minimum = Number(values["warmup-min-calls"]);
+  if (minimum && (minimum > warmup.max_calls || !warmup.max_ms)) throw new Error("Invalid --warmup-min-calls budget");
+  if (minimum) warmup.min_calls = minimum;
   if (!values.plan || !Object.hasOwn(products, values.engine) || values["drawing-dir"] === "" ||
       !/^[1-9]\d*$/u.test(values.samples) || !Number.isSafeInteger(samples) ||
-      !["warmup-calls", "warmup-ms"].every((key) => /^\d+$/u.test(values[key]) && Number.isSafeInteger(Number(values[key]))) ||
+      !["warmup-calls", "warmup-ms", "warmup-min-calls"].every((key) => /^\d+$/u.test(values[key]) && Number.isSafeInteger(Number(values[key]))) ||
       !(timeoutSeconds > 0 && timeoutSeconds * 1000 <= 2_147_483_647)) {
-    throw new Error(`Usage: node tools/bench/collectors/node_runner.mjs --plan FILE --engine ${Object.keys(products).join("|")} [--module ENTRY] [--variant-label LABEL [--options-json JSON | --direct-id] [--site-layout dagre|elk|shoal]] [--samples N] [--warmup-calls N] [--warmup-ms N] [--timeout-seconds N] [--drawing-dir DIR [--all-drawings]]\nPass --options-json={} or --direct-id to match the plan IDs in a named Merman variant. With neither flag, a named Merman variant collects a no-options diagnostic without a timing ratio.\nWarmup stops after ${DEFAULT_WARMUP.max_calls} calls or ${DEFAULT_WARMUP.max_ms} ms by default, whichever comes first. Set either limit to 0 to skip warmup.`);
+    throw new Error(`Usage: node tools/bench/collectors/node_runner.mjs --plan FILE --engine ${Object.keys(products).join("|")} [--module ENTRY] [--variant-label LABEL [--options-json JSON | --direct-id] [--site-layout dagre|elk|shoal|tidy-tree|cytoscape]] [--merman-api string|buffer|prepared] [--mermaid-output-mode default|no-css-vars|no-css-vars-no-ast] [--warmup-min-calls N] [--samples N] [--warmup-calls N] [--warmup-ms N] [--timeout-seconds N] [--drawing-dir DIR [--all-drawings]]\nPass --options-json={} or --direct-id to match the plan IDs in a named Merman variant. With neither flag, a named Merman variant collects a no-options diagnostic without a timing ratio.\nWarmup stops after ${DEFAULT_WARMUP.max_calls} calls or ${DEFAULT_WARMUP.max_ms} ms by default, whichever comes first. Set either limit to 0 to skip warmup.`);
   }
   if (values["all-drawings"] && !values["drawing-dir"]) throw new Error("--all-drawings requires --drawing-dir");
-  const label = values["variant-label"];
+  const label = values["variant-label"] ?? (values["merman-api"] ? "merman-" + values["merman-api"] : undefined);
   const optionsJson = values["options-json"];
+  const engineOptionsJson = values["engine-options-json"];
   const directId = values["direct-id"];
   const siteLayout = values["site-layout"];
   if (label !== undefined && (!/^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,62}[A-Za-z0-9_-])?$/u.test(label) ||
@@ -744,36 +844,78 @@ async function main() {
   if (optionsJson !== undefined && (label === undefined || values.engine !== "merman" || !optionsJson.trim())) {
     throw new Error("--options-json requires a Merman variant and nonempty Options JSON text");
   }
+  if (engineOptionsJson !== undefined) {
+    if (label === undefined || values.engine !== "merman" || !engineOptionsJson.trim()) {
+      throw new Error("--engine-options-json requires a Merman variant and nonempty Options JSON text");
+    }
+    const parsedEngine = JSON.parse(engineOptionsJson);
+    if (parsedEngine === null || typeof parsedEngine !== "object" || Array.isArray(parsedEngine)) {
+      throw new Error("--engine-options-json requires a JSON object");
+    }
+  }
   if (directId && (label === undefined || values.engine !== "merman" || optionsJson !== undefined)) {
     throw new Error("--direct-id requires a Merman variant without --options-json");
   }
   if (siteLayout !== undefined && (label === undefined || values.engine !== "merman" || !SITE_LAYOUTS.includes(siteLayout))) {
-    throw new Error("--site-layout requires a Merman variant and dagre, elk, or shoal");
+    throw new Error("--site-layout requires a Merman variant and a registered site layout");
   }
   const variant = label === undefined ? undefined : {
+    ...(values["merman-api"] ? { api: values["merman-api"] } : {}),
     label, options_json: optionsJson ?? null,
+    ...(engineOptionsJson !== undefined ? { engine_options_json: engineOptionsJson } : {}),
     ...(siteLayout ? { site_layout: siteLayout } : {}),
     ...(directId ? { direct_id: true } : {}),
   };
   const drawingDir = values["drawing-dir"] && path.resolve(values["drawing-dir"]);
   const plan = readPlan(values.plan, values["all-drawings"]);
   const engine = values.engine;
+  const mermaid = engine.startsWith("mermaid-v13");
+  const outputMode = values["mermaid-output-mode"];
+  const mermanApi = values["merman-api"];
+  if (outputMode !== undefined && (!mermaid || !Object.hasOwn(outputModes, outputMode))) {
+    throw new Error("Expected a Mermaid engine and registered --mermaid-output-mode");
+  }
+  if (mermanApi !== undefined && (engine !== "merman" || !Object.hasOwn(mermanApis, mermanApi))) {
+    throw new Error("Expected a Merman engine and registered --merman-api");
+  }
+  const api = mermanApi ? mermanApis[mermanApi] : products[engine];
+  const execution = {
+    render_api: api.render_api, execution_mode: api.execution_mode,
+    ...(mermaid ? { mermaid_output_mode: outputMode ?? "default", output: outputModes[outputMode ?? "default"] } : {}),
+    ...(engine !== "merman" ? { now: 0 } : {}),
+  };
   const product = installedPackage(values.module ?? products[engine].package, engine);
+  const project = consumerProject();
+  const locked = !values.module && project.digests["package-lock.json"] &&
+    JSON.parse(readFileSync("package.json", "utf8")).name === "merman-benchmark-node-reference";
+  if (locked) {
+    const manifest = JSON.parse(readFileSync("package.json", "utf8"));
+    const { packages } = JSON.parse(readFileSync("package-lock.json", "utf8"));
+    if (manifest.dependencies[product.name] !== product.version ||
+        packages[""].dependencies[product.name] !== product.version ||
+        packages["node_modules/" + product.name]?.version !== product.version) {
+      throw new Error("Installed package differs from the locked reference version");
+    }
+  }
   // Resolve candidates in the parent to keep the worker's loader caches cold for init_ms.
   Object.assign(product, productFiles(product));
-  const collectorFiles = ["node_runner.mjs", "../workloads.json", "../merman_bench/svg.py"];
+  const collectorFiles = ["node_runner.mjs", "../workloads.json", "../merman_bench/svg.py", "../merman_bench/topology.py", "../workload_drawing_browser.mjs"];
+  const protocol_sha256 = sha256([
+    ...collectorFiles.map((name) => sha256(readFileSync(new URL(name, import.meta.url)))), JSON.stringify(warmup),
+  ].join("\n"));
+  const collector_sha256 = sha256(JSON.stringify([protocol_sha256, engine, execution.render_api,
+    execution.execution_mode, execution.mermaid_output_mode ?? null, execution.output ?? null, execution.now ?? null,
+    siteLayout ?? null, optionsJson ?? null, directId ?? false,
+    ...(engineOptionsJson !== undefined ? [engineOptionsJson] : [])]));
   const report = {
     schema_version: 1, surface: "node", output_format: "svg", engine, backend: product.backend,
     diagram_id_mode: noOptionsBridge(engine, variant) ? "omitted" : "plan",
     ...(variant ? { variant } : {}),
-    ...(drawingDir ? { drawing_dir: drawingDir } : {}),
-    // The existing comparison gate uses this fingerprint to withhold ratios across collection recipes.
-    collector_sha256: sha256([
-      ...collectorFiles.map((name) => sha256(readFileSync(new URL(name, import.meta.url)))), JSON.stringify(warmup),
-    ].join("\n")),
+    ...(drawingDir ? { drawing_dir: "drawings/" + (label ?? engine) } : {}),
+    protocol_sha256, collector_sha256, ...execution,
     package: { name: product.name, version: product.version, entry: product.entry, entry_sha256: sha256(readFileSync(product.entry)) },
-    render_api: products[engine].render_api,
-    node_project: consumerProject(),
+    node_project: project,
+    ...(locked ? { locked_reference: true } : {}),
     process_lifecycle: "fresh-per-scenario", init_scope: "package-import-and-engine-creation",
     peak_rss_boundary: PEAK_RSS_BOUNDARY,
     host: {
@@ -786,7 +928,7 @@ async function main() {
   for (const scenario of plan.scenarios) {
     let row;
     try {
-      row = await isolatedScenario({ product, engine, variant, scenario, samples, warmup, drawingDir }, timeoutSeconds);
+      row = await isolatedScenario({ product, engine, variant, scenario, execution, samples, warmup, drawingDir }, timeoutSeconds);
     } catch (error) {
       const status = error.code === "ETIMEDOUT" ? "timeout" : "failed";
       const message = errorMessage(error);
@@ -817,6 +959,18 @@ async function main() {
   if (entry && entry.sha256 !== report.package.entry_sha256) {
     report.artifact_identity.status = "unknown";
     report.artifact_identity.reason = "The measured entry differs from the selected package entry";
+  }
+  const portable = (file) => {
+    const parts = file.split(path.sep);
+    const modules = parts.lastIndexOf("node_modules");
+    if (modules !== -1) return parts.slice(modules + 1).join("/");
+    const relative = path.relative(product.directory, file);
+    return relative.startsWith("..") || path.isAbsolute(relative)
+      ? path.basename(file) : product.name + "/" + relative.split(path.sep).join("/");
+  };
+  report.package.entry = portable(product.entry);
+  for (const row of [report, ...report.scenarios]) {
+    for (const file of row.artifact_identity?.files ?? []) file.path = portable(file.path);
   }
   return report;
 }

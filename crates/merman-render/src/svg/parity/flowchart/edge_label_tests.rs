@@ -3,6 +3,7 @@ mod tests {
 
     #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn shoal_mermaid_html_edge_label_inset_matches_layout_and_preserves_wrapping() {
         for theme in ["default", "dark"] {
             let source = format!(
@@ -76,6 +77,7 @@ mod tests {
 
     #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn auto_backplates_composite_nested_container_paint_for_each_label() {
         let source = "---\nconfig:\n  layout: shoal\n---\nflowchart LR
 subgraph Outer
@@ -140,6 +142,7 @@ style Inner fill:#88CCCC80,fill-opacity:0.5";
 
     #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn adaptive_edge_label_ink_ignores_background_color_and_styles_svg_markdown_labels() {
         let source = "---\nconfig:\n  layout: shoal\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n---\nflowchart LR\n\
             subgraph Dark[Dark Zone]\n\
@@ -198,6 +201,7 @@ style Inner fill:#88CCCC80,fill-opacity:0.5";
 
     #[cfg(all(feature = "diagram-swimlane", feature = "layout-shoal"))]
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn swimlane_svg_and_html_edge_labels_apply_adaptive_ink_and_preserve_hex_styles() {
         let theme = crate::theme::ThemeCompiler::new()
             .compile_json(
@@ -278,6 +282,7 @@ style Inner fill:#88CCCC80,fill-opacity:0.5";
 
     #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn transparent_edge_label_bg_case_insensitive_color_and_hex_edge_style_escaping() {
         let source = "---\nconfig:\n  layout: shoal\n  htmlLabels: true\n---\nflowchart LR\n\
             subgraph Dark[Dark Zone]\n\

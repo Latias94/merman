@@ -6,7 +6,7 @@ Render Mermaid diagrams as inline SVG while `cargo doc` runs. Generated rustdoc 
 
 `merman-rustdoc` rewrites Mermaid fences and `include_mmd!` lines in item documentation. Diagram failures can fail CI before documentation is published, and the resulting SVG remains part of the generated HTML.
 
-> This guide and its dependency examples cover `merman-rustdoc 0.12.5`. See the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
+> These examples target the upcoming `merman-rustdoc 0.13.0`. For a sibling checkout, replace `version = "0.13.0"` with `path = "../merman/crates/merman-rustdoc"`. [Published versions](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md)
 
 ## Quick Start
 
@@ -14,7 +14,7 @@ Keep the renderer out of ordinary builds by making it an optional documentation 
 
 ```toml
 [dependencies]
-merman-rustdoc = { version = "0.12.5", optional = true }
+merman-rustdoc = { version = "0.13.0", optional = true }
 
 [features]
 doc-diagrams = ["dep:merman-rustdoc"]
@@ -134,37 +134,24 @@ inclusion, Git rollback, and migration from this attribute form.
 
 ## Choose The Renderer Closure
 
-Current source defaults provide all built-in families, SVG, Dagre, ELK, and Cytoscape. Add `math` when diagrams contain mathematical labels. `complete-svg` selects SVG, Dagre, and Cytoscape, and `complete-svg-elk` adds ELK. Select math and diagram families independently of these aggregates. Users of the previously math-enabled aggregates or alpha.6's math-enabled default must enable `math` explicitly when upgrading.
-
-The default includes the EPL-2.0 ELK implementation; distributed artifacts must retain the
-corresponding notices and source provenance. It does not enable host clock, time-zone, random,
-or timing adapters. The separate `merman` facade now defaults to the same direct family/SVG/layout
-leaves, with math explicit. To omit ELK, disable default features and select the required diagram
-families plus `svg` and the layout leaves the diagrams need. Add `math` independently. Cargo features are additive.
-See the repository's
-[third-party notices](https://github.com/Latias94/merman/blob/main/THIRD_PARTY_NOTICES.md) for the
-source provenance and artifact obligations.
-
-The published `0.11.0` crate includes Dagre in this minimal Flowchart recipe:
+The 0.13.0 defaults are `all-diagrams`, `svg`, `layout-shoal` and `native-compact`. Compact
+uses `svg-inline-contract` for `sanitize = "strict"` and per-diagram ID relocation. This build
+omits ELK, Parity and Rough. For a single-family macro use the following dependency.
 
 ```toml
 [dependencies]
-merman-rustdoc = { version = "0.11.0", default-features = false, features = ["diagram-flowchart", "svg"], optional = true }
+merman-rustdoc = { version = "0.13.0", default-features = false, features = ["diagram-flowchart", "native-compact", "layout-shoal"], optional = true }
 ```
 
 | Feature | Adds |
 | --- | --- |
-| `svg` | Base deterministic SVG renderer |
-| `layout-cytoscape` | Architecture and other Cytoscape-backed layouts; implies `svg` |
-| `layout-dagre` | Explicit Dagre for source builds, including the ordinary graph fallback for absent ELK |
-| `layout-elk` | ELK-backed layouts; implies `svg` |
-| `math` | RaTeX math rendering; implies `svg` |
-
-In the current checkout, select Dagre with `layout-dagre`:
-
-```toml
-merman-rustdoc = { path = "../merman/crates/merman-rustdoc", default-features = false, features = ["svg", "diagram-flowchart", "layout-dagre"], optional = true }
-```
+| `svg` | Shared SVG runtime |
+| `native-compact` | Compact producer and inline contract |
+| `parity-svg` | Parity emitter for `pipeline = "readable"` or HTML labels |
+| `rough-svg` | Hand-drawn and sketch paths alongside Parity |
+| `layout-shoal` | Default graph engine |
+| `layout-dagre`, `layout-cytoscape`, `layout-elk` | Individual legacy engines. ELK adds [EPL-2.0 obligations](https://github.com/Latias94/merman/blob/main/THIRD_PARTY_NOTICES.md). |
+| `math` | Formula rendering |
 
 Use `all-diagrams` to retain the complete parser surface. Output and layout leaves do not
 enable a diagram family when defaults are disabled. See the
@@ -278,10 +265,9 @@ assign distinct prefixes to those invocations, for example `id_prefix = "request
 adds to the automatic namespace; it does not set an exact SVG ID or remove the per-diagram and
 per-theme suffixes. Reusing one prefix on a tree still preserves instance isolation.
 
-`parity` is the default browser-oriented preset. It still runs inside the macro's embedding pipeline: deterministic
-rendering, a transparent canvas, strict SVG admission, and isolated IDs remain the defaults.
-Changing Cargo features selects available rendering capabilities; it does not select a different
-SVG pipeline.
+`pipeline = "parity"` selects the default processing mode. The default build emits
+`NativeCompact` SVG with strict inline validation through `svg-inline-contract` and isolated
+IDs. Enabling `parity-svg` selects the Parity emitter and enables HTML labels and `readable`.
 
 Browsers render Mermaid's native
 `<foreignObject>` labels directly. `readable` deliberately adds SVG `<text>` fallbacks alongside
@@ -362,10 +348,8 @@ local-file workflow. It allows 15,000,000 layout work units per diagram and them
 retaining finite source, model, nesting, and SVG limits. Ordinary documentation needs no budget
 configuration. The general library and Web defaults remain `interactive` (14,100,000 units).
 
-Work units measure deterministic admission work, not milliseconds, bytes, or a Mermaid syntax
-limit. Alpha.7 selects ELK for Class and other supported families when compiled in; nested
-namespaces can require more work than the former Dagre default. The native budget is calibrated
-against the registered corpus and nested-Class controls, rather than source lines or node count.
+Work units measure deterministic layout work. Nested namespaces and complex routing can
+cost more than a flat graph of the same size. Class diagrams use Shoal by default.
 
 For an exceptional trusted diagram, increase only the budget named by the diagnostic:
 
@@ -460,7 +444,7 @@ The default `fail = "error"` stops `cargo doc` when source loading, parsing, ren
 
 The default `sanitize = "strict"` uses the renderer's SVG validation before inserting diagrams into
 rustdoc. It checks SVG and embedded HTML resource attributes, scripts, event attributes, and CSS
-URLs, including escaped forms. Safe `<foreignObject>` labels remain available in browser output.
+URLs, including escaped forms. Safe `<foreignObject>` labels require `parity-svg`.
 Disable validation only for deliberate renderer debugging; `sanitize = "off"` trusts the generated
 SVG as raw HTML but still applies SVG ID isolation.
 
@@ -481,19 +465,19 @@ cargo doc --features doc-diagrams
 
 **docs.rs does not render diagrams.** When the dependency is optional, include `features = ["doc-diagrams"]` under `[package.metadata.docs.rs]`.
 
-**A build reports a missing capability.** Math is opt-in in this checkout; add `math` to the
-dependency's features for math labels. With `default-features = false`, add `layout-dagre` (or
-`layout-shoal`) for graph families, `layout-cytoscape` for Architecture/Mindmap, and `layout-elk`
-when the selected layout requires ELK.
+**A build reports a missing capability.** With `default-features = false`, select the diagram
+families, an emitter (`native-compact` or `parity-svg`) and any required layout features.
+Use `layout-shoal` for the default graph layouts. Add `layout-elk` for an explicit ELK
+request and `math` for TeX labels.
 
 **A re-export has no rendered diagram.** The upstream item's macro must expand while the upstream docs are built; a downstream re-export cannot render source that was never expanded.
 
 ## License And Notices
 
-Merman's own code is licensed under either Apache-2.0 or MIT at your option. This checkout's
-default includes `layout-elk` and carries the EPL-2.0 ELK source closure. Disable default features
-and select the required diagram families plus `svg`, `layout-dagre`, and `layout-cytoscape` to omit it. Distribute the matching notices and
-source provenance from [`THIRD_PARTY_NOTICES.md`](https://github.com/Latias94/merman/blob/main/THIRD_PARTY_NOTICES.md)
-with that artifact. Math-enabled builds may also include the OFL-1.1 RaTeX font closure.
+The default `merman-rustdoc` build uses Shoal and NativeCompact. Merman's code is available
+under MIT or Apache-2.0 and this build excludes EPL-2.0 ELK. Only builds with `layout-elk`
+include ELK and require its EPL-2.0 notices and source provenance. See
+[third-party notices](https://github.com/Latias94/merman/blob/main/THIRD_PARTY_NOTICES.md).
+Math-enabled builds may also include OFL-1.1 RaTeX fonts.
 
 The user-facing attribute pattern is inspired by [`aquamarine`](https://github.com/mersinvald/aquamarine). Merman differs by rendering SVG during documentation builds instead of loading Mermaid in the browser.

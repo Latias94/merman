@@ -11,7 +11,7 @@ use merman_render_core::resources::{
 };
 use merman_render_core::text::DeterministicTextMeasurer;
 use merman_render_core::{
-    LayoutEdge, LayoutNode,
+    LayoutEdge, LayoutNode, LayoutPoint,
     svg_css::{SvgDiagramIdProjection, SvgId},
 };
 use merman_theme_contract::v2::{Color, FamilyTheme};
@@ -25,6 +25,7 @@ const BOUNDED_BLOCK_SOURCE: &str = r#"block
   class A branded
 "#;
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn block_shared_rough_protocol_matches_fixed_head_and_following_prng() {
     use merman_render_core::rough_svg::{ops_to_svg_path_d, paths::fixed_head_protocol};
@@ -78,6 +79,31 @@ fn block_shared_rough_protocol_matches_fixed_head_and_following_prng() {
                 "following HEAD PRNG differs for seed={seed}"
             );
         }
+    }
+}
+
+#[cfg(not(feature = "rough-svg"))]
+#[test]
+fn block_requires_rough_svg_for_hand_drawn_and_parity_shapes() {
+    for source in [
+        "---\nconfig: {look: handDrawn}\n---\nblock\nA\n",
+        "block\nA([\"Stadium\"])\n",
+        "block\nA>\"Odd\"]\n",
+    ] {
+        let result = render_block_direct(
+            source,
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+            None,
+            (false, None),
+            |_| {},
+        );
+        assert!(
+            matches!(result, Err(Error::MissingCapability {
+            capability: merman_render_core::RenderCapability::RoughSvg,
+            diagram_type,
+        }) if diagram_type == "block"),
+            "{source}"
+        );
     }
 }
 
@@ -430,7 +456,7 @@ fn classic_box_inline_style_overrides_prepared_class_css() {
     );
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
 #[test]
 fn classic_hand_drawn_composites_use_redux_paint_and_layered_caption_ink() {
     let source = r##"---

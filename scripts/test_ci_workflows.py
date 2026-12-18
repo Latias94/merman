@@ -303,7 +303,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("Test Rustdoc family subsets", feature)
         self.assertIn("Test representative ASCII public contracts", feature)
         self.assertIn(
-            "--features diagram-flowchart,layout-dagre,png,platform-system-font-default --test native_fonts_contract",
+            "--features parity-svg,rough-svg,diagram-flowchart,layout-dagre,png,platform-system-font-default --test native_fonts_contract",
             core,
         )
         self.assertIn(
@@ -314,22 +314,22 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         fontconfig = core.split("- name: Test automatic Fontconfig fallback on Linux\n", 1)[1].split("\n      - ", 1)[0]
         self.assertIn("if: runner.os == 'Linux'", fontconfig)
         self.assertIn(
-            "-p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --test linux_fontconfig",
+            "-p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf --test linux_fontconfig",
             fontconfig,
         )
-        self.assertIn("diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract", fontconfig)
+        self.assertIn("parity-svg,rough-svg,diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract", fontconfig)
         self.assertIn("test(=fontconfig_availability_controls_automatic_fallback)", fontconfig)
         android_font_query = feature.split("- name: Check Android platform font query compilation\n", 1)[1].split("\n      - ", 1)[0]
         self.assertIn("if: matrix.shard == 3", android_font_query)
         self.assertIn("rustup target add aarch64-linux-android", android_font_query)
         self.assertIn("-p fonttide --all-features --lib --tests --target aarch64-linux-android", android_font_query)
-        self.assertIn("-p merman --features experimental-system-font-query --target aarch64-linux-android", android_font_query)
+        self.assertIn("-p merman --features platform-font-query --target aarch64-linux-android", android_font_query)
         ios_font_query = core.split("- name: Check iOS platform font query compilation on macOS\n", 1)[1].split("\n      - ", 1)[0]
         self.assertIn("if: runner.os == 'macOS'", ios_font_query)
         self.assertIn("rustup target add aarch64-apple-ios aarch64-apple-ios-sim", ios_font_query)
         self.assertIn("-p fonttide --all-features --lib --tests --target aarch64-apple-ios", ios_font_query)
         self.assertIn("-p fonttide --all-features --lib --tests --target aarch64-apple-ios-sim", ios_font_query)
-        self.assertIn("-p merman --features experimental-system-font-query --target aarch64-apple-ios", ios_font_query)
+        self.assertIn("-p merman --features platform-font-query --target aarch64-apple-ios", ios_font_query)
         self.assertIn("verify_v2_presets.py --check-colors", theme)
         self.assertIn("-p merman-theme-contract --test theme_v2", theme)
         self.assertIn("Test native theme consumers", theme)
@@ -369,7 +369,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         build = steps["Build CLI for the Shoal stress corpus"]
         self.assertEqual(build.split("run: >-\n", 1)[1].split(), [
             "cargo", "build", "--locked", "-p", "merman-cli", "--bin", "merman-cli",
-            "--no-default-features", "--features", "all-diagrams,layout-shoal,native-fonts",
+            "--no-default-features", "--features", "all-diagrams,layout-shoal,native-fonts,parity-svg,rough-svg",
         ])
         self.assertNotIn("\n        if:", build)
         audit = steps["Audit the Shoal stress corpus"]
@@ -391,7 +391,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertNotIn("\n        if:", profiles)
         self.assertEqual(profiles.split("run: >-\n", 1)[1].split(), [
             "cargo", "nextest", "run", "--locked", "-p", "merman", "--no-default-features",
-            "--features", "all-diagrams,layout-shoal,native-compact,svg",
+            "--features", "all-diagrams,layout-shoal,native-compact,svg,parity-svg,rough-svg",
             "--test", "shoal_profiles_matrix", "--cargo-quiet",
         ])
 
@@ -615,7 +615,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
             (
                 "build-test",
                 "Install Linux font build dependencies and test fonts",
-                "cargo nextest run --locked -p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --cargo-quiet",
+                "cargo nextest run --locked -p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf --cargo-quiet",
             ),
             (
                 "shoal-stress",

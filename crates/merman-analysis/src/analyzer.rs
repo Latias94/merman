@@ -426,6 +426,20 @@ impl Analyzer {
         Self::with_options(AnalysisOptions::default())
     }
 
+    /// Creates an analyzer with explicit analysis options and an input compatibility policy.
+    pub fn with_options_and_policy(
+        options: AnalysisOptions,
+        policy: merman_model::config::CompatibilityPolicy,
+    ) -> Self {
+        Self {
+            backend: AnalysisBackend::Semantic(
+                semantic_parser_from_options(&options).with_compatibility_policy(policy),
+            ),
+            options,
+            environment_identity: AnalysisEnvironmentIdentity::new(),
+        }
+    }
+
     pub fn with_options(options: AnalysisOptions) -> Self {
         let backend = AnalysisBackend::Semantic(semantic_parser_from_options(&options));
         Self {

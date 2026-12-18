@@ -109,6 +109,29 @@ test("emitted policy fails closed on missing entries and ambiguous WASM ownershi
     inspectPlaygroundEmittedGraph(missingOwner).violations.join("\n"),
     /found 0/u,
   );
+
+  const withLanguageWorker = validManifest();
+  withLanguageWorker["_worker_assets/merman-language.worker.js"] = {
+    src: PLAYGROUND_BUILD_SOURCES.languageWorker,
+    file: "assets/merman-language.worker.js",
+    assets: ["assets/engine.wasm"],
+    isWorker: true,
+    isWorkerEntry: true,
+  };
+  assert.deepEqual(inspectPlaygroundEmittedGraph(withLanguageWorker).violations, []);
+
+  const unexpectedWorker = validManifest();
+  unexpectedWorker["_worker_assets/mermaid-syntax.worker.js"] = {
+    src: "src/editor/mermaid-syntax.worker.ts",
+    file: "assets/mermaid-syntax.worker.js",
+    assets: ["assets/engine.wasm"],
+    isWorker: true,
+    isWorkerEntry: true,
+  };
+  assert.match(
+    inspectPlaygroundEmittedGraph(unexpectedWorker).violations.join("\n"),
+    /worker ownership/u,
+  );
 });
 
 function validManifest() {

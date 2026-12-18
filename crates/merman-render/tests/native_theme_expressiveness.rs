@@ -533,7 +533,7 @@ fn source_paint_still_overrides_ordinal_colors() {
 #[test]
 fn block_html_paragraphs_inherit_the_paired_card_ink_only_on_ordinal_nodes() {
     let svg = render(
-        "---\nconfig: {layout: dagre, htmlLabels: true}\n---\n\
+        "---\nconfig: {htmlLabels: true}\n---\n\
          block\ncolumns 2\nA[\"Ordinal card\"] B[\"Authored card\"]\n\
          style B fill:#112244,color:#F0E1D2\n",
         ordinal_theme(),

@@ -1,29 +1,36 @@
 //! Flowchart v2 subroutine shape.
 
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::{
+    ops_to_svg_path_d,
+    paths::{
+        RoughGeometryTarget, RoughPathPair, prepare_hachure_rect,
+        roughjs_prepare_hand_drawn_line_path,
+    },
+};
 use std::fmt::Write as _;
 
-use merman_render_core::{
-    number_format::canonical_number as fmt_display,
-    rough_svg::{
-        ops_to_svg_path_d,
-        paths::{
-            RoughGeometryTarget, RoughPathPair, prepare_hachure_rect,
-            roughjs_prepare_hand_drawn_line_path,
-        },
-    },
-    svg_output::SvgOutput,
-};
+use merman_render_core::{number_format::canonical_number as fmt_display, svg_output::SvgOutput};
 
-use super::{NodeBodyGeometry, NodeBodySvg, OptionalStyleAttr, escape_attr};
+#[cfg(feature = "rough-svg")]
+use super::{NodeBodyGeometry, escape_attr};
+use super::{NodeBodySvg, OptionalStyleAttr};
 
 use crate::classic_geometry::{FRAME_WIDTH, inner_width};
+#[cfg(feature = "rough-svg")]
 const HAND_DRAWN_FILL_WEIGHT: f32 = 1.5;
+#[cfg(feature = "rough-svg")]
 const HAND_DRAWN_HACHURE_GAP: f32 = 1.5;
+#[cfg(feature = "rough-svg")]
 const HAND_DRAWN_ROUGHNESS: f32 = 0.7;
 
-pub fn write_subroutine(out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>) {
+pub fn write_subroutine(
+    out: &mut impl SvgOutput,
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_mut))] mut body: NodeBodySvg<'_>,
+) {
     let total_w = body.geometry.width.max(1.0);
     let h = body.geometry.height.max(1.0);
+    #[cfg(feature = "rough-svg")]
     if body.geometry.hand_drawn
         && let Some(((fill, outline), side_strokes)) = body.timed_rough(|geometry| {
             let target = RoughGeometryTarget::Svg;
@@ -104,6 +111,7 @@ pub(super) fn silhouette(width: f64, height: f64, hand_drawn: bool) -> kurbo::Re
     kurbo::Rect::from_center_size((0.0, 0.0), (width, height.max(1.0)))
 }
 
+#[cfg(feature = "rough-svg")]
 fn write_outline(out: &mut impl SvgOutput, body: &NodeBodySvg<'_>, path: &str) {
     let _ = write!(
         out,
@@ -115,6 +123,7 @@ fn write_outline(out: &mut impl SvgOutput, body: &NodeBodySvg<'_>, path: &str) {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 pub fn advance_subroutine(geometry: NodeBodyGeometry<'_>) {
     if geometry.hand_drawn {
         let width = geometry.width.max(1.0);
@@ -126,6 +135,7 @@ pub fn advance_subroutine(geometry: NodeBodyGeometry<'_>) {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 fn prepare_frame(
     geometry: &NodeBodyGeometry<'_>,
     target: RoughGeometryTarget,
@@ -147,6 +157,7 @@ fn prepare_frame(
     )
 }
 
+#[cfg(feature = "rough-svg")]
 fn prepare_side_strokes(
     geometry: &NodeBodyGeometry<'_>,
     target: RoughGeometryTarget,

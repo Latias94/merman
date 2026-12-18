@@ -216,6 +216,11 @@ controlled_projection!(
     crate::families::tree_view::TreeViewDiagramModel,
     crate::families::tree_view::compat::project_controlled
 );
+#[cfg(feature = "diagram-json")]
+controlled_projection!(
+    crate::families::json::JsonDiagramModel,
+    crate::families::json::compat::project_controlled
+);
 
 #[cfg(feature = "diagram-ishikawa")]
 controlled_projection!(
@@ -612,6 +617,10 @@ impl RenderSemanticModel {
             }
             #[cfg(feature = "diagram-tree-view")]
             Self::TreeView(model) => {
+                model.compatibility_json_with_context_controlled(meta, context, &control)
+            }
+            #[cfg(feature = "diagram-json")]
+            Self::Json(model) => {
                 model.compatibility_json_with_context_controlled(meta, context, &control)
             }
             #[cfg(feature = "diagram-ishikawa")]

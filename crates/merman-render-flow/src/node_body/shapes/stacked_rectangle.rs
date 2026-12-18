@@ -1,14 +1,13 @@
 //! Flowchart v2 stacked rectangle shape.
 
-use merman_render_core::{
-    number_format::canonical_number as fmt,
-    rough_svg::closed_path_d_from_points as path_from_points,
-    rough_svg::paths::RoughGeometryTarget, svg_output::SvgOutput,
-};
+use crate::node_body::closed_path_d_from_points as path_from_points;
+#[cfg(feature = "rough-svg")]
+use crate::node_body::prepare_node_path;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::RoughGeometryTarget;
+use merman_render_core::{number_format::canonical_number as fmt, svg_output::SvgOutput};
 
-use super::super::{
-    NodeBodyGeometry, NodeBodySvg, OptionalStyleAttr, escape_attr, prepare_node_path,
-};
+use super::super::{NodeBodyGeometry, NodeBodySvg, OptionalStyleAttr, escape_attr};
 
 fn write_stacked_rectangle_path_group(
     out: &mut impl SvgOutput,
@@ -126,6 +125,7 @@ impl StackedRectangleGeometry {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(
     geometry: NodeBodyGeometry<'_>,
     neo: bool,

@@ -1,13 +1,14 @@
 //! Flowchart v2 stacked document.
 
-use merman_render_core::{
-    number_format::canonical_number as fmt, rough_svg::paths::RoughGeometryTarget,
-    svg_output::SvgOutput,
-};
+#[cfg(feature = "rough-svg")]
+use crate::node_body::prepare_node_path;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::RoughGeometryTarget;
+use merman_render_core::{number_format::canonical_number as fmt, svg_output::SvgOutput};
 
-use super::super::{
-    NodeBodyGeometry, NodeBodySvg, PathLayerStyles, escape_attr, prepare_node_path,
-};
+#[cfg(feature = "rough-svg")]
+use super::super::NodeBodyGeometry;
+use super::super::{NodeBodySvg, PathLayerStyles, escape_attr};
 use super::path_from_points;
 
 pub struct StackedDocumentBody {
@@ -49,6 +50,7 @@ impl StackedDocumentBody {
         out.push_str("</g></g>");
     }
 
+    #[cfg(feature = "rough-svg")]
     pub fn advance_rough_geometry(self, geometry: NodeBodyGeometry<'_>) {
         let target = RoughGeometryTarget::Query;
         for path in [&self.outer_path, &self.inner_path] {

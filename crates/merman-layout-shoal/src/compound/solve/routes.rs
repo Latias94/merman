@@ -4,7 +4,9 @@ mod channels;
 
 use super::*;
 use crate::compound::clearance::Corridor;
+use crate::flat::curve::{self, ARC_STEPS, ArcTable};
 use crate::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
+use crate::scratch::clear_reserve;
 use crate::work::push;
 use crate::{MarkerMetrics, Options, RoutingStyle};
 use fit_title::blocks;
@@ -1300,6 +1302,84 @@ fn rect_seg_dist(rect: Rect, a: Point, b: Point) -> f64 {
     best
 }
 
+struct CaptionLeg {
+    host: usize,
+    start: f64,
+    length: f64,
+    samples: Option<usize>,
+}
+
+impl CaptionLeg {
+    fn anchor(
+        &self,
+        route: &[RoutePoint],
+        arcs: &[ArcTable],
+        distance: f64,
+        style: RoutingStyle,
+    ) -> curve::Anchor {
+        let t = self.samples.map_or_else(
+            || distance / self.length,
+            |i| curve::parameter(&arcs[i], distance),
+        );
+        curve::anchor(
+            route[self.host],
+            route[self.host + 1],
+            t,
+            style,
+            distance / self.length,
+        )
+    }
+}
+
+/// Sample diagonal legs once for both detachment testing and arc inversion.
+fn caption_path(
+    route: &[RoutePoint],
+    style: RoutingStyle,
+    current: Rect,
+    gap: f64,
+    segs: &mut Vec<CaptionLeg>,
+    arcs: &mut Vec<ArcTable>,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<f64>> {
+    segs.clear();
+    arcs.clear();
+    let mut total = 0.;
+    for (host, pair) in route.windows(2).enumerate() {
+        work.visit(1)?;
+        let (a, b) = (pair[0], pair[1]);
+        let mut distance = f64::INFINITY;
+        let (length, samples) = if style == RoutingStyle::Curved && a.x != b.x && a.y != b.y {
+            work.visit(ARC_STEPS)?;
+            let arc = curve::sample_leg(a, b, style, |p, q| {
+                distance = distance.min(rect_seg_dist(current, p, q));
+            });
+            let slot = arcs.len();
+            push(arcs, arc)?;
+            (arc[ARC_STEPS], Some(slot))
+        } else {
+            distance = rect_seg_dist(current, point(a), point(b));
+            ((b.x - a.x).hypot(b.y - a.y), None)
+        };
+        if distance <= gap + 6. {
+            return Ok(None);
+        }
+        if length > 1e-6 && length.is_finite() {
+            work.visit(1)?;
+            push(
+                segs,
+                CaptionLeg {
+                    host,
+                    start: total,
+                    length,
+                    samples,
+                },
+            )?;
+            total += length;
+        }
+    }
+    Ok((total > 0. && total.is_finite()).then_some(total))
+}
+
 /// Straighten unpinned (`Auto`) group-proxy contacts whose flat route immediately jogs
 /// perpendicularly onto a corridor already within the group face, eliminating spurious
 /// jog crossings around sibling stitched child ports.
@@ -1622,10 +1702,13 @@ pub(super) fn finish(
         &title_jogs,
         work,
     )?;
-    // Rehome detached border captions onto or beside their own route's longest clear segment.
+    // Rehome detached captions only after channels and terminal seats are fixed.
     let gap = options.spacing.edge.max(4.0);
     let mut rehome_scene = None;
     let mut rehomed = false;
+    let mut segs = Vec::new();
+    let mut seg_order = Vec::new();
+    let mut arcs = Vec::new();
     for i in 0..wires.len() {
         work.visit(1)?;
         let (Some(sz), Some(cur_c), Some(box_slot)) =
@@ -1637,53 +1720,83 @@ pub(super) fn finish(
             continue;
         }
         let cur_r = centered(cur_c, sz);
-        let min_d = legs[i]
-            .points
-            .windows(2)
-            .map(|s| rect_seg_dist(cur_r, point(s[0]), point(s[1])))
-            .fold(f64::INFINITY, f64::min);
-        if min_d <= gap + 6.0 {
+        let route = &legs[i].points;
+        let Some(total) = caption_path(
+            route,
+            options.routing,
+            cur_r,
+            gap,
+            &mut segs,
+            &mut arcs,
+            work,
+        )?
+        else {
             continue;
-        }
-        let mut segs = reserved(legs[i].points.len() - 1)?;
-        for (seg, pair) in legs[i].points.windows(2).enumerate() {
-            let (a, b) = (point(pair[0]), point(pair[1]));
-            let len = (b.x - a.x).hypot(b.y - a.y);
-            if len > 1e-6 && len.is_finite() {
-                segs.push((len, seg, a, b));
-            }
-        }
-        let mut seg_order = reserved(segs.len())?;
+        };
+        let curved = options.routing == RoutingStyle::Curved;
+        clear_reserve(&mut seg_order, segs.len())?;
         seg_order.extend(0..segs.len());
-        work.sort(&mut seg_order, |&a, &b| {
-            segs[b]
-                .0
-                .total_cmp(&segs[a].0)
-                .then(segs[a].1.cmp(&segs[b].1))
-        })?;
+        if !curved {
+            work.sort(&mut seg_order, |&a, &b| {
+                segs[b].length.total_cmp(&segs[a].length).then(a.cmp(&b))
+            })?;
+        }
         let mut chosen = None;
+        let mut best = None;
         'search: for beside in [false, true] {
             for &idx in &seg_order {
-                let (len, host, a, b) = segs[idx];
+                work.visit(1)?;
+                let leg = &segs[idx];
+                let host = leg.host;
+                let len = leg.length;
+                let (a, b) = (route[host], route[host + 1]);
                 let (dx, dy) = (b.x - a.x, b.y - a.y);
-                let horiz = dy.abs() <= dx.abs();
+                let projected =
+                    |v: Point| (v.x.abs() * sz.width + v.y.abs() * sz.height) * 0.5 + gap;
                 let inset = if beside {
-                    0.0
+                    0.
                 } else {
-                    (dx.abs() / len * (sz.width * 0.5) + dy.abs() / len * (sz.height * 0.5) + gap)
-                        / len
+                    let middle = leg.anchor(route, &arcs, len * 0.5, options.routing);
+                    projected(middle.tangent) / len
                 };
                 if inset > 0.5 {
                     continue;
                 }
-                let mag = if horiz { sz.height } else { sz.width } * 0.5 + gap;
-                let offs: &[f64] = if beside { &[mag, -mag] } else { &[0.0] };
-                for frac in [0.5_f64, 0.35, 0.65] {
-                    let t = frac.clamp(inset, 1.0 - inset);
-                    let base = Point {
-                        x: a.x + dx * t,
-                        y: a.y + dy * t,
+                // Keep local alternatives on every leg, including short legs
+                // outside the optical window when the midpoint is obstructed.
+                let fractions = curve::OPTICAL_FRACTIONS
+                    .into_iter()
+                    .take(if curved {
+                        curve::OPTICAL_FRACTIONS.len()
+                    } else {
+                        0
+                    })
+                    .map(|f| (f * total - leg.start) / len)
+                    .filter(|f| (0.0..=1.0).contains(f))
+                    .chain([0.5, 0.35, 0.65]);
+                for fraction in fractions {
+                    work.visit(1)?;
+                    let t = fraction.clamp(inset, 1. - inset);
+                    let distance = t * len;
+                    let (base, horiz, bend) = if curved {
+                        let anchor = leg.anchor(route, &arcs, distance, options.routing);
+                        (
+                            anchor.at,
+                            anchor.tangent.y.abs() <= anchor.tangent.x.abs(),
+                            (projected(anchor.tangent) - anchor.bend_room).max(0.),
+                        )
+                    } else {
+                        (
+                            Point {
+                                x: a.x + dx * t,
+                                y: a.y + dy * t,
+                            },
+                            dy.abs() <= dx.abs(),
+                            0.,
+                        )
                     };
+                    let mag = if horiz { sz.height } else { sz.width } * 0.5 + gap;
+                    let offs: &[f64] = if beside { &[mag, -mag] } else { &[0.0] };
                     for &off in offs {
                         work.visit(1)?;
                         let shift = |v: f64| {
@@ -1707,6 +1820,15 @@ pub(super) fn finish(
                                 ..base
                             }
                         };
+                        let score = (
+                            (leg.start + distance - total * 0.5).abs(),
+                            bend,
+                            off.abs(),
+                            (center.x - cur_c.x).hypot(center.y - cur_c.y),
+                        );
+                        if best.is_some_and(|old| score >= old) {
+                            continue;
+                        }
                         let fp = centered(
                             center,
                             Size {
@@ -1732,10 +1854,16 @@ pub(super) fn finish(
                         };
                         if sc.clear(fp, Some(box_slot), (!beside).then_some((i, host)), work)? {
                             chosen = Some(center);
-                            break 'search;
+                            best = Some(score);
+                            if !curved || score.0 == 0. && score.1 == 0. && !beside {
+                                break 'search;
+                            }
                         }
                     }
                 }
+            }
+            if chosen.is_some() {
+                break;
             }
         }
         if let Some(center) = chosen {
@@ -1777,6 +1905,47 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn detached_caption_uses_the_sweep_instead_of_its_chord() {
+        let route = [
+            RoutePoint::new(20., 20., Axis::Vertical),
+            RoutePoint::new(200., 220., Axis::Vertical),
+        ];
+        let mut legs = Vec::new();
+        let mut arcs = Vec::new();
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let style = RoutingStyle::Curved;
+        let length = caption_path(
+            &route,
+            style,
+            rect(240., 10., 20., 10.),
+            4.,
+            &mut legs,
+            &mut arcs,
+            &mut work,
+        )
+        .unwrap()
+        .unwrap();
+        let chosen = legs[0].anchor(&route, &arcs, 0.35 * length, style).at;
+        let chord = Point { x: 83., y: 90. };
+        let controls = crate::sweep_controls(point(route[0]), route[1], 1.);
+        let distance = |p: Point| {
+            (0..=10000)
+                .map(|i| {
+                    let t = i as f64 / 10000.;
+                    let u = 1. - t;
+                    let cubic = |[a, b, c, d]: [f64; 4]| {
+                        a * u * u * u + 3. * b * t * u * u + 3. * c * t * t * u + d * t * t * t
+                    };
+                    (p.x - cubic(controls.map(|q| q.x))).hypot(p.y - cubic(controls.map(|q| q.y)))
+                })
+                .fold(f64::INFINITY, f64::min)
+        };
+        assert!(distance(chord) > 5.);
+        assert!(distance(chosen) < 0.02);
     }
 
     fn path_len(points: &[RoutePoint]) -> f64 {

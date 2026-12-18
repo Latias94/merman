@@ -1,14 +1,55 @@
 //! Complete Block reading records without recursive subtree or per-field flattening.
 
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub(crate) fn render_primary(
+    model: &merman_model::families::block::BlockDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    merman_ascii_graph::render_block_diagram_with_execution(model, options, ctx.execution)
+        .map(RenderedPrimary::diagrammatic)
+}
+
+pub(crate) fn render_fallback(
+    model: &merman_model::families::block::BlockDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    let mut doc = ctx.reading()?;
+    let arrow =
+        merman_ascii_core::primitives::Glyphs::new(&ctx.family.policies.options).solid_arrow;
+    for (index, node) in model.blocks_flat.iter().enumerate() {
+        if Some(index) != model.root && node.block_type != "space" {
+            doc.line(&format!("{} {}", node.id, node.label))?;
+        }
+    }
+    for edge in &model.edges {
+        doc.line(&format!(
+            "{} {arrow} {} {}",
+            edge.start, edge.end, edge.label
+        ))?;
+    }
+    doc.finish()
+}
+
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(test)]
+use super::Result;
+#[cfg(test)]
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
-use super::{AsciiDiagram, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
+#[cfg(test)]
 use serde::Serialize;
 
 #[derive(Serialize)]
 #[serde(transparent)]
+#[cfg(test)]
 struct OptionalJsNumber(#[serde(with = "merman_model::number::serde_optional_number")] Option<f64>);
 
+#[cfg(test)]
 pub(super) fn write_if_block(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,

@@ -6,15 +6,16 @@ use super::bounds::{
 };
 use super::context::{ClassEmitCheckpoint, ClassRenderDetails};
 use super::defs::CLASS_RELATION_CASING_OUTSET;
-use super::defs::{
-    class_marker_name, class_marker_paint_spec, class_native_canonical_marker, mark_class_marker,
-};
+#[cfg(feature = "rough-svg")]
+use super::defs::class_native_canonical_marker;
+use super::defs::{class_marker_name, class_marker_paint_spec, mark_class_marker};
 use super::label::{
     ClassHtmlLabelSpec, class_html_div_style, class_math_html_label, render_class_html_label,
     write_class_svg_edge_text,
 };
 use super::namespace::class_dom_id_allocation_error;
 use super::relation_ink::{ClassEdgeInk, ClassRelationInk};
+#[cfg(feature = "rough-svg")]
 use super::rough::class_rough_hand_drawn_stroke_path_for_svg_path;
 use base64::Engine as _;
 use merman_render_core::entities::decode_entities_minimal_cow;
@@ -74,7 +75,8 @@ pub(super) struct ClassEdgeGroupsRenderContext<'a> {
     pub mermaid_config: Option<&'a merman_model::presentation::PresentationConfig>,
     pub math_renderer: Option<&'a (dyn merman_render_core::math::MathRenderer + Send + Sync)>,
     pub look: &'a str,
-    pub hand_drawn_seed: roughr::core::RoughRandomness,
+    #[cfg(feature = "rough-svg")]
+    pub hand_drawn_seed: merman_render_core::rough_svg::RoughRandomness,
     pub timing: RenderTiming,
     pub uses_elk_adapter_dom: bool,
     pub edge_paths_class: &'static str,
@@ -508,6 +510,9 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
         if let Some(s) = curve_start {
             detail.edge_curve += s.elapsed();
         }
+        #[cfg(not(feature = "rough-svg"))]
+        let rough_d: Option<String> = None;
+        #[cfg(feature = "rough-svg")]
         let rough_d = 'rough: {
             if ctx.look != "handDrawn" && !sketch {
                 break 'rough None;
@@ -1024,6 +1029,7 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             out.checkpoint()?;
         }
         let _ = write!(out, r#"<path d="{}""#, escape_attr_display(render_d));
+        #[cfg(feature = "rough-svg")]
         if uses_canonical_routes && rough_d.is_some() && hopped_d.is_none() {
             let _ = write!(
                 out,

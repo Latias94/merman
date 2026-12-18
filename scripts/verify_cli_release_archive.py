@@ -488,7 +488,6 @@ def _release_capabilities_contract(
         surface,
         capability_ids=set(runtime_ids),
         cargo_features=set(cargo_features),
-        windows=target == "x86_64-pc-windows-msvc",
     )
     _require_exact_json(
         "cli-release expected outputs",

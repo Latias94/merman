@@ -237,7 +237,7 @@ fn acquisition_replays_cancellation_before_io() {
 }
 
 #[cfg(all(
-    feature = "experimental-system-font-query",
+    feature = "platform-font-query",
     any(target_os = "macos", target_os = "windows", target_os = "linux")
 ))]
 #[test]

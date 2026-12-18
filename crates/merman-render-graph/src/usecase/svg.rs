@@ -9,7 +9,9 @@ use super::{
     package_tab_geometry, sanitize_source_label, shoal_html_labels, usecase_diagram_padding,
 };
 use base64::Engine as _;
-use kurbo::{BezPath, Ellipse, ParamCurve, PathSeg, Rect, Shape, Vec2};
+#[cfg(any(feature = "rough-svg", feature = "layout-shoal"))]
+use kurbo::Vec2;
+use kurbo::{BezPath, Ellipse, ParamCurve, PathSeg, Rect, Shape};
 use merman_model::families::usecase::{
     UsecaseActorType, UsecaseAnimation, UsecaseDiagramModel, UsecaseLabelType, UsecaseNodeKind,
     UsecaseRelationshipType,
@@ -31,7 +33,7 @@ use merman_render_core::{
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
     root_svg::{self, RootViewportContext},
-    rough_svg::{constrained_rough_edge_path, operation_randomness},
+    rough_svg::operation_randomness,
     svg_css::SvgId,
     svg_edge_parity::{
         edge_path, line_hops, markers::BaseEdgeMarkerKind, path_numbers::json_stringify_points,
@@ -55,6 +57,8 @@ use std::fmt::Write as _;
 mod canonical;
 #[cfg(feature = "layout-shoal")]
 pub use canonical::UsecasePaintedEdge;
+#[cfg(feature = "native-compact")]
+mod compact;
 #[cfg(feature = "layout-grid")]
 mod grid;
 #[cfg(feature = "layout-layered")]
@@ -62,6 +66,11 @@ mod layered;
 #[cfg(feature = "layout-shoal")]
 mod paint;
 mod shapes;
+#[cfg(feature = "native-compact")]
+pub use compact::with_native_compact_scene;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::constrained_rough_edge_path;
+#[cfg(feature = "rough-svg")]
 mod sketch;
 #[cfg(all(test, feature = "layout-shoal"))]
 mod tests;
@@ -90,6 +99,8 @@ pub struct UsecaseSvgContext<'a> {
     operation: &'a OperationContext,
     native_theme: Option<&'a FamilyTheme>,
     icon_registry: Option<&'a IconRegistry>,
+    #[cfg(feature = "native-compact")]
+    compact_canvas_background: Option<merman_theme_contract::v2::Color>,
     #[cfg(feature = "layout-shoal")]
     canonical: Option<UsecaseCanonicalSvg<'a>>,
 }
@@ -110,6 +121,8 @@ impl<'a> UsecaseSvgContext<'a> {
             operation,
             native_theme,
             icon_registry,
+            #[cfg(feature = "native-compact")]
+            compact_canvas_background: None,
             #[cfg(feature = "layout-shoal")]
             canonical: None,
         }
@@ -118,6 +131,15 @@ impl<'a> UsecaseSvgContext<'a> {
     #[cfg(feature = "layout-shoal")]
     pub fn with_canonical(mut self, canonical: UsecaseCanonicalSvg<'a>) -> Self {
         self.canonical = Some(canonical);
+        self
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub fn with_canvas_background(
+        mut self,
+        color: Option<merman_theme_contract::v2::Color>,
+    ) -> Self {
+        self.compact_canvas_background = color;
         self
     }
 }
@@ -797,6 +819,12 @@ pub fn render_usecase_diagram_svg_model(
     let diagram_id = options.diagram_id;
     let cfg = config;
     let css_binding = &prepared.measured.css;
+    crate::require_rough_svg(
+        "usecase",
+        css_binding.look == "handDrawn"
+            || css_binding.edge_look == "handDrawn"
+            || css_binding.sketches_edges(),
+    )?;
     let native = options.native_theme;
     let layout = prepared.layout();
     let geometry: HashMap<_, _> = layout
@@ -979,6 +1007,7 @@ pub fn render_usecase_diagram_svg_model(
             depth.push((index, silhouette, (node.x, node.y)));
         }
     }
+    #[cfg(feature = "rough-svg")]
     let sketch_shapes = ((uses_canonical || native.is_some()) && css_binding.look == "handDrawn")
         .then(|| sketch::UsecaseSketch {
             work_meter: options.work_meter,
@@ -1127,7 +1156,10 @@ pub fn render_usecase_diagram_svg_model(
         config,
         uses_canonical,
         uses_grid && native.is_none(),
+        #[cfg(feature = "rough-svg")]
         sketch_shapes.is_some(),
+        #[cfg(not(feature = "rough-svg"))]
+        false,
     )?;
     // Mermaid emits marker wrappers that are observable in strict SVG DOM parity.
     out.push_str("<g>");
@@ -1287,9 +1319,11 @@ pub fn render_usecase_diagram_svg_model(
                     (tab_left, top),
                     (tab_width, tab_height),
                     &plan.source_style,
+                    #[cfg(feature = "rough-svg")]
                     sketch_shapes
                         .as_ref()
                         .map(|sketch| (sketch, node.id.as_str())),
+                    #[cfg(feature = "rough-svg")]
                     Vec2::ZERO,
                 )?;
             }
@@ -1305,9 +1339,11 @@ pub fn render_usecase_diagram_svg_model(
             (left, top + body_inset),
             (node.width, height - body_inset),
             &plan.source_style,
+            #[cfg(feature = "rough-svg")]
             sketch_shapes
                 .as_ref()
                 .map(|sketch| (sketch, node.id.as_str())),
+            #[cfg(feature = "rough-svg")]
             Vec2::ZERO,
         )?;
         if uses_canonical {
@@ -1613,6 +1649,7 @@ pub fn render_usecase_diagram_svg_model(
         });
         #[cfg(not(feature = "layout-shoal"))]
         let (data_points, path) = legacy();
+        #[cfg(feature = "rough-svg")]
         let rough = if let Some(randomness) = sketch.as_ref().filter(|_| !path.is_empty()) {
             Some(constrained_rough_edge_path(
                 &path,
@@ -1623,7 +1660,10 @@ pub fn render_usecase_diagram_svg_model(
         } else {
             None
         };
+        #[cfg(feature = "rough-svg")]
         let path = rough.as_deref().unwrap_or(&path);
+        #[cfg(not(feature = "rough-svg"))]
+        let path = path.as_ref();
         if !uses_canonical && let Some(solver) = &mut scene_viewport {
             include_native_edge_paint(
                 solver,
@@ -1862,7 +1902,7 @@ pub fn render_usecase_diagram_svg_model(
             escape_attr(&classes),
             path
         );
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
         let _ = write!(
             out,
             "{}",
@@ -2160,6 +2200,7 @@ pub fn render_usecase_diagram_svg_model(
                 canonical: uses_canonical,
                 #[cfg(feature = "layout-shoal")]
                 actor_caption,
+                #[cfg(feature = "rough-svg")]
                 sketch: sketch_shapes.as_ref(),
             },
         )?;
@@ -2182,6 +2223,7 @@ pub fn render_usecase_diagram_svg_model(
         look.defs.write_gradient(&mut out, diagram_id)?;
     }
     let document = if let Some(mut solver) = scene_viewport {
+        #[cfg(feature = "rough-svg")]
         if let Some(rough) = sketch_shapes
             .as_ref()
             .and_then(|sketch| sketch.bounds.get())

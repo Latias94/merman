@@ -12,7 +12,8 @@ use merman_ascii_core::{
 };
 
 #[cfg(feature = "diagram-sequence")]
-mod sequence;
+#[doc(hidden)]
+pub mod sequence;
 #[cfg(feature = "diagram-zenuml")]
 mod zenuml;
 

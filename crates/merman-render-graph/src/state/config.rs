@@ -3,9 +3,9 @@
 use super::StateNode;
 #[cfg(feature = "layout-shoal")]
 use merman_model::presentation::PresentationConfig;
-use merman_render_core::config::{
-    ConfigLookup, HandDrawnSeedPolicy, ResolvedRootConfig, config_f64, config_f64_css_px,
-};
+#[cfg(any(feature = "rough-svg", feature = "layout-shoal", test))]
+use merman_render_core::config::HandDrawnSeedPolicy;
+use merman_render_core::config::{ConfigLookup, ResolvedRootConfig, config_f64, config_f64_css_px};
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::graph_layout::ResolvedMetric;
 use merman_render_core::graph_layout::{Direction, direction_from_rank};
@@ -144,6 +144,7 @@ impl<'a> StateConfigView<'a> {
                 .unwrap_or(true),
             title_top_margin: self.title_top_margin(),
             diagram_look: compatibility.diagram_look().to_string(),
+            #[cfg(any(feature = "rough-svg", feature = "layout-shoal", test))]
             hand_drawn_seed: self
                 .root
                 .hand_drawn_seed_or_zero(HandDrawnSeedPolicy::JsonNumber),
@@ -152,6 +153,7 @@ impl<'a> StateConfigView<'a> {
             label_min_width: self.state_label_min_width(),
             state_padding: self.state_padding() * compatibility.native_layout_scale[0],
             security_level_loose: self.root.is_security_level_loose(),
+            navigation_security: self.root.navigation_security(),
         }
     }
 
@@ -272,12 +274,14 @@ pub(crate) struct StateRenderSettings {
     pub(crate) use_max_width: bool,
     pub(crate) title_top_margin: f64,
     pub(crate) diagram_look: String,
+    #[cfg(any(feature = "rough-svg", feature = "layout-shoal", test))]
     pub(crate) hand_drawn_seed: f64,
     pub(crate) html_labels: bool,
     pub(crate) html_label_wrapping_width: f64,
     pub(crate) label_min_width: f64,
     pub(crate) state_padding: f64,
     pub(crate) security_level_loose: bool,
+    pub(crate) navigation_security: merman_render_core::svg_security::MermaidNavigationSecurity,
 }
 
 fn state_wrap_mode(html_labels: bool) -> WrapMode {

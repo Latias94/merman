@@ -17,7 +17,8 @@ fn mindmap_br_variants_031_preserves_multiline_label_geometry() {
                         ..Default::default()
                     },
                     ..Default::default()
-                },
+                }
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
             )
             .with_parse_options(merman::ParseOptions::strict()),
         )

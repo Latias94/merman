@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 use super::*;
 
 fn translation(node: roxmltree::Node<'_, '_>) -> [f64; 2] {
@@ -129,7 +130,12 @@ subgraph Outer[Outer section]
     InnerStart[Draft] -->|Inner link| InnerEnd[Ship]
   end
 end";
-    let parity = render_with_config(&config, body, SvgRequest::default()).unwrap();
+    let parity = render_with_config(
+        &config,
+        body,
+        SvgRequest::default().with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+    )
+    .unwrap();
     let compact = render_with_config(&config, body, compact_request()).unwrap();
     let parity = roxmltree::Document::parse(&parity).unwrap();
     let compact = roxmltree::Document::parse(&compact).unwrap();
@@ -185,7 +191,11 @@ subgraph Outer
   b --> c
 end
 c -->|Parent| Outer";
-    let parity = render(body, SvgRequest::default()).unwrap();
+    let parity = render(
+        body,
+        SvgRequest::default().with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+    )
+    .unwrap();
     let compact = render(body, compact_request()).unwrap();
     let parity = roxmltree::Document::parse(&parity).unwrap();
     let compact = roxmltree::Document::parse(&compact).unwrap();
@@ -208,7 +218,13 @@ end";
         #[cfg(feature = "layout-shoal")]
         ("Shoal", SHOAL_CONFIG),
     ] {
-        let parity_svg = render_with_config(config, body, SvgRequest::default()).unwrap();
+        let parity_svg = render_with_config(
+            config,
+            body,
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+        )
+        .unwrap();
         let compact_svg = render_with_config(config, body, compact_request())
             .unwrap_or_else(|error| panic!("{backend}: {error}"));
         let parity = roxmltree::Document::parse(&parity_svg).unwrap();
@@ -309,6 +325,7 @@ fn compact_flowchart_subgraphs_keep_native_container_form_and_depth_order() {
         .unwrap();
     let body = "flowchart LR\nsubgraph Group[Delivery]\nA[Plan] --> B[Ship]\nend";
     let themed = SvgRequest::default()
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
         .with_native_theme(ThemeSelection::compiled(theme))
         .with_background(Color::TRANSPARENT);
     let parity_svg = render(body, themed.clone()).unwrap();
@@ -360,7 +377,12 @@ fn compact_flowchart_subgraphs_keep_the_classic_shoal_inline_palette_fill() {
         "  theme: redux-color\n  themeVariables:\n    clusterBkg: '#123456'\n    bkgColorArray: ['#F0ABC0']\n    borderColorArray: ['#654321']\n  flowchart:",
     );
     let body = "flowchart LR\nsubgraph Group[Delivery]\nA[Plan] --- B[Ship]\nend";
-    let parity = render_with_config(&config, body, SvgRequest::default()).unwrap();
+    let parity = render_with_config(
+        &config,
+        body,
+        SvgRequest::default().with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+    )
+    .unwrap();
     let compact = render_with_config(&config, body, compact_request()).unwrap();
     let parity = roxmltree::Document::parse(&parity).unwrap();
     let compact = roxmltree::Document::parse(&compact).unwrap();

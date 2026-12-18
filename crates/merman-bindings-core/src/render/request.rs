@@ -1,6 +1,14 @@
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 use crate::common::BindingExportResourceOptions;
-#[cfg(test)]
+#[cfg(all(
+    test,
+    any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    )
+))]
 use crate::common::BindingResourceLimitCause;
 #[cfg(any(
     feature = "png",
@@ -33,11 +41,10 @@ use crate::svg_options::{SvgOutputProfileSelection, ValidatedSvgOverrides};
 pub(super) struct RenderRequestPlan {
     renderer: Renderer,
     layout_backend: Option<LayoutBackendOption>,
+    shoal_preference: ShoalPreference,
     layout_renderers: [OnceLock<Box<Renderer>>; LayoutBackendOption::ALL.len()],
     #[cfg(feature = "native-compact")]
     web_compact: Option<OnceLock<Box<WebCompactRenderers>>>,
-    #[cfg(feature = "native-compact")]
-    web_compact_shoal: bool,
     runtime_policy: merman::model::runtime::RuntimePolicy,
     svg: SvgRequest,
     #[cfg(feature = "draw-list")]
@@ -75,16 +82,13 @@ struct WebCompactRenderers {
 
 #[cfg(feature = "native-compact")]
 impl WebCompactRenderers {
-    fn new(allow_shoal: bool) -> Self {
-        let mut defaults = serde_json::json!({
+    fn new() -> Self {
+        let defaults = serde_json::json!({
             "theme": "default",
             "look": "classic",
             "htmlLabels": false,
             "flowchart": {"htmlLabels": false, "curve": "linear"},
         });
-        if allow_shoal {
-            defaults["layout"] = LayoutBackendOption::Shoal.config_value().into();
-        }
         Self {
             defaults: SourcePresentationConfig::from_value(defaults),
             renderers: Default::default(),
@@ -107,6 +111,7 @@ impl WebCompactRenderers {
 pub(super) struct RenderOperationConfig {
     environment: SvgEnvironment,
     runtime_policy: merman::model::runtime::RuntimePolicy,
+    compatibility_policy: merman::CompatibilityPolicy,
     input_resources: merman::model::resources::InputResourcePolicy,
     render_resources: merman::svg::RenderResourcePolicy,
     lenient_parsing: bool,
@@ -118,6 +123,7 @@ pub(super) struct RenderOperationConfig {
     svg: merman::svg::SvgRenderOptions,
     output_profile: SvgOutputProfileSelection,
     prefer_shoal_layout: bool,
+    shoal_preference: ShoalPreference,
     pipeline: SvgPipeline,
     #[cfg(feature = "draw-list")]
     expand_draw_list_markers: bool,
@@ -131,6 +137,29 @@ pub(super) struct RenderOperationConfig {
 }
 
 #[derive(Clone, Copy)]
+struct ShoalPreference {
+    requested: Option<bool>,
+    available: bool,
+    default_prefer: bool,
+}
+
+impl ShoalPreference {
+    fn resolve(self, backend: Option<LayoutBackendOption>) -> Result<bool, BindingError> {
+        if backend.is_some() {
+            return Ok(false);
+        }
+        match self.requested {
+            Some(true) if !self.available => Err(BindingError::missing_capability(
+                "layout-shoal",
+                "layout.prefer_shoal requires the layout-shoal capability",
+            )),
+            Some(prefer) => Ok(prefer),
+            None => Ok(self.default_prefer),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum RenderInput<'a> {
     Source(&'a str),
     Prepared(&'a merman::PreparedSource),
@@ -138,12 +167,8 @@ pub(super) enum RenderInput<'a> {
 
 impl RenderRequestPlan {
     #[cfg(feature = "native-compact")]
-    pub(super) fn with_web_compact_defaults(
-        mut self,
-        artifact: &ValidatedArtifactContract,
-    ) -> Self {
+    pub(super) fn with_web_compact_defaults(mut self) -> Self {
         self.web_compact = Some(OnceLock::new());
-        self.web_compact_shoal = LayoutBackendOption::Shoal.is_available(artifact);
         self
     }
 
@@ -251,6 +276,7 @@ impl RenderRequestPlan {
             }
             if let Some(layout) = overlay.layout {
                 backend = layout;
+                request = request.with_prefer_shoal_layout(self.shoal_preference.resolve(backend)?);
             }
             if let Some(profile) = overlay.output_profile {
                 request = profile.apply(request);
@@ -263,7 +289,7 @@ impl RenderRequestPlan {
         #[cfg(feature = "native-compact")]
         let renderer = match (&self.web_compact, input, request.output_profile) {
             (Some(compact), RenderInput::Source(_), SvgOutputProfile::NativeCompact) => compact
-                .get_or_init(|| Box::new(WebCompactRenderers::new(self.web_compact_shoal)))
+                .get_or_init(|| Box::new(WebCompactRenderers::new()))
                 .renderer_for(backend, renderer),
             _ => renderer,
         };
@@ -702,6 +728,10 @@ impl RenderOperationConfig {
         self.outlines
     }
 
+    pub(super) const fn is_mermaid_12(&self) -> bool {
+        self.compatibility_policy.is_mermaid_12()
+    }
+
     pub(super) fn compile(
         options: &BindingOptions,
         runtime_policy: merman::model::runtime::RuntimePolicy,
@@ -754,47 +784,54 @@ impl RenderOperationConfig {
             }
         }
 
+        let compatibility_policy = crate::common::binding_compatibility_policy(options)?;
         let lenient_parsing = options
             .parse
             .as_ref()
             .and_then(|parse| parse.suppress_errors)
             .unwrap_or(false);
         let mut output = merman::svg::SvgOutputPolicy::default();
-        let mut site_config = binding_site_config(options)?;
-        if cfg!(feature = "layout-shoal-flat")
-            && artifact.target() == crate::TargetKey::Web
-            && LayoutBackendOption::Shoal.is_available(artifact)
-            && !LayoutBackendOption::Dagre.is_available(artifact)
-            && !LayoutBackendOption::Elk.is_available(artifact)
-            && site_config
-                .as_ref()
-                .is_none_or(|config| config.get("layout").is_none())
-        {
-            // The Shoal-only Web profile needs a usable site default. Source directives and
-            // explicit request backends still go through the normal backend admission path.
-            site_config
-                .get_or_insert_with(merman::MermaidConfig::empty_object)
-                .set_value("layout", LayoutBackendOption::Shoal.config_value().into());
-        }
+        let site_config = binding_site_config(options)?;
         let layout_backend = options
             .layout
             .as_ref()
             .and_then(|layout| layout.backend)
             .map(|backend| backend.validate(artifact))
             .transpose()?;
-        let output_profile = options
+        let requested_profile = options
             .svg
             .as_ref()
             .and_then(|svg| svg.profile)
-            .unwrap_or_default()
-            .resolve(artifact)?;
-        let prefer_shoal_layout = layout_backend.is_none()
-            && options
+            .or_else(|| {
+                artifact
+                    .exposes_capability(crate::CapabilityKey::ParitySvg)
+                    .then_some(SvgOutputProfileSelection::Parity)
+            })
+            .unwrap_or_default();
+        if compatibility_policy.is_mermaid_12()
+            && requested_profile == SvgOutputProfileSelection::Compact
+        {
+            return Err(BindingError::invalid_options_json(
+                "compatibility `mermaid-12` cannot be combined with svg.profile `compact`",
+            ));
+        }
+        let output_profile = if compatibility_policy.is_mermaid_12()
+            && requested_profile == SvgOutputProfileSelection::Auto
+        {
+            SvgOutputProfileSelection::Parity.resolve(artifact)?
+        } else {
+            requested_profile.resolve(artifact)?
+        };
+        let shoal_available = LayoutBackendOption::Shoal.is_available(artifact);
+        let shoal_preference = ShoalPreference {
+            requested: options
                 .layout
                 .as_ref()
-                .and_then(|layout| layout.prefer_shoal)
-                == Some(true)
-            && LayoutBackendOption::Shoal.is_available(artifact);
+                .and_then(|layout| layout.prefer_shoal),
+            available: shoal_available,
+            default_prefer: shoal_available && !compatibility_policy.is_mermaid_12(),
+        };
+        let prefer_shoal_layout = shoal_preference.resolve(layout_backend)?;
 
         let mut layout = LayoutOptions::headless_svg_defaults();
         if let Some(layout_json) = options.layout.as_ref() {
@@ -960,6 +997,7 @@ impl RenderOperationConfig {
         Ok(Self {
             environment,
             runtime_policy,
+            compatibility_policy,
             input_resources,
             render_resources,
             lenient_parsing,
@@ -971,6 +1009,7 @@ impl RenderOperationConfig {
             svg: svg_options,
             output_profile,
             prefer_shoal_layout,
+            shoal_preference,
             pipeline,
             #[cfg(feature = "draw-list")]
             expand_draw_list_markers: options.expand_draw_list_markers(),
@@ -1017,7 +1056,9 @@ impl RenderOperationConfig {
         let input_resources = self.input_resources;
         let resource_profile = input_resources.profile();
         let runtime_policy = self.runtime_policy;
-        let mut engine = merman::MermaidEngine::new().with_runtime_policy(runtime_policy.clone());
+        let mut engine = merman::MermaidEngine::new()
+            .with_compatibility_policy(self.compatibility_policy)
+            .with_runtime_policy(runtime_policy.clone());
         if let Some(site_config) = self.site_config {
             engine = engine.with_site_config(SourcePresentationConfig::from_config(site_config));
         }
@@ -1029,10 +1070,10 @@ impl RenderOperationConfig {
             pipeline: Some(self.pipeline),
             output_profile: SvgOutputProfile::default(),
         };
-        let mut svg = self.output_profile.apply(svg);
-        if self.prefer_shoal_layout {
-            svg = svg.with_preferred_shoal_layout();
-        }
+        let mut svg = self
+            .output_profile
+            .apply(svg)
+            .with_prefer_shoal_layout(self.prefer_shoal_layout);
         if let Some(theme) = self.theme {
             svg = svg.with_native_theme(theme);
         }
@@ -1041,16 +1082,19 @@ impl RenderOperationConfig {
         }
         RenderRequestPlan {
             runtime_policy,
-            renderer: Renderer::new()
+            renderer: Renderer::builder()
+                .with_compatibility_policy(self.compatibility_policy)
+                .with_prefer_shoal_layout(self.prefer_shoal_layout)
+                .build()
+                .expect("default renderer configuration is valid")
                 .with_presentation_engine(engine)
                 .with_parse_options(parse_options)
                 .with_resource_policy(input_resources),
             layout_backend: self.layout_backend,
+            shoal_preference: self.shoal_preference,
             layout_renderers: Default::default(),
             #[cfg(feature = "native-compact")]
             web_compact: None,
-            #[cfg(feature = "native-compact")]
-            web_compact_shoal: false,
             svg,
             #[cfg(feature = "draw-list")]
             expand_draw_list_markers: self.expand_draw_list_markers,
@@ -1282,6 +1326,174 @@ fn unexpected_render_output(target: &str) -> BindingError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_shoal_preference_on_an_artifact_without_shoal_requires_a_backend() {
+        let default = ShoalPreference {
+            requested: None,
+            available: false,
+            default_prefer: false,
+        };
+        assert!(!default.resolve(None).unwrap());
+        let explicit = ShoalPreference {
+            requested: Some(true),
+            ..default
+        };
+        assert!(!explicit.resolve(Some(LayoutBackendOption::Dagre)).unwrap());
+        assert_eq!(
+            explicit.resolve(None).unwrap_err().capability_id(),
+            Some("layout-shoal")
+        );
+    }
+
+    #[cfg(all(
+        feature = "layout-shoal",
+        feature = "diagram-flowchart",
+        feature = "layout-dagre"
+    ))]
+    #[test]
+    fn shoal_preference_preserves_all_four_request_states() {
+        for (json, prefer, backend) in [
+            (b"{}".as_slice(), true, None),
+            (
+                br#"{"layout":{"prefer_shoal":true}}"#.as_slice(),
+                true,
+                None,
+            ),
+            (
+                br#"{"layout":{"prefer_shoal":false}}"#.as_slice(),
+                false,
+                None,
+            ),
+            (
+                br#"{"layout":{"backend":"dagre","prefer_shoal":true}}"#.as_slice(),
+                false,
+                Some(LayoutBackendOption::Dagre),
+            ),
+        ] {
+            let options = crate::common::parse_options(json).unwrap();
+            let config = compile_for_test(
+                &options,
+                merman::model::runtime::RuntimePolicy::deterministic(),
+            )
+            .unwrap();
+            assert_eq!(config.prefer_shoal_layout, prefer);
+            assert_eq!(config.layout_backend, backend);
+            let result = crate::svg_plan_json(b"flowchart TD\nA --> B", json).unwrap();
+            let plan: serde_json::Value = serde_json::from_slice(&result).unwrap();
+            let expected = if prefer {
+                "layout-shoal"
+            } else if backend.is_none() && merman::svg::layout_elk_available() {
+                "layout-elk"
+            } else {
+                "layout-dagre"
+            };
+            assert_eq!(
+                plan["required_capability_ids"],
+                serde_json::json!([expected])
+            );
+        }
+    }
+
+    #[cfg(all(
+        feature = "layout-shoal",
+        feature = "diagram-flowchart",
+        feature = "layout-dagre",
+        feature = "native-compact"
+    ))]
+    #[test]
+    fn compatibility_option_controls_policy_shoal_default_and_compact_profile() {
+        let v12_options =
+            crate::common::parse_options(br#"{"compatibility":"mermaid-12"}"#).unwrap();
+        let v12 = compile_for_test(
+            &v12_options,
+            merman::model::runtime::RuntimePolicy::deterministic(),
+        )
+        .unwrap();
+        assert_eq!(
+            v12.compatibility_policy,
+            merman::CompatibilityPolicy::Mermaid12
+        );
+        assert!(!v12.prefer_shoal_layout);
+
+        let v12_shoal_options = crate::common::parse_options(
+            br#"{"compatibility":"mermaid12","layout":{"prefer_shoal":true}}"#,
+        )
+        .unwrap();
+        let v12_shoal = compile_for_test(
+            &v12_shoal_options,
+            merman::model::runtime::RuntimePolicy::deterministic(),
+        )
+        .unwrap();
+        assert!(v12_shoal.prefer_shoal_layout);
+
+        let v12_compact = crate::common::parse_options(
+            br#"{"compatibility":"mermaid-12","svg":{"profile":"compact"}}"#,
+        )
+        .unwrap();
+        assert!(
+            compile_for_test(
+                &v12_compact,
+                merman::model::runtime::RuntimePolicy::deterministic(),
+            )
+            .is_err()
+        );
+
+        let invalid = crate::common::parse_options(br#"{"compatibility":"mermaid-99"}"#).unwrap();
+        assert!(
+            compile_for_test(
+                &invalid,
+                merman::model::runtime::RuntimePolicy::deterministic(),
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(all(
+        feature = "layout-shoal",
+        feature = "diagram-mindmap",
+        feature = "diagram-flowchart"
+    ))]
+    #[test]
+    fn shoal_only_web_preserves_mindmap_and_explicit_elk_intent() {
+        let artifact = crate::ArtifactContractSpec::new(
+            crate::TargetKey::Web,
+            crate::BindingTransportKey::Web,
+        )
+        .with_operations(&[crate::OperationKey::Svg, crate::OperationKey::SvgPlanJson])
+        .with_supplemental_capabilities(&[
+            #[cfg(feature = "parity-svg")]
+            crate::CapabilityKey::ParitySvg,
+            crate::CapabilityKey::LayoutShoal,
+        ])
+        .materialize();
+        let config = RenderOperationConfig::compile(
+            &BindingOptions::default(),
+            merman::model::runtime::RuntimePolicy::deterministic(),
+            &artifact,
+            None,
+        )
+        .unwrap();
+        assert!(config.prefer_shoal_layout);
+        assert!(config.site_config.is_none());
+        let plan = config.materialize(&crate::BindingEngineServices::default(), &artifact);
+        assert!(
+            plan.render_input(
+                RenderInput::Source("mindmap\n  root((Root))\n    Child"),
+                merman::RenderTarget::Svg(plan.svg_request().unwrap()),
+                OperationControl::new(),
+            )
+            .is_ok()
+        );
+        let error = plan
+            .render_input(
+                RenderInput::Source("flowchart-elk TD\nA --> B"),
+                merman::RenderTarget::Svg(plan.svg_request().unwrap()),
+                OperationControl::new(),
+            )
+            .unwrap_err();
+        assert_eq!(error.capability_id(), Some("layout-elk"));
+    }
 
     #[cfg(all(feature = "layout-shoal", feature = "diagram-flowchart"))]
     #[test]

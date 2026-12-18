@@ -348,6 +348,8 @@ fn unsupported_native_model_text_style(
         RenderSemanticModel::GitGraph(_) => Ok(None),
         #[cfg(feature = "diagram-tree-view")]
         RenderSemanticModel::TreeView(_) => Ok(None),
+        #[cfg(feature = "diagram-json")]
+        RenderSemanticModel::Json(_) => Ok(None),
         #[cfg(feature = "diagram-ishikawa")]
         RenderSemanticModel::Ishikawa(_) => Ok(None),
         #[cfg(feature = "diagram-event-modeling")]

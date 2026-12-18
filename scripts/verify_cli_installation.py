@@ -145,7 +145,6 @@ def release_capabilities_subcontract(
     *,
     capability_ids: set[str],
     cargo_features: set[str],
-    windows: bool = False,
 ) -> dict[str, object]:
     """Project the release metadata shared by archive and installation checks.
 
@@ -153,18 +152,8 @@ def release_capabilities_subcontract(
     the release profile use the platform provider for native measurement and
     export painting, including raw SVG conversion.
     """
-    platform_default = bool(cargo_features & {
-        "experimental-system-font-query",
-        "platform-system-font-default",
-    }) or (
-        windows and "windows-platform-font-default" in cargo_features
-    )
-    platform_compiled = bool(cargo_features & {
-        "experimental-system-font-query",
-        "platform-system-font-default",
-        "platform-system-font-query",
-        "windows-platform-font-default",
-    })
+    platform_default = "platform-system-font-default" in cargo_features
+    platform_compiled = platform_default or "platform-system-font-query" in cargo_features
     discovery = "platform-initialization-then-on-demand-families"
     platform_options = {}
     if platform_compiled:

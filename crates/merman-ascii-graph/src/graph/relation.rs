@@ -3,6 +3,18 @@ use crate::resource::{AsciiResourceLimitPhase, CheckedOutput, ResourceContext};
 use crate::safe_text::SafeTextLine;
 use crate::{AsciiError, Result};
 
+pub(crate) fn named_value(
+    prefix: &str,
+    value: &str,
+    profile: crate::options::TerminalWidthProfile,
+    resources: &ResourceContext,
+) -> Result<SafeTextLine> {
+    SafeTextLine::try_build(profile, resources, |builder| {
+        builder.push_static(prefix)?;
+        builder.push_quoted_text(value)
+    })
+}
+
 pub(crate) fn group_depths(
     parents: &[Option<usize>],
     cycle_error: impl Fn() -> AsciiError,

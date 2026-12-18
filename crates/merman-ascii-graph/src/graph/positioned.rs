@@ -262,7 +262,6 @@ impl PositionedGraph {
         )
     }
 
-    /// The returned minimum height includes a title band and two bottom padding cells.
     pub(crate) fn try_add_frame<'a>(
         &mut self,
         id: &str,
@@ -272,12 +271,15 @@ impl PositionedGraph {
     ) -> Result<(PositionedElement, PositionedSize)> {
         let (title, title_plan) = text.into_single_label_plan()?;
         let metrics = title_plan.metrics();
+        let border_title = matches!(self.graph.diagram_type(), "architecture" | "c4")
+            && metrics.content_height == 1;
         let minimum = PositionedSize {
             width: resources.checked_grid_add(metrics.width, 4)?.max(5),
             height: if title.is_empty() {
                 4
             } else {
-                resources.checked_grid_add(metrics.content_height, 5)?
+                resources
+                    .checked_grid_add(metrics.content_height, if border_title { 3 } else { 5 })?
             },
         };
         resources.grid_extent(minimum.width, minimum.height)?;
@@ -304,7 +306,10 @@ impl PositionedGraph {
             kind: GraphGroupKind::Container,
             title: GraphLabel::unmaterialized_with_profile(self.policy.terminal_width_profile),
             title_transform: OutputTransform::Identity,
-            style: GraphGroupStyle::default(),
+            style: GraphGroupStyle {
+                border_title,
+                ..Default::default()
+            },
             divider_span: None,
             x: 0,
             y: 0,
@@ -484,6 +489,71 @@ impl PositionedGraph {
             resources,
             execution,
         )
+    }
+}
+
+#[cfg(any(feature = "diagram-architecture", feature = "diagram-c4"))]
+pub(crate) struct EdgeCaptions<'a> {
+    labels: Vec<String>,
+    legend: merman_ascii_core::primitives::Legend<'a>,
+    options: &'a AsciiRenderOptions,
+}
+
+#[cfg(any(feature = "diagram-architecture", feature = "diagram-c4"))]
+impl<'a> EdgeCaptions<'a> {
+    pub(crate) fn new(
+        options: &'a AsciiRenderOptions,
+        width: usize,
+        resources: &ResourceContext,
+    ) -> Result<Self> {
+        Ok(Self {
+            labels: Vec::new(),
+            legend: merman_ascii_core::primitives::Legend::new(options, width, resources)?,
+            options,
+        })
+    }
+    pub(crate) fn push(
+        &mut self,
+        caption: &str,
+        capacity: usize,
+        resources: &ResourceContext,
+    ) -> Result<()> {
+        reserve(&mut self.labels, 1)?;
+        let label = if merman_ascii_core::primitives::width(caption, self.options) > capacity {
+            let marker = format!("[{}]", self.labels.len() + 1);
+            self.legend.unresolved(&marker, caption)?;
+            marker
+        } else {
+            copy_text(caption, resources)?
+        };
+        self.labels.push(label);
+        Ok(())
+    }
+    pub(crate) fn label(&self, index: usize) -> &str {
+        &self.labels[index]
+    }
+    pub(crate) fn finish(self, mut diagram: String, resources: &ResourceContext) -> Result<String> {
+        let mut legend = self.legend.finish()?;
+        if legend.is_empty() {
+            return Ok(diagram);
+        }
+        if self.options.color_mode == crate::AsciiColorMode::Html {
+            legend = crate::safe_text::encode_safe_html_document(&legend, resources)?;
+        }
+        let extra =
+            resources.checked_work_add(legend.len(), usize::from(!diagram.ends_with('\n')))?;
+        resources.check(
+            AsciiResourceLimitId::MaxOutputBytes,
+            resources.checked_work_add(diagram.len(), extra)?,
+        )?;
+        diagram
+            .try_reserve(extra)
+            .map_err(|_| AsciiError::allocation_failed("ascii_edge_legend"))?;
+        if !diagram.ends_with('\n') {
+            diagram.push('\n');
+        }
+        diagram.push_str(&legend);
+        Ok(diagram)
     }
 }
 

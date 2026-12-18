@@ -111,10 +111,10 @@ test("gallery category and ASCII filters survive layout changes and selection", 
   const viewport = dialog.locator("[data-radix-scroll-area-viewport]");
   const category = dialog.getByRole("button", { name: "Flow", exact: true });
   const asciiOnly = dialog.getByRole("checkbox", { name: "ASCII supported" });
-  await dialog.getByRole("button", { name: "Grammar", exact: true }).click();
+  const grammar = dialog.getByRole("button", { name: "Grammar", exact: true });
+  await grammar.click();
   await asciiOnly.check();
-  await expect(dialog.getByRole("button", { name: "All", exact: true }))
-    .toHaveAttribute("aria-pressed", "true");
+  await expect(grammar).toHaveAttribute("aria-pressed", "true");
   await asciiOnly.uncheck();
   await category.click();
   await asciiOnly.check();

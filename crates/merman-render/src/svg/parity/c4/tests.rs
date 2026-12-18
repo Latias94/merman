@@ -161,6 +161,7 @@ fn check_terminal(edge: Node<'_, '_>, contact: Point, start: bool, marked: bool)
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_dark_theme_keeps_arrow_fill_in_sync_with_each_relation() {
     let source = r#"---
 config:
@@ -212,6 +213,7 @@ UpdateRelStyle(b, c, $textColor="gold", $lineColor="orange")
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_deployment_relations_follow_the_painted_boundary_surface() {
     let source = r##"---
 config:
@@ -396,6 +398,7 @@ C4Deployment
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_preserves_three_nested_stitches_and_relationship_ink() {
     for look in ["classic", "neo"] {
         let source = format!(
@@ -479,6 +482,7 @@ UpdateRelStyle(user, db, $textColor="navy", $lineColor="blue", $offsetX="12", $o
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_bounds_boundary_text_clear_of_painted_cross_level_routes() {
     use merman_render_core::svg_output::cutout::path_intersects_rect;
 
@@ -567,6 +571,7 @@ System_Boundary(outer, "Outer system") {{
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_uses_the_invisible_root_only_for_a_relation_that_names_it() {
     let base = "---\nconfig:\n  layout: shoal\n---\nC4Context\nSystem(a, \"A\")\nRel(global, a, \"From root\")\n";
     for suffix in ["", "System(global, \"Visible alias\")\n"] {
@@ -616,6 +621,7 @@ fn c4_shoal_uses_the_invisible_root_only_for_a_relation_that_names_it() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_keeps_large_legacy_label_offsets_near_the_relationship() {
     let source = "---\nconfig:\n  layout: shoal\n---\nC4Context\nSystem(a, \"Service\")\nSystem(b, \"Store\")\nRel(a, b, \"Reads\", \"TLS\")\n";
     let options = LayoutOptions::headless_svg_defaults();
@@ -645,6 +651,7 @@ fn c4_shoal_keeps_large_legacy_label_offsets_near_the_relationship() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_wraps_and_seats_the_nested_audit_captions() {
     let source = r#"C4Context
 Person(u, "Operations Engineer", "Monitors fleet health")
@@ -717,6 +724,7 @@ Rel(api, obs, "Streams structured telemetry", "OTLP")
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_cuts_out_only_the_shaft_behind_an_on_route_caption() {
     let source = r#"---
 config:
@@ -803,6 +811,7 @@ BiRel(c4-rel-0-label-cutout, gradient, "Reads widely distributed state", "TLS")
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_keeps_typed_parallel_occurrences_and_dynamic_numbering() {
     let source = "---\nconfig:\n  layout: shoal\n---\nC4Dynamic\nSystem(a, \"A\")\nSystem(b, \"B\")\nRel(a, b, \"Request\")\n";
     let (metadata, mut model, context) = MermaidEngine::new()
@@ -845,6 +854,7 @@ fn c4_shoal_keeps_typed_parallel_occurrences_and_dynamic_numbering() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_paints_native_theme_on_canonical_routes() {
     let source = r#"---
 config:
@@ -917,6 +927,7 @@ BiRel(a, b, "Requests", "TLS")
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_hand_drawn_cylinders_dark_boundaries_and_multiline_wrap() {
     let source = r#"---
 config:
@@ -993,6 +1004,7 @@ Rel(db, q, "Publishes<br/>replicated change capture events across regional zones
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_keeps_dynamic_captions_local_and_clips_only_their_own_shafts() {
     let source = r#"---
 config:
@@ -1060,6 +1072,7 @@ Rel(bff, shopper, "Display order confirmation screen", "HTTPS/JSON")
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_dense_captions_are_closest_to_their_own_shaft() {
     let source = r#"---
 config:
@@ -1106,6 +1119,7 @@ UpdateRelStyle(c, d, $offsetX="10", $offsetY="5")
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_crossing_shafts_clear_foreign_marker_runways() {
     let source = r#"---
 config:
@@ -1163,6 +1177,7 @@ Rel(n3, b3, "Call Call Call Call Call Call Call Call")
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_keeps_reciprocal_branches_nested_across_boundary() {
     let source = r#"---
 config:
@@ -1202,6 +1217,7 @@ Rel(api, spa, "Return confirmation", "HTTP 201")
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_keeps_the_detour_column_through_the_boundary() {
     let source = r#"---
 config:
@@ -1245,6 +1261,7 @@ fn bounds_touch(a: Rect, b: Rect) -> bool {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_view_box_contains_the_wide_title() {
     let title = "An exceptionally wide title for a one-card diagram ".repeat(8);
     let source = format!(
@@ -1270,6 +1287,7 @@ fn c4_shoal_view_box_contains_the_wide_title() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn c4_shoal_replays_saved_order_by_alias_after_reordering_cards() {
     let render_order = |source, previous| {
         render(

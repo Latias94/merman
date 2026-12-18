@@ -21,6 +21,8 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecurityLevel {
     Strict,
+    /// Mermaid v13 relative-links-only security level.
+    Stricter,
     Loose,
     Antiscript,
     Sandbox,
@@ -32,6 +34,7 @@ impl SecurityLevel {
     pub fn from_raw(raw: &str) -> Self {
         match raw {
             "strict" => Self::Strict,
+            "stricter" => Self::Stricter,
             "loose" => Self::Loose,
             "antiscript" => Self::Antiscript,
             "sandbox" => Self::Sandbox,
@@ -42,6 +45,7 @@ impl SecurityLevel {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Strict => "strict",
+            Self::Stricter => "stricter",
             Self::Loose => "loose",
             Self::Antiscript => "antiscript",
             Self::Sandbox => "sandbox",
@@ -51,6 +55,10 @@ impl SecurityLevel {
 
     pub const fn is_loose(&self) -> bool {
         matches!(self, Self::Loose)
+    }
+
+    pub const fn is_stricter(&self) -> bool {
+        matches!(self, Self::Stricter)
     }
 }
 
@@ -203,6 +211,15 @@ impl HandDrawnSeedConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExplicitRootFlags(u16);
 
+/// Returns whether the author explicitly selected a flowchart edge curve either at
+/// `flowchart.curve` or through the Mermaid 13 top-level `curve` overlay.
+pub fn flowchart_curve_is_explicit(config: &PresentationConfig) -> bool {
+    config.explicit_config_owns_path("flowchart.curve")
+        || (config.compatibility_policy().is_mermaid_13()
+            && config.explicit_config_owns_path("curve")
+            && config.get_str("curve").is_some())
+}
+
 impl ExplicitRootFlags {
     const HAS_PROVENANCE: u16 = 1 << 0;
     const THEME_FONT_FAMILY: u16 = 1 << 1;
@@ -252,7 +269,7 @@ impl ExplicitRootFlags {
         if config.explicit_config_owns_path("themeVariables.edgeLabelBackground") {
             bits |= Self::THEME_EDGE_LABEL_BACKGROUND;
         }
-        if config.explicit_config_owns_path("flowchart.curve") {
+        if flowchart_curve_is_explicit(config) {
             bits |= Self::FLOWCHART_CURVE;
         }
         if config.explicit_config_owns_path("themeVariables.titleColor") {
@@ -545,6 +562,13 @@ impl ResolvedRootConfig {
 
     pub const fn is_security_level_loose(&self) -> bool {
         matches!(self.security_level, Some(SecurityLevel::Loose))
+    }
+
+    #[cfg(feature = "html")]
+    pub fn navigation_security(&self) -> crate::svg_security::MermaidNavigationSecurity {
+        crate::svg_security::MermaidNavigationSecurity::from_security_level(
+            self.security_level.as_ref(),
+        )
     }
 
     pub const fn hand_drawn_seed(&self) -> HandDrawnSeedConfig {

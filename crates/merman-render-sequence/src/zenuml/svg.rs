@@ -24,8 +24,8 @@ use super::{
     zenuml_participant_icon_key,
 };
 
-const FRAME_HEADER_HEIGHT: f64 = 28.0;
-const CONTENT_PADDING: f64 = 10.0;
+pub(super) const FRAME_HEADER_HEIGHT: f64 = 28.0;
+pub(super) const CONTENT_PADDING: f64 = 10.0;
 const ZENUML_FRAME_TITLE_CLASS: &str = "frame-title";
 
 /// The caller's projected SVG ID, viewport policy, and operation meter.
@@ -332,7 +332,7 @@ pub fn render_zenuml_diagram_svg_model(
     root_document.complete(out.finish()?)
 }
 
-fn participant_rect(participant: &ZenumlParticipantLayout) -> Rect {
+pub(super) fn participant_rect(participant: &ZenumlParticipantLayout) -> Rect {
     Rect::from_origin_size(
         (
             participant.x - participant.width / 2.0 + 1.0,
@@ -1281,7 +1281,7 @@ fn svg_asset_content(svg: &'static str) -> &'static str {
     svg[content_start..content_end].trim()
 }
 
-const MAX_MARKDOWN_COMMENT_BYTES: usize = 256 * 1024;
+pub(super) const MAX_MARKDOWN_COMMENT_BYTES: usize = 256 * 1024;
 
 fn render_comment(
     out: &mut impl SvgOutput,
@@ -1550,14 +1550,18 @@ fn comment_has_mermaid_entities(mut text: &str, out: &mut impl SvgOutput) -> Res
     Ok(false)
 }
 
-fn comment_entity_name_len(body: &str, max: usize, accept: impl Fn(u8) -> bool) -> usize {
+pub(super) fn comment_entity_name_len(
+    body: &str,
+    max: usize,
+    accept: impl Fn(u8) -> bool,
+) -> usize {
     body.bytes()
         .take(max)
         .take_while(|&byte| accept(byte))
         .count()
 }
 
-fn comment_entity_terminator(body: &str) -> Option<usize> {
+pub(super) fn comment_entity_terminator(body: &str) -> Option<usize> {
     if body.starts_with(';') {
         Some(1)
     } else if body.starts_with("¶ß") {
@@ -1783,7 +1787,7 @@ fn zenuml_css(
     out
 }
 
-const ZENUML_DEFAULT_TITLE_FILL: &str = "#222";
+pub(super) const ZENUML_DEFAULT_TITLE_FILL: &str = "#222";
 
 fn write_zenuml_css(
     out: &mut impl SvgOutput,

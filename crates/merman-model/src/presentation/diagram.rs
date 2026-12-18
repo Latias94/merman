@@ -158,6 +158,8 @@ pub enum RenderSemanticModel {
     GitGraph(crate::families::git_graph::GitGraphDiagramModel),
     #[cfg(feature = "diagram-tree-view")]
     TreeView(crate::families::tree_view::TreeViewDiagramModel),
+    #[cfg(feature = "diagram-json")]
+    Json(crate::families::json::JsonDiagramModel),
     #[cfg(feature = "diagram-ishikawa")]
     Ishikawa(crate::families::ishikawa::IshikawaDiagramModel),
     #[cfg(feature = "diagram-event-modeling")]
@@ -236,6 +238,8 @@ impl RenderSemanticModel {
             Self::GitGraph(_) => "gitGraph",
             #[cfg(feature = "diagram-tree-view")]
             Self::TreeView(_) => "treeView",
+            #[cfg(feature = "diagram-json")]
+            Self::Json(_) => "json",
             #[cfg(feature = "diagram-ishikawa")]
             Self::Ishikawa(_) => "ishikawa",
             #[cfg(feature = "diagram-event-modeling")]

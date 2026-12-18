@@ -423,7 +423,11 @@ fn native_font_service_and_provider_metadata_follow_installable_transports() {
     for transport in [BindingTransportKey::NativeC, BindingTransportKey::Wasi] {
         let selected = ArtifactContractSpec::new(TargetKey::Native, transport)
             .with_operations(&[OperationKey::Svg])
-            .with_supplemental_capabilities(&[merman_bindings_core::CapabilityKey::LayoutCytoscape])
+            .with_supplemental_capabilities(&[
+                #[cfg(feature = "parity-svg")]
+                merman_bindings_core::CapabilityKey::ParitySvg,
+                merman_bindings_core::CapabilityKey::LayoutCytoscape,
+            ])
             .with_constructor_services(&[ConstructorServiceKey::NativeFontContext])
             .materialize();
         assert!(

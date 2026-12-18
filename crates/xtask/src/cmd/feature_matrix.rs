@@ -68,31 +68,6 @@ const PRIVATE_DIAGRAM_AGGREGATES: &[(&str, &[&str])] = &[
         &["merman-bindings-core", "merman-core"],
     ),
 ];
-const ASCII_DIAGRAMS_MEMBERS: &[&str] = &[
-    "diagram-agentflow",
-    "diagram-architecture",
-    "diagram-block",
-    "diagram-c4",
-    "diagram-class",
-    "diagram-er",
-    "diagram-flowchart",
-    "diagram-gantt",
-    "diagram-git-graph",
-    "diagram-journey",
-    "diagram-kanban",
-    "diagram-mindmap",
-    "diagram-packet",
-    "diagram-pie",
-    "diagram-requirement",
-    "diagram-sequence",
-    "diagram-state",
-    "diagram-swimlane",
-    "diagram-timeline",
-    "diagram-tree-view",
-    "diagram-usecase",
-    "diagram-xychart",
-    "diagram-zenuml",
-];
 const FACADE_CARGO_AGGREGATES: &[(&str, &[&str])] = &[
     (
         "core-diagrams",
@@ -134,8 +109,6 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "benchmark-stages",
             "bundled-fonts",
             "dhat-heap",
-            "complete-svg",
-            "complete-svg-elk",
             "layout-shoal-flat",
             "lean-flowchart",
             "lean-sequence",
@@ -143,9 +116,10 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "lean-compact-svg",
             "lean-presentation",
             "native-compact",
+            "svg-inline-contract",
             "outlined-svg",
             "system-fonts",
-            "experimental-system-font-query",
+            "platform-font-query",
             "directive-config",
             "presentation",
             "compat-json",
@@ -153,7 +127,10 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
         ],
     ),
     ("merman-analysis", &["compat-json", "fixes"]),
-    ("merman-android-jni", &["native-runtime", "system-fonts"]),
+    (
+        "merman-android-jni",
+        &["native-compact", "native-runtime", "system-fonts"],
+    ),
     ("merman-ascii", &["ascii-diagrams"]),
     (
         "merman-bindings-core",
@@ -179,9 +156,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "outlined-svg",
             "system-fonts",
             "platform-system-font-query",
-            "experimental-system-font-query",
             "platform-system-font-default",
-            "windows-platform-font-default",
         ],
     ),
     (
@@ -209,7 +184,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
         "merman-export",
         &[
             "bundled-fonts",
-            "experimental-system-font-query",
+            "platform-font-query",
             "outlined-svg",
             "resource-metadata",
             "system-fonts",
@@ -217,7 +192,12 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
     ),
     (
         "merman-ffi",
-        &["bundled-fonts", "native-runtime", "system-fonts"],
+        &[
+            "bundled-fonts",
+            "native-compact",
+            "native-runtime",
+            "system-fonts",
+        ],
     ),
     ("merman-lsp", &["stdio"]),
     (
@@ -249,16 +229,22 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "lean-sequence",
             "lean-draw-list",
             "lean-compact-svg",
-            "parity-svg",
+            "svg-inline-contract",
+            "svg-runtime",
         ],
     ),
-    ("merman-rustdoc", &["complete-svg", "complete-svg-elk"]),
+    ("merman-rustdoc", &["native-compact"]),
     ("merman-typst-plugin", &["native-compact"]),
     (
         "merman-uniffi",
-        &["binding-generation", "native-runtime", "system-fonts"],
+        &[
+            "binding-generation",
+            "native-compact",
+            "native-runtime",
+            "system-fonts",
+        ],
     ),
-    ("merman-wasi", &["bundled-fonts"]),
+    ("merman-wasi", &["bundled-fonts", "native-compact"]),
     (
         "merman-wasm",
         &[
@@ -301,26 +287,13 @@ const NATIVE_RUNTIME_FORWARDERS: &[(&str, &str)] = &[
 const LOCAL_FONT_FEATURE_CONTRACTS: &[(&str, &str, &str)] = &[
     ("merman-android-jni", "system-fonts", "svg"),
     ("merman-export", "bundled-fonts", "native-fonts"),
-    (
-        "merman-export",
-        "experimental-system-font-query",
-        "native-fonts",
-    ),
-    (
-        "merman-export",
-        "experimental-system-font-query",
-        "system-fonts",
-    ),
+    ("merman-export", "platform-font-query", "native-fonts"),
+    ("merman-export", "platform-font-query", "system-fonts"),
     ("merman-bindings-core", "native-fonts", "svg"),
     ("merman-bindings-core", "system-fonts", "native-fonts"),
     (
         "merman-cli",
         "platform-system-font-default",
-        "platform-system-font-query",
-    ),
-    (
-        "merman-cli",
-        "windows-platform-font-default",
         "platform-system-font-query",
     ),
     ("merman-ffi", "native-fonts", "svg"),
@@ -366,12 +339,18 @@ const SCENE_FEATURE_REQUIREMENTS: &[(&str, &str, &[&str])] = &[
         "svg",
         &[
             "presentation",
-            "merman-render/parity-svg",
+            "merman-render/svg-runtime",
             "merman-render/presets",
         ],
     ),
+    ("merman", "parity-svg", &["svg", "merman-render/parity-svg"]),
+    ("merman", "rough-svg", &["svg", "merman-render/rough-svg"]),
     ("merman", "draw-list", &["native-compact", "svg"]),
-    ("merman", "layout-shoal", &["svg"]),
+    (
+        "merman",
+        "layout-shoal",
+        &["layout-shoal-flat", "merman-render/layout-shoal"],
+    ),
     ("merman-core", "presentation", RICH_INPUT_FEATURES),
     ("merman-core-flow", "diagram-flowchart", RICH_INPUT_FEATURES),
     (
@@ -411,13 +390,13 @@ const SCENE_FEATURE_REQUIREMENTS: &[(&str, &str, &[&str])] = &[
     (
         "merman-render",
         "layout-shoal",
-        &["parity-svg", "merman-layout-shoal/default"],
+        &["layout-shoal-flat", "merman-layout-shoal/default"],
     ),
     (
         "merman-render",
         "native-compact",
         &[
-            "parity-svg",
+            "svg-runtime",
             "merman-render-core/paint-scene",
             "merman-render-charts?/native-compact",
             "merman-render-structured?/native-compact",
@@ -780,7 +759,7 @@ const PUBLISHED_DEFAULT_CONTRACTS: &[PublishedDefaultContract] = &[
     },
     PublishedDefaultContract {
         package: "merman-render",
-        expected_defaults: &["parity-svg"],
+        expected_defaults: &["svg-runtime"],
     },
     PublishedDefaultContract {
         package: "merman-core",
@@ -804,7 +783,7 @@ const DEPENDENCY_FEATURE_CONTRACTS: &[DependencyFeatureContract] = &[
     DependencyFeatureContract {
         package: "merman-export",
         dependency: "merman-render",
-        expected_features: &["parity-svg"],
+        expected_features: &["svg-runtime"],
         expected_uses_default_features: Some(false),
     },
     DependencyFeatureContract {
@@ -1004,6 +983,7 @@ pub(crate) fn verify_feature_matrix(args: Vec<String>) -> Result<(), XtaskError>
     } else {
         Vec::new()
     };
+    verify_svg_dependency_budgets(&root)?;
     let cases = graph.build_cases(options.strict)?;
     println!(
         "feature-matrix {} build case(s), {} artifact recipe check(s)",
@@ -1290,21 +1270,14 @@ impl FeatureGraph {
                 )));
             }
         }
-        let expected_ascii = ASCII_DIAGRAMS_MEMBERS
-            .iter()
-            .map(|member| (*member).to_string())
-            .collect::<BTreeSet<_>>();
         for package_name in ASCII_DIAGRAMS_PACKAGES {
-            if let Some(package) = self.packages.get(*package_name)
-                && package.features.contains_key("ascii-diagrams")
-            {
-                let actual = direct_feature_members(package, "ascii-diagrams")?;
-                if actual != expected_ascii {
-                    return Err(matrix_error(format!(
-                        "{}: `ascii-diagrams` must contain only {expected_ascii:?}; found {actual:?}",
-                        package.manifest_path.display()
-                    )));
-                }
+            let package = self.package(package_name)?;
+            let members = package.features.get("ascii-diagrams").map(Vec::as_slice);
+            if !matches!(members, Some([member]) if member == "all-diagrams") {
+                return Err(matrix_error(format!(
+                    "{}: `ascii-diagrams` must alias `all-diagrams` directly",
+                    package.manifest_path.display()
+                )));
             }
         }
         Ok(())
@@ -1335,9 +1308,9 @@ impl FeatureGraph {
             }
             for selector in selectors {
                 let members = direct_feature_members(package, selector.feature)?;
-                if *name == "merman-render" && !members.contains("parity-svg") {
+                if *name == "merman-render" && !members.contains("svg-runtime") {
                     return Err(matrix_error(format!(
-                        "{name}: {} must retain parity-svg",
+                        "{name}: {} must retain svg-runtime",
                         selector.feature
                     )));
                 }
@@ -1574,7 +1547,7 @@ impl FeatureGraph {
             let expected: &[&str] = match feature.as_str() {
                 "native-fonts" => &["dep:fonttide", "fonttide/fs"],
                 "system-fonts" => &["fonttide?/system-scan"],
-                "experimental-system-font-query" => &["fonttide/platform-query"],
+                "platform-font-query" => &["fonttide/platform-query"],
                 _ => &[],
             };
             let actual = members
@@ -1705,34 +1678,13 @@ impl FeatureGraph {
     }
 
     fn validate_product_feature_contracts(&self) -> Result<usize, XtaskError> {
-        for package_name in ["merman", "merman-rustdoc"] {
-            let package = self.package(package_name)?;
-            for (feature, members) in [
-                (
-                    "complete-svg",
-                    &["svg", "layout-cytoscape", "layout-dagre"][..],
-                ),
-                ("complete-svg-elk", &["complete-svg", "layout-elk"][..]),
-            ] {
-                let actual = direct_feature_members(package, feature)?;
-                let expected = members.iter().map(|member| (*member).to_string()).collect();
-                if actual != expected {
-                    return Err(matrix_error(format!(
-                        "{}: `{feature}` must contain only {expected:?}; math and diagram families remain explicit; found {actual:?}",
-                        package.manifest_path.display()
-                    )));
-                }
-            }
-        }
-
         let facade = self.package("merman")?;
         let facade_defaults = direct_feature_members(facade, "default")?;
         let expected_defaults = BTreeSet::from([
             "all-diagrams".to_string(),
             "svg".to_string(),
-            "layout-cytoscape".to_string(),
-            "layout-dagre".to_string(),
-            "layout-elk".to_string(),
+            "layout-shoal".to_string(),
+            "native-compact".to_string(),
         ]);
         if facade_defaults != expected_defaults {
             return Err(matrix_error(format!(
@@ -1743,8 +1695,8 @@ impl FeatureGraph {
 
         let rustdoc = self.package("merman-rustdoc")?;
         let rustdoc_defaults = direct_feature_members(rustdoc, "default")?;
-        let expected_rustdoc_defaults = &expected_defaults;
-        if &rustdoc_defaults != expected_rustdoc_defaults {
+        let expected_rustdoc_defaults = expected_defaults;
+        if rustdoc_defaults != expected_rustdoc_defaults {
             return Err(matrix_error(format!(
                 "{}: merman-rustdoc default must equal {expected_rustdoc_defaults:?}, found {rustdoc_defaults:?}",
                 rustdoc.manifest_path.display()
@@ -1752,6 +1704,12 @@ impl FeatureGraph {
         }
 
         let cli = self.package("merman-cli")?;
+        if !direct_feature_members(cli, "rustdoc")?.contains("parity-svg") {
+            return Err(matrix_error(format!(
+                "{}: CLI rustdoc must enable parity-svg",
+                cli.manifest_path.display()
+            )));
+        }
         let dist_metadata = cli.metadata.get("dist").ok_or_else(|| {
             matrix_error(format!(
                 "{}: missing published cargo-dist recipe in package metadata",
@@ -2015,10 +1973,32 @@ impl FeatureGraph {
             ));
         }
         cases.insert(BuildCase::with_defaults("merman", None, "facade-default"));
+        for features in [
+            "all-diagrams,svg,layout-shoal,parity-svg",
+            "all-diagrams,svg,layout-shoal,native-compact,parity-svg,rough-svg",
+            "diagram-flowchart,svg,layout-shoal",
+        ] {
+            cases.insert(BuildCase::new(
+                "merman",
+                features.split(',').map(str::to_owned).collect(),
+                None,
+                "svg-producer-isolation",
+            ));
+        }
         for family in ["lean-flowchart", "lean-sequence"] {
             for output in ["lean-draw-list", "lean-compact-svg"] {
                 let mut features = vec![family.to_string(), output.to_string()];
                 if family == "lean-flowchart" {
+                    cases.insert(BuildCase::new(
+                        "merman",
+                        vec![
+                            family.to_string(),
+                            output.to_string(),
+                            "layout-shoal".to_string(),
+                        ],
+                        None,
+                        "lean-scene-output",
+                    ));
                     features.push("layout-shoal-flat".to_string());
                 }
                 cases.insert(BuildCase::new(
@@ -2053,16 +2033,6 @@ impl FeatureGraph {
                 None,
                 "facade-core-svg",
             ));
-        }
-        for package in ["merman", "merman-rustdoc"] {
-            for feature in ["complete-svg", "complete-svg-elk"] {
-                cases.insert(BuildCase::new(
-                    package,
-                    vec![feature.to_string()],
-                    None,
-                    "svg-aggregate",
-                ));
-            }
         }
         let transport_package_names = if strict {
             transport_packages().collect::<Vec<_>>()
@@ -2397,7 +2367,7 @@ fn run_isolated_diagram_consumers(root: &std::path::Path, strict: bool) -> Resul
         ),
         (
             "facade-flowchart",
-            "facade,merman/svg,merman/diagram-flowchart,merman/layout-dagre",
+            "facade,merman/parity-svg,merman/diagram-flowchart,merman/layout-dagre",
             "flowchart",
             "flowchart,swimlane",
             "",
@@ -2406,7 +2376,7 @@ fn run_isolated_diagram_consumers(root: &std::path::Path, strict: bool) -> Resul
         (
             "facade-embedding-subset",
             concat!(
-                "facade,merman/layout-cytoscape,merman/layout-dagre,merman/diagram-flowchart,",
+                "facade,merman/parity-svg,merman/layout-cytoscape,merman/layout-dagre,merman/diagram-flowchart,",
                 "merman/diagram-sequence,merman/diagram-class,merman/diagram-state,",
                 "merman/diagram-er,merman/diagram-gantt,merman/diagram-pie,",
                 "merman/diagram-git-graph,merman/diagram-mindmap,merman/diagram-timeline,",
@@ -2419,7 +2389,7 @@ fn run_isolated_diagram_consumers(root: &std::path::Path, strict: bool) -> Resul
         ),
         (
             "facade-embedding-all",
-            "facade,merman/all-diagrams,merman/layout-cytoscape,merman/layout-dagre",
+            "facade,merman/parity-svg,merman/all-diagrams,merman/layout-cytoscape,merman/layout-dagre",
             all.as_str(),
             all.as_str(),
             "",
@@ -2660,19 +2630,19 @@ fn run_isolated_layout_consumers(
             Some("dagre"),
         ),
         (
-            "svg,diagram-sequence,diagram-pie".to_owned(),
+            "svg,parity-svg,diagram-sequence,diagram-pie".to_owned(),
             SVG_LAYOUT_CONSUMER,
             vec!["native"],
             None,
         ),
         (
-            "svg,diagram-swimlane".to_owned(),
+            "svg,parity-svg,diagram-swimlane".to_owned(),
             SVG_LAYOUT_CONSUMER,
             vec!["swimlane"],
             None,
         ),
         (
-            "svg,diagram-flowchart".to_owned(),
+            "svg,parity-svg,diagram-flowchart".to_owned(),
             SVG_LAYOUT_CONSUMER,
             vec!["missing"],
             None,
@@ -2680,7 +2650,7 @@ fn run_isolated_layout_consumers(
     ];
     for layout in ["dagre", "elk", "shoal"] {
         probes.push((
-            format!("svg,diagram-flowchart,layout-{layout}"),
+            format!("svg,parity-svg,diagram-flowchart,layout-{layout}"),
             SVG_LAYOUT_CONSUMER,
             vec![layout],
             Some(layout),
@@ -2690,7 +2660,7 @@ fn run_isolated_layout_consumers(
         for family in ["class", "er", "state", "requirement"] {
             for layout in ["elk", "shoal"] {
                 probes.push((
-                    format!("svg,diagram-{family},layout-{layout}"),
+                    format!("svg,parity-svg,diagram-{family},layout-{layout}"),
                     SVG_LAYOUT_CONSUMER,
                     vec![layout, family],
                     Some(layout),
@@ -2717,7 +2687,10 @@ fn run_isolated_layout_consumers(
             command
         };
         let tree = cargo("tree")
-            .args(["--edges", "normal", "--prefix", "none", "--format", "{p}"])
+            .env("CARGO_TERM_COLOR", "never")
+            .args([
+                "--color", "never", "--edges", "normal", "--prefix", "none", "--format", "{p}",
+            ])
             .output()
             .map_err(|error| matrix_error(format!("cannot inspect {recipe}: {error}")))?;
         if !tree.status.success() {
@@ -2779,6 +2752,53 @@ fn apply_isolated_consumer_jobs(command: &mut Command) {
             command.args(["--jobs", trimmed]);
         }
     }
+}
+
+fn verify_svg_dependency_budgets(root: &std::path::Path) -> Result<(), XtaskError> {
+    for (package, features, limit) in [
+        ("merman", "", 125),
+        ("merman-rustdoc", "", 132),
+        ("merman", "lean-flowchart,layout-shoal,lean-compact-svg", 41),
+    ] {
+        let mut command = Command::new("cargo");
+        command
+            .current_dir(root)
+            .env("CARGO_TERM_COLOR", "never")
+            .args([
+                "tree", "--color", "never", "--locked", "-p", package, "--edges", "normal",
+                "--prefix", "none",
+            ]);
+        if !features.is_empty() {
+            command.args(["--no-default-features", "--features", features]);
+        }
+        let output = command
+            .output()
+            .map_err(|error| matrix_error(error.to_string()))?;
+        if !output.status.success() {
+            return Err(matrix_error(
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            ));
+        }
+        let tree = String::from_utf8_lossy(&output.stdout);
+        let packages: BTreeSet<_> = tree
+            .lines()
+            .map(|line| line.trim_end_matches(" (*)"))
+            .collect();
+        let count = packages.len();
+        println!(
+            "feature-matrix {package} features={features} normal_packages={count} limit={limit}"
+        );
+        if count > limit
+            || packages.iter().any(|line| {
+                line.starts_with("roughr-merman ") || line.starts_with("merman-elk-layered ")
+            })
+        {
+            return Err(matrix_error(format!(
+                "{package} features={features} requires at most {limit} packages and excludes roughr-merman and merman-elk-layered: {packages:?}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn run_build_case(root: &std::path::Path, case: &BuildCase) -> Result<(), XtaskError> {
@@ -3096,26 +3116,13 @@ path = '../local crate'
         for (name, feature, prerequisite) in [
             ("merman-android-jni", "system-fonts", "svg"),
             ("merman-export", "bundled-fonts", "native-fonts"),
-            (
-                "merman-export",
-                "experimental-system-font-query",
-                "native-fonts",
-            ),
-            (
-                "merman-export",
-                "experimental-system-font-query",
-                "system-fonts",
-            ),
+            ("merman-export", "platform-font-query", "native-fonts"),
+            ("merman-export", "platform-font-query", "system-fonts"),
             ("merman-bindings-core", "native-fonts", "svg"),
             ("merman-bindings-core", "system-fonts", "native-fonts"),
             (
                 "merman-cli",
                 "platform-system-font-default",
-                "platform-system-font-query",
-            ),
-            (
-                "merman-cli",
-                "windows-platform-font-default",
                 "platform-system-font-query",
             ),
             ("merman-ffi", "native-fonts", "svg"),
@@ -3172,7 +3179,7 @@ path = '../local crate'
             ),
             (
                 "merman-export",
-                "experimental-system-font-query",
+                "platform-font-query",
                 "fonttide/platform-query",
                 "fonttide/fs",
             ),
@@ -3295,41 +3302,21 @@ path = '../local crate'
         graph(vec![
             package(
                 "merman",
-                &[
-                    (
-                        "default",
-                        &[
-                            "all-diagrams",
-                            "svg",
-                            "layout-cytoscape",
-                            "layout-dagre",
-                            "layout-elk",
-                        ],
-                    ),
-                    ("complete-svg", &["svg", "layout-cytoscape", "layout-dagre"]),
-                    ("complete-svg-elk", &["complete-svg", "layout-elk"]),
-                ],
+                &[(
+                    "default",
+                    &["all-diagrams", "svg", "layout-shoal", "native-compact"],
+                )],
             ),
             package(
                 "merman-rustdoc",
-                &[
-                    (
-                        "default",
-                        &[
-                            "all-diagrams",
-                            "svg",
-                            "layout-cytoscape",
-                            "layout-dagre",
-                            "layout-elk",
-                        ],
-                    ),
-                    ("complete-svg", &["svg", "layout-cytoscape", "layout-dagre"]),
-                    ("complete-svg-elk", &["complete-svg", "layout-elk"]),
-                ],
+                &[(
+                    "default",
+                    &["all-diagrams", "svg", "layout-shoal", "native-compact"],
+                )],
             ),
             package_with_metadata(
                 "merman-cli",
-                &[("default", &cli_defaults)],
+                &[("default", &cli_defaults), ("rustdoc", &["parity-svg"])],
                 serde_json::json!({
                     "dist": {
                         "default-features": false,
@@ -3389,7 +3376,7 @@ path = '../local crate'
             );
             for selector in selectors {
                 let members = if *name == "merman-render" {
-                    vec!["parity-svg".to_string()]
+                    vec!["svg-runtime".to_string()]
                 } else {
                     Vec::new()
                 };
@@ -3548,6 +3535,18 @@ path = '../local crate'
     }
 
     #[test]
+    fn full_shoal_does_not_enable_svg_pipelines() {
+        let graph = workspace_feature_graph();
+        for (package, excluded) in [("merman", "svg"), ("merman-render", "svg-runtime")] {
+            let edges = graph
+                .transitive_feature_edges(package, "layout-shoal")
+                .unwrap();
+            assert!(!edges.contains(excluded), "{package} enabled {excluded}");
+            assert!(!edges.contains("merman-render-core/shoal-bridge"));
+        }
+    }
+
+    #[test]
     fn scene_feature_requirements_reject_legacy_input_and_weak_forwarding_regressions() {
         for (package, feature, missing) in [
             ("merman-core", "diagram-flowchart", "rich-html"),
@@ -3642,59 +3641,21 @@ path = '../local crate'
     }
 
     #[test]
-    fn svg_aggregates_reject_implicit_math_and_diagram_families() {
-        for package_name in ["merman", "merman-rustdoc"] {
-            for feature in ["complete-svg", "complete-svg-elk"] {
-                for extra in ["math", "all-diagrams"] {
-                    let mut graph = product_contract_graph();
-                    graph
-                        .packages
-                        .get_mut(package_name)
-                        .unwrap()
-                        .features
-                        .get_mut(feature)
-                        .unwrap()
-                        .push(extra.to_string());
-
-                    let error = graph.validate_product_feature_contracts().unwrap_err();
-                    assert!(
-                        error
-                            .to_string()
-                            .contains("math and diagram families remain explicit"),
-                        "{error}"
-                    );
-                }
-            }
+    fn ascii_diagrams_requires_a_direct_alias_on_every_owner() {
+        for name in ASCII_DIAGRAMS_PACKAGES {
+            let mut graph = workspace_feature_graph();
+            let package = graph.packages.get_mut(*name).unwrap();
+            package.features.insert(
+                "ascii-diagrams".to_owned(),
+                package.features["all-diagrams"].clone(),
+            );
+            let error = graph.validate_facade_cargo_aggregates().unwrap_err();
+            assert!(error.to_string().contains("ascii-diagrams"), "{error}");
         }
     }
 
     #[test]
-    fn svg_aggregates_retain_their_output_and_layout_members() {
-        for package_name in ["merman", "merman-rustdoc"] {
-            for feature in ["complete-svg", "complete-svg-elk"] {
-                let mut graph = product_contract_graph();
-                graph
-                    .packages
-                    .get_mut(package_name)
-                    .unwrap()
-                    .features
-                    .get_mut(feature)
-                    .unwrap()
-                    .pop();
-
-                let error = graph.validate_product_feature_contracts().unwrap_err();
-                assert!(
-                    error
-                        .to_string()
-                        .contains(&format!("`{feature}` must contain only")),
-                    "{error}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn facade_default_must_select_all_diagrams_and_layouts() {
+    fn facade_default_must_select_shoal() {
         let mut graph = product_contract_graph();
         graph
             .packages
@@ -3703,7 +3664,7 @@ path = '../local crate'
             .features
             .get_mut("default")
             .unwrap()
-            .retain(|feature| feature != "layout-dagre");
+            .retain(|feature| feature != "layout-shoal");
 
         let error = graph.validate_product_feature_contracts().unwrap_err();
         assert!(
@@ -3732,18 +3693,13 @@ path = '../local crate'
     }
 
     #[test]
-    fn rustdoc_default_keeps_all_diagrams_and_layouts_without_implicit_math() {
+    fn rustdoc_default_requires_all_diagrams_svg_and_shoal_only() {
         for defaults in [
-            vec!["svg".to_string()],
-            vec![
-                "all-diagrams".to_string(),
-                "svg".to_string(),
-                "layout-cytoscape".to_string(),
-                "layout-dagre".to_string(),
-                "layout-elk".to_string(),
-                "math".to_string(),
-            ],
+            vec!["all-diagrams", "svg"],
+            vec!["all-diagrams", "svg", "layout-shoal", "layout-elk"],
+            vec!["all-diagrams", "svg", "layout-shoal", "math"],
         ] {
+            let defaults = defaults.into_iter().map(str::to_owned).collect();
             let mut graph = product_contract_graph();
             graph
                 .packages
@@ -4090,7 +4046,7 @@ path = '../local crate'
             ("merman-wasi", "system-fonts"),
             ("merman-wasi", "native-runtime"),
             ("merman-wasm", "bundled-fonts"),
-            ("merman", "windows-platform-font-default"),
+            ("merman", "platform-system-font-default"),
             ("merman-typst-plugin", "bundled-fonts"),
             ("merman-bindings-core", "bundled-fonts"),
         ] {

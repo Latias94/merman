@@ -46,6 +46,7 @@ mod subgraph;
 use build::FlowchartBuildState;
 pub use indexed::{
     IndexedFlowchartParseError, parse_indexed_flowchart, parse_indexed_flowchart_checked,
+    parse_indexed_flowchart_with_policy_checked,
 };
 use model::{Edge, EdgeDefaults, EdgeName, Node};
 use semantic::{FlowchartSemanticContext, apply_semantic_statements};
@@ -275,7 +276,13 @@ fn build_flowchart_source<'ast, Text: AsRef<str> + 'ast>(
         }));
     }
     let use_grid = config.get_str("layout") == Some("grid");
-    let shape_data_documents = prepare_flowchart_shape_data(ast, use_grid, control)?;
+    let reject_yaml_anchors = ast.arena().compatibility_policy.is_mermaid_13()
+        || config.get_str("securityLevel") == Some("stricter")
+        || control.input_resource_policy().is_some_and(|policy| {
+            policy.profile() == merman_model::resources::ResourceProfile::Constrained
+        });
+    let shape_data_documents =
+        prepare_flowchart_shape_data(ast, use_grid, reject_yaml_anchors, control)?;
     #[cfg(all(
         feature = "source-config",
         not(all(feature = "rich-html", feature = "links"))
@@ -349,6 +356,7 @@ fn build_flowchart_source<'ast, Text: AsRef<str> + 'ast>(
             #[cfg(feature = "presentation")]
             collapsed_subgraphs: collapsed_subgraphs.as_mut(),
             grid_replay: grid_replay.as_mut(),
+            retain_manual_pins: ast.arena().compatibility_policy.is_mermaid_13() && !use_grid,
             vertex_calls: &mut vertex_calls,
             warning_facts: &mut warning_facts,
             class_defs: &mut class_defs,
@@ -395,6 +403,22 @@ fn build_flowchart_source<'ast, Text: AsRef<str> + 'ast>(
     };
     let direction = direction.map(str::to_owned);
     warning_facts.extend(flowchart_warning_facts(&direction, header_span));
+    if ast.arena().compatibility_policy.is_mermaid_13()
+        && !use_grid
+        && !shape_data_documents.is_empty()
+    {
+        for (index, node) in nodes.iter().enumerate() {
+            if index.is_multiple_of(128) {
+                control.checkpoint()?;
+            }
+            if let Some((_, span)) = node.pin {
+                warning_facts.push(DiagramWarningFact::new(
+                    "merman.semantic.flowchart.pin_ignored",
+                    "Manual x/y coordinates are preserved in the model but ignored during automatic layout",
+                ).with_span(span));
+            }
+        }
+    }
     control.checkpoint()?;
     Ok(Ok(FlowchartSemanticSource {
         keyword: keyword.to_owned(),
@@ -490,6 +514,9 @@ impl FlowchartSemanticSource<'_> {
         for (index, node) in nodes.into_iter().enumerate() {
             if index % 128 == 0 {
                 control.checkpoint()?;
+            }
+            if let Some((pin, _)) = node.pin {
+                label_sources.insert_node_pin(node.id.to_string(), pin);
             }
             let node =
                 flow_node_to_model(node, config, preserve_svg_text, &mut label_sources, control)?;

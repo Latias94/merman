@@ -32,19 +32,24 @@ fn journey_render_model_renders_actors_sections_and_scores() {
 
     let rendered = render(RenderSemanticModel::Journey(model));
 
-    assert_eq!(
-        rendered,
-        concat!(
-            "title(bytes=7)=\"Journey\"\n",
-            "accTitle(bytes=13)=\"Journey title\"\n",
-            "accDescr(bytes=19)=\"Journey description\"\n",
-            "actors=[bytes=5 \"Alice\", bytes=3 \"Bob\"]\n",
-            "section(bytes=9)=\"Discovery\"\n",
-            "  - task(bytes=8)=\"Research\" score=5 people=[bytes=5 \"Alice\", bytes=3 \"Bob\"]\n",
-            "  - task(bytes=4)=\"Ship\" score=3 people=[bytes=3 \"Bob\"]",
-        )
-    );
+    for expected in [
+        "Journey",
+        "Discovery",
+        "Research",
+        "5/5",
+        "@Alice @Bob",
+        "Ship",
+        "3/5",
+        "Average 4.0/5",
+    ] {
+        assert!(
+            rendered.contains(expected),
+            "missing {expected}: {rendered}"
+        );
+    }
+    assert!(!rendered.contains("bytes="));
 }
+
 #[test]
 fn journey_structured_text_framing_distinguishes_actor_list_items() {
     let one_actor = JourneyDiagramModel {
@@ -89,10 +94,7 @@ fn journey_direct_scores_preserve_fractions_integer_text_and_nan_controls() {
             ..Default::default()
         };
         let rendered = render(RenderSemanticModel::Journey(model));
-        assert!(
-            rendered.contains(&format!("score={expected}")),
-            "{rendered}"
-        );
+        assert!(rendered.contains(&format!("{expected}/5")), "{rendered}");
     }
 }
 
@@ -107,9 +109,6 @@ fn journey_source_scores_keep_signed_infinity_in_terminal_text() {
     ] {
         let source = format!("journey\nsection Checkout\nPay: {token}: Customer\n");
         let rendered = render_parsed(&source);
-        assert!(
-            rendered.contains(&format!("score={expected}")),
-            "{rendered}"
-        );
+        assert!(rendered.contains(&format!("{expected}/5")), "{rendered}");
     }
 }

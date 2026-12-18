@@ -89,6 +89,9 @@ fn with_class_svg_context<T>(
             };
             canonical = ClassCanonicalRoutes {
                 paint: &paint,
+                #[cfg(not(feature = "rough-svg"))]
+                rough_stroke: |_, _, _, _| Err(crate::family::missing_rough_svg("class")),
+                #[cfg(feature = "rough-svg")]
                 rough_stroke: merman_render_core::rough_svg::constrained_rough_edge_path,
             };
             title_cutouts = &routes.title_cutouts;

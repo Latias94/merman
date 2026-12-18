@@ -1,28 +1,129 @@
-//! Complete C4 records over the borrowed canonical and presentation model.
-//!
-//! Reading keys follow each source-ordered collection, including the synthetic global boundary.
-//! Endpoint aliases resolve directly, with shapes preceding boundaries. Text records retain the
-//! string/wrapped-string distinction; non-string typed values stay complete in details.
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
 
+pub(crate) fn render_primary(
+    model: &merman_model::families::c4::C4DiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    let diagram = merman_ascii_graph::render_c4_overview(model, options, ctx.execution)?;
+    if let Some(mut text) = diagram {
+        if let Some(title) = ctx
+            .source
+            .title
+            .or(model.title.as_deref())
+            .filter(|title| !title.is_empty())
+        {
+            let mut heading = ctx.reading(usize::MAX)?;
+            heading.title(title)?;
+            let mut prefix = heading.finish()?;
+            let resources = ctx
+                .execution
+                .new_resource_context(merman_model::OperationPhase::Emit);
+            if options.color_mode == crate::AsciiColorMode::Html {
+                prefix = crate::safe_text::encode_safe_html_document(&prefix, &resources)?;
+            }
+            let mut output = crate::resource::CheckedOutput::new(&resources);
+            output.push_str(&prefix)?;
+            output.push_char('\n')?;
+            output.push_str(&text)?;
+            text = output.finish();
+        }
+        return Ok(RenderedPrimary::diagrammatic(text));
+    }
+    ctx.reading_primary(80, |width| reading(model, ctx, width))
+}
+
+pub(crate) fn render_fallback(
+    model: &merman_model::families::c4::C4DiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    reading(model, ctx.family, ctx.max_width)?.finish()
+}
+
+fn reading<'a>(
+    model: &merman_model::families::c4::C4DiagramModel,
+    ctx: FamilyContext<'a>,
+    width: usize,
+) -> crate::Result<merman_ascii_core::reading::ReadingDoc<'a>> {
+    let mut doc = ctx.reading(width)?;
+    if let Some(title) = ctx.source.title.or(model.title.as_deref()) {
+        doc.title(title)?;
+    }
+    let arrow = merman_ascii_core::primitives::Glyphs::new(&ctx.policies.options).solid_arrow;
+    fn value(text: &C4Text) -> &str {
+        match text {
+            C4Text::String(raw) => raw,
+            C4Text::Wrapped { text: raw } | C4Text::Value(raw) => raw.as_str().unwrap_or_default(),
+        }
+    }
+    for boundary in &model.boundaries {
+        if boundary.alias != "global" {
+            doc.line(&format!("{} [{}]", value(&boundary.label), boundary.alias))?;
+        }
+    }
+    for shape in &model.shapes {
+        doc.line(&format!(
+            "{}: {} [{}]",
+            shape.alias,
+            value(&shape.label),
+            value(&shape.type_c4_shape)
+        ))?;
+        for field in [&shape.techn, &shape.descr].into_iter().flatten() {
+            doc.indented(1, value(field))?;
+        }
+    }
+    for edge in &model.rels {
+        let glyph = match edge.rel_type.as_str() {
+            "rel_b" => "<-",
+            "birel" => "<->",
+            _ => arrow,
+        };
+        doc.line(&format!(
+            "{} {glyph} {}: {}",
+            edge.from_alias,
+            edge.to_alias,
+            value(&edge.label)
+        ))?;
+        for field in [&edge.techn, &edge.descr].into_iter().flatten() {
+            doc.indented(1, value(field))?;
+        }
+    }
+    Ok(doc)
+}
+
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(test)]
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
-use super::{AsciiDiagram, AsciiError, Result};
+#[cfg(test)]
+use super::{AsciiError, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
+#[cfg(test)]
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
-use merman_model::families::c4::{C4DiagramModel, C4Text};
+#[cfg(test)]
+use merman_model::families::c4::C4DiagramModel;
+use merman_model::families::c4::C4Text;
+#[cfg(test)]
 use serde_json::Value;
+#[cfg(test)]
 use std::collections::HashMap;
 
 #[derive(Default)]
+#[cfg(test)]
 struct AliasKeys {
     shapes: Vec<usize>,
     boundaries: Vec<usize>,
 }
 
+#[cfg(test)]
 struct Identities<'a> {
     by_alias: HashMap<&'a str, AliasKeys>,
     resources: ResourceContext,
 }
 
+#[cfg(test)]
 pub(super) fn write_if_c4(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -220,6 +321,7 @@ pub(super) fn write_if_c4(
     Ok(true)
 }
 
+#[cfg(test)]
 fn write_parent(
     alias: &str,
     identities: &Identities<'_>,
@@ -234,6 +336,7 @@ fn write_parent(
     }
 }
 
+#[cfg(test)]
 fn extract_ordinary_text_from_value(value: &Value) -> Option<(&str, bool)> {
     match value {
         Value::String(text) => Some((text.as_str(), false)),
@@ -245,6 +348,7 @@ fn extract_ordinary_text_from_value(value: &Value) -> Option<(&str, bool)> {
     }
 }
 
+#[cfg(test)]
 fn write_c4_text(
     key: &str,
     name: &str,
@@ -266,6 +370,7 @@ fn write_c4_text(
     Ok(true)
 }
 
+#[cfg(test)]
 fn write_value_text(
     key: &str,
     name: &str,
@@ -279,6 +384,7 @@ fn write_value_text(
     Ok(true)
 }
 
+#[cfg(test)]
 fn write_text_record(
     key: &str,
     name: &str,
@@ -298,6 +404,7 @@ fn write_text_record(
     record.finish()
 }
 
+#[cfg(test)]
 impl<'a> Identities<'a> {
     fn new(model: &'a C4DiagramModel, lines: &SemanticRecordWriter<'_>) -> Result<Self> {
         let resources = lines.semantic_resources.clone();
@@ -425,6 +532,7 @@ impl<'a> Identities<'a> {
     }
 }
 
+#[cfg(test)]
 fn allocation_failed() -> AsciiError {
     AsciiError::allocation_failed("ascii_semantic_fallback")
 }

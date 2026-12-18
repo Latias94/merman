@@ -1,15 +1,15 @@
 //! Flowchart v2 paper tape (flag) shape.
 
+#[cfg(feature = "rough-svg")]
+use super::super::NodeBodyGeometry;
 use super::super::document_shapes::{SINE_WAVE_POINT_COUNT, full_sine_wave_points};
-use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr, prepare_node_path};
-use merman_render_core::{
-    rough_svg::{
-        closed_path_d_from_points as path_from_points,
-        paths::{RoughGeometryTarget, roughjs_paths_for_svg_path},
-    },
-    svg_output::SvgOutput,
-    text::TextMetrics,
-};
+use super::super::{NodeBodySvg, escape_attr};
+use crate::node_body::closed_path_d_from_points as path_from_points;
+#[cfg(feature = "rough-svg")]
+use crate::node_body::prepare_node_path;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::RoughGeometryTarget;
+use merman_render_core::{svg_output::SvgOutput, text::TextMetrics};
 
 pub(crate) const PAPER_TAPE_POINT_COUNT: usize = 2 * SINE_WAVE_POINT_COUNT + 2;
 
@@ -40,15 +40,7 @@ pub(super) fn render_paper_tape(
             escape_attr(&path_data),
             escape_attr(svg.style),
         );
-    } else if let Some((fill_d, stroke_d)) = svg.timed_rough(|geometry| {
-        roughjs_paths_for_svg_path(
-            &path_data,
-            geometry.stroke_width,
-            geometry.stroke_dasharray,
-            geometry.work_meter,
-            geometry.randomness,
-        )
-    }) {
+    } else if let Some((fill_d, stroke_d)) = svg.mermaid_path_pair(&path_data) {
         let styles = svg.path_layer_styles();
         let _ = write!(
             out,
@@ -103,6 +95,7 @@ pub(crate) fn paper_tape_points(
     points
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(
     geometry: NodeBodyGeometry<'_>,
     metrics: TextMetrics,

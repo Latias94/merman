@@ -147,6 +147,9 @@ pub struct Canvas {
 }
 
 impl Canvas {
+    pub fn contains(&self, x: usize, y: usize) -> bool {
+        x < self.width && y < self.height
+    }
     #[cfg(any(test, feature = "test-support"))]
     pub fn new(width: usize, height: usize) -> Self {
         Self::try_with_policy(
@@ -497,7 +500,7 @@ impl Canvas {
         )
     }
 
-    fn write_text_style(
+    pub(crate) fn write_text_style(
         &mut self,
         x: usize,
         y: usize,
@@ -1104,24 +1107,28 @@ fn encode_surface_row(
     }
 
     let mut active_style = ResolvedCanvasStyle::default();
+    let mut bold = false;
     visit_primary_cells(cells, execution, |cell| {
         if let Some(text) = cell.try_output_text(arena)? {
             let desired_style = cell.raw_style().resolve(theme);
-            if desired_style != active_style {
+            let desired_bold = cell.raw_style().is_bold();
+            if desired_style != active_style || desired_bold != bold {
                 match mode {
                     AsciiColorMode::Html => {
                         if !active_style.is_plain() {
                             output.push_str("</span>")?;
                         }
                         if !desired_style.is_plain() {
-                            push_html_span_start(output, desired_style)?;
+                            push_html_span_start(output, desired_style, desired_bold)?;
                         }
                     }
                     AsciiColorMode::Ansi256 | AsciiColorMode::TrueColor => {
                         push_ansi_transition(output, mode, active_style, desired_style)?;
+                        push_weight(output, bold, desired_bold, desired_style.is_plain())?;
                     }
                     AsciiColorMode::Ansi16 | AsciiColorMode::Plain => {}
                 }
+                bold = desired_bold;
                 active_style = desired_style;
             }
             if mode == AsciiColorMode::Html {
@@ -1144,6 +1151,18 @@ fn encode_surface_row(
     Ok(())
 }
 
+fn push_weight(
+    output: &mut CheckedOutput,
+    active: bool,
+    desired: bool,
+    reset: bool,
+) -> crate::Result<()> {
+    if !reset && active != desired {
+        output.push_str(if desired { "\u{1b}[1m" } else { "\u{1b}[22m" })?;
+    }
+    Ok(())
+}
+
 fn encode_surface_row_ansi16(
     output: &mut CheckedOutput,
     cells: &[TerminalCell],
@@ -1151,9 +1170,13 @@ fn encode_surface_row_ansi16(
     execution: AsciiExecution<'_>,
 ) -> crate::Result<()> {
     let mut active_style = Ansi16Style::default();
+    let mut bold = false;
     visit_primary_cells(cells, execution, |cell| {
         if let Some(text) = cell.try_output_text(arena)? {
             let desired_style = cell.raw_style().resolve_ansi16();
+            let desired_bold = cell.raw_style().is_bold();
+            push_weight(output, bold, desired_bold, desired_style.is_plain())?;
+            bold = desired_bold;
             if desired_style != active_style {
                 push_ansi16_transition(output, active_style, desired_style)?;
                 active_style = desired_style;
@@ -1320,7 +1343,11 @@ fn ansi256_index(color: AsciiRgb) -> u16 {
     }
 }
 
-fn push_html_span_start(out: &mut CheckedOutput, style: ResolvedCanvasStyle) -> crate::Result<()> {
+fn push_html_span_start(
+    out: &mut CheckedOutput,
+    style: ResolvedCanvasStyle,
+    bold: bool,
+) -> crate::Result<()> {
     let mut wrote_any = false;
     out.push_str("<span style=\"")?;
     if let Some(color) = style.foreground {
@@ -1339,6 +1366,9 @@ fn push_html_span_start(out: &mut CheckedOutput, style: ResolvedCanvasStyle) -> 
             color.r, color.g, color.b
         ))?;
         wrote_any = true;
+    }
+    if bold {
+        out.push_str(";font-weight:bold")?;
     }
     if !wrote_any {
         out.push_str("color:inherit")?;

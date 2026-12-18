@@ -1,13 +1,86 @@
-//! Complete, keyed Usecase reading records directly over the borrowed typed model.
+//! Usecase diagrams and readable fallback for borrowed models.
 
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub(crate) fn render_primary(
+    model: &merman_model::families::usecase::UsecaseDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    merman_ascii_graph::render_usecase_diagram_with_execution(
+        model,
+        options,
+        ctx.policies.layout.usecase,
+        ctx.execution,
+    )
+    .map(RenderedPrimary::diagrammatic)
+}
+
+pub(crate) fn render_fallback(
+    model: &merman_model::families::usecase::UsecaseDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    let mut doc = ctx.reading()?;
+    if let Some(title) = model.title.as_deref().or(ctx.family.source.title) {
+        doc.title(title)?;
+    }
+    let resources = ctx
+        .family
+        .execution
+        .new_resource_context(merman_model::OperationPhase::Semantic);
+    let arrow =
+        merman_ascii_core::primitives::Glyphs::new(&ctx.family.policies.options).solid_arrow;
+    for boundary in &model.boundaries {
+        doc.line(&boundary.label)?;
+        for member in &boundary.members {
+            doc.indented(1, member)?;
+        }
+    }
+    for node in &model.nodes {
+        doc.line(&format!("{}: {}", node.id, node.label))?;
+    }
+    for table in &model.json_nodes {
+        doc.line(&table.id)?;
+        merman_ascii_graph::visit_json_rows(table, &resources, |path, value| {
+            doc.indented(1, &format!("{path}: {value}"))
+        })?;
+    }
+    for edge in &model.relationships {
+        let kind = match edge.relationship_type {
+            UsecaseRelationshipType::Include => "<<include>>",
+            UsecaseRelationshipType::Extend => "<<extend>>",
+            UsecaseRelationshipType::Generalization => "generalization",
+            UsecaseRelationshipType::Association => "",
+        };
+        doc.line(&format!("{} {kind} {arrow} {}", edge.source, edge.target))?;
+        if let Some(label) = &edge.label {
+            doc.indented(1, label)?;
+        }
+    }
+    for note in &model.notes {
+        doc.line(&format!("{}: {}", note.target, note.label))?;
+    }
+    doc.finish()
+}
+
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(test)]
 use super::record::{
     RecordPart, RecordWriter, SemanticRecordWriter, write_plain_record, write_record,
 };
-use super::{AsciiDiagram, AsciiError, Result};
+#[cfg(test)]
+use super::{AsciiError, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
-use merman_model::families::usecase::{UsecaseArrowType, UsecaseNodeKind, UsecaseRelationshipType};
+use merman_model::families::usecase::UsecaseRelationshipType;
+#[cfg(test)]
+use merman_model::families::usecase::{UsecaseArrowType, UsecaseNodeKind};
+#[cfg(test)]
 use std::collections::HashMap;
 
+#[cfg(test)]
 pub(super) fn write_if_usecase(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -259,6 +332,7 @@ pub(super) fn write_if_usecase(
     Ok(true)
 }
 
+#[cfg(test)]
 fn marker_names(arrow: UsecaseArrowType) -> (&'static str, &'static str) {
     match arrow {
         UsecaseArrowType::Point => ("open", "point"),
@@ -271,6 +345,7 @@ fn marker_names(arrow: UsecaseArrowType) -> (&'static str, &'static str) {
     }
 }
 
+#[cfg(test)]
 fn invalid_projection() -> AsciiError {
     AsciiError::UnsupportedFeature {
         diagram_type: "usecase",
@@ -278,6 +353,7 @@ fn invalid_projection() -> AsciiError {
     }
 }
 
+#[cfg(test)]
 fn allocation_failed() -> AsciiError {
     AsciiError::allocation_failed("ascii_semantic_fallback")
 }

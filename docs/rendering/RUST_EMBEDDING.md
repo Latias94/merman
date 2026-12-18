@@ -1,25 +1,44 @@
 # Embedding Merman in a Rust application
 
-This guide uses the current source checkout. Match coupled package versions when using a release.
-The dependency examples use a sibling checkout, so adjust `path` to your local source. Use the
-[0.8.0 to 0.9.0 upgrade guide](../release/V080_TO_V090_UPGRADE_GUIDE.md) for
-published managed JSON and canonical record migrations, the
-[versioned upgrade index](../release/README.md) for other releases, and
-[package surfaces](../release/PACKAGE_SURFACES.md) to choose a binding or artifact.
-For native preset selection, editable documents, and per-render theme outcomes, see the
-[Theme v2 guide](custom-diagram-themes.md).
+For 0.13.0 use `merman = "0.13.0"`. Before publication, point at a sibling checkout.
 
-The [0.10 prepared-rendering migration](../migrations/render-reuse-host-integration.md) covers reusable parsed sources, borrowed low-level family preparation and independent geometry budgets when upgrading from `0.9.x`.
+```toml
+[dependencies]
+merman = { path = "../merman/crates/merman" }
+```
+
+`Renderer::new()` and `SvgRequest::default()` use Auto. All 35 bare families produce
+`NativeCompact`. Shoal handles 11 by default, Mindmap uses TidyTree and the remaining
+families use their own layouts. Auto uses SVG text and solid Sankey links when neither the
+host nor the author explicitly selected HTML or a link color.
+
+Run the snippets in a function returning `Result<(), Box<dyn std::error::Error>>`.
+
+```rust
+use merman::{Renderer, svg::SvgOutputProfile, theme::BuiltinPreset};
+
+let source = "flowchart LR\nReview -->|approve| Publish";
+let output = Renderer::new().render_svg(source)?;
+assert_eq!(output.output_profile(), SvgOutputProfile::NativeCompact);
+let studio = Renderer::builder()
+    .with_theme_preset(BuiltinPreset::Studio, None)
+    .build()?;
+let illustration = studio.render_svg(source)?;
+println!("{}", illustration.svg());
+```
+
+Native presets such as Studio and Monograph automatically cut edge shafts around labels.
+[Theme v2](custom-diagram-themes.md) · [Upgrade from 0.12.x](../release/V012X_TO_V0130_UPGRADE_GUIDE.md)
 
 ## Choosing an Input and Output
 
 | Where the diagram goes | Mermaid source to output | Features and prerequisites |
 | --- | --- | --- |
-| Browser or WebView with HTML-rich labels | `render_svg` with the default parity pipeline | `svg` |
+| Browser or WebView with HTML-rich labels | `render_svg` with Auto fallback | Add `parity-svg` |
 | SVG viewed without the original fonts | `render_outlined_svg` | `outlined-svg` and [native fonts](#native-export-fonts) |
-| Fixed markup or SVG for resvg/usvg | `render_svg_with` using static generation for fixed markup or `SvgPipeline::resvg_safe()` for resvg | `svg` |
+| Fixed markup or SVG for resvg/usvg | `render_svg_with` using static generation for fixed markup or `SvgPipeline::resvg_safe()` for resvg | Add `parity-svg` for the Parity emitter |
 | Image file or vector PDF | `render_png`, `render_jpeg`, or `render_pdf` | `png`, `jpeg`, or `pdf` and [native fonts](#native-export-fonts) |
-| Canvas or GPU painter | `render_draw_list` or `render_draw_list_json` for admitted Flowchart, Sequence, Class, State, and ER diagrams ([DrawList v1 guide](DRAW_LIST.md)) | `native-compact` |
+| Canvas or GPU painter | `render_draw_list` or `render_draw_list_json` for admitted scenes across all 35 families ([DrawList v1 guide](DRAW_LIST.md)) | `native-compact` |
 | Terminal or plain-text log | `render_ascii` with ASCII or Unicode options | `ascii` |
 
 The facade takes Mermaid source as `&str`. To reuse parsed source, see
@@ -61,18 +80,61 @@ input ceilings. Use `RenderRequest::with_resource_policy` for an explicit input 
 
 ## Select languages, outputs, and layout backends
 
-Choose these independently. `diagram-*` selects built-in languages and their implementations; `svg` selects SVG output; `layout-*` selects optional layout engines and implies `svg`. A layout feature does not select a language, and a language feature does not select an optional layout engine. This keeps parser-only users and applications with small allowlists from acquiring unrelated implementations.
+Select `diagram-*` families, one or more producers, and the layouts your documents need.
+`layout-shoal` and `layout-shoal-flat` are independent of `svg`. For a lean preview, disable
+defaults and select `lean-flowchart,layout-shoal,lean-compact-svg`. Call
+`Renderer::new().render_compact_svg(source)?`. [Feature catalog](../FEATURES.md)
 
-For an SVG host that needs all built-in diagram families and the Dagre and Cytoscape adapters, use this dependency.
+### Choose Parity or hand-drawn SVG
 
 ```toml
-[dependencies]
-merman = { path = "../merman/crates/merman", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape", "layout-dagre"] }
+merman = { version = "0.13.0", features = ["parity-svg", "layout-mermaid-legacy", "rough-svg"] }
 ```
 
-Default facade builds include all languages, SVG, Dagre, ELK, and Cytoscape. Math is opt-in through `math`. `complete-svg` selects SVG, Dagre, and Cytoscape, and `complete-svg-elk` adds ELK. Select math and diagram families independently of these aggregates. Add `math` explicitly when upgrading a previously math-enabled aggregate selection. Disable defaults and select the required families plus an aggregate or individual output/layout leaves when the default exceeds the host's requirements. See [Features](../FEATURES.md) for the complete matrix and distribution notices.
+```rust
+use merman::{Renderer, svg::SvgOutputProfile};
 
-For a host accepting only Flowchart and Sequence, replace `all-diagrams` with `diagram-flowchart, diagram-sequence`. Forward selectors from a reusable library rather than assuming another dependency will enable them. Cargo features are additive: inspect the final application with `cargo tree -e features`, and verify a narrow selection in an independent consumer workspace.
+let source = "flowchart LR\nA --> B";
+let legacy = Renderer::parity_v12().render_svg(source)?;
+let current = Renderer::builder()
+    .with_output_profile(SvgOutputProfile::MermaidV12Parity)
+    .build()?;
+let markup = current.render_svg(source)?;
+let sketch = Renderer::new().render_svg("---\nconfig:\n  look: handDrawn\n---\nflowchart LR\nA --> B")?;
+```
+
+`parity_v12()` selects `CompatibilityPolicy::Mermaid12`, disables implicit Shoal and requests
+Parity. The builder example keeps Mermaid 13 semantics. `layout-mermaid-legacy` supplies Dagre,
+Cytoscape and EPL-2.0 ELK. Select only required engines for a narrower build. `rough-svg` adds
+hand-drawn and sketch geometry independently. Both optional SVG features leave bare Auto requests
+on Compact.
+
+### Export directly from the scene
+
+```toml
+merman = { version = "0.13.0", features = ["png", "pdf", "bundled-fonts"] }
+```
+
+```rust
+use merman::svg::export::{NativeFontContext, bundled_font_data};
+use merman::{OperationControl, Renderer};
+
+let fonts = NativeFontContext::from_font_bytes(
+    bundled_font_data(),
+    Default::default(),
+    &OperationControl::new(),
+)?;
+let renderer = Renderer::builder()
+    .with_native_font_context(fonts)?
+    .build()?;
+let png = renderer.render_png("flowchart LR\nA --> B")?;
+let pdf = renderer.render_pdf("flowchart LR\nA --> B")?;
+```
+
+
+DirectPaint uses the scene and font context directly. This recipe works without `parity-svg`.
+Add that feature for `SealedSvg` fallback or retained `RenderedDocument` exports. Check
+`pdf.export_report().tree_source` to see which path ran. [Export guide](RASTER_OUTPUT.md)
 
 ## Set an application layout default
 
@@ -80,7 +142,7 @@ This development-build example enables Shoal as the only graph engine for Flowch
 
 ```toml
 [dependencies]
-merman = { path = "../merman/crates/merman", default-features = false, features = ["svg", "diagram-flowchart", "layout-shoal"] }
+merman = { path = "../merman/crates/merman", default-features = false, features = ["native-compact", "diagram-flowchart", "layout-shoal"] }
 ```
 
 ```rust
@@ -97,8 +159,7 @@ println!("{}", svg.svg());
 `with_site_config` with a `MermaidConfig` to set a family-specific default such as
 `flowchart.layout`. Document frontmatter and directives still follow Mermaid's configuration
 precedence. A document override can request a different engine and will need that engine's feature.
-In a Shoal-only build, set `layout: tidy-tree` for Mindmap rather than relying on the global
-Shoal default. Mindmap does not use Shoal.
+Mindmap defaults to `tidy-tree`. Set `layout: shoal` for layered Mindmap or obstacle-aware EventModeling routing.
 
 Mindmap displays a frontmatter `title` above the tree and uses it as the SVG accessible name.
 To draw a Mindmap node icon such as `::icon(lucide:star)`, register the corresponding Iconify
@@ -106,10 +167,8 @@ pack on the render environment with `with_icon_registry`. Matching icons reserve
 the measured label and render as self-contained SVG.
 
 `with_output_profile(SvgOutputProfile::NativeCompact)` selects compact standalone SVG where the
-`native-compact` feature and diagram support it. The selection carries through
-`default_svg_request()`, but `render_png`, `render_jpeg`, and `render_pdf` keep Mermaid parity
-while using the same theme and environment. If you copy that SVG request into an explicit
-PNG, JPEG, or PDF request, set its profile to `SvgOutputProfile::MermaidV12Parity`.
+`native-compact` feature and diagram support it. Use `renderer.default_svg_request()` to preserve that choice on a low-level call.
+For standard PNG, JPEG and PDF exports, keep Auto to admit DirectPaint.
 
 For canvas rendering, `DrawListRequest::with_expand_markers(true)` replaces endpoint marker
 references and edge layer tables with paths in painter order. Replay each path's local clips
@@ -189,6 +248,8 @@ apply. An admitted color that fails visual theme evaluation can therefore succee
 inspection or ASCII while full presentation returns the theme error.
 
 ## Replace the previous renderer
+
+Enable `parity-svg` for this CSS postprocessing example.
 
 The former `HeadlessRenderer` and its source-to-SVG methods are replaced by `Renderer::render`. Keep reusable engine configuration on the renderer and per-output settings on `SvgRequest`:
 
@@ -303,7 +364,7 @@ and the required layout engines:
 
 ```toml
 merman = { path = "../merman/crates/merman", default-features = false, features = [
-    "svg", "layout-cytoscape", "layout-dagre",
+    "native-compact", "layout-shoal", "editor",
     "diagram-flowchart", "diagram-sequence", "diagram-class", "diagram-state",
     "diagram-er", "diagram-gantt", "diagram-pie", "diagram-git-graph",
     "diagram-mindmap", "diagram-timeline", "diagram-quadrant-chart",
@@ -314,8 +375,7 @@ merman = { path = "../merman/crates/merman", default-features = false, features 
 These 13 logical families cover a typical documentation/editor allowlist (`graph`, State header
 variants, and `xychart-beta` use the selector of their owning family). Replacing the explicit list
 with `all-diagrams` retains every built-in parser; keeping a subset deliberately rejects other
-languages with a structured unsupported-diagram error. Neither declaration adds ELK or math. Add
-`layout-shoal` if the host also wants the pure-Rust [Shoal layout engine](SHOAL_LAYOUT.md).
+languages with a structured unsupported-diagram error. Neither declaration adds ELK or math.
 
 Parser-backed editor and analysis defaults use `SemanticParser` and do not evaluate visual
 themes. They do not report visual theme color or theme-evaluation-limit diagnostics by default,
@@ -329,7 +389,28 @@ Known identities remain in `diagram_family_capabilities()` even when their parse
 
 A widened core dependency can have more parsers than a locally selected SVG or ASCII renderer. Check output planning and output-local capabilities too; enabling a parser elsewhere is not proof that this output has its family handler. Unknown or custom registry failures retain their original unsupported diagnostic.
 
-For ordinary graph diagrams, a missing ELK loader falls back to Dagre when `layout-dagre` is compiled. If neither is available, an ELK request reports missing `layout-elk`. Mindmap uses its own registered fallback chain through Cytoscape and Dagre. Architecture requires Cytoscape for its default layout and `layout-shoal` when selected explicitly. The SVG and layout JSON operations report a typed missing-capability error for an unavailable or denied backend before measuring labels. Inspect the SVG render plan for the required and missing IDs.
+Under Mermaid 13, an unavailable explicit layout fails before painting. Use
+`UnsupportedLayoutBackend` for an unsupported engine and inspect `MissingCapability` for
+missing or denied capabilities. Legacy registration fallback belongs to Mermaid 12 mode.
+
+```rust
+use merman::{RenderError, Renderer, svg::RenderError as SvgError};
+
+fn render(source: &str) -> Result<String, RenderError> {
+    match Renderer::new().render_svg(source) {
+        Ok(output) => Ok(output.svg().to_owned()),
+        Err(error @ RenderError::Svg(SvgError::MissingCapability { .. })) => {
+            eprintln!("Cannot render this diagram with the current capabilities: {error}");
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
+}
+```
+
+Explicit HTML labels, trusted `themeCSS` and `sankey.linkColor: gradient` need
+`RenderCapability::ParitySvg`. `handDrawn` and `sketch` also need `RenderCapability::RoughSvg`.
+Check the host allowlist as well as Cargo features.
 
 Enable `layout-grid` alongside the Flowchart, Swimlane, Agentflow, Class, ER, Mindmap,
 Requirement, State, or Usecase diagram feature.
@@ -343,8 +424,7 @@ Requirement, State, or Usecase diagram feature.
 Select Layered with `layout: layered` in Mermaid config or `LayoutBackend::Layered` in the Rust
 builder. A recoverable Layered failure retries with Dagre when the operation can use
 `layout-dagre`, and the SVG root reports `data-layout-fallback="dagre"`. Both attempts count
-toward the operation's layout work limit. Mindmap uses its CoSE-Bilkent default when the source
-and site config omit the root `layout` key.
+toward the operation's layout work limit.
 
 Shoal can turn horizontal ER, Requirement, and Use Case layouts when a narrow `FitWidth`
 request benefits from a vertical flow. The operation reports the resulting width and whether
@@ -363,7 +443,7 @@ Core SVG leaves the background unset. Set `SvgOutputPolicy.root_background_color
 With `native-fonts`, install a reusable `NativeFontContext` through
 `SvgEnvironment::with_native_font_context`. `Renderer` creates a font context for each layout.
 In development builds, that context retains the system faces selected during the operation.
-To paint with those selections, use `RenderRequest::document` and call `export_png`, `export_jpeg`,
+For a retained document, enable `parity-svg`, use `RenderRequest::document` and call `export_png`, `export_jpeg`,
 or `export_pdf` on the resulting `RenderedDocument` with the corresponding codec feature enabled.
 
 An external painter that calls `apply_to_usvg_options` on the original context can query system
@@ -375,7 +455,8 @@ For Mermaid-compatible semantic JSON, enable `compat-json` and retain the return
 `ManagedSemanticJson` owner. Retain managed layout results too, using their maintained JSON
 writers rather than raw recursive serde. Canonical semantic inspection exposes typed models.
 
-Mermaid 12 changes default layout, theme, and look. To request the earlier presentation choices, set top-level `layout: dagre`, `theme: default`, and `look: classic` through the host's approved site configuration. These choices do not promise byte-identical old SVG; correctness fixes and measurement changes also affect geometry and IDs. Refresh snapshots and selectors against the actual artifact. Runtime configuration does not remove compiled ELK dependencies or their distribution notices.
+Review geometry snapshots and DOM selectors when changing profiles. Compiled ELK dependencies
+carry their distribution notices even if the application uses Shoal at runtime.
 
 Default SVG measurement is deterministic and font-agnostic. For applications that measure in their display toolkit, `DeterministicTextMeasurer::with_width_callback(...)` accepts widths of complete candidate strings and lets Merman own wrapping. Use a host provider when measurement can fail. Test titles, multiline labels, Unicode and zoom in the final display stack. See the [monospace callback example](../../crates/merman/examples/render_svg_monospace.rs).
 

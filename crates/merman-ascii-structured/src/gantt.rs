@@ -1,13 +1,12 @@
-use crate::AsciiColorMode;
 use crate::Result;
 use crate::operation::AsciiExecution;
 use crate::options::AsciiRenderOptions;
 use crate::resource::ResourceContext;
-use crate::safe_text::{BudgetedTextDocument, charge_text_layout};
+use crate::safe_text::charge_text_layout;
 use crate::sectioned_text::{DeclaredSectionMatch, build_declared_section_lookup};
 #[cfg(test)]
 use merman_model::families::gantt::GanttTask;
-use merman_model::families::gantt::GanttTerminalView;
+use merman_model::families::gantt::{GanttTerminalTaskView, GanttTerminalView};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
@@ -20,31 +19,20 @@ pub fn render_gantt_overview(
     execution: AsciiExecution<'_>,
 ) -> Result<Option<String>> {
     let layout_resources = execution.new_resource_context(merman_model::OperationPhase::Layout);
-    let task_index = admit_then_materialize_gantt_structure(
+    let task_index = task_index(model, &layout_resources)?;
+    let Some(domain) = timeline::domain(model, task_index.as_ref(), &layout_resources)? else {
+        return Ok(None);
+    };
+    timeline::write(
         model,
+        domain,
+        task_index.as_ref(),
+        local_time_zone,
+        options,
+        execution,
         &layout_resources,
-        |admission, resources| GanttTaskIndex::materialize(model, admission, resources),
-    )?;
-    let topology =
-        if let Some(domain) = timeline::domain(model, task_index.as_ref(), &layout_resources)? {
-            let mut document = BudgetedTextDocument::from_resources(
-                layout_resources.scoped(),
-                &options.with_color_mode(AsciiColorMode::Plain),
-            );
-            timeline::write(
-                model,
-                task_index.as_ref(),
-                domain,
-                local_time_zone,
-                options,
-                &mut document,
-                execution,
-            )?;
-            Some(document.finish()?)
-        } else {
-            None
-        };
-    Ok(topology)
+    )
+    .map(Some)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -203,6 +191,71 @@ impl<'model> GanttTaskIndex<'model> {
         resources.checkpoint()?;
         Ok(grouped_index)
     }
+}
+
+fn task_index<'a>(
+    model: GanttTerminalView<'a>,
+    resources: &ResourceContext,
+) -> Result<Option<GanttTaskIndex<'a>>> {
+    admit_then_materialize_gantt_structure(model, resources, |admission, resources| {
+        GanttTaskIndex::materialize(model, admission, resources)
+    })
+}
+
+pub enum ScheduleRow<'a> {
+    Section(&'a str),
+    Task(GanttTerminalTaskView<'a>),
+}
+
+pub fn visit_schedule<'a>(
+    model: GanttTerminalView<'a>,
+    execution: AsciiExecution<'_>,
+    emit: impl FnMut(ScheduleRow<'a>) -> Result<()>,
+) -> Result<()> {
+    let resources = execution.new_resource_context(merman_model::OperationPhase::Layout);
+    let index = task_index(model, &resources)?;
+    visit_rows(model, index.as_ref(), emit)
+}
+
+fn visit_rows<'a>(
+    model: GanttTerminalView<'a>,
+    index: Option<&GanttTaskIndex<'a>>,
+    mut emit: impl FnMut(ScheduleRow<'a>) -> Result<()>,
+) -> Result<()> {
+    let Some(index) = index else {
+        let mut previous = "";
+        for task in model.tasks() {
+            let name = task.semantic.section.as_str();
+            if name != previous && !name.is_empty() {
+                emit(ScheduleRow::Section(name))?;
+            }
+            previous = name;
+            emit(ScheduleRow::Task(task))?;
+        }
+        return Ok(());
+    };
+    let sections = model.metadata().sections;
+    for key in (0..sections.len()).map(GanttSectionKey::Declared).chain(
+        index
+            .orphan_section_order
+            .iter()
+            .copied()
+            .map(GanttSectionKey::Orphan),
+    ) {
+        match key {
+            GanttSectionKey::Declared(i) => emit(ScheduleRow::Section(&sections[i]))?,
+            GanttSectionKey::Orphan(name) if !name.is_empty() => emit(ScheduleRow::Section(name))?,
+            _ => {}
+        }
+        if let Some(tasks) = index.tasks_by_section.get(&key) {
+            for &i in tasks {
+                emit(ScheduleRow::Task(
+                    model.task(i).expect("index built from this schedule"),
+                ))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn invalid_task_section_occurrence() -> crate::error::AsciiError {

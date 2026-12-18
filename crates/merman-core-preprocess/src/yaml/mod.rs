@@ -44,7 +44,9 @@ use std::ops::Range;
 
 const YAML_MATERIALIZATION_MIN_BYTES: usize = 64 * 1024;
 const YAML_MATERIALIZATION_INPUT_MULTIPLIER: usize = 16;
-const YAML_PARSER_MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
+pub const YAML_PARSER_MAX_INPUT_BYTES: usize = 4 * 1024 * 1024;
+/// Default total materialized byte budget shared across inline YAML blocks in one diagram.
+pub const DEFAULT_SHARED_INLINE_YAML_BUDGET_BYTES: usize = 1024 * 1024;
 /// Covers `serde_json`'s decimal integer and finite binary64 spellings.
 const YAML_NUMBER_TEXT_BYTES: usize = 32;
 /// Mappings up to this size scan `entries` linearly for duplicate keys before promoting to a `HashSet`.
@@ -82,6 +84,233 @@ pub fn parse_mermaid_inline_yaml_with_collection_text_controlled(
     Ok(captured
         .value
         .map(|value| (value, captured.collection_text)))
+}
+
+/// Parsed single-document YAML node retaining source key order, repeated keys,
+/// exact authored numeric text, and literal-block multiline flags for `yaml` diagrams.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum YamlTreeNode {
+    Null,
+    Bool(bool),
+    Number(String),
+    String { value: String, multiline: bool },
+    Object(Vec<(String, YamlTreeNode)>),
+    Array(Vec<YamlTreeNode>),
+}
+
+impl Drop for YamlTreeNode {
+    fn drop(&mut self) {
+        let mut stack = Vec::new();
+        match self {
+            YamlTreeNode::Object(entries) => {
+                stack.extend(std::mem::take(entries).into_iter().map(|(_, v)| v));
+            }
+            YamlTreeNode::Array(items) => {
+                stack.extend(std::mem::take(items));
+            }
+            _ => return,
+        }
+        while let Some(mut node) = stack.pop() {
+            match &mut node {
+                YamlTreeNode::Object(entries) => {
+                    stack.extend(std::mem::take(entries).into_iter().map(|(_, v)| v));
+                }
+                YamlTreeNode::Array(items) => {
+                    stack.extend(std::mem::take(items));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Parses a single YAML document into [`YamlTreeNode`] using bounded iterative construction,
+/// enforcing `YAML_PARSER_MAX_INPUT_BYTES`, `max_nesting_depth`, `budget`, and cancellation.
+pub fn parse_yaml_tree_controlled(
+    input: &str,
+    max_nesting_depth: usize,
+    budget: &mut YamlInlineBudget,
+    control: &OperationControl,
+) -> OperationControlResult<Result<Option<YamlTreeNode>, String>> {
+    control.checkpoint()?;
+    if input.len() > YAML_PARSER_MAX_INPUT_BYTES {
+        return Ok(Err(format!(
+            "YAML input exceeds maximum size of {YAML_PARSER_MAX_INPUT_BYTES} bytes"
+        )));
+    }
+    enum Frame {
+        Seq(Vec<YamlTreeNode>),
+        Map {
+            entries: Vec<(String, YamlTreeNode)>,
+            pending_key: Option<String>,
+        },
+    }
+    fn node_as_key(mut node: YamlTreeNode) -> String {
+        match &mut node {
+            YamlTreeNode::Null => "null".to_owned(),
+            YamlTreeNode::Bool(v) => v.to_string(),
+            YamlTreeNode::Number(t) => std::mem::take(t),
+            YamlTreeNode::String { value, .. } => std::mem::take(value),
+            YamlTreeNode::Object(_) => "[object]".to_owned(),
+            YamlTreeNode::Array(_) => "[array]".to_owned(),
+        }
+    }
+    let options = granit_parser::options! {
+        emit_comments: false,
+    };
+    let mut parser = Parser::new_from_str_with_options(input, options);
+    let mut stack: Vec<Frame> = Vec::new();
+    let mut root: Option<YamlTreeNode> = None;
+    let mut doc_count = 0usize;
+    let mut remaining = budget.remaining_bytes;
+    let mut index = 0usize;
+    let push_value = |stack: &mut Vec<Frame>,
+                      root: &mut Option<YamlTreeNode>,
+                      node: YamlTreeNode|
+     -> Result<(), String> {
+        match stack.last_mut() {
+            None => {
+                if root.is_some() {
+                    return Err("YAML diagrams support a single document only".to_owned());
+                }
+                *root = Some(node);
+            }
+            Some(Frame::Seq(items)) => items.push(node),
+            Some(Frame::Map {
+                entries,
+                pending_key,
+            }) => {
+                if let Some(key) = pending_key.take() {
+                    entries.push((key, node));
+                } else {
+                    *pending_key = Some(node_as_key(node));
+                }
+            }
+        }
+        Ok(())
+    };
+
+    while let Some(next) = parser.next_event() {
+        if index.is_multiple_of(64) {
+            control.checkpoint()?;
+        }
+        index += 1;
+        let (event, _span) = match next {
+            Ok(pair) => pair,
+            Err(err) => {
+                budget.remaining_bytes = remaining;
+                return Ok(Err(err.to_string()));
+            }
+        };
+        let step: Result<(), String> = (|| match event {
+            Event::DocumentStart(_, _) => {
+                doc_count += 1;
+                if doc_count > 1 {
+                    return Err("YAML diagrams support a single document only".to_owned());
+                }
+                Ok(())
+            }
+            Event::StreamStart | Event::StreamEnd | Event::DocumentEnd => Ok(()),
+            Event::Alias(_) => {
+                if budget.reject_anchors {
+                    Err("YAML aliases are not supported in this context".to_owned())
+                } else {
+                    Err("YAML aliases are not supported in YAML diagrams".to_owned())
+                }
+            }
+            Event::SequenceStart(_, anchor_id, _) => {
+                if anchor_id != 0 && budget.reject_anchors {
+                    return Err("YAML anchors are not supported in this context".to_owned());
+                }
+                if stack.len() >= max_nesting_depth {
+                    return Err(format!(
+                        "YAML nesting depth exceeds maximum of {max_nesting_depth}"
+                    ));
+                }
+                charge_yaml_arena(&mut remaining, size_of::<Frame>() + JSON_VALUE_CHARGE_BYTES)?;
+                stack.push(Frame::Seq(Vec::new()));
+                Ok(())
+            }
+            Event::MappingStart(_, anchor_id, _) => {
+                if anchor_id != 0 && budget.reject_anchors {
+                    return Err("YAML anchors are not supported in this context".to_owned());
+                }
+                if stack.len() >= max_nesting_depth {
+                    return Err(format!(
+                        "YAML nesting depth exceeds maximum of {max_nesting_depth}"
+                    ));
+                }
+                charge_yaml_arena(&mut remaining, size_of::<Frame>() + JSON_VALUE_CHARGE_BYTES)?;
+                stack.push(Frame::Map {
+                    entries: Vec::new(),
+                    pending_key: None,
+                });
+                Ok(())
+            }
+            Event::SequenceEnd => match stack.pop() {
+                Some(Frame::Seq(items)) => {
+                    push_value(&mut stack, &mut root, YamlTreeNode::Array(items))
+                }
+                _ => Err("unexpected YAML sequence end".to_owned()),
+            },
+            Event::MappingEnd => match stack.pop() {
+                Some(Frame::Map {
+                    mut entries,
+                    pending_key,
+                }) => {
+                    if let Some(key) = pending_key {
+                        entries.push((key, YamlTreeNode::Null));
+                    }
+                    push_value(&mut stack, &mut root, YamlTreeNode::Object(entries))
+                }
+                _ => Err("unexpected YAML mapping end".to_owned()),
+            },
+            Event::Scalar(raw, style, anchor_id, tag) => {
+                if anchor_id != 0 && budget.reject_anchors {
+                    return Err("YAML anchors are not supported in this context".to_owned());
+                }
+                charge_yaml_arena(&mut remaining, JSON_VALUE_CHARGE_BYTES)?;
+                let multiline = matches!(style, ScalarStyle::Literal);
+                let mut probe_remaining = remaining;
+                let value = scalar_to_value(&raw, style, tag.as_deref(), &mut probe_remaining)?;
+                remaining = probe_remaining;
+                let node = match value {
+                    Value::Null => YamlTreeNode::Null,
+                    Value::Bool(v) => YamlTreeNode::Bool(v),
+                    Value::Number(num) => {
+                        let text = if style == ScalarStyle::Plain
+                            && yaml_nonfinite_number(&raw).is_none()
+                        {
+                            charge_yaml_arena(&mut remaining, raw.len())?;
+                            raw.into_owned()
+                        } else {
+                            let formatted = num.to_string();
+                            charge_yaml_arena(&mut remaining, formatted.len())?;
+                            formatted
+                        };
+                        YamlTreeNode::Number(text)
+                    }
+                    Value::String(s) => YamlTreeNode::String {
+                        value: s,
+                        multiline,
+                    },
+                    Value::Array(_) | Value::Object(_) => unreachable!(),
+                };
+                push_value(&mut stack, &mut root, node)
+            }
+            _ => Ok(()),
+        })();
+        if let Err(err) = step {
+            budget.remaining_bytes = remaining;
+            return Ok(Err(err));
+        }
+    }
+    budget.remaining_bytes = remaining;
+    if !stack.is_empty() {
+        return Ok(Err("unterminated YAML collection".to_owned()));
+    }
+    control.checkpoint()?;
+    Ok(Ok(root))
 }
 
 #[cfg(test)]
@@ -129,12 +358,44 @@ pub struct YamlValueCapture {
 /// Ordered JSON text for requested top-level collection fields.
 pub type YamlCollectionText = BTreeMap<&'static str, String>;
 
+/// Shared per-diagram materialization budget and anchor policy for inline Mermaid YAML blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct YamlInlineBudget {
+    pub remaining_bytes: usize,
+    pub reject_anchors: bool,
+}
+
+impl YamlInlineBudget {
+    pub const fn new(remaining_bytes: usize, reject_anchors: bool) -> Self {
+        Self {
+            remaining_bytes,
+            reject_anchors,
+        }
+    }
+
+    /// Creates a shared budget sized with [`DEFAULT_SHARED_INLINE_YAML_BUDGET_BYTES`].
+    pub const fn default_shared(reject_anchors: bool) -> Self {
+        Self::new(DEFAULT_SHARED_INLINE_YAML_BUDGET_BYTES, reject_anchors)
+    }
+
+    /// Creates a shared budget scaled from the enclosing diagram source length and clamped
+    /// between the minimum block budget and [`YAML_PARSER_MAX_INPUT_BYTES`].
+    pub fn for_source_len(source_len: usize, reject_anchors: bool) -> Self {
+        let budget = source_len
+            .saturating_mul(YAML_MATERIALIZATION_INPUT_MULTIPLIER)
+            .clamp(YAML_MATERIALIZATION_MIN_BYTES, YAML_PARSER_MAX_INPUT_BYTES);
+        Self::new(budget, reject_anchors)
+    }
+}
+
 #[derive(Default)]
 struct Capture<'a> {
     collection_text_keys: &'a [&'static str],
     root_key_order: Option<&'a mut Vec<String>>,
     inline_grid_nonfinite: Option<&'a mut InlineGridNonfinite>,
     grid_placements: bool,
+    reject_anchors: bool,
+    spent_bytes: Option<&'a mut usize>,
     #[cfg(all(test, feature = "yaml-editor"))]
     ordered_document: Option<&'a mut String>,
     #[cfg(feature = "yaml-editor")]
@@ -251,6 +512,97 @@ pub fn parse_mermaid_inline_yaml_with_root_fields_controlled(
     Ok(captured.value)
 }
 
+/// Parses Mermaid inline YAML while charging a caller-owned shared diagram budget and
+/// enforcing optional YAML anchor/alias rejection.
+pub fn parse_mermaid_inline_yaml_with_budget_controlled(
+    input: &str,
+    root_key_order: Option<&mut Vec<String>>,
+    inline_grid_nonfinite: Option<&mut InlineGridNonfinite>,
+    budget: &mut YamlInlineBudget,
+    control: &OperationControl,
+) -> OperationControlResult<Result<Value, String>> {
+    let parsed = parse_mermaid_inline_yaml_with_budget_impl(
+        input,
+        &[],
+        root_key_order,
+        inline_grid_nonfinite,
+        budget,
+        control,
+    )?;
+    Ok(parsed.map(|(value, _)| value))
+}
+
+/// Parses Mermaid inline YAML, captures ordered JSON for selected top-level collections,
+/// charges a caller-owned shared diagram budget, and enforces optional anchor/alias rejection.
+pub fn parse_mermaid_inline_yaml_with_collection_text_and_budget_controlled(
+    input: &str,
+    collection_text_keys: &[&'static str],
+    budget: &mut YamlInlineBudget,
+    control: &OperationControl,
+) -> OperationControlResult<Result<(Value, YamlCollectionText), String>> {
+    parse_mermaid_inline_yaml_with_budget_impl(
+        input,
+        collection_text_keys,
+        None,
+        None,
+        budget,
+        control,
+    )
+}
+
+fn parse_mermaid_inline_yaml_with_budget_impl(
+    input: &str,
+    collection_text_keys: &[&'static str],
+    root_key_order: Option<&mut Vec<String>>,
+    inline_grid_nonfinite: Option<&mut InlineGridNonfinite>,
+    budget: &mut YamlInlineBudget,
+    control: &OperationControl,
+) -> OperationControlResult<Result<(Value, YamlCollectionText), String>> {
+    control.checkpoint()?;
+    if budget.remaining_bytes == 0 {
+        return Ok(Err(
+            "YAML inline metadata exceeds the shared materialization budget".to_string(),
+        ));
+    }
+    if input.len().saturating_add(4) > YAML_PARSER_MAX_INPUT_BYTES {
+        budget.remaining_bytes = budget
+            .remaining_bytes
+            .saturating_sub(JSON_VALUE_CHARGE_BYTES);
+        return Ok(Err(format!(
+            "YAML input exceeds the safe parser budget of {YAML_PARSER_MAX_INPUT_BYTES} bytes"
+        )));
+    }
+    if input.len() > budget.remaining_bytes {
+        budget.remaining_bytes = 0;
+        return Ok(Err(
+            "YAML inline metadata exceeds the shared materialization budget".to_string(),
+        ));
+    }
+    let wrapped = mermaid_inline_yaml(input);
+    let per_block_budget = default_materialization_budget(&wrapped).min(budget.remaining_bytes);
+    let mut spent_bytes = 0usize;
+    let captured = parse_yaml_controlled(
+        &wrapped,
+        YAML_PARSER_MAX_INPUT_BYTES,
+        MAX_DIAGRAM_NESTING_DEPTH,
+        per_block_budget,
+        Capture {
+            collection_text_keys,
+            root_key_order,
+            inline_grid_nonfinite,
+            reject_anchors: budget.reject_anchors,
+            spent_bytes: Some(&mut spent_bytes),
+            ..Capture::default()
+        },
+        control,
+    )?;
+    let charge = spent_bytes.max(JSON_VALUE_CHARGE_BYTES);
+    budget.remaining_bytes = budget.remaining_bytes.saturating_sub(charge);
+    Ok(captured
+        .value
+        .map(|value| (value, captured.collection_text)))
+}
+
 pub fn parse_yaml_value_with_limits_controlled(
     input: &str,
     max_input_bytes: usize,
@@ -297,9 +649,12 @@ fn parse_yaml_controlled(
     #[cfg(feature = "yaml-editor")]
     let mut capture = capture;
     let mut builder = capture.value_builder(input, max_nesting_depth, materialization_budget);
+    let initial_arena_bytes = builder.remaining_arena_bytes;
     let scan = scan_yaml_events_controlled(input, &mut builder, control)?;
     #[cfg(feature = "yaml-editor")]
     let mut scan = scan;
+    #[cfg(feature = "yaml-editor")]
+    let mut initial_arena_bytes = initial_arena_bytes;
     #[cfg(feature = "yaml-editor")]
     if capture.keys
         && matches!(
@@ -312,10 +667,14 @@ fn parse_yaml_controlled(
         control.checkpoint()?;
         capture.keys = false;
         builder = capture.value_builder(input, max_nesting_depth, materialization_budget);
+        initial_arena_bytes = builder.remaining_arena_bytes;
         scan = scan_yaml_events_controlled(input, &mut builder, control)?;
         builder.rewrite_safe = false;
     }
     if let Err(error) = scan {
+        if let Some(spent) = capture.spent_bytes {
+            *spent = initial_arena_bytes.saturating_sub(builder.remaining_arena_bytes);
+        }
         #[cfg(feature = "yaml-editor")]
         let (keys, _) = builder.take_capture();
         let (message, error_span) = match error {
@@ -376,6 +735,7 @@ impl Capture<'_> {
             input,
             max_nesting_depth,
             materialization_budget,
+            self.reject_anchors,
             grid_root_scope,
             #[cfg(feature = "yaml-editor")]
             self.keys,
@@ -399,6 +759,58 @@ impl Capture<'_> {
 enum YamlEventScanError {
     Parser(granit_parser::ScanError),
     Value(String),
+}
+
+/// Checks tokenized YAML for anchors and aliases before decoding frontmatter fields.
+/// Syntax and resource errors remain the responsibility of the bounded field decoder.
+pub(crate) fn contains_yaml_anchor_controlled(
+    input: &str,
+    control: &OperationControl,
+) -> OperationControlResult<bool> {
+    if input.len() > YAML_PARSER_MAX_INPUT_BYTES {
+        return Ok(false);
+    }
+    let mut has_marker = false;
+    for chunk in input
+        .as_bytes()
+        .chunks(crate::scan::controlled::CONTROLLED_SCAN_CHECKPOINT_BYTES)
+    {
+        control.checkpoint()?;
+        if chunk.contains(&b'&') || chunk.contains(&b'*') {
+            has_marker = true;
+            break;
+        }
+    }
+    if !has_marker {
+        return Ok(false);
+    }
+    let mut parser =
+        Parser::new_from_str_with_options(input, granit_parser::options! { emit_comments: false });
+    let mut depth = 0usize;
+    let mut index = 0usize;
+    while let Some(Ok((event, _))) = parser.next_event() {
+        if index.is_multiple_of(64) {
+            control.checkpoint()?;
+        }
+        index += 1;
+        match event {
+            Event::Alias(_) => return Ok(true),
+            Event::Scalar(_, _, anchor, _) if anchor != 0 => return Ok(true),
+            Event::SequenceStart(_, anchor, _) | Event::MappingStart(_, anchor, _) => {
+                if anchor != 0 {
+                    return Ok(true);
+                }
+                depth += 1;
+                if depth > MAX_DIAGRAM_NESTING_DEPTH {
+                    return Ok(false);
+                }
+            }
+            Event::SequenceEnd | Event::MappingEnd => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    control.checkpoint()?;
+    Ok(false)
 }
 
 #[inline(never)]
@@ -440,8 +852,10 @@ fn project_yaml_capture(
 ) -> OperationControlResult<YamlValueCapture> {
     #[cfg(feature = "yaml-editor")]
     let (keys, mut rewrite_safe) = builder.take_capture();
+    let mut capture = capture;
+    let spent_bytes = capture.spent_bytes.take();
     let take_values = !builder.needs_arena_after_materialize_controlled(&capture, control)?;
-    let mut value = builder.finish_controlled(take_values, control)?;
+    let mut value = builder.finish_controlled(take_values, spent_bytes, control)?;
     #[cfg(feature = "yaml-editor")]
     let insert_order = capture.insert_order;
     #[cfg(feature = "yaml-editor")]
@@ -620,6 +1034,7 @@ struct YamlValueBuilder {
     anchors: HashMap<usize, NodeId>,
     max_nesting_depth: usize,
     materialization_budget: usize,
+    reject_anchors: bool,
     remaining_arena_bytes: usize,
     grid_root_scope: GridYamlScope,
     grid_key_spans: HashMap<NodeId, Vec<(usize, Range<usize>)>>,
@@ -647,10 +1062,12 @@ impl YamlValueBuilder {
         input: &str,
         max_nesting_depth: usize,
         materialization_budget: usize,
+        reject_anchors: bool,
         grid_root_scope: GridYamlScope,
         #[cfg(feature = "yaml-editor")] capture_keys: bool,
     ) -> Self {
         let input_budget = default_materialization_budget(input);
+        let arena_budget = materialization_budget.min(input_budget);
         let frame_depth = input
             .len()
             .min(max_nesting_depth)
@@ -663,7 +1080,8 @@ impl YamlValueBuilder {
             anchors: HashMap::new(),
             max_nesting_depth,
             materialization_budget,
-            remaining_arena_bytes: input_budget.saturating_mul(2).saturating_add(frame_bytes),
+            reject_anchors,
+            remaining_arena_bytes: arena_budget.saturating_mul(2).saturating_add(frame_bytes),
             grid_root_scope,
             grid_key_spans: HashMap::new(),
             grid_nonfinite_scalars: HashMap::new(),
@@ -706,6 +1124,9 @@ impl YamlValueBuilder {
                 Ok(())
             }
             Event::Alias(anchor_id) => {
+                if self.reject_anchors {
+                    return Err("YAML aliases are not supported in this context".to_string());
+                }
                 #[cfg(feature = "yaml-editor")]
                 {
                     self.rewrite_safe = false;
@@ -719,6 +1140,9 @@ impl YamlValueBuilder {
                 self.complete_node(node, role, 0, None, true)
             }
             Event::Scalar(raw, style, anchor_id, tag) => {
+                if self.reject_anchors && anchor_id != 0 {
+                    return Err("YAML anchors are not supported in this context".to_string());
+                }
                 #[cfg(feature = "yaml-editor")]
                 if self.frontmatter_appendable
                     && matches!(style, ScalarStyle::Literal | ScalarStyle::Folded)
@@ -801,6 +1225,9 @@ impl YamlValueBuilder {
                 self.complete_node(node, role, anchor_id, grid_key_span, false)
             }
             Event::SequenceStart(_, anchor_id, _tag) => {
+                if self.reject_anchors && anchor_id != 0 {
+                    return Err("YAML anchors are not supported in this context".to_string());
+                }
                 #[cfg(feature = "yaml-editor")]
                 if anchor_id != 0 || _tag.is_some() {
                     self.rewrite_safe = false;
@@ -820,6 +1247,9 @@ impl YamlValueBuilder {
                 })
             }
             Event::MappingStart(_style, anchor_id, _tag) => {
+                if self.reject_anchors && anchor_id != 0 {
+                    return Err("YAML anchors are not supported in this context".to_string());
+                }
                 #[cfg(feature = "yaml-editor")]
                 if anchor_id != 0 || _tag.is_some() {
                     self.rewrite_safe = false;
@@ -927,6 +1357,9 @@ impl YamlValueBuilder {
         from_alias: bool,
     ) -> Result<(), String> {
         if anchor_id != 0 {
+            if self.reject_anchors {
+                return Err("YAML anchors are not supported in this context".to_string());
+            }
             charge_yaml_arena(
                 &mut self.remaining_arena_bytes,
                 yaml_hash_entry_bytes::<(usize, NodeId)>(),
@@ -1133,9 +1566,13 @@ impl YamlValueBuilder {
     fn finish_controlled(
         &mut self,
         take_values: bool,
+        spent_bytes: Option<&mut usize>,
         control: &OperationControl,
     ) -> OperationControlResult<Result<Value, String>> {
         if !self.stack.is_empty() {
+            if let Some(spent) = spent_bytes {
+                *spent = self.materialization_budget;
+            }
             return Ok(Err("incomplete YAML document".to_string()));
         }
 
@@ -1148,6 +1585,7 @@ impl YamlValueBuilder {
             self.max_nesting_depth,
             self.materialization_budget,
             take_values && self.anchors.is_empty(),
+            spent_bytes,
             control,
         )
     }
@@ -1296,6 +1734,7 @@ fn materialize_yaml_controlled(
     max_nesting_depth: usize,
     materialization_budget: usize,
     take_values: bool,
+    mut spent_bytes: Option<&mut usize>,
     control: &OperationControl,
 ) -> OperationControlResult<Result<Value, String>> {
     control.checkpoint()?;
@@ -1318,6 +1757,9 @@ fn materialize_yaml_controlled(
         match task {
             MaterializeTask::Visit { node, depth } => {
                 if depth > max_nesting_depth {
+                    if let Some(spent) = spent_bytes.as_deref_mut() {
+                        *spent = materialized_bytes;
+                    }
                     drop_materialized_values(values);
                     return Ok(Err(format!(
                         "config nesting exceeds {max_nesting_depth} levels after resolving YAML aliases"
@@ -1328,6 +1770,9 @@ fn materialize_yaml_controlled(
                 materialized_bytes =
                     materialized_bytes.saturating_add(yaml_node_materialized_cost(yaml_node));
                 if materialized_bytes > materialization_budget {
+                    if let Some(spent) = spent_bytes.as_deref_mut() {
+                        *spent = materialized_bytes;
+                    }
                     drop_materialized_values(values);
                     return Ok(Err(
                         "YAML aliases expand beyond the safe materialization budget".to_string(),
@@ -1427,6 +1872,9 @@ fn materialize_yaml_controlled(
     if let Err(cancelled) = control.checkpoint() {
         drop_materialized_values(values);
         return Err(cancelled);
+    }
+    if let Some(spent) = spent_bytes {
+        *spent = materialized_bytes;
     }
     Ok(Ok(values.pop().unwrap_or(Value::Null)))
 }
@@ -1541,6 +1989,60 @@ mod tests {
     }
 
     #[test]
+    fn shared_inline_yaml_budget_caps_distinct_alias_expanding_nodes() {
+        let control = OperationControl::new();
+        let mut budget = YamlInlineBudget::new(64 * 1024, false);
+        let mut rejected = 0usize;
+        for index in 0..500 {
+            let input = format!(
+                "id: {index}\n\
+                 a: &a [\"xxxxxxxxxxxxxxxx\", \"yyyyyyyyyyyyyyyy\", \"zzzzzzzzzzzzzzzz\", \"wwwwwwwwwwwwwwww\"]\n\
+                 b: &b [*a, *a, *a, *a]\n\
+                 c: &c [*b, *b, *b, *b]\n\
+                 d: [*c, *c]"
+            );
+            let parsed = parse_mermaid_inline_yaml_with_budget_controlled(
+                &input,
+                None,
+                None,
+                &mut budget,
+                &control,
+            )
+            .expect("active control");
+            if parsed.is_err() {
+                rejected += 1;
+            }
+        }
+        assert!(
+            rejected > 450,
+            "expected shared budget to reject most of 500 alias-expanding nodes, rejected={rejected}"
+        );
+        assert!(budget.remaining_bytes < 16 * 1024);
+    }
+
+    #[test]
+    fn inline_yaml_budget_rejects_anchors_and_aliases_when_configured() {
+        let control = OperationControl::new();
+        for input in [
+            "a: &anchor 1",
+            "a: &anchor [1, 2]",
+            "a: &anchor { k: v }",
+            "a: *missing",
+        ] {
+            let mut budget = YamlInlineBudget::new(64 * 1024, true);
+            let result = parse_mermaid_inline_yaml_with_budget_controlled(
+                input,
+                None,
+                None,
+                &mut budget,
+                &control,
+            )
+            .expect("active control");
+            assert!(result.is_err(), "expected anchor rejection for {input}");
+        }
+    }
+
+    #[test]
     fn collection_text_shares_one_projection_budget() {
         let input = format!(
             "title: &lines [\"{}\"]\ndisplayMode: *lines\n",
@@ -1602,7 +2104,7 @@ mod tests {
         );
         assert_eq!(builder.remaining_arena_bytes, 0);
         assert_eq!(
-            builder.finish_controlled(true, &control).unwrap(),
+            builder.finish_controlled(true, None, &control).unwrap(),
             Ok(json!("label"))
         );
     }
@@ -1857,7 +2359,10 @@ second: *base
             } => text.as_ptr(),
             _ => panic!("expected scalar string title"),
         };
-        let value = builder.finish_controlled(true, &control).unwrap().unwrap();
+        let value = builder
+            .finish_controlled(true, None, &control)
+            .unwrap()
+            .unwrap();
         assert_eq!(value["title"].as_str().unwrap().as_ptr(), title_ptr);
         assert_eq!(value["config"]["theme"], "forest");
         assert_eq!(value["config"]["flowchart"]["curve"], "basis");

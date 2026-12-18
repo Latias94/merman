@@ -184,7 +184,14 @@
        "orders":["canonical","declarations-reverse","declarations-1","declarations-2","declarations-3","edges-reverse","edges-1","edges-2","edges-3"]}
     ]
   },
+  "mermaid-v13-compare": "fixtures/mermaid-v13-compare/manifest.json",
+  "node_site_layouts": ["dagre", "elk", "shoal", "tidy-tree", "cytoscape"],
   "node_fixed_layouts": [
+    {
+      "diagram_types": ["mindmap"],
+      "site_layouts": ["tidy-tree"],
+      "required_capability_ids": []
+    },
     {
       "diagram_types": [
         "cynefin", "error", "eventmodeling", "gantt", "gitGraph", "info", "ishikawa",
@@ -209,22 +216,49 @@
       "required_capability_ids": ["layout-cytoscape"]
     }
   ],
+  "mermaid_output_modes": {
+    "default": {},
+    "no-css-vars": {"cssVariables": false},
+    "no-css-vars-no-ast": {"cssVariables": false, "dataAst": false}
+  },
+  "merman_apis": {
+    "string": {"execution_mode": "sync", "render_api": "MermanEngine.renderSvgSync"},
+    "buffer": {"execution_mode": "sync-buffer", "render_api": "MermanEngine.renderSvgBufferSync"},
+    "prepared": {"execution_mode": "prepared", "render_api": "MermanPreparedSource.renderSvgSync"}
+  },
   "node_products": {
     "merman": {
       "package": "@mermanjs/node",
       "backend": "napi",
       "alternatives": {"@mermanjs/node-wasm": "node-wasm"},
+      "execution_mode": "sync",
       "render_api": "MermanEngine.renderSvgSync"
     },
     "pele": {
       "package": "pele",
       "backend": "javascript",
+      "execution_mode": "sync",
       "render_api": "render"
     },
     "mermaid-v13": {
       "package": "mermaid",
       "major": 13,
       "backend": "javascript",
+      "execution_mode": "async",
+      "render_api": "mermaid.render"
+    },
+    "mermaid-v13-sync": {
+      "package": "mermaid",
+      "major": 13,
+      "backend": "javascript",
+      "execution_mode": "sync-preloaded",
+      "render_api": "mermaid.renderSync"
+    },
+    "mermaid-v13-max": {
+      "package": "@mermaid-js/mermaid-max",
+      "major": 13,
+      "backend": "javascript",
+      "execution_mode": "async",
       "render_api": "mermaid.render"
     }
   },
@@ -270,7 +304,8 @@
       "team-overlap": ["Frontend", "Backend", "APIs"],
       "tea-shop-wardley-map": ["Tea Shop", "Cup of Tea", "Kettle"],
       "xy-series": [],
-      "zenuml-interaction": ["Alice", "Hello", "Reply"]
+      "zenuml-interaction": ["Alice", "Hello", "Reply"],
+      "json-document": ["service", "merman", "features"]
     },
     "empty_label_reasons": {
       "mermaid-version": "The info diagram displays the renderer's runtime version.",

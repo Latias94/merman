@@ -91,7 +91,7 @@ _merman__cli() {
             return 0
             ;;
         merman__cli__subcmd__batch)
-            opts="-o -j -f -C -q -s -c -t -b -w -H -I -h -V --stdin-file-name --output-dir --jobs --format --svg-outlines --svg-pipeline --svg-profile --fast --native-math-fallback --css-file --quiet --scale --raster-fit-width --raster-fit-height --raster-max-width --raster-max-height --raster-max-pixels --raster-unbounded --jpeg-quality --pdf-filter-scale --pdf-max-filter-pixels --pdf-max-filter-image-pixels --pdf-filter-unbounded --pdf-filter-images-unbounded --embedded-image-max-bytes --embedded-image-max-total-bytes --embedded-image-max-pixels --embedded-image-max-total-pixels --embedded-images-unbounded --allow-network --allow-private-network --icon-pack --icon-pack-source --suppress-errors --config-file --runtime --system-clock --system-timezone --system-random --system-timing --fixed-today --fixed-unix-millis --fixed-local-offset-minutes --theme --appearance --theme-precedence --background --font-file --font-dir --font-measurement --font-system --font-max-bytes --font-max-measurements --font-family --math-renderer --width --height --svg-id --hand-drawn-seed --resource-profile --resource-limit --operation-timeout-ms --help --version"
+            opts="-o -j -f -C -q -s -c -t -b -w -H -I -h -V --stdin-file-name --output-dir --jobs --format --layout --compat --svg-outlines --svg-pipeline --svg-profile --fast --native-math-fallback --css-file --quiet --scale --raster-fit-width --raster-fit-height --raster-max-width --raster-max-height --raster-max-pixels --raster-unbounded --jpeg-quality --pdf-filter-scale --pdf-max-filter-pixels --pdf-max-filter-image-pixels --pdf-filter-unbounded --pdf-filter-images-unbounded --embedded-image-max-bytes --embedded-image-max-total-bytes --embedded-image-max-pixels --embedded-image-max-total-pixels --embedded-images-unbounded --allow-network --allow-private-network --icon-pack --icon-pack-source --suppress-errors --config-file --runtime --system-clock --system-timezone --system-random --system-timing --fixed-today --fixed-unix-millis --fixed-local-offset-minutes --theme --appearance --theme-precedence --background --font-file --font-dir --font-measurement --font-system --font-max-bytes --font-max-measurements --font-family --math-renderer --width --height --svg-id --hand-drawn-seed --resource-profile --resource-limit --operation-timeout-ms --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -140,6 +140,14 @@ _merman__cli() {
                     ;;
                 -f)
                     COMPREPLY=($(compgen -W "svg png jpg pdf" -- "${cur}"))
+                    return 0
+                    ;;
+                --layout)
+                    COMPREPLY=($(compgen -W "dagre elk shoal cose-bilkent tidy-tree" -- "${cur}"))
+                    return 0
+                    ;;
+                --compat)
+                    COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --svg-pipeline)
@@ -1322,7 +1330,7 @@ _merman__cli() {
             return 0
             ;;
         merman__cli__subcmd__render)
-            opts="-o -f -C -q -s -c -t -b -w -H -I -h -V --output --fit-width --preview-frame-in --preview-frame-out --input-kind --format --draw-list-expand-markers --layout --svg-outlines --svg-pipeline --svg-profile --fast --native-math-fallback --css-file --quiet --scale --raster-fit-width --raster-fit-height --raster-max-width --raster-max-height --raster-max-pixels --raster-unbounded --jpeg-quality --pdf-filter-scale --pdf-max-filter-pixels --pdf-max-filter-image-pixels --pdf-filter-unbounded --pdf-filter-images-unbounded --embedded-image-max-bytes --embedded-image-max-total-bytes --embedded-image-max-pixels --embedded-image-max-total-pixels --embedded-images-unbounded --allow-network --allow-private-network --icon-pack --icon-pack-source --suppress-errors --config-file --runtime --system-clock --system-timezone --system-random --system-timing --fixed-today --fixed-unix-millis --fixed-local-offset-minutes --theme --appearance --theme-precedence --background --font-file --font-dir --font-measurement --font-system --font-max-bytes --font-max-measurements --font-family --math-renderer --width --height --svg-id --hand-drawn-seed --sequence-mirror-actors --ascii-charset --ascii-width-profile --ascii-node-padding --ascii-node-padding-x --ascii-node-padding-y --ascii-graph-padding-x --ascii-graph-padding-y --ascii-flowchart-node-label-wrap-width --ascii-direction --ascii-color --xychart-vertical-plot-height --xychart-category-band-width --xychart-horizontal-plot-width --ascii-max-grid-cells --ascii-max-width --ascii-overflow --ascii-trim-trailing-spaces --ascii-layout-profile --ascii-graph-presentation --ascii-graph-routing-space --ascii-report --resource-profile --resource-limit --operation-timeout-ms --help --version"
+            opts="-o -f -C -q -s -c -t -b -w -H -I -h -V --output --fit-width --preview-frame-in --preview-frame-out --input-kind --format --draw-list-expand-markers --layout --compat --svg-outlines --svg-pipeline --svg-profile --fast --native-math-fallback --css-file --quiet --scale --raster-fit-width --raster-fit-height --raster-max-width --raster-max-height --raster-max-pixels --raster-unbounded --jpeg-quality --pdf-filter-scale --pdf-max-filter-pixels --pdf-max-filter-image-pixels --pdf-filter-unbounded --pdf-filter-images-unbounded --embedded-image-max-bytes --embedded-image-max-total-bytes --embedded-image-max-pixels --embedded-image-max-total-pixels --embedded-images-unbounded --allow-network --allow-private-network --icon-pack --icon-pack-source --suppress-errors --config-file --runtime --system-clock --system-timezone --system-random --system-timing --fixed-today --fixed-unix-millis --fixed-local-offset-minutes --theme --appearance --theme-precedence --background --font-file --font-dir --font-measurement --font-system --font-max-bytes --font-max-measurements --font-family --math-renderer --width --height --svg-id --hand-drawn-seed --sequence-mirror-actors --ascii-charset --ascii-width-profile --ascii-node-padding --ascii-node-padding-x --ascii-node-padding-y --ascii-graph-padding-x --ascii-graph-padding-y --ascii-flowchart-node-label-wrap-width --ascii-direction --ascii-color --xychart-vertical-plot-height --xychart-category-band-width --xychart-horizontal-plot-width --ascii-max-grid-cells --ascii-max-width --ascii-overflow --ascii-trim-trailing-spaces --ascii-layout-profile --ascii-graph-presentation --ascii-graph-routing-space --ascii-report --resource-profile --resource-limit --operation-timeout-ms --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1401,7 +1409,11 @@ _merman__cli() {
                     return 0
                     ;;
                 --layout)
-                    COMPREPLY=($(compgen -W "dagre elk shoal" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "dagre elk shoal cose-bilkent tidy-tree" -- "${cur}"))
+                    return 0
+                    ;;
+                --compat)
+                    COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --svg-pipeline)

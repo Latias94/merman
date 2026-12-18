@@ -290,19 +290,21 @@ function inspectSvg(facts) {
     return passed();
   }
 
-  const results = (facts.arrows ?? []).map((f) => ({ kind: "arrow", ...f, ...arrow(f) }));
+  const anonymousScene = root?.querySelector("[data-scene-role]") && !root.querySelector("[data-id]");
+  const missingIdentity = () => unavailable("NativeCompact scene has no data-id for the declared drawing fact");
+  const results = (facts.arrows ?? []).map((f) => ({ kind: "arrow", ...f, ...(anonymousScene ? missingIdentity() : arrow(f)) }));
   for (const [group, members] of Object.entries(facts.groups ?? {})) {
-    for (const node of members) results.push({ kind: "membership", group, node, ...membership(node, group) });
+    for (const node of members) results.push({ kind: "membership", group, node, ...(anonymousScene ? missingIdentity() : membership(node, group)) });
   }
   for (const [node, label] of Object.entries(facts.label_widths ?? {})) {
-    results.push({ kind: "label-width", node, label, ...labelWidth(node, label) });
+    results.push({ kind: "label-width", node, label, ...(anonymousScene ? missingIdentity() : labelWidth(node, label)) });
   }
   if (facts.sequence_messages) {
     const counts = sequenceMessageCounts();
     for (const [label, expected] of Object.entries(facts.sequence_messages)) {
       const fact = { kind: "sequence-message-count", label, expected };
       if (!counts) {
-        results.push({ ...fact, ...unavailable("could not establish Sequence message identity or paint") });
+        results.push({ ...fact, ...(anonymousScene ? missingIdentity() : unavailable("could not establish Sequence message identity or paint")) });
         continue;
       }
       const observed = counts.get(normalizedText(label)) ?? 0;

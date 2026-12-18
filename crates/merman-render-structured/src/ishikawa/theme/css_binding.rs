@@ -1,7 +1,5 @@
 use merman_model::presentation::PresentationConfig;
-use merman_render_core::config::{
-    ConfigLookup, HandDrawnSeedPolicy, ResolvedRootConfig, config_string,
-};
+use merman_render_core::config::{ConfigLookup, ResolvedRootConfig, config_string};
 use merman_theme_contract::v2::FamilyTheme;
 
 #[derive(Debug)]
@@ -12,6 +10,7 @@ pub(crate) struct IshikawaCssBinding {
     pub(crate) marker_fill: String,
     pub(crate) text_color: String,
     pub(crate) look: String,
+    #[cfg(feature = "rough-svg")]
     pub(crate) hand_drawn_seed: Option<f64>,
     pub(crate) native: Option<IshikawaNativePaint>,
 }
@@ -38,7 +37,9 @@ impl IshikawaCssBinding {
         };
         Self {
             look: root.look().as_str().to_owned(),
-            hand_drawn_seed: root.hand_drawn_seed_with(HandDrawnSeedPolicy::JsonNumber),
+            #[cfg(feature = "rough-svg")]
+            hand_drawn_seed: root
+                .hand_drawn_seed_with(merman_render_core::config::HandDrawnSeedPolicy::JsonNumber),
             line_color: color("lineColor", "#333"),
             main_bkg: color("mainBkg", "#fff"),
             node_stroke: color("lineColor", "#333"),

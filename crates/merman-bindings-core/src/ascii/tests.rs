@@ -186,7 +186,7 @@ fn render_ascii_binding_applies_fixed_routing_space_from_both_json_spellings() {
 fn render_ascii_result_exposes_the_canonical_report_plan() {
     let options = br#"{
         "ascii": {
-            "maxWidth": 10,
+            "maxWidth": 8,
             "overflow": "fallback",
             "trimTrailingSpaces": true
         }
@@ -213,7 +213,7 @@ fn render_ascii_result_exposes_the_canonical_report_plan() {
     assert_eq!(plan.schema_version(), 4);
     assert_eq!(plan.encoding(), "plain");
     assert_eq!(plan.outcome(), "fallback");
-    assert_eq!(plan.requested_max_width(), Some(10));
+    assert_eq!(plan.requested_max_width(), Some(8));
     assert_eq!(plan.requested_graph_presentation(), "strict");
     assert_eq!(plan.primary_overflowed(), Some(true));
     assert!(!plan.emitted_overflowed());
@@ -289,39 +289,13 @@ fn family_binding_results_expose_the_selected_primary_and_fallback() {
             if width == 10 {
                 let text = std::str::from_utf8(result.data()).unwrap();
                 let compact: String = text.split_whitespace().collect();
-                let relationships: &[&str] = if family == "usecase" {
-                    &[
-                        "E1:N1[open]--solidassociation--N2[point]",
-                        "id=\"Checkout\"",
-                    ]
-                } else if family == "block" {
-                    &[
-                        "start=\"A\"",
-                        "end=\"B\"",
-                        "end-marker=\"arrow_point\"",
-                        "columns=3",
-                        "span=2",
-                        "type=\"space\"",
-                        "children=[",
-                    ]
-                } else if family == "c4" {
-                    &[
-                        "E1[relationship]type=\"rel_b\"source=[S2]alias=\"api\"target=[S1]alias=\"user\"heads=source",
-                        "S2techn={text:\"Rust\"}",
-                        "parentBoundary=[B2]alias=\"zone\"",
-                    ]
-                } else if family == "architecture" {
-                    &[
-                        "N1[service]id=\"api\"title=\"API\"",
-                        "N2[service]id=\"db\"title=\"Database\"",
-                        "E1lhs=[N1]id=\"api\"lhsDir=\"R\"lhsInto=null",
-                        "E1rhs=[N2]id=\"db\"rhsDir=\"L\"rhsInto=true",
-                    ]
-                } else {
-                    &[
-                        "E1[sequence-->]source=[N1]id=\"A\"target=[N2]id=\"B\"",
-                        "explicit-id=false",
-                    ]
+                let relationships: &[&str] = match family {
+                    "usecase" => &["Customer", "Checkout", "Placeorder"],
+                    "block" => &["ARequest", "BResult"],
+                    "architecture" => &["api:API[server]", "db:Database[database]", "api.R-->db.L"],
+                    "c4" => &["api<-user:Replies", "Rust", "Services[zone]", "HTTPS"],
+                    "agentflow" => &["A[task]Request", "B[task]Result"],
+                    _ => panic!("unexpected family {family}"),
                 };
                 for expected in relationships {
                     assert!(compact.contains(expected), "missing {expected:?}: {text}");
@@ -333,9 +307,10 @@ fn family_binding_results_expose_the_selected_primary_and_fallback() {
 
 #[test]
 #[cfg(feature = "diagram-gantt")]
-fn gantt_binding_results_distinguish_timeline_compact_records_and_width_fallback() {
+fn gantt_binding_results_distinguish_timeline_compact_readings_and_width_fallback() {
     for (compact_mode, width, width_profile) in [
         (false, 60, "unicode"),
+        (false, 20, "cjk"),
         (false, 59, "cjk"),
         (true, 59, "unicode"),
     ] {
@@ -362,7 +337,7 @@ fn gantt_binding_results_distinguish_timeline_compact_records_and_width_fallback
         let Some(crate::BindingOutputPlan::Ascii(plan)) = result.metadata().output_plan() else {
             panic!("Gantt ASCII result must retain its canonical plan");
         };
-        let fallback = !compact_mode && width < 60;
+        let fallback = width == 20;
         assert_eq!(
             result.data(),
             render_ascii(source.as_bytes(), &options).unwrap()
@@ -392,7 +367,7 @@ fn gantt_binding_results_distinguish_timeline_compact_records_and_width_fallback
         );
         assert_eq!(
             plan.projection(),
-            if compact_mode || fallback {
+            if fallback {
                 "structured_text"
             } else {
                 "diagrammatic"
@@ -410,19 +385,29 @@ fn gantt_binding_results_distinguish_timeline_compact_records_and_width_fallback
         );
         let text = std::str::from_utf8(result.data()).unwrap();
         assert!(!text.contains('\u{1b}'));
-        assert_eq!(
-            text.contains("Gantt timeline (elapsed time)"),
-            !compact_mode && !fallback
-        );
         let compact: String = text.split_whitespace().collect();
-        for expected in [
-            "T1[task]id=\"build\"",
-            "T2[task]id=\"review\"",
-            "T1details:{",
-            "T2details:{",
-            "ganttdetails:{",
-        ] {
-            assert!(compact.contains(expected), "missing {expected:?}: {text}");
+        assert!(!compact.contains("Ganttrecords"));
+        for field in ["Deliverywork", "Buildphase", "Reviewphase"] {
+            assert!(compact.contains(field), "missing {field}: {compact}");
+        }
+        assert!(compact.find("Buildphase") < compact.find("Reviewphase"));
+        if fallback {
+            for field in [
+                "(build)",
+                "(review)",
+                "2026-01-01to2026-01-03",
+                "2026-01-03to2026-01-04",
+                "Afterbuild",
+                "done",
+                "active,critical",
+            ] {
+                assert!(compact.contains(field), "missing {field}: {compact}");
+            }
+        } else {
+            assert!(
+                compact.contains("Jan1") && compact.contains("Jan4"),
+                "{compact}"
+            );
         }
     }
 }
@@ -515,18 +500,7 @@ fn zenuml_binding_results_keep_the_basic_scene_and_complete_width_fallback() {
         let text = std::str::from_utf8(result.data()).unwrap();
         assert!(!text.contains('\u{1b}'));
         let compact: String = text.split_whitespace().collect();
-        for expected in [
-            "P1[participant]name=\"Alice\"",
-            "P2[participant]name=\"Bob\"",
-            "S1[message]id=\"zenuml-statement-0\"parent=nullsection=nullfrom=[P1]name=\"Alice\"to=[P2]name=\"Bob\"style=asynchronousassignment=nulllabel=\"Hello\"bodyCount=0",
-            "S2[return]id=\"zenuml-statement-1\"parent=nullsection=nullfrom=[P2]name=\"Bob\"to=[P1]name=\"Alice\"label=\"Reply\"",
-            "S1details:{",
-            "S2details:{",
-            "explicit_from:\"Alice\"",
-            "explicit_to:\"Alice\"",
-            "span:{",
-            "occurrences:[",
-        ] {
+        for expected in ["Alice", "Bob", "Hello", "Reply"] {
             assert!(compact.contains(expected), "missing {expected:?}: {text}");
         }
     }
@@ -550,7 +524,7 @@ fn zenuml_binding_rejects_unadmitted_output_combinations() {
 
 #[test]
 #[cfg(feature = "diagram-pie")]
-fn pie_binding_reports_keep_actual_projection_and_complete_keyed_records() {
+fn pie_binding_reports_keep_actual_projection_and_ordered_values() {
     for (dogs, cats, primary_projection) in [(386, 85, "diagrammatic"), (0, 0, "structured_text")] {
         let source = format!("pie showData\ntitle Pets\n\"Dogs\": {dogs}\n\"Cats\": {cats}\n");
         for width in [10, 20, 80] {
@@ -619,14 +593,19 @@ fn pie_binding_reports_keep_actual_projection_and_complete_keyed_records() {
             let text = std::str::from_utf8(result.data()).unwrap();
             assert!(!text.contains('\u{1b}'));
             let compact: String = text.split_whitespace().collect();
-            for expected in [
-                format!("P1label=\"Dogs\"value={dogs}"),
-                format!("P2label=\"Cats\"value={cats}"),
-                "Pets".to_string(),
-            ] {
-                assert!(compact.contains(&expected), "missing {expected:?}: {text}");
+            assert!(compact.starts_with("Pets"), "{compact}");
+            let (dog_row, cat_row) = compact.split_once("Cats").unwrap();
+            assert!(
+                dog_row.contains("Dogs") && dog_row.ends_with(&dogs.to_string()),
+                "{compact}"
+            );
+            assert!(
+                cat_row.starts_with(&cats.to_string()) || cat_row.ends_with(&cats.to_string()),
+                "{compact}"
+            );
+            if width == 80 && dogs > 0 {
+                assert!(dog_row.contains("82%") && cat_row.contains("18%"));
             }
-            assert!(compact.find("P1label=").unwrap() < compact.find("P2label=").unwrap());
         }
     }
 
@@ -641,7 +620,7 @@ fn pie_binding_reports_keep_actual_projection_and_complete_keyed_records() {
 
 #[test]
 #[cfg(feature = "diagram-requirement")]
-fn requirement_binding_reports_keep_primary_records_and_complete_width_fallback() {
+fn requirement_binding_reports_keep_primary_readings_and_complete_width_fallback() {
     let source = concat!(
         "requirementDiagram\n",
         "requirement req {\nid: \"R-1\"\ntext: Login required\nrisk: high\nverifymethod: test\n}\n",
@@ -684,7 +663,7 @@ fn requirement_binding_reports_keep_primary_records_and_complete_width_fallback(
             assert_eq!(plan.layout_profile(), Some("canonical"));
             assert_eq!(plan.requested_graph_presentation(), presentation);
             assert_eq!(plan.requested_max_width(), Some(width));
-            let fallback_expected = width == 4 && primary_projection == "diagrammatic";
+            let fallback_expected = width < 18 && primary_projection == "diagrammatic";
             assert_eq!(plan.fallback_attempted(), fallback_expected);
             assert_eq!(
                 plan.outcome(),
@@ -711,20 +690,28 @@ fn requirement_binding_reports_keep_primary_records_and_complete_width_fallback(
             let text = std::str::from_utf8(result.data()).unwrap();
             assert!(!text.contains('\u{1b}'));
             let compact: String = text.split_whitespace().collect();
-            for expected in [
-                "name=\"req\"id=\"R-1\"",
-                "text=\"Loginrequired\"risk=\"High\"verifyMethod=\"Test\"",
-                "N1[element]name=\"sys\"type=\"service\"docRef=\"spec.md\"",
-                "E1[\"satisfies\"]",
+            for field in [
+                "req",
+                "R-1",
+                "Loginrequired",
+                "risk:high",
+                "verify:test",
+                "sys",
+                "service",
+                "spec.md",
+                "satisfies",
             ] {
-                assert!(compact.contains(expected), "missing {expected:?}: {text}");
+                assert!(compact.contains(field), "missing {field}: {compact}");
             }
-            let endpoints = if primary_projection == "structured_text" {
-                "source=[](unresolved)name=\"missing\"target=[R1]name=\"req\""
-            } else {
-                "source=[N1]name=\"sys\"target=[R1]name=\"req\""
-            };
-            assert!(compact.contains(endpoints), "missing {endpoints:?}: {text}");
+            if primary_projection == "structured_text" || fallback_expected {
+                let source = if primary_projection == "structured_text" {
+                    "missing"
+                } else {
+                    "sys"
+                };
+                assert!(compact.contains(&format!("{source}satisfies")), "{compact}");
+                assert!(compact.ends_with("req"), "{compact}");
+            }
         }
     }
 

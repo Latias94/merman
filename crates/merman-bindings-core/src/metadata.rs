@@ -1527,12 +1527,22 @@ mod tests {
     #[test]
     fn supported_diagrams_exposes_binding_surface() {
         assert_eq!(supported_diagrams(), merman::supported_diagrams());
-        assert!(supported_diagrams().contains(&"flowchart"));
-        assert!(supported_diagrams().contains(&"sequence"));
-        assert!(supported_diagrams().contains(&"requirement"));
+        assert_eq!(
+            supported_diagrams().contains(&"flowchart"),
+            cfg!(feature = "diagram-flowchart")
+        );
+        assert_eq!(
+            supported_diagrams().contains(&"sequence"),
+            cfg!(feature = "diagram-sequence")
+        );
+        assert_eq!(
+            supported_diagrams().contains(&"requirement"),
+            cfg!(feature = "diagram-requirement")
+        );
     }
 
     #[test]
+    #[cfg(feature = "all-diagrams")]
     fn diagram_family_capabilities_expose_the_complete_core_catalog() {
         let capabilities = diagram_family_capabilities();
         assert_eq!(capabilities, merman::diagram_family_capabilities());
@@ -1672,22 +1682,34 @@ mod tests {
                     "block",
                     "c4",
                     "class",
+                    "cynefin",
                     "er",
+                    "eventmodeling",
                     "flowchart",
                     "gantt",
                     "gitgraph",
+                    "info",
+                    "ishikawa",
                     "journey",
+                    "json",
                     "kanban",
                     "mindmap",
                     "packet",
                     "pie",
+                    "quadrantchart",
+                    "radar",
+                    "railroad",
                     "requirement",
+                    "sankey",
                     "sequence",
                     "state",
                     "swimlane",
                     "timeline",
                     "treeView",
+                    "treemap",
                     "usecase",
+                    "venn",
+                    "wardley",
                     "xychart",
                     "zenuml",
                 ]
@@ -1710,6 +1732,15 @@ mod tests {
 
             assert_eq!(ascii_supported_diagrams(), supported.as_slice());
             assert!(supported.contains(&"zenuml"));
+            let diagrams: Vec<_> = supported
+                .into_iter()
+                .filter(|family| *family != "info")
+                .collect();
+            assert_eq!(ascii_diagrammatic_diagrams(), diagrams.as_slice());
+            assert_eq!(diagrams.len(), 34);
+            let info = ascii_capability(&capabilities, "info");
+            assert_eq!(info.primary_projection, "structured_text");
+            assert_eq!(info.support_level, "summary");
         } else {
             assert!(capabilities.is_empty());
             assert!(ascii_supported_diagrams().is_empty());
@@ -1856,7 +1887,7 @@ mod tests {
                     == "docs/rendering/ascii/ASCII_REFERENCE_COMPARISON.md#family-comparison"
         }));
 
-        assert_eq!(capabilities.len(), 34);
+        assert_eq!(capabilities.len(), 35);
 
         let json: Value = serde_json::from_slice(&ascii_capabilities_json().unwrap()).unwrap();
         let first = &json.as_array().unwrap()[0];
@@ -1899,12 +1930,7 @@ mod tests {
                 .unwrap();
         let family_capabilities: Value =
             serde_json::from_slice(&diagram_family_capabilities_json().unwrap()).unwrap();
-        assert!(
-            diagrams
-                .as_array()
-                .unwrap()
-                .contains(&Value::String("flowchart".to_string()))
-        );
+        assert_eq!(diagrams, serde_json::json!(supported_diagrams()));
         assert!(ascii_diagrams.is_array());
         assert!(ascii_capabilities.is_array());
         if cfg!(feature = "ascii") {
@@ -1947,8 +1973,14 @@ mod tests {
         assert_eq!(flowchart["logical_family_kind"], "flowchart");
         assert_eq!(flowchart["render_model_kind"], "flowchart");
         assert_eq!(flowchart["has_detector"], false);
-        assert_eq!(flowchart["has_editor_parser"], true);
-        assert_eq!(flowchart["has_combined_parser"], true);
+        assert_eq!(
+            flowchart["has_editor_parser"],
+            cfg!(feature = "diagram-flowchart")
+        );
+        assert_eq!(
+            flowchart["has_combined_parser"],
+            cfg!(feature = "diagram-flowchart")
+        );
         assert_eq!(flowchart["has_header"], false);
         assert_eq!(flowchart["config_namespace"], "flowchart");
         let flowchart_v2 = family_capabilities

@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(feature = "svg")]
 
 use merman::svg::{

@@ -1,5 +1,5 @@
-use super::css_override::{CssOverridePolicy, strip_css_important};
 use super::postprocess::PostprocessWork;
+use super::{CssOverridePolicy, strip_css_important};
 use super::{decode_mermaid_css_hash_placeholders, escape_css_identifier};
 use crate::resources::{OperationWorkMeter, ResourceLimitId};
 use crate::svg_scan::{

@@ -9,8 +9,12 @@ export type MermanResourceProfile =
 export type MermanSvgProfile = "parity" | "compact" | "auto";
 export type MermanLayoutBackend = "dagre" | "elk" | "cose-bilkent" | "cytoscape" | "shoal" | "grid" | "layered";
 
+export type MermanCompatibilityPolicy = "mermaid-12" | "mermaid-13";
+
 export interface MermanBindingOptions {
   version?: 4;
+  /** Input semantic compatibility policy. Defaults to `"mermaid-13"`. */
+  compatibility?: MermanCompatibilityPolicy | null;
   runtime_policy?: "deterministic";
   fixed_today?: string | null;
   /** Exact host-supplied Unix milliseconds; mutually exclusive with a non-null fixed_today. */

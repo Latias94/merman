@@ -115,23 +115,23 @@ fn summary_endpoint(
             ClassEndpoint::Note(note, ordinal) => {
                 builder.push_static("note(index=")?;
                 builder.push_decimal(ordinal)?;
-                push_framed(builder, ", text(bytes=", &note.text)?;
+                push_framed(builder, ", text: ", &note.text)?;
                 builder.push_static(")")?;
             }
             ClassEndpoint::Namespace(namespace) => {
-                push_framed(builder, "namespaceId(bytes=", &namespace.id)?;
+                push_framed(builder, "namespaceId: ", &namespace.id)?;
             }
-            _ => push_framed(builder, "id(bytes=", id)?,
+            _ => push_framed(builder, "id: ", id)?,
         }
         if end.authored_id != id
             && !matches!(endpoint, ClassEndpoint::Namespace(namespace) if end.authored_id == namespace.id)
         {
-            push_framed(builder, " targetRef(bytes=", end.authored_id)?;
+            push_framed(builder, " targetRef: ", end.authored_id)?;
         }
         if let ClassEndpoint::Interface(interface, ordinal) = endpoint {
-            push_framed(builder, " interfaceRef(id(bytes=", interface.id)?;
-            push_framed(builder, " label(bytes=", &interface.label)?;
-            push_framed(builder, " target(bytes=", &interface.class_id)?;
+            push_framed(builder, " interfaceRef(id: ", interface.id)?;
+            push_framed(builder, " label: ", &interface.label)?;
+            push_framed(builder, " target: ", &interface.class_id)?;
             builder.push_static(" ordinal=")?;
             builder.push_decimal(ordinal)?;
         }
@@ -141,8 +141,6 @@ fn summary_endpoint(
 
 fn push_framed(builder: &mut SafeLineBuilder<'_>, prefix: &str, value: &str) -> Result<()> {
     builder.push_static(prefix)?;
-    builder.push_decimal(value.len())?;
-    builder.push_static(")=")?;
     builder.push_quoted_text(value)
 }
 
@@ -183,7 +181,7 @@ fn summary_multiplicity(
     if end.multiplicity == Some("") {
         SafeTextLine::try_present_label_lines_with_authored_disclosure(
             "",
-            "authored(bytes=",
+            "authored: ",
             profile,
             resources,
         )

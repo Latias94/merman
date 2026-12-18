@@ -34,6 +34,7 @@ def valid_catalog():
         "option_group_ids": [
             "ascii",
             "background",
+            "compatibility",
             "environment",
             "fixed_local_offset_minutes",
             "fixed_today",
@@ -239,6 +240,7 @@ class RuntimeCatalogTest(unittest.TestCase):
         catalog["constructor_service_contracts"] = []
         catalog["option_group_ids"] = [
             "ascii",
+            "compatibility",
             "fixed_local_offset_minutes",
             "fixed_today",
             "fixed_unix_millis",
@@ -308,6 +310,7 @@ class RuntimeCatalogTest(unittest.TestCase):
         ]
         catalog["option_group_ids"] = [
             "background",
+            "compatibility",
             "environment",
             "export_matte",
             "fixed_local_offset_minutes",

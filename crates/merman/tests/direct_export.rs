@@ -283,8 +283,9 @@ fn direct_export_falls_back_for_trusted_theme_css_and_roughjs() {
 
 #[cfg(feature = "diagram-sankey")]
 #[test]
-fn direct_export_falls_back_for_unadmitted_sankey() {
-    let sankey = "sankey-beta\nA,B,10\nB,C,6\n";
+fn direct_export_falls_back_for_unadmitted_sankey_gradient() {
+    let sankey =
+        "---\nconfig:\n  sankey:\n    linkColor: gradient\n---\nsankey-beta\nA,B,10\nB,C,6\n";
     let renderer = Renderer::new();
     let requested = png(&renderer, sankey, compact());
     assert_eq!(

@@ -6,7 +6,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Parity-focused, headless Rust implementation of Mermaid for parsing, layout, and rendering."
+description = "Deterministic, headless Rust implementation of Mermaid for parsing, layout, and rendering."
 documentation = "https://docs.rs/merman"
 readme = "../../README.md"
 keywords = ["mermaid", "diagrams", "svg", "parser", "headless"]
@@ -25,6 +25,8 @@ autotests = false
 features = [
     "all-diagrams",
     "svg",
+    "parity-svg",
+    "rough-svg",
     "analysis",
     "editor",
     "ascii",
@@ -71,6 +73,7 @@ all-diagrams = [
     "diagram-info",
     "diagram-ishikawa",
     "diagram-journey",
+    "diagram-json",
     "diagram-kanban",
     "diagram-mindmap",
     "diagram-packet",
@@ -92,31 +95,7 @@ all-diagrams = [
     "diagram-xychart",
     "diagram-zenuml",
 ]
-ascii-diagrams = [
-    "diagram-agentflow",
-    "diagram-architecture",
-    "diagram-block",
-    "diagram-c4",
-    "diagram-class",
-    "diagram-er",
-    "diagram-flowchart",
-    "diagram-gantt",
-    "diagram-git-graph",
-    "diagram-journey",
-    "diagram-kanban",
-    "diagram-mindmap",
-    "diagram-packet",
-    "diagram-pie",
-    "diagram-requirement",
-    "diagram-sequence",
-    "diagram-state",
-    "diagram-swimlane",
-    "diagram-timeline",
-    "diagram-tree-view",
-    "diagram-usecase",
-    "diagram-xychart",
-    "diagram-zenuml",
-]
+ascii-diagrams = ["all-diagrams"]
 core-diagrams = [
     "diagram-architecture",
     "diagram-block",
@@ -250,6 +229,14 @@ diagram-journey = [
     "merman-ascii?/diagram-journey",
     "merman-editor-core?/diagram-journey",
     "merman-render?/diagram-journey",
+]
+diagram-json = [
+    "merman-model/diagram-json",
+    "merman-core/diagram-json",
+    "merman-analysis?/diagram-json",
+    "merman-ascii?/diagram-json",
+    "merman-editor-core?/diagram-json",
+    "merman-render?/diagram-json",
 ]
 diagram-kanban = [
     "merman-model/diagram-kanban",
@@ -403,19 +390,22 @@ diagram-zenuml = [
     "merman-editor-core?/diagram-zenuml",
     "merman-render?/diagram-zenuml",
 ]
-default = ["all-diagrams", "svg", "layout-cytoscape", "layout-dagre", "layout-elk"]
+default = ["all-diagrams", "svg", "layout-shoal", "native-compact"]
 system-clock = ["merman-model/system-clock", "merman-core/system-clock", "merman-render?/system-clock"]
 system-timezone = ["merman-model/system-timezone", "merman-core/system-timezone", "merman-render?/system-timezone"]
 system-random = ["merman-model/system-random", "merman-core/system-random", "merman-render?/system-random"]
 system-timing = ["merman-model/system-timing", "merman-core/system-timing", "merman-render?/system-timing"]
-dhat-heap = ["dep:dhat"]
+dhat-heap = []
 benchmark-stages = ["merman-model/benchmark-stages", "merman-core/benchmark-stages", "merman-render?/benchmark-stages"]
 directive-config = ["merman-core/source-config"]
 presentation = ["lean-presentation", "directive-config", "merman-core/presentation"]
 lean-presentation = ["merman-core/lean-presentation", "dep:merman-markup"]
 compat-json = ["presentation", "merman-core/compat-json"]
 editor-facts = ["merman-core/editor-facts"]
-svg = ["presentation", "dep:merman-render", "merman-render/parity-svg", "merman-render/presets", "dep:merman-theme-contract", "merman-theme-contract/presets"]
+parity-svg = ["svg", "merman-render/parity-svg"]
+svg-inline-contract = ["svg", "merman-render/svg-inline-contract"]
+rough-svg = ["svg", "merman-render/rough-svg"]
+svg = ["presentation", "dep:merman-render", "merman-render/svg-runtime", "merman-render/presets", "dep:merman-theme-contract", "merman-theme-contract/presets"]
 lean-flowchart = ["lean-presentation", "merman-model/diagram-flowchart", "merman-core/lean-flowchart", "dep:merman-render", "merman-render/lean-flowchart"]
 lean-sequence = ["lean-presentation", "merman-model/diagram-sequence", "merman-core/lean-sequence", "dep:merman-render", "merman-render/lean-sequence"]
 lean-draw-list = ["lean-presentation", "dep:merman-render", "merman-render/lean-draw-list"]
@@ -425,7 +415,7 @@ draw-list = ["native-compact"]
 native-fonts = ["svg", "dep:merman-export", "merman-export/native-fonts"]
 bundled-fonts = ["native-fonts", "merman-export/bundled-fonts"]
 system-fonts = ["native-fonts", "merman-export/system-fonts"]
-experimental-system-font-query = ["system-fonts", "merman-export/experimental-system-font-query"]
+platform-font-query = ["system-fonts", "merman-export/platform-font-query"]
 analysis = ["dep:merman-analysis"]
 editor = ["analysis", "dep:merman-editor-core"]
 ascii = ["dep:merman-ascii", "dep:merman-theme-contract", "merman-theme-contract/presets"]
@@ -434,13 +424,10 @@ layout-dagre = ["svg", "merman-render/layout-dagre"]
 layout-elk = ["svg", "merman-render/layout-elk"]
 layout-grid = ["svg", "merman-render/layout-grid"]
 layout-layered = ["svg", "merman-render/layout-layered"]
-layout-shoal = ["svg", "merman-render/layout-shoal"]
+layout-shoal = ["layout-shoal-flat", "merman-render/layout-shoal"]
 layout-shoal-flat = ["dep:merman-render", "merman-render/layout-shoal-flat"]
 layout-mermaid-legacy = ["layout-cytoscape", "layout-dagre", "layout-elk"]
 math = ["svg", "merman-render/math"]
-# Convenience output/layout bundles; mathematical labels require explicit `math`.
-complete-svg = ["svg", "layout-cytoscape", "layout-dagre"]
-complete-svg-elk = ["complete-svg", "layout-elk"]
 png = ["svg", "dep:merman-export", "merman-export/png"]
 jpeg = ["svg", "dep:merman-export", "merman-export/jpeg"]
 pdf = ["svg", "dep:merman-export", "merman-export/pdf"]
@@ -459,8 +446,8 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-dhat = { version = "0.3.3", optional = true }
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+dhat = "0.3.3"
 
 [dev-dependencies]
 base64.workspace = true
@@ -573,6 +560,15 @@ name = "integration"
 path = "tests/integration.rs"
 
 [[test]]
+name = "lean_scene"
+path = "tests/lean_scene.rs"
+
+[[test]]
+name = "v013_shoal_default_smoke"
+path = "tests/v013_shoal_default_smoke.rs"
+required-features = ["all-diagrams", "svg", "layout-shoal", "native-compact"]
+
+[[test]]
 name = "compat_json_suite"
 path = "tests/compat_json_suite.rs"
 required-features = ["compat-json"]
@@ -588,7 +584,7 @@ harness = false
 [[bench]]
 name = "workloads"
 harness = false
-required-features = ["svg", "diagram-flowchart", "diagram-sequence", "layout-elk"]
+required-features = ["svg", "diagram-flowchart", "diagram-sequence"]
 
 [[bench]]
 name = "memory"
@@ -596,7 +592,7 @@ harness = false
 
 [[example]]
 name = "render_svg"
-required-features = ["svg", "diagram-flowchart", "layout-dagre"]
+required-features = ["svg", "diagram-flowchart"]
 
 [[example]]
 name = "redraw_prepared"
@@ -604,23 +600,23 @@ required-features = ["svg"]
 
 [[example]]
 name = "render_svg_monospace"
-required-features = ["svg", "diagram-flowchart", "layout-dagre"]
+required-features = ["svg", "diagram-flowchart"]
 
 [[example]]
 name = "embed_multiple_svgs"
-required-features = ["svg", "diagram-flowchart", "diagram-sequence", "layout-dagre"]
+required-features = ["svg", "diagram-flowchart", "diagram-sequence"]
 
 [[example]]
 name = "render_many"
-required-features = ["svg", "diagram-flowchart", "diagram-sequence", "diagram-state", "layout-dagre"]
+required-features = ["svg", "diagram-flowchart", "diagram-sequence", "diagram-state"]
 
 [[example]]
 name = "render_cancellable"
-required-features = ["svg", "diagram-flowchart", "layout-dagre"]
+required-features = ["svg", "diagram-flowchart"]
 
 [[example]]
 name = "render_png"
-required-features = ["diagram-flowchart", "layout-dagre", "png", "system-fonts"]
+required-features = ["diagram-flowchart", "png", "system-fonts"]
 
 [[example]]
 name = "render_outlined_svg"
@@ -652,11 +648,11 @@ required-features = ["diagram-flowchart"]
 
 [[example]]
 name = "inspect_layout"
-required-features = ["svg", "diagram-flowchart", "layout-dagre"]
+required-features = ["svg", "diagram-flowchart"]
 
 [[example]]
 name = "configure_mermaid"
-required-features = ["svg", "diagram-flowchart", "layout-dagre"]
+required-features = ["svg", "diagram-flowchart"]
 
 [[example]]
 name = "deterministic_gantt"
@@ -664,11 +660,11 @@ required-features = ["compat-json", "diagram-gantt"]
 
 [[example]]
 name = "custom_diagram_theme"
-required-features = ["svg", "diagram-flowchart", "layout-dagre"]
+required-features = ["svg", "diagram-flowchart"]
 
 [[example]]
 name = "custom_svg_pipeline"
-required-features = ["svg", "diagram-flowchart", "layout-dagre"]
+required-features = ["svg", "diagram-flowchart"]
 
 [[example]]
 name = "profile_render"
@@ -676,7 +672,7 @@ required-features = ["svg"]
 
 [[example]]
 name = "icon_registry_calibration"
-required-features = ["svg", "diagram-flowchart", "layout-dagre"]
+required-features = ["svg", "diagram-flowchart"]
 
 [[example]]
 name = "layout_work_calibration"

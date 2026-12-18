@@ -359,6 +359,8 @@ pub fn format_url(link_str: &str, config: &MermaidConfig) -> Option<String> {
     }
 }
 
+pub use crate::is_relative_navigation_url;
+
 /// Applies the Mermaid link policy with the caller's cancellation observer.
 #[doc(hidden)]
 pub fn format_url_with_checkpoints<E>(
@@ -370,11 +372,16 @@ pub fn format_url_with_checkpoints<E>(
     if url.is_empty() {
         return Ok(None);
     }
-    if config.get_str("securityLevel") != Some("loose") {
-        return sanitize_url_with_checkpoints(url, checkpoint).map(Some);
+    let security_level = config.get_str("securityLevel");
+    if security_level == Some("loose") {
+        checkpoint()?;
+        return Ok(Some(url.to_owned()));
     }
-    checkpoint()?;
-    Ok(Some(url.to_owned()))
+    let sanitized = sanitize_url_with_checkpoints(url, checkpoint)?;
+    if security_level == Some("stricter") && !is_relative_navigation_url(&sanitized) {
+        return Ok(None);
+    }
+    Ok(Some(sanitized))
 }
 
 #[cfg(test)]
@@ -405,6 +412,72 @@ mod tests {
         let js = r#"javascript:alert("test")"#;
         assert_eq!(format_url(js, &cfg_loose).as_deref(), Some(js));
         assert_eq!(format_url(js, &cfg_strict).as_deref(), Some("about:blank"));
+    }
+
+    #[test]
+    fn stricter_format_url_and_relative_navigation_check() {
+        let cfg_stricter = MermaidConfig::from_value(json!({ "securityLevel": "stricter" }));
+        for allowed in [
+            "/docs/guide",
+            "./sibling.html",
+            "./dir:with-colon/page",
+            "../parent?x=1&y=2#top",
+            "#section",
+            "?query=1",
+            "page.html",
+        ] {
+            assert!(is_relative_navigation_url(allowed), "{allowed:?}");
+            assert_eq!(
+                format_url(allowed, &cfg_stricter).as_deref(),
+                Some(allowed),
+                "{allowed:?}"
+            );
+        }
+        for rejected in [
+            "",
+            "   ",
+            "https://example.test/page",
+            "http://example.test",
+            "mailto:user@example.test",
+            "javascript:alert(1)",
+            "data:text/html,<script>",
+            "about:blank",
+            "foo:bar",
+            "//evil.example/path",
+            r"/\evil.example",
+            r"\evil.example",
+            "/has space",
+            "\u{feff}//evil.example",
+            "\u{00a0}//evil.example",
+        ] {
+            assert!(!is_relative_navigation_url(rejected), "{rejected:?}");
+            assert_eq!(format_url(rejected, &cfg_stricter), None, "{rejected:?}");
+        }
+        // Raw control characters are rejected by `is_relative_navigation_url` directly;
+        // `format_url` runs `sanitize_url` first, stripping `\t` before checking relativity.
+        assert!(!is_relative_navigation_url("/has\ttab"));
+        assert_eq!(
+            format_url("/has\ttab", &cfg_stricter).as_deref(),
+            Some("/hastab")
+        );
+        assert_eq!(format_url("/\t/evil.example", &cfg_stricter), None);
+        assert_eq!(format_url("java\tscript:alert(1)", &cfg_stricter), None);
+        // Decimal HTML entities and percent-encoding decode during sanitization before the
+        // relative check (`@braintree/sanitize-url` strips hex entities like `&#x3a;`, while
+        // `merman-render-core::svg_security` decodes and rejects hex entities on SVG attributes).
+        for encoded in [
+            "https&#58;//evil.example",
+            "&#47;&#47;evil.example",
+            "javascript&#58;alert(1)",
+            "https%3A//evil.example",
+            "%2f%2fevil.example",
+        ] {
+            assert_eq!(format_url(encoded, &cfg_stricter), None, "{encoded:?}");
+        }
+        assert_eq!(
+            format_url("https&#x3a;//evil.example", &cfg_stricter).as_deref(),
+            Some("https//evil.example")
+        );
     }
 
     #[test]

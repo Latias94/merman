@@ -21,16 +21,18 @@ use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{Bounds, C4DiagramLayout, C4RelLayout};
 use crate::{Error, LayoutAdaptation, LayoutAdaptationObservation, LayoutExecution, Result};
-use kurbo::{Insets, Shape, Vec2};
+#[cfg(any(test, feature = "rough-svg"))]
+use kurbo::Shape;
+use kurbo::{Insets, Vec2};
 use merman_layout_shoal::card_grid::{CardGridCandidate, CardGridGeometryProfile, CardGridLayout};
 use merman_layout_shoal::{FitWidthOptions, LayoutError, WidthPolicy, card_grid};
 use merman_model::families::c4::{C4DiagramModel, C4LayoutConfig, C4RowPreferences};
 use merman_render_core::graph_layout::shoal::{
     Constraints, Placement, project_input, project_output,
 };
-use merman_render_core::rough_svg::{
-    constrained_rough_edge_in_corridor, element_randomness, operation_randomness,
-};
+use merman_render_core::rough_svg::operation_randomness;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::{constrained_rough_edge_in_corridor, element_randomness};
 use merman_render_core::theme_svg::marker::{CanonicalMarkerSpec, MarkerCasing};
 use merman_render_graph::c4::{
     C4PaintedShaft, C4RoutedBoundaryTitle, C4RoutedGeometry, C4RoutedRelation, C4ShoalSvgRoutes,
@@ -818,7 +820,7 @@ fn layout_c4_shoal_with_work(
             paint_scratch.route.record_segments();
         }
         let (painted, rough_centerline, rough) = work.with_direct_meter(|meter| {
-            let mut painted = routes.paint_points_with_clearance(
+            let painted = routes.paint_points_with_clearance(
                 id,
                 edge.points.iter().map(|p| (p.x, p.y)),
                 Vec2::ZERO,
@@ -827,25 +829,38 @@ fn layout_c4_shoal_with_work(
                 meter,
                 &mut paint_scratch,
             )?;
+            #[cfg(feature = "rough-svg")]
+            let mut painted = painted;
+            #[cfg(feature = "rough-svg")]
             let mut rough_centerline = None;
+            #[cfg(not(feature = "rough-svg"))]
+            let rough_centerline = None;
             let rough = if let Some(randomness) = &sketch {
-                let randomness = element_randomness(randomness, "c4.relation", id);
-                let (d, geometry) = constrained_rough_edge_in_corridor(
-                    &painted.path.d,
-                    painted.markers,
-                    meter,
-                    &randomness,
-                    sketch_clearance,
-                )?;
-                let ink = geometry.bounding_box();
-                rough_centerline = Some(std::mem::replace(&mut painted.path.d, d));
-                painted.path.bounds = Bounds {
-                    min_x: ink.x0,
-                    min_y: ink.y0,
-                    max_x: ink.x1,
-                    max_y: ink.y1,
-                };
-                Some(geometry)
+                #[cfg(not(feature = "rough-svg"))]
+                {
+                    let _ = randomness;
+                    return Err(crate::family::missing_rough_svg("c4"));
+                }
+                #[cfg(feature = "rough-svg")]
+                {
+                    let randomness = element_randomness(randomness, "c4.relation", id);
+                    let (d, geometry) = constrained_rough_edge_in_corridor(
+                        &painted.path.d,
+                        painted.markers,
+                        meter,
+                        &randomness,
+                        sketch_clearance,
+                    )?;
+                    let ink = geometry.bounding_box();
+                    rough_centerline = Some(std::mem::replace(&mut painted.path.d, d));
+                    painted.path.bounds = Bounds {
+                        min_x: ink.x0,
+                        min_y: ink.y0,
+                        max_x: ink.x1,
+                        max_y: ink.y1,
+                    };
+                    Some(geometry)
+                }
             } else {
                 None
             };
@@ -1113,6 +1128,7 @@ mod tests {
     use merman_render_graph::c4::measure_c4_relation_label;
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn classic_c4_single_card_boundary_retains_its_viewport() {
         let source = "---\nconfig:\n  layout: shoal\n  theme: default\n---\nC4Context\n\
                       System_Boundary(b, \"Boundary\") {\nSystem(a, \"Card\")\n}\n";
@@ -1153,6 +1169,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn classic_c4_64_cards_stay_within_the_layout_work_ceiling() {
         let source =
             include_str!("../../../../fixtures/_verification/shoal-stress/mmd/c4_8b_64c.mmd");
@@ -1179,6 +1196,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn c4_stress_routes_keep_parallel_tracks_and_unrelated_nodes_clear() {
         // These pairs exercise an internal border bypass, a sketched border bypass,
         // and two densely spaced sketched routes around an unequal boundary.
@@ -1312,6 +1330,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn c4_classic_hand_drawn_and_native_sketch_keep_shafts_in_their_corridors() {
         let source = r#"---
 config:
@@ -1379,6 +1398,7 @@ Rel(a, b, "")
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn c4_shoal_fit_width_uses_the_emitted_canvas_padding_and_preserves_authored_margins() {
         let theme = crate::theme::ThemeCompiler::new()
             .compile_preset(crate::theme::BuiltinPreset::Studio, None)

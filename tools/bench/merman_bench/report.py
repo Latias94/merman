@@ -16,14 +16,16 @@ from .paths import first_existing_path, paths_collide
 
 TEMPLATE = Path(__file__).with_suffix(".md.in")
 FORMAT = "merman-public-renderer-report-v1"
-PRODUCTS = {"merman": "Merman", "pele": "Pele", "mermaid-v13": "Mermaid v13", "mmdc": "mmdc"}
+PRODUCTS = {"merman": "Merman", "pele": "Pele", "mermaid-v13": "Mermaid v13",
+            "mermaid-v13-sync": "Mermaid v13 sync", "mermaid-v13-max": "Mermaid v13 Max", "mmdc": "mmdc"}
 BACKENDS = {"napi": "N-API", "javascript": "JavaScript", "node-wasm": "Node-WASM"}
 
 
 def add_report_parser(sub):
     parser = sub.add_parser("report", help="generate or replay a reader-facing renderer comparison")
     parser.add_argument("--node-matrix", type=Path, metavar="DIR", help="single-pass Node matrix bundle for coverage")
-    parser.add_argument("--node-rounds", type=Path, metavar="DIR", help="balanced process-round bundle for Node timings")
+    parser.add_argument("--lane", action="append", metavar="NAME=DIR", help="named Node process rounds (repeatable)")
+    parser.add_argument("--node-rounds", action="append", type=Path, metavar="DIR", help="balanced process-round bundle for Node timings")
     parser.add_argument("--cli", nargs=3, type=Path, metavar=("PLAN", "MERMAN", "MMDC"), action="append",
                         help="frozen plan and both raw CLI reports; repeat for a different output format")
     parser.add_argument("--rust-work", nargs=2, type=Path, metavar=("PLAN", "REPORT"),
@@ -114,6 +116,12 @@ def node_context(raw):
             build = f"{engine} {package['version']} ({BACKENDS[package['backend']]})"
         else:
             build = f"{engine} (build unavailable)"
+        if package.get("render_api"):
+            build += f" · {package['render_api']} · {package.get('execution_mode') or 'legacy'}"
+            if package.get("mermaid_output_mode"):
+                build += f" · {package['mermaid_output_mode']}"
+            if named:
+                build += f" · {package.get('collector_sha256') or 'unknown fingerprint'}"
         products.append(f"{title} — {build}" if named else build)
         workers = package["workers"]
         if workers["missing"]:
@@ -173,6 +181,8 @@ def node_reading(row, baseline, peer):
         drawing = (f"Checks declared for {checks['planned']}/{row['requests_per_batch']} requests. "
                    f"Both passed all declared properties in {checks['passed_pairs']}/{planned} pairs.")
 
+    if checks and checks["planned"] and checks["passed_pairs"] != planned:
+        return "insufficient", "Warm ratio withheld. Required drawing evidence failed or is incomplete.", drawing
     reasons = row.get("reasons", [])
     if "expected-rejection" in reasons:
         direction = f"Warm ratio withheld. The batch includes an expected rejection ({eligible}/{planned} eligible pairs)."
@@ -231,6 +241,12 @@ def rounds_section(raw, survey):
                      direction, drawing])
     blocks.append(table(["Scenario", "Peer", "Requests / distinct sources per batch", f"{baseline} ms", "Peer ms",
                          f"Peer / {baseline} (range)", "Observed direction", "Drawing evidence"], rows))
+    if any("warm_p95_ms" in row for row in raw["latency"]):
+        blocks.append("Warm p95 uses nearest rank across independent worker medians. "
+                      "It requires a complete comparison and at least five workers per product.")
+        blocks.append(table(["Scenario", "Peer", f"{baseline} p95 ms", "Peer p95 ms"], [
+            [row["scenario"], node_title(raw, row["peer"]), number(row["warm_p95_ms"]["left"]),
+             number(row["warm_p95_ms"]["right"])] for row in raw["latency"] if "warm_p95_ms" in row]))
     blocks.append("The batch clock stops before output validation. Eligible pairs have repeatable SVG and pass any "
                   "declared label checks. A timing direction with "
                   "verified drawing properties requires the same faster product and passing checks on both sides "
@@ -427,11 +443,15 @@ def render(data, filename):
     if not isinstance(data, dict) or data.get("format") != FORMAT:
         raise ValueError("unrecognized portable benchmark receipt")
     lanes = data.get("measurements")
-    if not isinstance(lanes, dict) or not lanes or lanes.keys() - {"node_coverage", "node_rounds", "cli", "rust_work", "browser", "rust_stages", "rust_layouts"}:
+    if not isinstance(lanes, dict) or not lanes or lanes.keys() - {"node_coverage", "node_rounds", "node_lanes", "cli", "rust_work", "browser", "rust_stages", "rust_layouts"}:
         raise ValueError("unknown or missing public benchmark measurements")
     matrix, rounds = lanes.get("node_coverage"), lanes.get("node_rounds")
     exports, browser, rust = lanes.get("cli"), lanes.get("browser"), lanes.get("rust_work")
     rounds_summary, rounds_detail = rounds_section(rounds, matrix)
+    extra = lanes.get("node_lanes", {})
+    startup = startup_section(rounds) if rounds or not extra else ""
+    if extra and not rounds:
+        rounds_detail = ""
     overview = []
     if matrix:
         baseline = node_title(matrix, matrix.get("baseline", "merman"))
@@ -441,6 +461,12 @@ def render(data, filename):
                         f"The plan contains {matrix['planned']['distinct_sources']} distinct sources.")
     if rounds:
         overview.append(f"- **Warm Node rendering.** {rounds_summary}")
+    for name, lane in extra.items():
+        summary, detail = rounds_section(lane, matrix)
+        overview.append(f"- **Warm Node rendering · {text(name)}.** {summary}")
+        heading = f"### {text(name)}"
+        rounds_detail += f"\n\n{heading}\n\n{detail}"
+        startup += f"\n\n{heading}\n\n{startup_section(lane)}"
     if exports:
         formats = ", ".join(f"{r['format'].upper()} ({r['coverage']['planned_distinct_sources']} distinct sources planned, "
                             f"{r['samples']} batches per product and scenario)" for r in exports)
@@ -453,7 +479,7 @@ def render(data, filename):
         work = rust["coverage"]
         overview.append(f"- **Local Rust layout.** {work['svg_default'].get('accepted', 0)}/{work['reported_topologies']} "
                         "observed Flowchart stress controls produced SVG under the default limits.")
-    missing = [label for lane, label in ((matrix, "Node coverage"), (rounds, "Node timing rounds"), (browser, "browser rendering"),
+    missing = [label for lane, label in ((matrix, "Node coverage"), (rounds or extra, "Node timing rounds"), (browser, "browser rendering"),
                                         (rust, "native layout work")) if not lane]
     measured_formats = {r['format'] for r in exports or []}
     missing.extend(f"CLI {fmt.upper()} exports" for fmt in ("svg", "png") if fmt not in measured_formats)
@@ -468,7 +494,7 @@ def render(data, filename):
     revision = rust["products"]["merman"].get("revision") if rust else None
     markdown = Template(TEMPLATE.read_text(encoding="utf-8")).substitute(
         date=date.fromisoformat(data["date"]).isoformat(), overview="\n".join(overview),
-        coverage=coverage_section(matrix), rounds=rounds_detail, startup=startup_section(rounds),
+        coverage=coverage_section(matrix), rounds=rounds_detail, startup=startup,
         cli=cli, browser=browser_section(browser), rust=rust_section(rust),
         rust_build=f" · local {code_span(revision[:9])}" if revision else "",
         native_attribution=native_attribution(lanes.get("rust_stages"), lanes.get("rust_layouts")),
@@ -483,7 +509,8 @@ def collect(args):
 
     stages = getattr(args, "rust_stages", None)
     layouts = getattr(args, "rust_layouts", None)
-    if not any((args.node_matrix, args.node_rounds, args.cli, args.rust_work, args.browser, stages, layouts)):
+    named = getattr(args, "lane", None) or []
+    if not any((named, args.node_matrix, args.node_rounds, args.cli, args.rust_work, args.browser, stages, layouts)):
         raise ValueError("select at least one measured surface")
     if not args.date or not args.out or args.out.suffix != ".md":
         raise ValueError("collection requires --date and a new --out Markdown path ending in .md")
@@ -491,7 +518,17 @@ def collect(args):
     if args.node_matrix:
         lanes["node_coverage"] = load_matrix(args.node_matrix)
     if args.node_rounds:
-        lanes["node_rounds"] = load_rounds(args.node_rounds)
+        paths = args.node_rounds if isinstance(args.node_rounds, list) else [args.node_rounds]
+        if len(paths) != 1:
+            raise ValueError("use repeatable --lane NAME=DIR for multiple Node round bundles")
+        lanes["node_rounds"] = load_rounds(paths[0])
+    labels = set()
+    for spec in named:
+        label, _, directory = spec.partition("=")
+        if not directory or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", label) or label.casefold() in labels:
+            raise ValueError("expected distinct --lane NAME=DIR selections")
+        labels.add(label.casefold())
+        lanes.setdefault("node_lanes", {})[label] = load_rounds(Path(directory))
     if args.cli:
         lanes["cli"] = [load_cli(*paths) for paths in args.cli]
         formats = [row["format"] for row in lanes["cli"]]
@@ -511,7 +548,7 @@ def collect(args):
 
 def generate_report(args):
     if args.receipt:
-        if any((args.node_matrix, args.node_rounds, args.cli, args.rust_work, args.browser, args.date,
+        if any((getattr(args, "lane", None), args.node_matrix, args.node_rounds, args.cli, args.rust_work, args.browser, args.date,
                 args.note, args.raw_url, args.out, getattr(args, "rust_stages", None),
                 getattr(args, "rust_layouts", None))) or args.receipt.suffix != ".json":
             raise ValueError("--from takes a portable .json receipt and optionally --check")

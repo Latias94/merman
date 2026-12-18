@@ -1,3 +1,212 @@
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub fn render_primary(
+    model: &merman_model::families::journey::JourneyDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    visual(model, options, &ctx.execution).map(RenderedPrimary::diagrammatic)
+}
+
+use merman_ascii_core::{
+    AsciiColorRole as Role,
+    canvas::Canvas,
+    primitives::{Column, Glyphs, Table, label},
+};
+fn score(task: &JourneyTask) -> String {
+    if task.score_is_nan || task.score.is_nan() {
+        "NaN".into()
+    } else if task.score.is_infinite() {
+        if task.score.is_sign_negative() {
+            "-Infinity".into()
+        } else {
+            "Infinity".into()
+        }
+    } else {
+        task.score.to_string()
+    }
+}
+fn actors(people: &[String], resources: &ResourceContext) -> Result<String> {
+    let mut names = String::new();
+    for name in people {
+        resources.charge_layout_work(name.len() + 2)?;
+        if !names.is_empty() {
+            names.push(' ');
+        }
+        names.push('@');
+        names.push_str(name);
+    }
+    Ok(names)
+}
+fn groups<'a>(
+    model: &'a JourneyDiagramModel,
+    resources: &mut crate::resource::ResourceContext,
+) -> Result<Vec<(&'a str, Vec<&'a JourneyTask>)>> {
+    let plan = plan_sectioned_text("journey", &model.sections, &model.tasks, resources)?;
+    let mut groups = Vec::new();
+    let orphan = plan.orphan_task_indices();
+    for &index in orphan {
+        let task = &model.tasks[index];
+        groups.push((task.section.as_str(), vec![task]));
+    }
+    for (i, name) in model.sections.iter().enumerate() {
+        groups.push((
+            name.as_str(),
+            plan.tasks_for_section(i)
+                .iter()
+                .map(|&i| &model.tasks[i])
+                .collect(),
+        ));
+    }
+    Ok(groups)
+}
+
+pub fn render_fallback(model: &JourneyDiagramModel, ctx: FallbackContext<'_>) -> Result<String> {
+    let mut doc = ctx.reading()?;
+    let mut resources = ctx
+        .family
+        .execution
+        .new_resource_context(merman_model::OperationPhase::Layout);
+    if let Some(title) = &model.title {
+        doc.title(title)?;
+    }
+    if model.tasks.is_empty() && !model.actors.is_empty() {
+        doc.line(&actors(&model.actors, &resources)?)?;
+    }
+    for (heading, tasks) in groups(model, &mut resources)? {
+        if !heading.is_empty() {
+            doc.line(heading)?;
+        }
+        for task in tasks {
+            doc.indented(
+                1,
+                format!(
+                    "{}  {}/5  {}",
+                    task.task,
+                    score(task),
+                    actors(&task.people, &resources)?
+                )
+                .trim_end(),
+            )?;
+        }
+    }
+    doc.finish()
+}
+fn visual(
+    model: &JourneyDiagramModel,
+    options: &AsciiRenderOptions,
+    execution: &AsciiExecution<'_>,
+) -> Result<String> {
+    let mut resources = execution.new_resource_context(merman_model::OperationPhase::Layout);
+    let glyphs = Glyphs::new(options);
+    let profile = options.terminal_width_profile;
+    let max = execution.max_width().unwrap_or(100).clamp(10, 4096);
+    let sections = groups(model, &mut resources)?;
+    let mut labels = Vec::new();
+    let mut top = 0;
+    let mut width = 1;
+    let mut heading = |text: &str, role: Role, top: &mut usize| -> Result<()> {
+        for line in label::wrap(text, max, options, &resources)? {
+            labels.push((*top, line, role));
+            *top += 1;
+        }
+        Ok(())
+    };
+    if let Some(title) = &model.title {
+        heading(title, Role::Title, &mut top)?;
+    }
+    if model.tasks.is_empty() && !model.actors.is_empty() {
+        heading(
+            &actors(&model.actors, &resources)?,
+            Role::EdgeLabel,
+            &mut top,
+        )?;
+    }
+    let mut tables = Vec::new();
+    for (section, tasks) in sections {
+        if !section.is_empty() {
+            heading(section, Role::Section, &mut top)?;
+        }
+        if tasks.is_empty() {
+            continue;
+        }
+        let mut data = Vec::new();
+        let mut sum = 0.0;
+        let mut count = 0;
+        for task in tasks {
+            let mut rating = String::new();
+            if !task.score_is_nan && task.score.is_finite() {
+                sum += task.score;
+                count += 1;
+                for i in 0..5 {
+                    rating.push(glyphs.markers[usize::from(i >= task.score.round() as usize)]);
+                }
+                rating.push(' ');
+            }
+            rating.push_str(&score(task));
+            rating.push_str("/5");
+            data.push((
+                task.task.as_str(),
+                rating,
+                actors(&task.people, &resources)?,
+            ));
+        }
+        let rows: Vec<_> = data
+            .iter()
+            .map(|(task, rating, names)| [*task, rating.as_str(), names.as_str()])
+            .collect();
+        let refs: Vec<_> = rows.iter().map(|row| row.as_slice()).collect();
+        let table = Table {
+            columns: &[
+                Column::text("Task"),
+                Column::number("Rating"),
+                Column {
+                    name: "Actors",
+                    role: Role::EdgeLabel,
+                    ..Column::text("Actors")
+                },
+            ],
+            rows: &refs,
+            header_divider: true,
+        }
+        .render(max, options, &resources)?;
+        width = width.max(table.surface_rows().next().map_or(0, |(row, _)| row.len()));
+        let height = table.surface_rows().count();
+        tables.push((top, table));
+        top += height;
+        if count > 0 {
+            heading(
+                &format!("Average {:.1}/5", sum / f64::from(count)),
+                Role::StatusEmphasis,
+                &mut top,
+            )?;
+        }
+    }
+    for (_, line, _) in &labels {
+        width = width.max(label::width(line, options));
+    }
+    execution.admit_primary_extent(width, top, profile)?;
+    let mut canvas = Canvas::try_with_controlled_resources(width, top.max(1), profile, &resources)?;
+    for (y, line, role) in labels {
+        canvas.write_text_role(0, y, &line, role)?;
+    }
+    let mut rows: Vec<_> = canvas.surface_rows().collect();
+    for (start, table) in &tables {
+        for (i, row) in table.surface_rows().enumerate() {
+            rows[start + i] = row;
+        }
+    }
+    crate::canvas::finish_surface_rows(
+        rows.into_iter(),
+        options,
+        true,
+        &resources,
+        *execution,
+        || {},
+    )
+}
+
 use crate::Result;
 use crate::error::AsciiError;
 use crate::operation::AsciiExecution;

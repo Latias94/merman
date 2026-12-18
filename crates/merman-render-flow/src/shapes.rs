@@ -234,6 +234,11 @@ pub struct OrganicShapeGeometry {
 }
 
 impl OrganicShapeGeometry {
+    #[cfg(any(
+        feature = "diagram-flowchart",
+        feature = "diagram-agentflow",
+        feature = "diagram-swimlane"
+    ))]
     pub(crate) fn label_offset(&self, label_width: f64, centered: bool, html: bool) -> (f64, f64) {
         if centered {
             (

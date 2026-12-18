@@ -60,6 +60,8 @@ fn mmdc_gantt_uses_precise_host_instants_with_fixed_offsets() {
         let output = run_with_stdin(
             &[
                 "mmdc",
+                "--svg-profile",
+                "parity",
                 "-i",
                 "-",
                 "-o",
@@ -222,9 +224,22 @@ A[Start] --> B{Is it working?}
 B -->|Yes| C[Ship it]
 B -->|No| D[Debug]
 ";
-    let parity = run_with_stdin(&["mmdc", "-i", "-", "-o", "-"], diagram);
+    let parity = run_with_stdin(
+        &["mmdc", "--svg-profile", "parity", "-i", "-", "-o", "-"],
+        diagram,
+    );
     let resvg_safe = run_with_stdin(
-        &["mmdc", "-i", "-", "-o", "-", "--svg-pipeline", "resvg-safe"],
+        &[
+            "mmdc",
+            "--svg-profile",
+            "parity",
+            "-i",
+            "-",
+            "-o",
+            "-",
+            "--svg-pipeline",
+            "resvg-safe",
+        ],
         diagram,
     );
 
@@ -254,9 +269,22 @@ B -->|No| D[Debug]
 #[test]
 fn mmdc_quadrant_pipeline_preserves_raw_token_and_materializes_resvg_fallback() {
     let diagram = "quadrantChart\n  title Reach and engagement\n  x-axis Low --> High\n  y-axis Low --> High\n  Campaign A: [0.3, 0.6]\n";
-    let parity = run_with_stdin(&["mmdc", "-i", "-", "-o", "-"], diagram);
+    let parity = run_with_stdin(
+        &["mmdc", "--svg-profile", "parity", "-i", "-", "-o", "-"],
+        diagram,
+    );
     let resvg_safe = run_with_stdin(
-        &["mmdc", "-i", "-", "-o", "-", "--svg-pipeline", "resvg-safe"],
+        &[
+            "mmdc",
+            "--svg-profile",
+            "parity",
+            "-i",
+            "-",
+            "-o",
+            "-",
+            "--svg-pipeline",
+            "resvg-safe",
+        ],
         diagram,
     );
 
@@ -393,12 +421,31 @@ xychart-beta
     let exe = assert_cmd::cargo_bin!("merman-cli");
     Command::new(exe)
         .current_dir(tmp.path())
-        .args(["mmdc", "-i", "input.mmd", "-o", "default.pdf", "-q"])
+        .args([
+            "mmdc",
+            "--svg-profile",
+            "parity",
+            "-i",
+            "input.mmd",
+            "-o",
+            "default.pdf",
+            "-q",
+        ])
         .assert()
         .success();
     Command::new(exe)
         .current_dir(tmp.path())
-        .args(["mmdc", "-i", "input.mmd", "-o", "fit.pdf", "--pdfFit", "-q"])
+        .args([
+            "mmdc",
+            "--svg-profile",
+            "parity",
+            "-i",
+            "input.mmd",
+            "-o",
+            "fit.pdf",
+            "--pdfFit",
+            "-q",
+        ])
         .assert()
         .success();
 

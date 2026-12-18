@@ -2,10 +2,10 @@
 
 use super::super::{Component, Expanded, Kind, contour_inset, position};
 use super::{
-    Band, EndRoom, Gap, LEAD, PRECISION, Piece, RankedComponent, RoutingScratch, Span, Track,
-    advance, finite, runway_roundoff,
+    Band, EndRoom, Gap, GapScratch, LEAD, PRECISION, Piece, RankedComponent, RoutingScratch, Span,
+    Track, advance, finite, runway_roundoff,
 };
-use crate::scratch::clear_reserve;
+use crate::scratch::{RetainedWeight, capacity_bytes, clear_reserve};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Graph, LayoutError, MIN_CROSSBAR_ARM, MarkerMetrics, Options, Point, Rect, RoutePoint,
@@ -822,17 +822,61 @@ pub(super) fn grade_shelf_neighbors(
     Ok(crossed > alongside)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Meeting {
     other: usize,
     above: bool,
     clash: bool,
 }
 
+#[derive(Debug)]
+struct Pair {
+    left: usize,
+    right: usize,
+    order: std::cmp::Ordering,
+    clash: bool,
+}
+
+type Ready = Reverse<(usize, usize, usize)>;
+
+crate::scratch::retention_weights! {
+    Ready => 24,
+    Pair => 24,
+    Meeting => 16,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct TrackScratch {
+    waiting: Vec<usize>,
+    priority: Vec<usize>,
+    rank_of: Vec<usize>,
+    floor: Vec<usize>,
+    taken: Vec<usize>,
+    ready: BinaryHeap<Ready>,
+    pairs: Vec<Pair>,
+    offsets: Vec<usize>,
+    neighbors: Vec<Meeting>,
+}
+
+impl TrackScratch {
+    pub(super) fn retained_bytes(&self) -> usize {
+        capacity_bytes(&self.waiting)
+            + capacity_bytes(&self.priority)
+            + capacity_bytes(&self.rank_of)
+            + capacity_bytes(&self.floor)
+            + capacity_bytes(&self.taken)
+            + self.ready.capacity().saturating_mul(Ready::WEIGHT)
+            + capacity_bytes(&self.pairs)
+            + capacity_bytes(&self.offsets)
+            + capacity_bytes(&self.neighbors)
+    }
+}
+
 pub(super) fn weighed_tracks(
     pieces: &mut [Piece],
     ids: &[usize],
     levels: Option<&[CurveLevel]>,
+    scratch: &mut TrackScratch,
     work: &mut Work<'_>,
 ) -> LayoutResult<usize> {
     let count = ids.len();
@@ -844,8 +888,22 @@ pub(super) fn weighed_tracks(
         return Ok(1);
     }
     work.charge(count.checked_mul(5).ok_or(WorkError::ArithmeticOverflow)?)?;
-    let mut neighbors = filled(count, Vec::new())?;
-    let mut waiting = filled(count, 0usize)?;
+    let TrackScratch {
+        waiting,
+        priority,
+        rank_of,
+        floor,
+        taken,
+        ready,
+        pairs,
+        offsets,
+        neighbors,
+    } = scratch;
+    clear_reserve(waiting, count)?;
+    waiting.resize(count, 0);
+    clear_reserve(offsets, count + 1)?;
+    offsets.resize(count + 1, 0);
+    pairs.clear();
     let add_pair = |left: usize, right: usize, work: &mut Work<'_>| {
         let (pa, pb) = (&pieces[ids[left]], &pieces[ids[right]]);
         let shared_beside_fan = levels.is_some_and(|lv| {
@@ -863,23 +921,18 @@ pub(super) fn weighed_tracks(
             pa.clashes_with(pb),
         );
         if clash || ab != ba {
-            work.visit(2)?;
+            work.visit(1)?;
             push(
-                &mut neighbors[left],
-                Meeting {
-                    other: right,
-                    above: ab < ba,
+                pairs,
+                Pair {
+                    left,
+                    right,
+                    order: ab.cmp(&ba),
                     clash,
                 },
             )?;
-            push(
-                &mut neighbors[right],
-                Meeting {
-                    other: left,
-                    above: ba < ab,
-                    clash,
-                },
-            )?;
+            offsets[left] += 1;
+            offsets[right] += 1;
             waiting[left] += usize::from(ba < ab);
             waiting[right] += usize::from(ab < ba);
         }
@@ -890,28 +943,58 @@ pub(super) fn weighed_tracks(
     } else {
         meetings(pieces, ids, work, add_pair)?;
     }
-    let mut priority = reserved(count)?;
+    for slot in 1..count {
+        offsets[slot] += offsets[slot - 1];
+    }
+    offsets[count] = offsets[count - 1];
+    clear_reserve(neighbors, offsets[count])?;
+    neighbors.resize(offsets[count], Meeting::default());
+    for &Pair {
+        left,
+        right,
+        order,
+        clash,
+    } in pairs.iter().rev()
+    {
+        work.visit(1)?;
+        offsets[left] -= 1;
+        offsets[right] -= 1;
+        neighbors[offsets[left]] = Meeting {
+            other: right,
+            above: order.is_lt(),
+            clash,
+        };
+        neighbors[offsets[right]] = Meeting {
+            other: left,
+            above: order.is_gt(),
+            clash,
+        };
+    }
+    clear_reserve(priority, count)?;
     priority.extend(0..count);
-    work.sort(&mut priority, |&a, &b| {
+    work.sort(priority, |&a, &b| {
         pieces[ids[b]]
             .span
             .width()
             .total_cmp(&pieces[ids[a]].span.width())
             .then(a.cmp(&b))
     })?;
-    let mut rank_of = filled(count, 0usize)?;
+    clear_reserve(rank_of, count)?;
+    rank_of.resize(count, 0);
     for (pos, &id) in priority.iter().enumerate() {
         rank_of[id] = pos;
     }
-    let mut ready = BinaryHeap::new();
+    ready.clear();
     ready
         .try_reserve(count)
         .map_err(|_| LayoutError::AllocationLimit)?;
     for id in 0..count {
         ready.push(Reverse((waiting[id], rank_of[id], id)));
     }
-    let mut floor = filled(count, 0usize)?;
-    let mut taken = filled(count, usize::MAX)?;
+    clear_reserve(floor, count)?;
+    floor.resize(count, 0);
+    clear_reserve(taken, count)?;
+    taken.resize(count, usize::MAX);
     let mut rows = 0;
     for turn in 0..count {
         let current = loop {
@@ -921,7 +1004,8 @@ pub(super) fn weighed_tracks(
                 break id;
             }
         };
-        for contact in &neighbors[current] {
+        let contacts = &neighbors[offsets[current]..offsets[current + 1]];
+        for contact in contacts {
             work.visit(1)?;
             if contact.clash
                 && let Some(Track::Row(track)) = pieces[ids[contact.other]].track
@@ -936,7 +1020,7 @@ pub(super) fn weighed_tracks(
         }
         pieces[ids[current]].track = Some(Track::Row(track));
         rows = rows.max(track + 1);
-        for &Meeting { other, above, .. } in &neighbors[current] {
+        for &Meeting { other, above, .. } in contacts {
             work.visit(1)?;
             if above && pieces[ids[other]].track.is_none() {
                 floor[other] = floor[other].max(track + 1);
@@ -954,10 +1038,11 @@ pub(super) fn weighed_tracks(
 /// Schedule touching intervals together, then center each cluster's shelves and cubic runs.
 fn curved_tracks(
     pieces: &mut [Piece],
-    ids: &mut Vec<usize>,
-    levels: &mut Vec<CurveLevel>,
+    ids: &mut [usize],
+    levels: &mut [CurveLevel],
     edge_sep: f64,
     dense_curves: bool,
+    scratch: &mut TrackScratch,
     work: &mut Work<'_>,
 ) -> LayoutResult<(usize, f64)> {
     if !levels.contains(&CurveLevel::Shelf) {
@@ -968,9 +1053,16 @@ fn curved_tracks(
             .checked_mul(2)
             .ok_or(WorkError::ArithmeticOverflow)?,
     )?;
-    let mut roles = levels.iter();
-    ids.retain(|_| roles.next().is_some_and(|&level| level != CurveLevel::Free));
-    levels.retain(|&role| role != CurveLevel::Free);
+    let mut kept = 0;
+    for i in 0..ids.len() {
+        if levels[i] != CurveLevel::Free {
+            ids[kept] = ids[i];
+            levels[kept] = levels[i];
+            kept += 1;
+        }
+    }
+    let ids = &ids[..kept];
+    let levels = &levels[..kept];
     let (margin, pitch) = track_metrics(RoutingStyle::Curved, edge_sep);
     let mut max_tracks = 0;
     let mut max_height = 0.0_f64;
@@ -986,7 +1078,13 @@ fn curved_tracks(
         }
         let cluster = &ids[first..last];
         let levels = &levels[first..last];
-        let tracks = weighed_tracks(pieces, cluster, dense_curves.then_some(levels), work)?;
+        let tracks = weighed_tracks(
+            pieces,
+            cluster,
+            dense_curves.then_some(levels),
+            scratch,
+            work,
+        )?;
         work.charge(tracks)?;
         clear_reserve(&mut rows, tracks)?;
         rows.resize(tracks, [0.0_f64; 2]);
@@ -1130,6 +1228,10 @@ fn greedy_tracks(pieces: &mut [Piece], ids: &[usize], work: &mut Work<'_>) -> La
     Ok(rows)
 }
 
+fn pair_count(n: usize) -> usize {
+    n.saturating_mul(n.saturating_sub(1)) / 2
+}
+
 impl Gap {
     fn include_terminals(&mut self, room: EndRoom) {
         self.marker_half_width = self.marker_half_width.max(room.marker_half_width);
@@ -1164,9 +1266,13 @@ impl Gap {
         &mut self,
         pieces: &mut [Piece],
         options: &Options,
-        ids: &mut Vec<usize>,
+        grading: &mut GapScratch,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
+        let GapScratch {
+            ids,
+            tracks: scratch,
+        } = grading;
         work.charge(pieces.len())?;
         clear_reserve(ids, pieces.len())?;
         ids.extend(
@@ -1207,7 +1313,7 @@ impl Gap {
         let max_promotable_span = options.spacing.rank * MAX_PROMOTABLE_SPAN_RANKS;
         let mut widest = 0.0_f64;
         let mut widest_promotable = 0.0_f64;
-        let mut crossbar_run_limit = 0.0_f64;
+        let mut marker_lead = 0.0_f64;
         if curved && !ids.is_empty() {
             for &i in ids.iter() {
                 let width = pieces[i].span.width();
@@ -1215,7 +1321,7 @@ impl Gap {
                 if width <= max_promotable_span {
                     widest_promotable = widest_promotable.max(width);
                 }
-                crossbar_run_limit = crossbar_run_limit.max(steep_sweep_run_limit(width));
+                marker_lead = marker_lead.max(pieces[i].leads[0]).max(pieces[i].leads[1]);
             }
             // Guarantee enough net vertical room for wide curved sweeps when guards (such as
             // ER crow's-foot runways) or inserted-label slits squeeze a gap below healthy
@@ -1251,10 +1357,7 @@ impl Gap {
                 previous: f64::NEG_INFINITY,
             });
             self.tracks = 1;
-        } else if ids.len() > options.caps.max_weighed_gap_pieces {
-            if curved {
-                return Ok(());
-            }
+        } else if !curved && ids.len() > options.caps.max_weighed_gap_pieces {
             self.tracks = greedy_tracks(pieces, ids, work)?;
         } else {
             work.sort(ids, |&a, &b| {
@@ -1265,53 +1368,89 @@ impl Gap {
                     .then(a.cmp(&b))
             })?;
             if curved {
-                let mut levels = filled(ids.len(), CurveLevel::Free)?;
-                if curved_levels(
-                    pieces,
-                    ids,
-                    (self.height, room, max_promotable_span),
-                    dense_curves,
-                    &mut levels,
-                    work,
-                )? {
-                    let inflated_min = self
-                        .minimum
-                        .max((3.0 * options.spacing.rank).min(widest * 0.5));
-                    let inflated_room = (self.height.max(inflated_min) - guard).max(0.0);
-                    // A clear isolated span can be shortened by the painter, which has no
-                    // view of adjacent spans. Keep solver-owned tracks when a sweep could
-                    // otherwise acquire a crossbar at a peer's level.
-                    if inflated_room >= crossbar_run_limit {
-                        self.minimum = inflated_min.max(advance(guard, crossbar_run_limit)?);
-                        self.height = self.height.max(self.minimum);
-                        return Ok(());
-                    }
-                }
-                let mut protected_run = 0.0_f64;
-                for (&id, &level) in ids.iter().zip(&levels) {
+                // Cubics and crossbars stay within the horizontal span. Allow
+                // additional room on both sides for turns, clearances and tips.
+                let margin = 2.0
+                    * (LEVEL_CLEAR.max(MIN_CROSSBAR_ARM)
+                        + options.spacing.edge
+                        + self.marker_half_width
+                        + marker_lead);
+                let cap = options.caps.max_weighed_gap_pieces;
+                // Each grading stage visits a pair at most once. Bound the sum
+                // of worst-case pairs by one default dense gap per stage.
+                let mut pairs_left =
+                    pair_count(Options::default().caps.max_weighed_gap_pieces.max(cap));
+                let base_minimum = self.minimum;
+                let mut levels = Vec::new();
+                let mut first = 0;
+                while first < ids.len() {
                     work.visit(1)?;
-                    if level == CurveLevel::Free {
-                        let limit = steep_sweep_run_limit(pieces[id].span.width());
-                        if limit <= room {
-                            protected_run = protected_run.max(limit);
+                    let mut reach = pieces[ids[first]].span.hi();
+                    let mut end = first + 1;
+                    let mut width = pieces[ids[first]].span.width();
+                    let mut limit = steep_sweep_run_limit(width);
+                    while end < ids.len() && pieces[ids[end]].span.lo() - reach <= margin {
+                        work.visit(1)?;
+                        reach = reach.max(pieces[ids[end]].span.hi());
+                        let span = pieces[ids[end]].span.width();
+                        width = width.max(span);
+                        limit = limit.max(steep_sweep_run_limit(span));
+                        end += 1;
+                    }
+                    let cluster = &mut ids[first..end];
+                    first = end;
+                    let pairs = pair_count(cluster.len());
+                    if cluster.len() > cap || pairs > pairs_left {
+                        continue;
+                    }
+                    pairs_left -= pairs;
+                    clear_reserve(&mut levels, cluster.len())?;
+                    levels.resize(cluster.len(), CurveLevel::Free);
+                    let dense = cluster.len() > MAX_SWEEP_PEERS;
+                    if curved_levels(
+                        pieces,
+                        cluster,
+                        (self.height, room, max_promotable_span),
+                        dense,
+                        &mut levels,
+                        work,
+                    )? {
+                        let inflated_min =
+                            base_minimum.max((3.0 * options.spacing.rank).min(width * 0.5));
+                        let inflated_room = (self.height.max(inflated_min) - guard).max(0.0);
+                        // Keep solver-owned tracks if the painter could still add a crossbar.
+                        if inflated_room >= limit {
+                            self.minimum =
+                                self.minimum.max(inflated_min).max(advance(guard, limit)?);
+                            continue;
                         }
                     }
+                    let mut protected_run = 0.0_f64;
+                    for (&id, &level) in cluster.iter().zip(&levels) {
+                        work.visit(1)?;
+                        if level == CurveLevel::Free {
+                            let limit = steep_sweep_run_limit(pieces[id].span.width());
+                            if limit <= room {
+                                protected_run = protected_run.max(limit);
+                            }
+                        }
+                    }
+                    // Independent clusters share the same centered band. Preserve
+                    // enough room for free sweeps after optical label shifts.
+                    let (tracks, height) = curved_tracks(
+                        pieces,
+                        cluster,
+                        &mut levels,
+                        options.spacing.edge,
+                        dense,
+                        scratch,
+                        work,
+                    )?;
+                    self.tracks = self.tracks.max(tracks);
+                    self.minimum = self.minimum.max(advance(guard, height.max(protected_run))?);
                 }
-                // Optical label shifts can borrow spare gap height. Retain the run on which
-                // these untracked sweeps stay outside the painter's crossbar range.
-                self.minimum = self.minimum.max(advance(guard, protected_run)?);
-                let (tracks, height) = curved_tracks(
-                    pieces,
-                    ids,
-                    &mut levels,
-                    options.spacing.edge,
-                    dense_curves,
-                    work,
-                )?;
-                self.tracks = tracks;
-                self.minimum = self.minimum.max(advance(guard, height)?);
             } else {
-                self.tracks = weighed_tracks(pieces, ids, None, work)?;
+                self.tracks = weighed_tracks(pieces, ids, None, scratch, work)?;
             }
         }
         if options.routing == RoutingStyle::Polyline && self.tracks == 1 {
@@ -1378,13 +1517,22 @@ pub(super) fn place_bands(
     bands: &mut [Band],
     (gaps, arena): (&mut [Gap], &mut [Piece]),
     options: &Options,
-    ids: &mut Vec<usize>,
+    grading: &mut Vec<GapScratch>,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
+    if !gaps.is_empty() && grading.is_empty() {
+        clear_reserve(grading, 1)?;
+        grading.push(GapScratch::default());
+    }
     for gap in gaps.iter_mut() {
         debug_assert_eq!(gap.cursor, gap.pieces.len());
         gap.cursor = 0;
-        gap.grade(&mut arena[gap.pieces.clone()], options, ids, work)?;
+        gap.grade(
+            &mut arena[gap.pieces.clone()],
+            options,
+            &mut grading[0],
+            work,
+        )?;
     }
     for row in 1..gaps.len() {
         work.visit(1)?;

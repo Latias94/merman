@@ -283,9 +283,10 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
         defer_paint_bounds,
     )?;
 
-    let security_level_loose =
-        merman_render_core::config::ResolvedRootConfig::from_presentation(sanitize_config)
-            .is_security_level_loose();
+    let sanitize_root =
+        merman_render_core::config::ResolvedRootConfig::from_presentation(sanitize_config);
+    let security_level_loose = sanitize_root.is_security_level_loose();
+    let navigation_security = sanitize_root.navigation_security();
     {
         let actor_ctx = SequenceActorRenderContext {
             rect_style: actor_rect_style,
@@ -471,6 +472,7 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
             force_menus: settings.force_menus,
             mirror_actors: settings.mirror_actors,
             security_level_loose,
+            navigation_security,
             actor_text_style: &settings.actor_text_style,
         },
         prepared,

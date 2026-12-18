@@ -504,13 +504,17 @@ jobs:
           target/debug/xtask verify-architecture
           target/debug/xtask verify-generated
 
+      - name: Test Shoal defaults without legacy layouts
+        if: runner.os == 'Linux'
+        run: cargo nextest run --locked -p merman --test v013_shoal_default_smoke --cargo-quiet
+
       - name: Test full workspace (Linux and safety-net lifecycles)
         if: runner.os == 'Linux' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         shell: bash
         env:
           CLI_CONTRACTS_SELECTED: ${{ needs.ci-plan.outputs.cli }}
         run: |
-          features=dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity
+          features=dugong-graphlib/json,merman/layout-mermaid-legacy,merman/compat-json,merman/editor-facts,xtask/render-parity
           if [[ "$RUNNER_OS" != Linux || "$CLI_CONTRACTS_SELECTED" != true ]]; then
             features+=,merman-cli/network-icons
           fi
@@ -518,7 +522,7 @@ jobs:
 
       - name: Compile workspace on ordinary host runners
         if: runner.os != 'Linux' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
-        run: cargo check --workspace --all-targets --locked --features dugong-graphlib/json,xtask/render-parity,merman-cli/network-icons
+        run: cargo check --workspace --all-targets --locked --features dugong-graphlib/json,merman/layout-mermaid-legacy,merman/compat-json,xtask/render-parity,merman-cli/network-icons
 
       - name: Reclaim completed macOS workspace build artifacts
         if: runner.os == 'macOS' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -536,15 +540,15 @@ jobs:
         shell: bash
         run: |
           cargo nextest run --locked -p merman-ffi --no-default-features \
-            --features svg,diagram-flowchart,layout-dagre --test c_consumer_smoke
+            --features svg,parity-svg,rough-svg,diagram-flowchart,layout-dagre --test c_consumer_smoke
           cargo nextest run --locked -p merman-render --no-default-features \
-            --features diagram-pie,diagram-info \
+            --features parity-svg,diagram-pie,diagram-info \
             --test native_theme_canvas --cargo-quiet
           cargo nextest run --locked -p merman-render --no-default-features \
-            --features diagram-flowchart,layout-dagre --test flowchart_node_effects --cargo-quiet
+            --features parity-svg,rough-svg,diagram-flowchart,layout-dagre --test flowchart_node_effects --cargo-quiet
           cargo nextest run --locked -p merman-bindings-core --no-default-features \
-            --features svg,diagram-flowchart,layout-dagre --lib -E 'test(theme) | test(resource_free_font_stack)' --cargo-quiet
-          cargo nextest run --locked -p merman --no-default-features --features svg,diagram-flowchart,layout-dagre \
+            --features svg,parity-svg,rough-svg,diagram-flowchart,layout-dagre --lib -E 'test(theme) | test(resource_free_font_stack)' --cargo-quiet
+          cargo nextest run --locked -p merman --no-default-features --features svg,parity-svg,rough-svg,diagram-flowchart,layout-dagre \
             --test theme_font_capability --test flowchart_edge_label_theme --cargo-quiet
           cargo nextest run --locked -p merman-export --no-default-features \
             --features png,jpeg,pdf --lib --cargo-quiet
@@ -553,22 +557,22 @@ jobs:
         shell: bash
         run: |
           cargo nextest run --locked -p merman-export --no-default-features --features native-fonts --cargo-quiet
-          cargo nextest run --locked -p merman --features native-fonts --test native_font_context --test native_font_families --test native_flowchart_typography --test native_swimlane_typography --test native_font_wrapping --cargo-quiet
-          cargo nextest run --locked -p merman-cli --no-default-features --features svg,diagram-flowchart,layout-dagre,native-fonts,markdown,parallel-markdown --test native_fonts_contract --cargo-quiet
-          cargo nextest run --locked -p merman --no-default-features --features diagram-flowchart,layout-dagre,native-fonts,png,jpeg,pdf --test native_font_context --cargo-quiet
+          cargo nextest run --locked -p merman --features native-fonts,parity-svg,rough-svg --test native_font_context --test native_font_families --test native_flowchart_typography --test native_swimlane_typography --test native_font_wrapping --cargo-quiet
+          cargo nextest run --locked -p merman-cli --no-default-features --features svg,parity-svg,rough-svg,diagram-flowchart,layout-dagre,native-fonts,markdown,parallel-markdown --test native_fonts_contract --cargo-quiet
+          cargo nextest run --locked -p merman --no-default-features --features parity-svg,rough-svg,diagram-flowchart,layout-dagre,native-fonts,png,jpeg,pdf --test native_font_context --cargo-quiet
 
       - name: Test bounded system font policy on every host
         shell: bash
         run: |
           cargo nextest run --locked -p merman-export --no-default-features --features native-fonts,system-fonts --cargo-quiet
-          cargo nextest run --locked -p merman-cli --no-default-features --features diagram-flowchart,layout-dagre,system-fonts --test native_fonts_contract --cargo-quiet
-          cargo nextest run --locked -p merman-cli --no-default-features --features diagram-flowchart,layout-dagre,native-fonts,png --test native_fonts_contract --cargo-quiet
+          cargo nextest run --locked -p merman-cli --no-default-features --features parity-svg,rough-svg,diagram-flowchart,layout-dagre,system-fonts --test native_fonts_contract --cargo-quiet
+          cargo nextest run --locked -p merman-cli --no-default-features --features parity-svg,rough-svg,diagram-flowchart,layout-dagre,native-fonts,png --test native_fonts_contract --cargo-quiet
 
-      - name: Test experimental platform font query on every host
-        run: cargo nextest run --locked -p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --cargo-quiet
+      - name: Test platform font query on every host
+        run: cargo nextest run --locked -p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf --cargo-quiet
 
       - name: Test platform font host contracts on every host
-        run: cargo nextest run --locked -p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --test platform_font_context ${{ runner.os == 'macOS' && '--lib --test fallback_shaping' || runner.os == 'Windows' && '--lib' || '' }} --run-ignored only --no-fail-fast --cargo-quiet
+        run: cargo nextest run --locked -p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf --test platform_font_context ${{ runner.os == 'macOS' && '--lib --test fallback_shaping' || runner.os == 'Windows' && '--lib' || '' }} --run-ignored only --no-fail-fast --cargo-quiet
 
       - name: Test Fonttide library on every host
         run: cargo nextest run --locked -p fonttide --all-features --lib --cargo-quiet
@@ -577,14 +581,14 @@ jobs:
         run: cargo nextest run --locked -p fonttide --all-features --lib --run-ignored only --no-fail-fast --cargo-quiet
 
       - name: Test release platform font CLI policy on every host
-        run: cargo nextest run --locked -p merman-cli --no-default-features --features diagram-flowchart,layout-dagre,png,platform-system-font-default --test native_fonts_contract --cargo-quiet
+        run: cargo nextest run --locked -p merman-cli --no-default-features --features parity-svg,rough-svg,diagram-flowchart,layout-dagre,png,platform-system-font-default --test native_fonts_contract --cargo-quiet
 
       - name: Test automatic Fontconfig fallback on Linux
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          cargo nextest run --locked -p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --test linux_fontconfig --cargo-quiet
-          cargo nextest run --locked -p merman-cli --no-default-features --features diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract -E 'test(=fontconfig_availability_controls_automatic_fallback) | test(=fontconfig_availability_controls_raw_svg_automatic_fallback)' --cargo-quiet
+          cargo nextest run --locked -p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf --test linux_fontconfig --cargo-quiet
+          cargo nextest run --locked -p merman-cli --no-default-features --features parity-svg,rough-svg,diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract -E 'test(=fontconfig_availability_controls_automatic_fallback) | test(=fontconfig_availability_controls_raw_svg_automatic_fallback)' --cargo-quiet
 
       - name: Check iOS platform font query compilation on macOS
         if: runner.os == 'macOS'
@@ -593,7 +597,7 @@ jobs:
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim
           cargo check --locked -p fonttide --all-features --lib --tests --target aarch64-apple-ios
           cargo check --locked -p fonttide --all-features --lib --tests --target aarch64-apple-ios-sim
-          cargo check --locked -p merman --features experimental-system-font-query --target aarch64-apple-ios
+          cargo check --locked -p merman --features platform-font-query --target aarch64-apple-ios
 
       - name: Test host-sensitive contracts on ordinary runs
         if: runner.os != 'Linux' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
@@ -608,7 +612,7 @@ jobs:
             --features "$ffi_features" \
             --test header_smoke --test c_consumer_smoke --cargo-quiet
           cargo nextest run --locked -p merman-cli --features layout-elk --test markdown_cli --cargo-quiet
-          cargo nextest run --locked -p merman-cli --no-default-features --features all-diagrams,layout-dagre,rustdoc \
+          cargo nextest run --locked -p merman-cli --no-default-features --features all-diagrams,layout-dagre,parity-svg,rustdoc \
             --test rustdoc_cli --cargo-quiet
 
       - name: Report macOS build disk usage
@@ -688,7 +692,7 @@ jobs:
       - name: Build CLI for the Shoal stress corpus
         run: >-
           cargo build --locked -p merman-cli --bin merman-cli
-          --no-default-features --features all-diagrams,layout-shoal,native-fonts
+          --no-default-features --features all-diagrams,layout-shoal,native-fonts,parity-svg,rough-svg
 
       - name: Audit the Shoal stress corpus
         id: shoal-stress
@@ -709,7 +713,7 @@ jobs:
       - name: Test painted Shoal stress witnesses
         run: >-
           cargo nextest run --locked -p merman-render --no-default-features
-          --features all-diagrams,layout-shoal
+          --features all-diagrams,layout-shoal,parity-svg,rough-svg
           --test flowchart_node_effects --test flowchart_shoal_rough_backings_test
           --test block_edge_label_cutout_test --test flowchart_shoal_label_cutout_test
           --test agentflow_shoal_geometry_test --test state_edge_label_background_test
@@ -720,10 +724,17 @@ jobs:
           test(=shoal_auto_labels_keep_light_text_legible_on_an_exterior_transparent_canvas)'
           --cargo-quiet
 
+      - name: Test default and optional SVG producers
+        run: |
+          cargo nextest run --locked -p merman --test v013_shoal_default_smoke
+          cargo nextest run --locked -p merman --features parity-svg,rough-svg --test v013_shoal_default_smoke
+          cargo nextest run --locked -p merman --no-default-features --features all-diagrams,svg,layout-shoal,parity-svg
+          cargo nextest run --locked -p merman --no-default-features --features lean-flowchart,layout-shoal,lean-compact-svg
+
       - name: Test Shoal render profiles and frame replay
         run: >-
           cargo nextest run --locked -p merman --no-default-features
-          --features all-diagrams,layout-shoal,native-compact,svg
+          --features all-diagrams,layout-shoal,native-compact,svg,parity-svg,rough-svg
           --test shoal_profiles_matrix --cargo-quiet
 
   feature-contracts:
@@ -831,8 +842,8 @@ jobs:
         if: matrix.shard == 2
         run: |
           cargo test --locked -p merman-core --no-default-features --features diagram-flowchart,diagram-sequence,diagram-state --doc
-          cargo test -p merman-render --doc --features all-diagrams
-          cargo test -p merman --doc --no-default-features --features all-diagrams,layout-cytoscape,layout-dagre,layout-elk,math,svg,system-clock,system-random,system-timezone,system-timing
+          cargo test -p merman-render --doc --features parity-svg,rough-svg,all-diagrams
+          cargo test -p merman --doc --no-default-features --features parity-svg,rough-svg,all-diagrams,layout-cytoscape,layout-dagre,layout-elk,math,svg,system-clock,system-random,system-timezone,system-timing
 
       - name: Test representative Cargo feature unification contract
         if: matrix.shard == 2
@@ -841,21 +852,21 @@ jobs:
             -p merman-core -p merman-core-flow -p merman-core-graph -p merman-core-sequence -p merman-core-structured \
             --features merman-core/all-diagrams,merman-core-flow/editor-facts,merman-core-graph/editor-facts,merman-core-sequence/editor-facts,merman-core-structured/editor-facts
           cargo nextest run --locked -p merman --no-default-features \
-            --features svg,diagram-sequence,merman-render/native-compact \
+            --features svg,parity-svg,rough-svg,diagram-sequence,merman-render/native-compact \
             --test native_compact_sequence --cargo-quiet
           ambient_render_features="merman-bindings-core/all-diagrams,merman-bindings-core/layout-cytoscape,merman-bindings-core/layout-dagre,merman-bindings-core/layout-elk,merman-bindings-core/math"
           cargo nextest run --locked -p merman-bindings-core -p merman-ffi \
             --no-default-features \
-            --features "$ambient_render_features,merman-ffi/all-diagrams,merman-ffi/svg" \
+            --features "$ambient_render_features,merman-ffi/all-diagrams,merman-ffi/svg,merman-ffi/parity-svg" \
             --lib --cargo-quiet \
             -E '(package(merman-bindings-core) & test(ambient_render_backends_are_really_compiled)) | (package(merman-ffi) & test(ambient_render_dependencies_do_not_widen_the_native_c_owner_contract))'
           cargo nextest run --locked -p merman-bindings-core -p merman-cli \
             --no-default-features \
-            --features "$ambient_render_features,merman-cli/all-diagrams,merman-cli/svg" \
+            --features "$ambient_render_features,merman-cli/all-diagrams,merman-cli/svg,merman-cli/parity-svg" \
             --test svg_smoke --cargo-quiet \
             -E 'test(math_labels_require_the_cli_owned_capability) | test(dagre_requires_the_cli_owned_capability)'
           cargo nextest run --locked -p merman-rustdoc --no-default-features \
-            --features svg,diagram-flowchart,diagram-architecture,diagram-sequence,merman/layout-cytoscape,merman/layout-dagre,merman/layout-elk,merman/layout-shoal,merman/math \
+            --features svg,parity-svg,rough-svg,diagram-flowchart,diagram-architecture,diagram-sequence,merman/layout-cytoscape,merman/layout-dagre,merman/layout-elk,merman/layout-shoal,merman/math \
             --lib --cargo-quiet \
             -E 'test(rustdoc_layout_requests_follow_the_owner_features) | test(rustdoc_math_follows_the_owner_feature)'
 
@@ -863,7 +874,7 @@ jobs:
         if: matrix.shard == 2
         run: |
           cargo nextest run -p merman --no-default-features \
-            --features all-diagrams,layout-cytoscape,layout-elk,math,svg,system-clock,system-random,system-timezone,system-timing \
+            --features all-diagrams,layout-cytoscape,layout-elk,math,svg,native-compact,parity-svg,rough-svg,system-clock,system-random,system-timezone,system-timing \
             --test runtime_determinism --test render_timezone --cargo-quiet
 
       - name: Test C FFI artifact-profile contract
@@ -879,16 +890,16 @@ jobs:
           cargo nextest run --locked -p merman-rustdoc --no-default-features \
             --features svg --cargo-quiet
           cargo nextest run --locked -p merman-rustdoc --no-default-features \
-            --features svg,diagram-gantt --cargo-quiet
+            --features svg,parity-svg,rough-svg,diagram-gantt --cargo-quiet
           cargo nextest run --locked -p merman-rustdoc --no-default-features \
-            --features svg,diagram-flowchart --cargo-quiet
+            --features svg,parity-svg,rough-svg,diagram-flowchart --cargo-quiet
           cargo nextest run --locked -p merman-rustdoc --no-default-features \
-            --features svg,diagram-flowchart,layout-dagre --cargo-quiet
+            --features svg,parity-svg,rough-svg,diagram-flowchart,layout-dagre --cargo-quiet
           cargo nextest run --locked -p merman-rustdoc --test regressions \
             -E 'test(rustdoc_math_requires_explicit_feature)' --cargo-quiet
-          cargo nextest run --locked -p merman-rustdoc --features math --test regressions \
+          cargo nextest run --locked -p merman-rustdoc --features parity-svg,math --test regressions \
             -E 'test(rustdoc_math_requires_explicit_feature)' --cargo-quiet
-          cargo nextest run --locked -p merman-rustdoc --features math --test complete_svg_e2e --cargo-quiet
+          cargo nextest run --locked -p merman-rustdoc --features parity-svg,rough-svg,math,layout-cytoscape,layout-dagre,layout-elk --test complete_svg_e2e --cargo-quiet
           features="$(python3 scripts/artifact_profile_recipe.py rustdoc-static-svg)"
           cargo nextest run --locked -p merman-rustdoc --no-default-features --features "$features" --cargo-quiet
 
@@ -898,7 +909,7 @@ jobs:
         run: |
           rustup target add aarch64-linux-android
           cargo check --locked -p fonttide --all-features --lib --tests --target aarch64-linux-android
-          cargo check --locked -p merman --features experimental-system-font-query --target aarch64-linux-android
+          cargo check --locked -p merman --features platform-font-query --target aarch64-linux-android
 
       - name: Test math opt-in across CLI, facade, and renderer
         if: matrix.shard == 4
@@ -906,9 +917,11 @@ jobs:
           cargo nextest run --locked -p merman-cli --features math --test ratex_math --cargo-quiet
           cargo nextest run --locked -p merman-cli --features math --lib \
             -E 'test(rustdoc::document::tests::explicit_math_capability_renders_in_rustdoc_mode)' --cargo-quiet
-          cargo nextest run --locked -p merman --features math --test layout_work_calibration_contract --cargo-quiet
+          cargo nextest run --locked -p merman --no-default-features \
+            --features all-diagrams,svg,native-compact,parity-svg,rough-svg,layout-mermaid-legacy,compat-json,math \
+            --test layout_work_calibration_contract --cargo-quiet
           cargo nextest run --locked -p merman-render \
-            --features all-diagrams,layout-cytoscape,layout-dagre,layout-elk,math \
+            --features all-diagrams,layout-cytoscape,layout-dagre,layout-elk,math,parity-svg,rough-svg \
             --test flowchart_svg_test --test sequence_svg_test --test usecase_svg_test \
             -E 'test(flowchart_svg_renders_ratex_math_labels_end_to_end) | test(sequence_svg_renders_ratex_math_message_and_note_end_to_end) | test(usecase_math_labels_render_real_math_for_every_label_owner)' \
             --cargo-quiet
@@ -993,7 +1006,7 @@ jobs:
       - name: Test native theme consumers
         run: |
           cargo nextest run --locked -p merman \
-            --no-default-features --features all-diagrams,svg,ascii,png,pdf,layout-cytoscape,layout-dagre,system-fonts,compat-json \
+            --no-default-features --features all-diagrams,svg,native-compact,parity-svg,rough-svg,ascii,png,pdf,layout-shoal,layout-cytoscape,layout-dagre,layout-elk,system-fonts,compat-json \
             --test native_theme --test render_operation --test prepared_source --cargo-quiet
 
   svg-parity:
@@ -1351,7 +1364,7 @@ jobs:
         run: |
           cargo nextest run --locked -p merman-typst-plugin --no-default-features
           cargo nextest run --locked -p merman-typst-plugin --no-default-features \
-            --features all-diagrams,analysis,layout-cytoscape,layout-dagre,layout-shoal,svg
+            --features all-diagrams,analysis,layout-shoal,parity-svg,rough-svg,svg
 
       - name: Prefetch locked dependencies for offline metadata
         # Metadata loads cross-platform packages even with --filter-platform.

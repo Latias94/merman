@@ -99,40 +99,48 @@ impl StandaloneSvgArtifact {
             // native admission or a second interpretation of its completed document.
             (StandaloneSvgTerminalStatus::Unverified, None)
         } else {
-            let validation = if pipeline.preset() == SvgPipelinePreset::ResvgSafe {
-                execution.validation().validate_native(&svg)
-            } else {
-                execution.validation().observe_native_compatibility(&svg)
-            };
-            execution.checkpoint()?;
-            match validation {
-                Ok(terminal) => (
-                    StandaloneSvgTerminalStatus::Compatible,
-                    Some(SvgFinalizationReport::from_pipeline(
-                        pipeline,
-                        family,
-                        split_publication,
-                        terminal,
-                        native_math_fallback_count,
-                    )),
-                ),
-                Err(crate::Error::SvgPostprocess { .. })
-                    if pipeline.preset() != SvgPipelinePreset::ResvgSafe =>
-                {
-                    execution.validation().check_resource_budget(&svg)?;
-                    (StandaloneSvgTerminalStatus::ValidationFailed, None)
+            #[cfg(not(feature = "parity-svg"))]
+            {
+                let _ = split_publication;
+                return Err(super::missing_parity(family.map(|id| id.as_str())));
+            }
+            #[cfg(feature = "parity-svg")]
+            {
+                let validation = if pipeline.preset() == SvgPipelinePreset::ResvgSafe {
+                    execution.validation().validate_native(&svg)
+                } else {
+                    execution.validation().observe_native_compatibility(&svg)
+                };
+                execution.checkpoint()?;
+                match validation {
+                    Ok(terminal) => (
+                        StandaloneSvgTerminalStatus::Compatible,
+                        Some(SvgFinalizationReport::from_pipeline(
+                            pipeline,
+                            family,
+                            split_publication,
+                            terminal,
+                            native_math_fallback_count,
+                        )),
+                    ),
+                    Err(crate::Error::SvgPostprocess { .. })
+                        if pipeline.preset() != SvgPipelinePreset::ResvgSafe =>
+                    {
+                        execution.validation().check_resource_budget(&svg)?;
+                        (StandaloneSvgTerminalStatus::ValidationFailed, None)
+                    }
+                    Err(crate::Error::ResourceLimitExceeded(limit))
+                        if pipeline.preset() != SvgPipelinePreset::ResvgSafe
+                            && limit.is_svg_backend_compatibility_ceiling() =>
+                    {
+                        execution.validation().check_resource_budget(&svg)?;
+                        (StandaloneSvgTerminalStatus::ValidationFailed, None)
+                    }
+                    Err(crate::Error::ResourceLimitExceeded(limit)) => {
+                        return Err(execution.terminate_resource_error(limit));
+                    }
+                    Err(error) => return Err(error),
                 }
-                Err(crate::Error::ResourceLimitExceeded(limit))
-                    if pipeline.preset() != SvgPipelinePreset::ResvgSafe
-                        && limit.is_svg_backend_compatibility_ceiling() =>
-                {
-                    execution.validation().check_resource_budget(&svg)?;
-                    (StandaloneSvgTerminalStatus::ValidationFailed, None)
-                }
-                Err(crate::Error::ResourceLimitExceeded(limit)) => {
-                    return Err(execution.terminate_resource_error(limit));
-                }
-                Err(error) => return Err(error),
             }
         };
         session.checkpoint(OperationPhase::Postprocess)?;
@@ -300,7 +308,7 @@ impl AsRef<str> for StandaloneSvgArtifact {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "parity-svg"))]
 mod tests {
     #[cfg(feature = "diagram-journey")]
     use super::super::test_support;

@@ -2406,8 +2406,10 @@ dependencies = [
 name = "merman-ascii-test-contracts"
 version = "0.12.5"
 dependencies = [
+ "merman-ascii-core",
  "serde",
  "serde_json",
+ "unicode-segmentation",
 ]
 
 [[package]]

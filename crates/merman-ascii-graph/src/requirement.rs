@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::num::NonZeroUsize;
 
 const FAMILY: &str = "requirement";
-const NODE_LABEL_WIDTH: NonZeroUsize = NonZeroUsize::new(12).unwrap();
+const NODE_LABEL_WIDTH: NonZeroUsize = NonZeroUsize::new(24).unwrap();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadingKey {
@@ -164,33 +164,54 @@ pub(crate) fn project(
     for (key, _) in declarations(model) {
         keys.push(key.to_string());
     }
+    let mut details = reserve_vec(count)?;
+    for node in &model.requirements {
+        resources.charge_layout_work(
+            resources.checked_work_add(node.risk.len(), node.verify_method.len())?,
+        )?;
+        let mut lines = vec![format!("[{}]", node.node_type)];
+        if !node.risk.is_empty() {
+            lines.push(format!("risk: {}", node.risk.to_ascii_lowercase()));
+        }
+        if !node.verify_method.is_empty() {
+            lines.push(format!(
+                "verify: {}",
+                node.verify_method.to_ascii_lowercase()
+            ));
+        }
+        details.push(lines);
+    }
     let mut plans = reserve_vec(count)?;
     let mut work = 0;
     let mut cells = 0;
     let mut bytes = 0;
-    for ((_, name), key) in declarations(model).zip(&keys) {
+    for (index, (_, name)) in declarations(model).enumerate() {
         let title = DeferredGraphLabelSectionPlan::try_single(
-            key,
-            Some(NODE_LABEL_WIDTH.get()),
-            FAMILY,
-            profile,
-            resources,
-        )?;
-        let body = DeferredGraphLabelSectionPlan::try_single(
             name,
             Some(NODE_LABEL_WIDTH.get()),
             FAMILY,
             profile,
             resources,
         )?;
-        let plan = DeferredGraphNodeLabelPlan::compartmented(
-            title,
-            body,
+        let mut fields = Vec::new();
+        if let Some(node) = model.requirements.get(index) {
+            fields.push(details[index][0].as_str());
+            fields.extend([node.requirement_id.as_str(), node.text.as_str()]);
+            fields.extend(details[index].iter().skip(1).map(String::as_str));
+        } else {
+            let element = &model.elements[index - model.requirements.len()];
+            fields.extend([element.element_type.as_str(), element.doc_ref.as_str()]);
+        }
+        let body = DeferredGraphLabelSectionPlan::try_joined_with_wrap(
+            fields.into_iter().filter(|field| !field.is_empty()),
+            Some("[Element]"),
             Some(NODE_LABEL_WIDTH.get()),
             FAMILY,
             profile,
             resources,
-        )?;
+        )?
+        .ok_or_else(invalid_projection)?;
+        let plan = DeferredGraphNodeLabelPlan::table(title, body, FAMILY, profile, resources)?;
         work = resources.checked_work_add(work, plan.source_materialization_work_units())?;
         cells = resources.checked_grid_add(cells, plan.document_cells())?;
         bytes = resources.checked_grid_add(
@@ -206,7 +227,7 @@ pub(crate) fn project(
     let root = direction(&model.direction).ok_or_else(invalid_projection)?;
     let mut graph = AsciiGraph::new_for_diagram(FAMILY, root);
     graph.try_reserve_projection(count, model.relationships.len(), 0)?;
-    graph.wrap_node_labels_at(NODE_LABEL_WIDTH);
+
     graph.use_incoming_edge_roots();
     for (key, plan) in keys.iter().zip(plans) {
         graph.add_node_with_prepared_text(

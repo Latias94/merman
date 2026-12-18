@@ -10,15 +10,13 @@
 //!
 //! # Install
 //!
-//! The dependency examples use `0.11.0`, which supports offline resource profiles, scoped layout
-//! budgets, and facade re-exports via `crate_path`. Math is opt-in. Add the `math` feature when
-//! diagrams use TeX expressions.
+//! These examples target the upcoming 0.13.0 release. Add `math` for TeX expressions.
 //!
 //! Keep the renderer out of ordinary builds with an optional documentation dependency:
 //!
 //! ```toml
 //! [dependencies]
-//! merman-rustdoc = { version = "0.11.0", optional = true }
+//! merman-rustdoc = { version = "0.13.0", optional = true }
 //!
 //! [features]
 //! doc-diagrams = ["dep:merman-rustdoc"]
@@ -36,14 +34,12 @@
 //! commit fragments with `merman-cli rustdoc build/check`, then consume them through standard
 //! `#[doc = include_str!("...")]`. This also supports crate-level documentation.
 //!
-//! The default selects `all-diagrams`, `svg`, `layout-cytoscape`, `layout-dagre`, and `layout-elk`,
-//! including the EPL-2.0 ELK implementation. Math is opt-in; add `math` when diagrams contain TeX
-//! formulas. System clock, time-zone, random, and timing adapters are not enabled. To omit ELK and
-//! render only Flowchart with the base SVG renderer:
+//! Defaults enable `all-diagrams`, `svg`, `layout-shoal` and `native-compact`.
+//! For Flowchart alone, select its parser, emitter and layout engine explicitly.
 //!
 //! ```toml
 //! [dependencies]
-//! merman-rustdoc = { version = "0.11.0", default-features = false, features = ["svg", "diagram-flowchart", "layout-dagre"], optional = true }
+//! merman-rustdoc = { version = "0.13.0", default-features = false, features = ["diagram-flowchart", "native-compact", "layout-shoal"], optional = true }
 //! ```
 //!
 //! Keep the documentation feature and docs.rs metadata above. Add `layout-cytoscape`, `layout-elk`,
@@ -169,11 +165,11 @@
 //! | `max_layout_work_units` | Positive integer literal | Selected profile's limit | Override only the layout work budget for each diagram and theme variant. |
 //! | `theme` | `rustdoc`, `mermaid`, or a supported Mermaid theme name | `rustdoc` | Controls whether diagrams follow rustdoc light/dark themes, use Mermaid source config, or use a fixed Mermaid theme. |
 //!
-//! `parity` is the default because rustdoc pages target browsers, which render Mermaid's native
-//! `<foreignObject>` labels directly. `readable` deliberately adds SVG `<text>` fallbacks alongside
-//! those labels and can display both representations in consumers that support each one.
-//! `resvg-safe` removes the native labels and retains the SVG text fallback for compatible
-//! rasterizers.
+//! `pipeline = "parity"` is the default processing mode. The default build emits
+//! `NativeCompact` SVG and validates inline content strictly through `svg-inline-contract`.
+//! Enabling `parity-svg` makes the macro explicitly select the Parity emitter and enables
+//! HTML labels and `pipeline = "readable"`. Readable output adds SVG text alongside HTML
+//! labels, so browsers may display both. `resvg-safe` keeps the SVG text for rasterizers.
 //!
 //! Use `scope = "tree"` to process docs on children inside an inline module, trait, impl block,
 //! struct fields, and enum variants:

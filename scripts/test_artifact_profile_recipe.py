@@ -241,11 +241,11 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
 
         self.assertEqual(
             baseline["cargo"]["features"],
-            ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
+            ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         )
         self.assertEqual(
             baseline["expected"]["capabilities"],
-            ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
+            ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"],
         )
         self.assertEqual(baseline["expected"]["runtime_ids"], baseline["expected"]["capabilities"])
         self.assertEqual(baseline["expected"]["outputs"], ["ascii", "draw-list-json", "svg"])
@@ -260,7 +260,7 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
                 self.assertEqual(candidate["expected"], baseline["expected"])
 
     def test_recommended_svg_products_include_math_and_layout_engines(self) -> None:
-        capabilities = {"layout-dagre", "layout-elk", "math", "svg"}
+        capabilities = {"layout-dagre", "layout-elk", "layout-shoal", "math", "svg"}
         for host in ("swift", "c", "wasi"):
             with self.subTest(host=host):
                 profile = artifact_profile_recipe.recommend_artifact_profile(host)
@@ -287,11 +287,14 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
                 "layout-cytoscape",
                 "layout-dagre",
                 "layout-elk",
+                "layout-shoal",
                 "math",
                 "native-runtime",
                 "outlined-svg",
+                "parity-svg",
                 "pdf",
                 "png",
+                "rough-svg",
                 "svg",
                 "system-fonts",
             ),

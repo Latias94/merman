@@ -7,8 +7,9 @@ intermediate scene (`PaintScene`) before emitting either **NativeCompact SVG** o
 `DrawList` directly without parsing SVG or CSS.
 
 Both outputs share the same solved geometry, resolved paint colors, painter order, and fail-closed
-admission boundary. Unsupported families, looks, HTML/Markdown labels, or unrepresentable effects
-return an explicit error rather than silently downgrading to partial output.
+admission boundary across all **35/35** logical diagram families. Unsupported looks, HTML/Markdown
+labels, or unrepresentable effects (or uncompiled family features) return an explicit error rather
+than silently downgrading to partial output.
 
 ## Supported families and admission rules
 
@@ -33,7 +34,22 @@ return an explicit error rather than silently downgrading to partial output.
 | `gitGraph` | `LR`/`TB`/`BT` branch lanes, commits (`NORMAL`, `HIGHLIGHT`, `REVERSE`), merges, cherry-picks, rotated commit labels, tags, parallel commits, titles, Theme v2 solid palettes. | Native GitGraph layout. | Non-classic looks, commit IDs colliding with built-in CSS classes, authored CSS, host-dependent font sizes. |
 | `agentflow` | Agentflow flows, connectors, crisp asset-free shapes, expanded/collapsed containers, resolved node styles, plain wrapped labels, literal edge labels, Theme v2 arrow styles and hard shadows, click/tooltip interaction metadata in `DrawList` (requires `look: classic` / `agentflow.look: classic`, since Mermaid defaults Agentflow to `look: neo`; `Auto` projects classic defaults when unowned). | Dagre (`flowchart.curve: linear`), ELK (straight painted routes with `rounded` and `elk.lineHops: false`), Shoal (`linear`, `basis`, `rounded`, surface contrast cutouts). | Hand-drawn/Neo looks (including explicit `agentflow.look: neo`), `htmlLabels: true` or Markdown labels, click/tooltip nodes in explicit `NativeCompact` SVG, non-straight ELK routes or cluster-endpoint routes, Shoal route-overlap cluster title halos, external assets, authored subgraph styles, blurred elevations, textured canvases. |
 | `journey` | Sections, task cards (including independent per-axis corner clamping), actor legend, avatar dots (with per-actor tooltip metadata in `DrawList`), satisfaction score faces, axis baseline, titles, Theme v2 solid palettes. | Native journey layout. | Non-classic looks, HTML markup labels (including tags spanning `<br>`), CSS Color 4 slash-percentage alpha `titleColor`, authored CSS, effective host-dependent font sizes. |
-| `c4` | `C4Context`, `C4Container`, `C4Component`, `C4Dynamic`, `C4Deployment` shapes (persons, systems, databases, queues, framed/external shapes), nested boundaries, `Rel`/`BiRel` connectors and markers, element/relation style overrides, titles, Theme v2 solid palettes. | Classic C4 grid layout. | Non-classic looks, Shoal routing/caption cutouts, external sprites/images, navigation links, Theme v2 elevation/gradient canvas, authored CSS, effective host-dependent (`rem`, root `%`, viewport-relative) font sizes. |
+| `c4` | `C4Context`, `C4Container`, `C4Component`, `C4Dynamic`, `C4Deployment` shapes (persons, systems, databases, queues, framed/external shapes), nested boundaries, `Rel`/`BiRel` connectors and markers (including Shoal rounded/cubic/polyline routes, contrast outlines, cased markers, caption/struck-title cutouts via `WindowedPath`, `MeasuredTitle`, and `viewport_padding`), element/relation style overrides, titles, Theme v2 solid palettes (including `c4-beta` syntax). | Classic C4 grid layout and Shoal card grid layout. | Non-classic looks, hand-drawn Shoal routes, stroked relation labels or opaque `TransparentCanvasCaption` backplates, external sprites/images, navigation links, Theme v2 elevation/gradient canvas, authored CSS, effective host-dependent (`rem`, root `%`, viewport-relative) font sizes. |
+| `swimlane` | Flowchart-backed and grid swimlane lanes, headers, nodes, crisp paths, plain wrapped labels, titles, Theme v2 solid palettes. | Native swimlane grid, Dagre, ELK, Shoal. | Hand-drawn/Neo looks, HTML/Markdown labels, authored CSS, blurred elevations, textured canvases. |
+| `block` | Block grid cells, nested composite blocks, orthogonal/arrow connectors, shapes, plain labels, Theme v2 solid palettes. | Native block layout, Shoal. | Non-classic looks, HTML/Markdown labels, authored CSS, unresolved CSS paints or host-dependent font sizes. |
+| `mindmap` | Root/branch nodes, crisp shapes, edge curves, plain wrapped labels, Theme v2 solid palettes. | Native mindmap layout (`tidy-tree`) and opt-in Shoal (`layout: shoal`). | Non-classic looks, `cose-bilkent`/`dagre`/`elk`/`grid`/`layered` backends, icons, HTML/Markdown labels, authored CSS, unresolved CSS paints. |
+| `architecture` | Groups, services, junctions, edges, crisp container frames, plain labels, titles, Theme v2 solid palettes. | Shoal (`layout-shoal-flat`). | Non-classic looks, external icons, HTML labels, authored CSS, blurred elevations, textured canvases. |
+| `requirement` | Requirement and element boxes, compartments, stereo/risk/verify tags, relationship edges and markers, Theme v2 solid palettes. | Dagre, ELK, Shoal, Grid, Layered. | Non-classic looks, HTML/Markdown labels, authored CSS, blurred elevations, textured canvases. |
+| `usecase` | Actors, use-case ellipses/boxes, system boundaries, edges and markers, plain labels (requires `look: classic` / `theme: default` in strict mode; `Auto` projects both when unowned). | Dagre, ELK, Shoal, Grid, Layered. | Non-classic looks, HTML/Markdown labels, authored CSS, blurred elevations, textured canvases. |
+| `json` | Layered container and scalar-row boxes for `json`, `json-beta`, `yaml`, `yaml-beta`, collapse badges, hex color swatches, validated `classDef`/`class`/`style`, connecting edges, raw literal text. | Native layered JSON/YAML layout. | Non-classic looks, authored CSS, unresolved CSS paints or non-finite geometry. |
+| `info` | Version banner text and root viewport, Theme v2 solid palettes. | Native info layout. | Non-classic looks, authored CSS, unresolved CSS paints. |
+| `cynefin` | Four domains plus central confusion/disorder region, borders, items, transitions and labels, titles, Theme v2 solid palettes. | Native Cynefin layout. | Non-classic looks, authored CSS, non-finite geometry or unresolved CSS paints/font sizes. |
+| `eventmodeling` | Swimlane bands, slices, timeline/arrows (straight in default native layout; obstacle-avoiding orthogonal polylines with `layout: shoal`), typed cards (commands, events, views, wireframes, processors, actors), titles, Theme v2 solid palettes. | Native EventModeling layout and opt-in Shoal orthogonal routing (`layout: shoal`). | Non-classic looks, unsupported HTML entities/markup, authored CSS, unresolved CSS paints. |
+| `ishikawa` | Spine, head box/shape, ribs, bones, cause labels, titles, Theme v2 solid palettes. | Native Ishikawa layout. | Non-classic looks, custom SVG head paths, authored CSS, unresolved CSS paints/font sizes. |
+| `sankey` | Flow nodes, solid-colored link ribbons (`linkColor: source`, `target`, or `#hex`), node labels, Theme v2 solid palettes. Solid default-theme links approximate Parity SVG's CSS `mix-blend-mode: multiply` using `source-over` alpha because `PaintScene` has no blend-mode primitive. | Native Sankey layout. | Explicit `linkColor: "gradient"` ribbons (Auto requires `parity-svg` for these and projects inherited defaults to solid links), non-classic looks, authored CSS, unresolved CSS paints. |
+| `wardley` | Evolution/value-chain axes, stage dividers, components, anchors, inertia bars, pipelines, evolution arrows, links, notes, annotations, titles, Theme v2 solid palettes. | Native Wardley layout. | Non-classic looks, authored CSS, unresolved CSS paints/font sizes. |
+| `venn` | Proportional circles/areas, intersection labels, text nodes, titles, Theme v2 solid palettes (requires `look: classic` explicitly because Mermaid defaults `venn.look` to `neo`; `Auto` projects `default`/`classic` when unowned). | Native Venn layout. | Non-classic looks (including default `venn.look: "neo"` in strict `NativeCompact`), raw HTML text, `!important` CSS overrides, unsupported SVG path commands, authored CSS. |
+| `zenuml` | Frame/header, participant groups, participants (including starter/actor/boundary/control/entity vector icons and emoji), lifelines, activation bars, sync/async/self/create/return messages, arrowheads, sequence numbers, all 8 fragment kinds with native vector icons, dividers, plain/multi-line Markdown comments, blur-free hard shadows. | Native ZenUML layout. | Non-classic looks, complex embedded participant SVG icons (`database`, `ec2`, `lambda`, `sqs`, `sns`, `iam`, `azurefunction`), colon-separated participant labels using `textLength`, rich Markdown comments (`Strong`/`Emphasis`/`CodeBlock`/`Html`), blurred/glow elevations, authored `text-decoration` or unresolved CSS variables/paints. |
 
 The native board, packet, chart, structured, and C4 layouts accept host text measurement. They
 require the classic look and resolved solid paints for compact output. The `FitWidth` observation
@@ -47,8 +63,8 @@ how unavailable formulas are handled before layout.
 
 ## Feature flags and availability
 
-- **Rust (`merman` / `merman-render`):** opt in with the `draw-list` feature on `merman` (implies
-  `native-compact` and `svg`) or `native-compact` on `merman-render`, plus the desired `diagram-*`
+- **Rust (`merman` / `merman-render`):** use `merman` defaults, its `draw-list` alias for
+  `native-compact`, or `native-compact` on `merman-render`, plus the desired `diagram-*`
   and `layout-*` features. Neither feature implicitly selects diagram families or layout engines.
 - **CLI (`merman-cli`):** enabled by default (`draw-list` feature in both `default` and
   `cli-release`). Select `--format draw-list-json` (alias `draw-list`) on single-diagram `render`.
@@ -65,8 +81,8 @@ narrow custom builds.
 ## Lean Rust builds
 
 ```toml
-merman = { version = "0.12", default-features = false, features = [
-    "lean-flowchart", "layout-shoal-flat", "lean-compact-svg",
+merman = { version = "0.13.0", default-features = false, features = [
+    "lean-flowchart", "layout-shoal", "lean-compact-svg",
 ] }
 ```
 
@@ -99,8 +115,7 @@ let svg = Renderer::new().render_svg_with(
 ```
 
 `NativeCompact` SVG is an independent output profile, not a sealed `ResvgCompatibleSvg` or browser
-DOM-admission receipt. Ordinary SVG requests continue to use `MermaidV12Parity`, including with
-Theme v2.
+DOM-admission receipt. Rust and CLI default to Auto. Explicit v12 markup requires `parity-svg`.
 
 ## DrawList v1 in Rust and CLI
 

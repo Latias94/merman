@@ -1,3 +1,4 @@
+#![cfg(any(feature = "parity-svg", feature = "png", feature = "pdf"))]
 #![cfg(all(feature = "svg", feature = "diagram-info"))]
 
 use merman::svg::{
@@ -137,6 +138,7 @@ fn pdf_quality_residuals_keep_default_output_and_reject_strict_portability() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn standalone_fallback_css_residual_is_a_quality_downgrade_only_on_finalized_svg() {
     let render = |pipeline| {
         Renderer::new()

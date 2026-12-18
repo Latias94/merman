@@ -1,10 +1,12 @@
 use super::super::actor::{self, ActorPlacement};
+#[cfg(feature = "rough-svg")]
 use super::sketch::{ShapeStyle, UsecaseSketch, ellipse_path, outline_path};
 use super::*;
 use merman_model::families::usecase::UsecaseNode;
 use merman_render_core::icon_registry::{
     IconIdScopePrefix, IconRenderRequest, mermaid_unknown_icon_svg, render_icon,
 };
+#[cfg(feature = "rough-svg")]
 use merman_render_core::rough_svg::{RoughRectSpec, roughjs_paths_for_rect};
 use merman_render_core::svg_xml::prepared_fragment::{self, FragmentEvent};
 use std::ops::Range;
@@ -80,9 +82,10 @@ pub(super) fn write_box(
     origin: (f64, f64),
     size: (f64, f64),
     style: &str,
-    sketch: Option<(&UsecaseSketch<'_>, &str)>,
-    translation: Vec2,
+    #[cfg(feature = "rough-svg")] sketch: Option<(&UsecaseSketch<'_>, &str)>,
+    #[cfg(feature = "rough-svg")] translation: Vec2,
 ) -> Result<()> {
+    #[cfg(feature = "rough-svg")]
     if let Some((sketch, id)) = sketch {
         let bounds = Rect::from_origin_size(origin, size);
         return sketch.write_shape(
@@ -108,6 +111,7 @@ pub(super) struct UsecaseNodeRenderContext<'a> {
     pub(super) canonical: bool,
     #[cfg(feature = "layout-shoal")]
     pub(super) actor_caption: Option<TransparentCanvasCaption>,
+    #[cfg(feature = "rough-svg")]
     pub(super) sketch: Option<&'a UsecaseSketch<'a>>,
 }
 
@@ -128,6 +132,7 @@ fn write_usecase_body(
         let size = node_shape_size(node, plan);
         let (rx, ry) = (size.width / 2.0, size.height / 2.0);
         match context {
+            #[cfg(feature = "rough-svg")]
             UsecaseNodeRenderContext {
                 sketch: Some(sketch),
                 ..
@@ -175,7 +180,9 @@ fn write_usecase_body(
             (-node.width / 2.0, -node.height / 2.0),
             (node.width, node.height),
             style,
+            #[cfg(feature = "rough-svg")]
             context.sketch.map(|sketch| (sketch, node.id.as_str())),
+            #[cfg(feature = "rough-svg")]
             Vec2::new(node.x, node.y),
         )?;
     }
@@ -270,6 +277,7 @@ pub(super) fn write_node<O: SvgOutput>(
             escape_attr(&plan.source_style)
         );
         let write_glyph = |out: &mut O, class: &str, outline: &str, filled: bool| -> Result<()> {
+            #[cfg(feature = "rough-svg")]
             if let Some(sketch) = context.sketch {
                 return sketch.write_shape(
                     out,
@@ -290,6 +298,7 @@ pub(super) fn write_node<O: SvgOutput>(
             }
             UsecaseActorType::Hollow => {
                 match context {
+                    #[cfg(feature = "rough-svg")]
                     UsecaseNodeRenderContext {
                         sketch: Some(_), ..
                     } => {
@@ -318,6 +327,7 @@ pub(super) fn write_node<O: SvgOutput>(
             }
             UsecaseActorType::Icon => {
                 match context {
+                    #[cfg(feature = "rough-svg")]
                     UsecaseNodeRenderContext {
                         sketch: Some(_), ..
                     } => {
@@ -411,7 +421,9 @@ pub(super) fn write_node<O: SvgOutput>(
             (-node.width / 2.0, -node.height / 2.0),
             (node.width, node.height),
             &plan.source_style,
+            #[cfg(feature = "rough-svg")]
             context.sketch.map(|sketch| (sketch, node.id.as_str())),
+            #[cfg(feature = "rough-svg")]
             Vec2::new(node.x, node.y),
         )?;
         let inner_width = node.width - 2.0 * table.border_width;
@@ -488,6 +500,7 @@ pub(super) fn write_node<O: SvgOutput>(
         out.push_str("</g>");
     } else {
         match context {
+            #[cfg(feature = "rough-svg")]
             UsecaseNodeRenderContext {
                 note: true,
                 sketch: Some(sketch),
@@ -504,6 +517,7 @@ pub(super) fn write_node<O: SvgOutput>(
             UsecaseNodeRenderContext { note: true, .. } => {
                 // note.ts uses a RoughJS rectangle even for classic/neo. At zero
                 // roughness its fill and outline still remain separate SVG paths.
+                #[cfg(feature = "rough-svg")]
                 let randomness = operation_randomness(
                     context.options.operation,
                     context.css_binding.hand_drawn_seed,
@@ -512,6 +526,7 @@ pub(super) fn write_node<O: SvgOutput>(
                 let note_fill = context.css_binding.note.css();
                 let note_stroke = context.css_binding.note_border.css();
                 let style = escape_attr(&plan.source_style);
+                #[cfg(feature = "rough-svg")]
                 let paths = roughjs_paths_for_rect(RoughRectSpec {
                     x: -node.width / 2.0,
                     y: -node.height / 2.0,
@@ -523,6 +538,17 @@ pub(super) fn write_node<O: SvgOutput>(
                     randomness: &randomness,
                 });
                 out.checkpoint()?;
+                #[cfg(not(feature = "rough-svg"))]
+                let (fill, stroke) = {
+                    let path = crate::rect_path(
+                        -node.width / 2.0,
+                        -node.height / 2.0,
+                        node.width,
+                        node.height,
+                    );
+                    (path.clone(), path)
+                };
+                #[cfg(feature = "rough-svg")]
                 let (fill, stroke) = paths.ok_or_else(|| Error::InvalidModel {
                     message: "failed to construct Usecase note geometry".into(),
                 })?;

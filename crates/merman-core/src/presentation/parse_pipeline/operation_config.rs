@@ -1,7 +1,8 @@
 use crate::config::presentation::{DetectionBaseline, SourcePresentationConfig};
-use crate::config::{AppearanceDecision, MaterializationPlan};
+use crate::config::{AppearanceDecision, MaterializationPlan, compatibility};
 use crate::{
-    MermaidConfig, MermaidEngine, OperationControl, OperationControlResult, Result, family, theme,
+    CompatibilityPolicy, MermaidConfig, MermaidEngine, OperationControl, OperationControlResult,
+    Result, family, theme,
 };
 use std::sync::Arc;
 
@@ -52,6 +53,7 @@ impl OperationConfigBuilder {
         self,
         engine: &MermaidEngine,
         diagram_type: &str,
+        policy: CompatibilityPolicy,
         control: &OperationControl,
     ) -> OperationControlResult<Result<SourcePresentationConfig>> {
         let Self {
@@ -69,6 +71,7 @@ impl OperationConfigBuilder {
             engine.site.overrides(),
             target_defaults,
             &defaults,
+            policy,
         );
         if !source_merged && decision.selected_theme().is_none() {
             effective.deep_merge_controlled(source.as_value(), control)?;
@@ -154,7 +157,20 @@ impl OperationConfigBuilder {
         {
             effective.set_value(path, serde_json::Value::String(value.to_owned()));
         }
-        Ok(Ok(effective))
+        if policy.is_mermaid_13() {
+            for (root, scoped) in compatibility::ROOT_FALLBACKS {
+                if let Some(value) = effective.get(root)
+                    && compatibility::admits_root_overlay(root, value) == Some(true)
+                    && !effective.explicit_config_owns_path(scoped)
+                    && target_defaults
+                        .and_then(|config| config.get_dotted_path(scoped))
+                        .is_none()
+                {
+                    effective.set_computed_value(scoped, value.clone());
+                }
+            }
+        }
+        Ok(Ok(effective.with_compatibility_policy(policy)))
     }
 
     pub(super) fn materialize_operation_theme(

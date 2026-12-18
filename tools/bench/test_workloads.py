@@ -206,7 +206,7 @@ class PublicWorkloadsTest(unittest.TestCase):
                         patch.object(bench, "build_runner", return_value=binary) as build, redirect_stderr(io.StringIO()):
                     self.assertEqual(bench_main(args), 0)
                     self.assertEqual(child.call_count, 3)
-                    build.assert_called_once_with("clock", shoal=operation == "native-compact", operation=operation)
+                    build.assert_called_once_with("clock", shoal=operation == "native-compact", operation=operation, legacy=False)
                 result = bench.load(report)
                 self.assertEqual(result["options"]["operation"], operation)
                 self.assertEqual({key: result["options"][key] for key in expected}, expected)
@@ -226,7 +226,7 @@ class PublicWorkloadsTest(unittest.TestCase):
                 self.assertEqual(bench.build_runner("stage-memory", shoal=True, operation=operation), Path("a-runner"))
                 command = cargo.call_args.args[0]
                 self.assertEqual(command[command.index("--features") + 1].split(","),
-                                 ["benchmark-stages", "layout-shoal", *features])
+                                 ["benchmark-stages", "layout-shoal", "layout-mermaid-legacy", *features])
 
     def test_malformed_label_alternatives_identify_the_request(self):
         for facts in ([[]], [["x", " "]], [["x", 1]], [[["x"]]]):
@@ -724,7 +724,7 @@ class RustLayoutTests(unittest.TestCase):
                                          ("pinned", "incomplete"), ("unstable", "incomplete")):
                     with self.subTest(mutation=mutation):
                         code = bench.main(["rust-layouts", "--plan", str(frozen), "--out", str(out), "--samples", "2", "--revision", "test"])
-                        build.assert_called_once_with("clock", shoal=True)
+                        build.assert_called_once_with("clock", shoal=True, legacy=True)
                         build.reset_mock()
                         report = bench.load(out)
                         self.assertEqual(report["plan_sha256"], bench.digest(frozen.read_bytes()))

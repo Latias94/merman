@@ -98,6 +98,7 @@ impl ClassMarkerPaintSpec {
         dx.hypot(dy)
     }
 
+    #[cfg(any(feature = "rough-svg", feature = "layout-shoal", test))]
     fn transverse_paint_width(self) -> f64 {
         let stroke = f64::from(self.stroke_width);
         let half_stroke = stroke * 0.5;
@@ -361,6 +362,7 @@ pub fn class_canonical_marker(
     canonical_marker(ty, is_start, neo, false)
 }
 
+#[cfg(any(feature = "rough-svg", feature = "layout-shoal", test))]
 pub fn class_native_canonical_marker(
     ty: i32,
     is_start: bool,
@@ -369,6 +371,7 @@ pub fn class_native_canonical_marker(
     canonical_marker(ty, is_start, neo, true)
 }
 
+#[cfg(any(feature = "rough-svg", feature = "layout-shoal", test))]
 fn canonical_marker(
     ty: i32,
     is_start: bool,

@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 
-use euclid::default::Point2D;
+use euclid::default::{Box2D, Point2D};
+#[cfg(feature = "layout-shoal")]
+use kurbo::{BezPath, ParamCurve, PathEl, Rect};
 use merman_model::{
     OperationPhase,
     families::c4::{C4DiagramModel, C4RelationOffset},
@@ -13,9 +15,10 @@ use merman_render_core::{
     mermaid_style::{CssValueAnalysis, parse_css_absolute_length_px, strip_css_important},
     number_format::canonicalize_number,
     paint_scene::{
-        PaintScene, SceneBox, SceneCircle, SceneColor, SceneInteraction, SceneItem, SceneMarker,
-        SceneMarkerOrient, SceneMarkerRef, SceneMarkerUnits, SceneMetadata, ScenePaint,
-        ScenePathCommand, SceneRect, SceneRole, SceneTextAnchor, SceneViewport,
+        PaintScene, SceneBox, SceneCircle, SceneColor, SceneInteraction, SceneItem, SceneLineJoin,
+        SceneMarker, SceneMarkerOrient, SceneMarkerRef, SceneMarkerUnits, SceneMetadata,
+        ScenePaint, ScenePathCommand, SceneRect, SceneRole, SceneStroke, SceneTextAnchor,
+        SceneViewport,
         positioned::{
             LabelBaseline, LabelStyle, Point, PositionedGroup, StyledLabelStyle, fill, ink,
             label_styled, opacity_color, paint, unsupported, with_scene_and_markers,
@@ -27,9 +30,19 @@ use merman_render_core::{
         line_break::split_mermaid_common_br_lines, parse_css_font_stack, resolve_css_font_weight,
         svg_title_bbox_vertical_extents_px,
     },
-    theme_svg::viewport::{MeasuredTitle, ViewportSolver},
+    theme_svg::{
+        marker::CanonicalMarkerSpec,
+        viewport::{MeasuredTitle, ViewportSolver},
+    },
+};
+#[cfg(feature = "layout-shoal")]
+use merman_render_core::{
+    paint_scene::{SceneClipWindow, SceneLineCap, SceneMarkerPart, ScenePath},
+    svg_output::cutout::{self, CaptionCutouts, is_transparent_paint},
 };
 use merman_theme_contract::v2::Color;
+#[cfg(feature = "layout-shoal")]
+use merman_theme_contract::v2::EdgeLabelBackground;
 use serde_json::Value;
 
 use super::{
@@ -40,21 +53,30 @@ use super::{
     geometry::C4TextRenderPlan,
     layout::has_sprite,
     svg::{
-        C4PaintItem, C4RelationShaft, c4_boundary_sections, c4_boundary_title_background_bounds,
-        c4_include_title_plate, c4_initial_viewport, c4_is_external, c4_layout_bounds,
-        c4_node_label_geometry, c4_node_label_sections, c4_paint_order, c4_relation_label_origin,
-        c4_relation_shaft, c4_root_spec, c4_title, c4_unified_row_y_em, c4_unified_section_offset,
+        C4PaintItem, C4RelationShaft, RelationInk, c4_boundary_sections,
+        c4_boundary_title_background_bounds, c4_include_title_plate, c4_initial_viewport,
+        c4_is_external, c4_layout_bounds, c4_node_label_geometry, c4_node_label_sections,
+        c4_paint_order, c4_relation_label_origin, c4_relation_shaft, c4_root_spec, c4_title,
+        c4_unified_row_y_em, c4_unified_section_offset,
     },
-    theme::literal_color,
+    theme::{classic_canvas, literal_color},
     typography::C4PreparedFont,
+};
+#[cfg(feature = "layout-shoal")]
+use super::{
+    C4NativeStyle, CLASSIC_SHAFT_OUTLINE_WIDTH,
+    boundary_tree::try_vec_with_capacity,
+    svg::{relation_paint, routed},
+    theme::readable_opaque_background,
 };
 
 #[cfg(test)]
 mod tests;
 
-/// Visits the prepared classic C4 paint in Parity order for NativeCompact and DrawList output.
+/// Visits the prepared classic-look C4 paint (grid or Shoal-routed) in Parity order for
+/// NativeCompact and DrawList output.
 /// Uses the same viewport, canvas and optional text measurer as the C4 SVG writer.
-/// Pass the model and effective config used to prepare the grid artifact.
+/// Pass the model and effective config used to prepare the artifact.
 pub fn with_c4_compact_scene<T>(
     artifact: &C4PreparedArtifact,
     model: &C4DiagramModel,
@@ -82,19 +104,34 @@ pub fn with_c4_compact_scene<T>(
     parse_css_font_stack(strip_css_important(common.font_family()))
         .ok_or_else(|| unsupported("C4 unresolved root font stack"))?;
 
-    let canvas = cluster.resolve_canvas_background(context.canvas_background);
-    let soften = native.is_some() && canvas.is_some_and(|color| color.channels()[3] == 0);
+    #[cfg(feature = "layout-shoal")]
+    let shoal = context.shoal.as_ref();
+    #[cfg(feature = "layout-shoal")]
+    let is_shoal = shoal.is_some();
+    #[cfg(not(feature = "layout-shoal"))]
+    let is_shoal = false;
+
+    let scene_canvas = cluster.resolve_canvas_background(context.canvas_background);
+    let soften = native.is_some() && scene_canvas.is_some_and(|color| color.channels()[3] == 0);
     let shape_width = coordinate(native.map_or(2.0, |theme| theme.shape_width))?;
     let connector_width = coordinate(native.map_or(1.0, |theme| theme.connector_width))?;
     let radius = coordinate(native.map_or(C4_ROUNDED_RADIUS, |theme| theme.radius))?;
-    let margins = [config.diagram_margin_x(), config.diagram_margin_y()];
+    let margins = {
+        let padding = [config.diagram_margin_x(), config.diagram_margin_y()];
+        #[cfg(feature = "layout-shoal")]
+        let padding = shoal.and_then(|s| s.viewport_padding).unwrap_or(padding);
+        padding
+    };
     let padding = config.shape_padding();
     finite([margins[0], margins[1], padding, layout.width, layout.height])?;
     let bounds = c4_layout_bounds(layout, margins);
     finite([bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y])?;
 
     let fallback = DeterministicTextMeasurer::default();
-    let measurer = context.legacy_boundary_measurer.unwrap_or(&fallback);
+    let measurer = context.legacy_boundary_measurer;
+    #[cfg(feature = "layout-shoal")]
+    let measurer = shoal.map(|shoal| shoal.text_measurer).or(measurer);
+    let measurer = measurer.unwrap_or(&fallback);
     for title in [
         diagram_title,
         layout.title.as_deref(),
@@ -107,7 +144,7 @@ pub fn with_c4_compact_scene<T>(
     }
     let title = c4_title(layout, model, diagram_title);
     let measured_title = title
-        .filter(|_| native.is_some())
+        .filter(|_| is_shoal || native.is_some())
         .map(|title| {
             MeasuredTitle::prepare(
                 title,
@@ -126,18 +163,42 @@ pub fn with_c4_compact_scene<T>(
         &bounds,
         margins,
         title.is_some() && measured_title.is_none(),
-        measured_title.is_some(),
+        is_shoal || measured_title.is_some(),
         0.0,
     );
+    let backdrop_canvas = if scene_canvas.is_none() && native.is_none() && is_shoal {
+        for path in [
+            ["themeVariables", "background"].as_slice(),
+            ["theme"].as_slice(),
+        ] {
+            if let Some(value) = value_at(effective_config, path).and_then(Value::as_str) {
+                work.charge_emit_work(1 + value.len().div_ceil(32))?;
+            }
+        }
+        Some(classic_canvas(effective_config))
+    } else {
+        scene_canvas
+    };
     let tree = cluster.tree();
-    let mut backdrops = if native.is_some() {
+    let mut backdrops = if is_shoal || native.is_some() {
         work.charge_emit_work(layout.boundaries.len())?;
-        vec![canvas.unwrap_or(Color::TRANSPARENT); layout.boundaries.len()]
+        vec![backdrop_canvas.unwrap_or(Color::TRANSPARENT); layout.boundaries.len()]
     } else {
         Vec::new()
     };
-    let mut groups = Vec::new();
+    #[cfg(feature = "layout-shoal")]
+    let mut relation_surfaces = (is_shoal && cluster.has_authored_background())
+        .then(|| relation_paint::BoundarySurfaces::new(backdrop_canvas, work));
+    #[cfg(feature = "layout-shoal")]
+    let legacy_row_kind = if is_shoal {
+        TextRowKind::Middle
+    } else {
+        TextRowKind::Mathematical
+    };
+    #[cfg(not(feature = "layout-shoal"))]
+    let legacy_row_kind = TextRowKind::Mathematical;
     let mut texts = Vec::new();
+    let mut groups = Vec::new();
     for item in c4_paint_order(tree, layout, work)? {
         work.charge_emit_work(1)?;
         let mut rows = Vec::new();
@@ -149,8 +210,9 @@ pub fn with_c4_compact_scene<T>(
                 if let Some(background) = &background {
                     work.charge_emit_work(background.fill.len().div_ceil(32))?;
                 }
-                if native.is_some()
-                    && let Some(parent) = tree.parent(index)
+                let parent = tree.parent(index);
+                if (is_shoal || native.is_some())
+                    && let Some(parent) = parent
                 {
                     let underlay = backdrops[parent];
                     backdrops[index] = background.as_ref().map_or(underlay, |background| {
@@ -158,6 +220,13 @@ pub fn with_c4_compact_scene<T>(
                             fill.composite(underlay, background.opacity)
                         })
                     });
+                }
+                #[cfg(feature = "layout-shoal")]
+                if let Some(surfaces) = &mut relation_surfaces {
+                    if background.is_some() {
+                        finite([b.x, b.y, b.width, b.height, b.x + b.width, b.y + b.height])?;
+                    }
+                    surfaces.push(index, parent, b, background.as_ref())?;
                 }
                 let Some(background) = background else {
                     continue;
@@ -196,7 +265,7 @@ pub fn with_c4_compact_scene<T>(
                     if kind == C4NodeShape::Framed {
                         stroke.width = 1.0;
                     }
-                    if native.is_some() && c4_is_external(&s.type_c4_shape) {
+                    if (is_shoal || native.is_some()) && c4_is_external(&s.type_c4_shape) {
                         stroke.dash = Some([4.0, 3.0]);
                     }
                 }
@@ -256,35 +325,65 @@ pub fn with_c4_compact_scene<T>(
                 for block in [&b.ty, &b.descr].into_iter().flatten() {
                     work.charge_emit_work(block.text.len().div_ceil(32))?;
                 }
-                let sections = c4_boundary_sections(b, typography);
-                if let Some(color) = plate
-                    && let Some(plate) = c4_boundary_title_background_bounds(
-                        &sections,
-                        Point2D::new(b.x + b.width / 2.0, b.y),
-                        context,
-                    )?
+                #[cfg(feature = "layout-shoal")]
+                let title_ink = if let Some(title) = shoal
+                    .and_then(|shoal| shoal.routes.boundary_titles.get(index))
+                    .and_then(Option::as_ref)
                 {
-                    group.push(rect(
-                        [plate.min.x, plate.min.y],
-                        plate.width(),
-                        plate.height(),
-                        4.0,
-                        ScenePaint {
-                            fill: Some(solid(color)),
-                            stroke: None,
-                        },
-                    )?);
-                    c4_include_title_plate(&mut root, plate, painted.as_mut())?;
+                    let ink = title.bounds;
+                    finite([ink.x0, ink.y0, ink.x1, ink.y1])?;
+                    Some(Box2D::new(
+                        Point2D::new(ink.x0, ink.y0),
+                        Point2D::new(ink.x1, ink.y1),
+                    ))
+                } else {
+                    None
+                };
+                #[cfg(not(feature = "layout-shoal"))]
+                let title_ink: Option<Box2D<f64>> = None;
+                let title_left =
+                    title_ink.map_or(b.x, |ink| 0.5 * (ink.min.x + ink.max.x) - b.width / 2.0);
+                let title_center_x = title_left + b.width / 2.0;
+                let sections = c4_boundary_sections(b, typography);
+                if let Some(color) = plate {
+                    let plate = if let Some(ink) = title_ink {
+                        Some(ink)
+                    } else {
+                        c4_boundary_title_background_bounds(
+                            &sections,
+                            Point2D::new(title_center_x, b.y),
+                            context,
+                        )?
+                    };
+                    if let Some(plate) = plate {
+                        group.push(rect(
+                            [plate.min.x, plate.min.y],
+                            plate.width(),
+                            plate.height(),
+                            4.0,
+                            ScenePaint {
+                                fill: Some(solid(color)),
+                                stroke: None,
+                            },
+                        )?);
+                        c4_include_title_plate(&mut root, plate, painted.as_mut())?;
+                    }
                 }
                 let fill = checked_ink(color, work)?;
                 for (block, font, default_weight) in sections {
                     let Some(block) = block else { continue };
-                    let font =
-                        LegacyFont::new(font, default_weight, fill, FontStyle::Normal, work)?;
+                    let font = LegacyFont::new(
+                        font,
+                        default_weight,
+                        fill,
+                        FontStyle::Normal,
+                        legacy_row_kind,
+                        work,
+                    )?;
                     legacy_rows(
                         &mut rows,
                         block,
-                        [b.x + b.width / 2.0, b.y + block.y],
+                        [title_center_x, b.y + block.y],
                         font,
                         block.boundary_row_widths(),
                         false,
@@ -295,42 +394,392 @@ pub fn with_c4_compact_scene<T>(
             }
         };
         groups.push(group);
-        texts.push(GroupText {
-            rows,
-            tooltip: None,
-        });
+        texts.push(GroupText::with_rows(rows));
     }
 
+    let classic_shoal = is_shoal && native.is_none();
+    let relationship_line = text_paint.relationship_line();
+    #[cfg(feature = "layout-shoal")]
+    let transparent_native = native.filter(|_| is_shoal && soften);
+    #[cfg(feature = "layout-shoal")]
+    let relation_background = transparent_native
+        .filter(|theme| theme.edge_label_bg == EdgeLabelBackground::Auto)
+        .map(|theme| theme.container_background);
+    #[cfg(feature = "layout-shoal")]
+    let relation_outline = if let Some(theme) = transparent_native {
+        work.charge_emit_work(1 + relationship_line.len().div_ceil(32))?;
+        Color::parse(relationship_line).ok().and_then(|stroke| {
+            (stroke.channels()[3] == u8::MAX)
+                .then(|| readable_opaque_background(theme.container_background, Some(stroke)))
+        })
+    } else {
+        None
+    };
+    #[cfg(feature = "layout-shoal")]
+    let caption_index = if let Some(geometry) = shoal {
+        let mut holes = Vec::new();
+        for (idx, (relation, route)) in layout
+            .rels
+            .iter()
+            .zip(&geometry.routes.relations)
+            .enumerate()
+        {
+            work.charge_emit_work(1)?;
+            if let Some(origin) = &route.label_origin {
+                finite([origin.x, origin.y])?;
+            }
+            if let Some(cutout) = route.shaft_cutout {
+                finite([cutout.x0, cutout.y0, cutout.x1, cutout.y1])?;
+            }
+            let Some((ink_color, _)) = text_paint.relation_paint(idx) else {
+                continue;
+            };
+            work.charge_emit_work(ink_color.len().div_ceil(32))?;
+            if let Some(hole) =
+                routed::caption_box(relation, route, relation_background.is_some(), ink_color)
+            {
+                finite([hole.x0, hole.y0, hole.x1, hole.y1])?;
+                holes.push(hole);
+            }
+        }
+        work.charge_emit_work(geometry.routes.boundary_titles.len())?;
+        for (i, title) in geometry
+            .routes
+            .boundary_titles
+            .iter()
+            .take(layout.boundaries.len())
+            .enumerate()
+        {
+            let Some(title) = title.as_ref().filter(|title| title.struck) else {
+                continue;
+            };
+            finite([
+                title.bounds.x0,
+                title.bounds.y0,
+                title.bounds.x1,
+                title.bounds.y1,
+            ])?;
+            let backdrop = backdrops.get(i).copied().unwrap_or(Color::TRANSPARENT);
+            let theme_background = soften
+                .then(|| cluster.boundary_theme_background(i))
+                .flatten();
+            let Some((ink_color, _)) =
+                text_paint.boundary_title_paint(i, backdrop, theme_background)
+            else {
+                continue;
+            };
+            work.charge_emit_work(ink_color.len().div_ceil(32))?;
+            if !is_transparent_paint(ink_color) {
+                holes.push(title.bounds);
+            }
+        }
+        Some(CaptionCutouts::new(holes, work)?)
+    } else {
+        None
+    };
+
     let canonical = native.and_then(|theme| theme.relation_marker());
-    let mut markers = Vec::new();
+    let mut owned_markers = Vec::new();
     let classic_markers = if native.is_none() && !layout.rels.is_empty() {
-        let fill = checked_ink(common.text_color(), work)?;
+        let fill_color = if classic_shoal {
+            checked_fill(relationship_line, work)?
+        } else {
+            Some(checked_ink(common.text_color(), work)?)
+        };
         Some(classic_arrows(
-            &mut markers,
+            &mut owned_markers,
             ScenePaint {
-                fill: Some(fill),
+                fill: fill_color,
                 stroke: None,
             },
         ))
     } else {
         None
     };
+    #[cfg(feature = "layout-shoal")]
+    let outline_width = native.map_or(
+        CLASSIC_SHAFT_OUTLINE_WIDTH,
+        C4NativeStyle::routed_shaft_outline_width,
+    );
+    #[cfg(feature = "layout-shoal")]
+    let marker_casing = canonical.and_then(|marker| marker.casing(outline_width));
+    #[cfg(feature = "layout-shoal")]
+    let marker_reach = marker_casing.map_or(12.0, |casing| {
+        let marker = casing.routing();
+        marker.depth.hypot(marker.width / 2.0)
+    });
+    let marker_ctx = MarkerContext {
+        native: native.is_some(),
+        is_shoal,
+        classic_shoal,
+        relationship_line,
+        canonical,
+        classic_markers,
+        #[cfg(feature = "layout-shoal")]
+        has_casing: marker_casing.is_some(),
+        #[cfg(feature = "layout-shoal")]
+        outline_width,
+    };
     for (index, rel) in layout.rels.iter().enumerate() {
         work.charge_emit_work(1)?;
         let (text, stroke) = text_paint
             .relation_paint(index)
             .ok_or_else(|| unsupported("C4 missing relation paint"))?;
-        let shaft_paint = checked_paint("none", stroke, connector_width, work)?;
         let (marker_start, marker_end) = c4_relation_markers(&rel.rel_type);
-        let [start_marker, end_marker] = if let Some(refs) = classic_markers {
-            refs
-        } else if let Some(spec) = canonical {
-            let marker = SceneMarkerRef(markers.len());
-            markers.push(spec.compact(checked_ink(stroke, work)?));
-            [marker; 2]
-        } else {
-            classic_arrows(&mut markers, checked_paint(stroke, stroke, 1.0, work)?)
+
+        #[cfg(feature = "layout-shoal")]
+        if let Some(shoal) = shoal {
+            let route = &shoal.routes.relations[index];
+            work.charge_emit_work(route.id.len().div_ceil(32))?;
+            let (parsed_path, commands) = parse_shoal_path(&route.path, work)?;
+            let surfaces = relation_surfaces.as_ref();
+            let samples_shaft = surfaces.is_some() && text_paint.uses_default_line(index);
+            let needs_geometry = samples_shaft
+                || caption_index
+                    .as_ref()
+                    .is_some_and(|captions| !captions.is_empty());
+            let geometry = if needs_geometry {
+                if let Some(shafts) = shoal.shafts {
+                    let shaft = &shafts[index];
+                    work.charge_emit_work(shaft.segments.len())?;
+                    if !shaft.bounds.is_finite()
+                        || shaft.segments.iter().any(|segment| {
+                            !segment.bounds.is_finite()
+                                || match segment.path {
+                                    kurbo::PathSeg::Line(line) => {
+                                        !line.p0.is_finite() || !line.p1.is_finite()
+                                    }
+                                    kurbo::PathSeg::Quad(quad) => {
+                                        !quad.p0.is_finite()
+                                            || !quad.p1.is_finite()
+                                            || !quad.p2.is_finite()
+                                    }
+                                    kurbo::PathSeg::Cubic(cubic) => {
+                                        !cubic.p0.is_finite()
+                                            || !cubic.p1.is_finite()
+                                            || !cubic.p2.is_finite()
+                                            || !cubic.p3.is_finite()
+                                    }
+                                }
+                        })
+                    {
+                        return Err(unsupported("C4 non-finite geometry"));
+                    }
+                    Some(routed::ShaftGeometry::Recorded(shaft))
+                } else {
+                    Some(routed::ShaftGeometry::Parsed(parsed_path))
+                }
+            } else {
+                None
+            };
+            let base_ink = RelationInk {
+                color: stroke,
+                outline: relation_outline.filter(|_| text_paint.uses_default_line(index)),
+            };
+            let (shaft_ink, marker_inks) = match (surfaces, geometry.as_ref()) {
+                (Some(surfaces), Some(geometry)) if samples_shaft => surfaces.shaft_and_markers(
+                    geometry,
+                    base_ink,
+                    outline_width / 2.0,
+                    [marker_start, marker_end],
+                    marker_casing,
+                )?,
+                _ => (base_ink, [base_ink; 2]),
+            };
+            let (label_ink, local_background) = {
+                let base = RelationInk {
+                    color: text,
+                    outline: None,
+                };
+                match surfaces {
+                    Some(surfaces) if text_paint.uses_default_text(index) => {
+                        surfaces.caption(route, base, relation_background)?
+                    }
+                    _ => (base, relation_background),
+                }
+            };
+            let shaft_paint = checked_paint("none", shaft_ink.color, connector_width, work)?;
+            let rel_markers = marker_ctx.resolve(
+                &mut owned_markers,
+                [marker_start, marker_end],
+                marker_inks,
+                work,
+            )?;
+            let mut group = PositionedGroup::new(route.id.as_str(), SceneRole::Edge);
+            let mut windowed_paths = Vec::new();
+            if !commands.is_empty() {
+                let holes = if let Some((captions, geometry)) = caption_index
+                    .as_ref()
+                    .filter(|captions| !captions.is_empty())
+                    .zip(geometry.as_ref())
+                {
+                    let width = shaft_ink
+                        .outline
+                        .map_or(connector_width, |_| connector_width.max(outline_width));
+                    captions.segment_holes(geometry.segments(), width / 2.0, work)?
+                } else {
+                    Vec::new()
+                };
+                let outline_paint = shaft_ink
+                    .outline
+                    .map(|outline_color| -> Result<_> {
+                        Ok(ScenePaint {
+                            fill: None,
+                            stroke: Some(SceneStroke::new(
+                                solid(outline_color),
+                                coordinate(outline_width)?,
+                            )),
+                        })
+                    })
+                    .transpose()?;
+                if holes.is_empty() {
+                    if let Some(paint) = outline_paint {
+                        work.charge_emit_work(commands.len())?;
+                        group.path(commands.clone(), paint);
+                    }
+                    group.path_with_markers(commands, shaft_paint, rel_markers[0], rel_markers[1]);
+                } else {
+                    let bounds = Rect::new(
+                        root.min_x,
+                        root.min_y,
+                        root.min_x + root.width,
+                        root.min_y + root.height,
+                    );
+                    let frame = cutout_frame(bounds, &holes)?;
+                    let separate_markers = if let Some(geometry) = geometry.as_ref()
+                        && rel_markers.iter().any(Option::is_some)
+                    {
+                        let [first, last] = geometry.terminals();
+                        let endpoints = [first.map(|seg| seg.start()), last.map(|seg| seg.end())];
+                        rel_markers
+                            .into_iter()
+                            .zip(endpoints)
+                            .any(|(marker, endpoint)| {
+                                marker.is_some()
+                                    && endpoint.is_some_and(|end| {
+                                        cutout::marker_overlaps(&holes, end, marker_reach)
+                                    })
+                            })
+                    } else {
+                        false
+                    };
+                    if let Some(paint) = outline_paint {
+                        work.charge_emit_work(commands.len().saturating_add(holes.len()))?;
+                        windowed_paths.push(OwnedWindowedPath {
+                            commands: commands.clone(),
+                            paint,
+                            start_marker: None,
+                            end_marker: None,
+                            frame,
+                            cutouts: holes.clone(),
+                            separate_markers: false,
+                        });
+                    }
+                    work.charge_emit_work(commands.len().saturating_add(holes.len()))?;
+                    windowed_paths.push(OwnedWindowedPath {
+                        commands,
+                        paint: shaft_paint,
+                        start_marker: rel_markers[0],
+                        end_marker: rel_markers[1],
+                        frame,
+                        cutouts: holes,
+                        separate_markers,
+                    });
+                }
+            }
+            let mut rows = Vec::new();
+            if let Some(origin) = &route.label_origin {
+                finite([origin.x, origin.y])?;
+                let backing = routed::label_backing(rel, route, local_background, label_ink.color);
+                let label_outline = backing.as_ref().map_or(label_ink.outline, |backing| {
+                    backing.outline_text.then_some(backing.fill)
+                });
+                if label_outline.is_some() {
+                    return Err(unsupported("C4 Shoal stroked relation label"));
+                }
+                if let Some(backing) = backing {
+                    let box_bounds = backing.bounds;
+                    finite([box_bounds.x0, box_bounds.y0, box_bounds.x1, box_bounds.y1])?;
+                    if box_bounds.width().is_finite()
+                        && box_bounds.height().is_finite()
+                        && box_bounds.width() > 0.0
+                        && box_bounds.height() > 0.0
+                    {
+                        return Err(unsupported("C4 Shoal relation label backplate"));
+                    }
+                }
+                let fill = checked_ink(label_ink.color, work)?;
+                let font = LegacyFont::new(
+                    typography.message_font(),
+                    "normal",
+                    fill,
+                    FontStyle::Normal,
+                    TextRowKind::Middle,
+                    work,
+                )?;
+                if let Some(reference) = route.label_reference.as_deref() {
+                    finite([reference.width, reference.y])?;
+                    legacy_rows(
+                        &mut rows,
+                        reference,
+                        [origin.x, origin.y + reference.y],
+                        font,
+                        &[],
+                        false,
+                        work,
+                    )?;
+                }
+                finite([rel.label.width, rel.label.y])?;
+                legacy_rows(
+                    &mut rows,
+                    &rel.label,
+                    [origin.x, origin.y + rel.label.y],
+                    font,
+                    &[],
+                    false,
+                    work,
+                )?;
+                if let Some(tech) = &rel.techn {
+                    work.charge_emit_work(tech.text.len().div_ceil(32))?;
+                    if !tech.text.trim().is_empty() {
+                        finite([tech.width, tech.y])?;
+                        let italic = LegacyFont {
+                            style: font.style.base.with_font_style(FontStyle::Italic),
+                            ..font
+                        };
+                        legacy_rows(
+                            &mut rows,
+                            tech,
+                            [origin.x, origin.y + tech.y],
+                            italic,
+                            &[],
+                            true,
+                            work,
+                        )?;
+                    }
+                }
+            }
+            let tooltip = relation_tooltip(model, index, group.id.as_ref(), work)?;
+            groups.push(group);
+            texts.push(GroupText {
+                windowed_paths,
+                rows,
+                tooltip,
+            });
+            continue;
+        }
+
+        let shaft_paint = checked_paint("none", stroke, connector_width, work)?;
+        let shaft_ink = RelationInk {
+            color: stroke,
+            outline: None,
         };
+        let [start_marker, end_marker] = marker_ctx.resolve(
+            &mut owned_markers,
+            [marker_start, marker_end],
+            [shaft_ink; 2],
+            work,
+        )?;
         let id = format!("c4-rel-{index}");
         let mut group = PositionedGroup::new(id, SceneRole::Edge);
         let trim = canonical.map_or(0.0, |spec| spec.routing().trim);
@@ -345,8 +794,8 @@ pub fn with_c4_compact_scene<T>(
         group.path_with_markers(
             shaft_commands(shaft)?,
             shaft_paint,
-            marker_start.then_some(start_marker),
-            marker_end.then_some(end_marker),
+            start_marker,
+            end_marker,
         );
 
         for offset in [&rel.offset_x, &rel.offset_y].into_iter().flatten() {
@@ -366,6 +815,7 @@ pub fn with_c4_compact_scene<T>(
             "normal",
             fill,
             FontStyle::Normal,
+            TextRowKind::Mathematical,
             work,
         )?;
         legacy_rows(
@@ -393,20 +843,18 @@ pub fn with_c4_compact_scene<T>(
             }
         }
         // The classic grid SVG only exposes relationship descriptions as native tooltip metadata.
-        let tooltip = if let Some(text) = model.rels[index]
-            .descr
-            .as_ref()
-            .filter(|_| native.is_some())
-        {
-            let text = text.as_str();
-            work.charge_emit_work(text.len().div_ceil(32))?;
-            metadata_text((!text.trim().is_empty()).then_some(text), false, work)?
-                .map(|text| (format!("c4-rel-{index}"), text))
+        let tooltip = if native.is_some() {
+            relation_tooltip(model, index, group.id.as_ref(), work)?
         } else {
             None
         };
         groups.push(group);
-        texts.push(GroupText { rows, tooltip });
+        texts.push(GroupText {
+            #[cfg(feature = "layout-shoal")]
+            windowed_paths: Vec::new(),
+            rows,
+            tooltip,
+        });
     }
 
     if let Some(title) = title {
@@ -446,10 +894,7 @@ pub fn with_c4_compact_scene<T>(
             });
         }
         groups.push(PositionedGroup::new("title", SceneRole::Annotation));
-        texts.push(GroupText {
-            rows,
-            tooltip: None,
-        });
+        texts.push(GroupText::with_rows(rows));
     }
 
     let spec = c4_root_spec(root, painted, margins, layout.use_max_width);
@@ -472,7 +917,9 @@ pub fn with_c4_compact_scene<T>(
         },
         width,
         height,
-        canvas: canvas.filter(|color| color.channels()[3] != 0).map(solid),
+        canvas: scene_canvas
+            .filter(|color| color.channels()[3] != 0)
+            .map(solid),
     };
     let title = metadata_text(model.acc_title.as_deref(), true, work)?;
     let description = metadata_text(model.acc_descr.as_deref(), false, work)?;
@@ -489,10 +936,41 @@ pub fn with_c4_compact_scene<T>(
                 tooltip: Some(tooltip),
             });
         }
+        #[cfg(feature = "layout-shoal")]
+        for path in &text.windowed_paths {
+            group.push(SceneItem::WindowedPath {
+                path: ScenePath {
+                    commands: &path.commands,
+                    paint: path.paint,
+                    start_marker: path.start_marker,
+                    end_marker: path.end_marker,
+                },
+                window: SceneClipWindow {
+                    frame: path.frame,
+                    cutouts: &path.cutouts,
+                    circle_cutouts: &[],
+                    separate_markers: path.separate_markers,
+                },
+            });
+        }
         for row in &text.rows {
             row.position(group, measurer, work)?;
         }
     }
+    let markers: Vec<SceneMarker<'_>> = owned_markers
+        .iter()
+        .map(|marker| {
+            #[cfg(feature = "layout-shoal")]
+            if let Some(foreground) = &marker.foreground {
+                return SceneMarker {
+                    commands: &marker.underlay,
+                    extra_parts: std::slice::from_ref(foreground),
+                    ..marker.spec
+                };
+            }
+            marker.spec
+        })
+        .collect();
     with_scene_and_markers(&groups, &markers, viewport, metadata, work, visit)
 }
 
@@ -504,12 +982,36 @@ fn admit(
     context: &C4SvgContext<'_>,
 ) -> Result<()> {
     let work = context.work_meter;
+    crate::require_rough_svg(
+        "c4",
+        c4.look().is_hand_drawn()
+            || artifact
+                .typography_theme
+                .native_style()
+                .is_some_and(|style| {
+                    style.edge_style == merman_theme_contract::v2::EdgeStyle::Sketch
+                }),
+    )?;
     if c4.look() != C4Look::Classic {
         return Err(unsupported("C4 non-classic look"));
     }
     #[cfg(feature = "layout-shoal")]
-    if context.has_shoal_routes() || artifact.uses_shoal {
-        return Err(unsupported("C4 Shoal routing and caption cutouts"));
+    {
+        if artifact.uses_shoal && !context.has_shoal_routes() {
+            return Err(unsupported("C4 missing Shoal routes"));
+        }
+        if let Some(shoal) = &context.shoal {
+            let expected = artifact.layout().rels.len();
+            if shoal.routes.relations.len() != expected
+                || shoal.shafts.is_some_and(|shafts| shafts.len() != expected)
+            {
+                return Err(unsupported("C4 Shoal route count disagrees with layout"));
+            }
+            work.charge_emit_work(shoal.rough_centerlines.len())?;
+            if shoal.rough_centerlines.iter().any(Option::is_some) {
+                return Err(unsupported("C4 hand-drawn Shoal route"));
+            }
+        }
     }
     if let Some(css) = config.get("themeCSS").filter(|css| !css.is_null()) {
         let css = css
@@ -619,10 +1121,114 @@ fn shaft_commands(shaft: C4RelationShaft) -> Result<Vec<ScenePathCommand>> {
     })
 }
 
-fn classic_arrows(
-    markers: &mut Vec<SceneMarker<'static>>,
+struct OwnedMarker {
+    spec: SceneMarker<'static>,
+    #[cfg(feature = "layout-shoal")]
+    underlay: Vec<ScenePathCommand>,
+    #[cfg(feature = "layout-shoal")]
+    foreground: Option<SceneMarkerPart<'static>>,
+}
+
+impl OwnedMarker {
+    fn simple(spec: SceneMarker<'static>) -> Self {
+        Self {
+            spec,
+            #[cfg(feature = "layout-shoal")]
+            underlay: Vec::new(),
+            #[cfg(feature = "layout-shoal")]
+            foreground: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MarkerContext<'a> {
+    native: bool,
+    is_shoal: bool,
+    classic_shoal: bool,
+    relationship_line: &'a str,
+    canonical: Option<CanonicalMarkerSpec>,
+    classic_markers: Option<[SceneMarkerRef; 2]>,
+    #[cfg(feature = "layout-shoal")]
+    has_casing: bool,
+    #[cfg(feature = "layout-shoal")]
+    outline_width: f64,
+}
+
+impl MarkerContext<'_> {
+    fn resolve(
+        &self,
+        markers: &mut Vec<OwnedMarker>,
+        active: [bool; 2],
+        inks: [RelationInk<'_>; 2],
+        work: &OperationWorkMeter,
+    ) -> Result<[Option<SceneMarkerRef>; 2]> {
+        let has_outline = inks.iter().any(|item| item.outline.is_some());
+        let custom_classic = self.classic_shoal
+            && (has_outline || inks.iter().any(|item| item.color != self.relationship_line));
+        let mut resolved = [None; 2];
+        for (index, ((enabled, start), marker_ink)) in
+            active.into_iter().zip([true, false]).zip(inks).enumerate()
+        {
+            if !enabled {
+                continue;
+            }
+            resolved[index] = Some(if let Some(spec) = self.canonical {
+                #[cfg(feature = "layout-shoal")]
+                if let Some(outline) = marker_ink.outline.filter(|_| self.has_casing) {
+                    resolved[index] = Some(push_cased_canonical_marker(
+                        markers,
+                        spec,
+                        marker_ink.color,
+                        outline,
+                        self.outline_width,
+                        work,
+                    )?);
+                    continue;
+                }
+                let reference = SceneMarkerRef(markers.len());
+                markers.push(OwnedMarker::simple(
+                    spec.compact(checked_ink(marker_ink.color, work)?),
+                ));
+                reference
+            } else if self.native || has_outline {
+                classic_arrow_with_ink(
+                    markers,
+                    start,
+                    marker_ink.color,
+                    marker_ink.outline,
+                    self.is_shoal,
+                    work,
+                )?
+            } else if custom_classic {
+                push_classic_arrow(
+                    markers,
+                    start,
+                    if start { 1.0 } else { 9.0 },
+                    None,
+                    ScenePaint {
+                        fill: checked_fill(marker_ink.color, work)?,
+                        stroke: None,
+                    },
+                )
+            } else {
+                let refs = self
+                    .classic_markers
+                    .ok_or_else(|| unsupported("C4 missing relation marker"))?;
+                refs[usize::from(!start)]
+            });
+        }
+        Ok(resolved)
+    }
+}
+
+fn push_classic_arrow(
+    markers: &mut Vec<OwnedMarker>,
+    start: bool,
+    ref_x: f64,
+    overflow_visible: Option<bool>,
     paint: ScenePaint,
-) -> [SceneMarkerRef; 2] {
+) -> SceneMarkerRef {
     use ScenePathCommand::{Close, LineTo, MoveTo};
     const START: &[ScenePathCommand] = &[
         MoveTo([10.0, 0.0]),
@@ -636,23 +1242,226 @@ fn classic_arrows(
         LineTo([0.0, 10.0]),
         Close,
     ];
-    [(1.0, START), (9.0, END)].map(|(x, commands)| {
-        let reference = SceneMarkerRef(markers.len());
-        markers.push(SceneMarker {
-            reference: [x, 5.0],
-            width: 12.0,
-            height: 12.0,
-            view_box: None,
-            units: SceneMarkerUnits::UserSpaceOnUse,
-            orient: SceneMarkerOrient::Auto,
-            round_stroke: false,
-            overflow_visible: None,
-            commands,
-            paint,
-            extra_parts: &[],
-        });
-        reference
-    })
+    let reference = SceneMarkerRef(markers.len());
+    markers.push(OwnedMarker::simple(SceneMarker {
+        reference: [ref_x, 5.0],
+        width: 12.0,
+        height: 12.0,
+        view_box: None,
+        units: SceneMarkerUnits::UserSpaceOnUse,
+        orient: SceneMarkerOrient::Auto,
+        round_stroke: false,
+        overflow_visible,
+        commands: if start { START } else { END },
+        paint,
+        extra_parts: &[],
+    }));
+    reference
+}
+
+fn classic_arrows(markers: &mut Vec<OwnedMarker>, paint: ScenePaint) -> [SceneMarkerRef; 2] {
+    [
+        push_classic_arrow(markers, true, 1.0, None, paint),
+        push_classic_arrow(markers, false, 9.0, None, paint),
+    ]
+}
+
+fn classic_arrow_with_ink(
+    markers: &mut Vec<OwnedMarker>,
+    start: bool,
+    color: &str,
+    outline: Option<Color>,
+    is_shoal: bool,
+    work: &OperationWorkMeter,
+) -> Result<SceneMarkerRef> {
+    let stroke = color.trim();
+    let visible_stroke = !stroke.is_empty()
+        && !stroke.eq_ignore_ascii_case("none")
+        && !stroke.eq_ignore_ascii_case("transparent");
+    let rounded = is_shoal && visible_stroke;
+    let ref_x = match (start, rounded) {
+        (true, true) => 0.5,
+        (true, false) => 1.0,
+        (false, true) => 9.5,
+        (false, false) => 9.0,
+    };
+    let fill_color = checked_fill(color, work)?;
+    let stroke_color = match outline {
+        Some(outline) => Some(solid(outline)),
+        None => fill_color,
+    };
+    let paint = ScenePaint {
+        fill: fill_color,
+        stroke: stroke_color.map(|color| SceneStroke {
+            line_join: if rounded {
+                SceneLineJoin::Round
+            } else {
+                SceneLineJoin::Miter
+            },
+            ..SceneStroke::new(color, 1.0)
+        }),
+    };
+    Ok(push_classic_arrow(
+        markers,
+        start,
+        ref_x,
+        rounded.then_some(true),
+        paint,
+    ))
+}
+
+#[cfg(feature = "layout-shoal")]
+fn push_cased_canonical_marker(
+    markers: &mut Vec<OwnedMarker>,
+    spec: CanonicalMarkerSpec,
+    color: &str,
+    outline: Color,
+    outline_width: f64,
+    work: &OperationWorkMeter,
+) -> Result<SceneMarkerRef> {
+    let mut compact = spec.compact(checked_ink(color, work)?);
+    work.charge_emit_work(compact.commands.len())?;
+    let scale = compact
+        .view_box
+        .map_or(1.0, |bounds| bounds.width / compact.width);
+    let casing_width = coordinate(outline_width * scale)?;
+    let stroke_width = compact.paint.stroke.map_or(0.0, |stroke| stroke.width);
+    let setback = coordinate((casing_width - stroke_width) / 2.0)?;
+    let underlay = translate_marker_commands(compact.commands, -setback)?;
+    let foreground = SceneMarkerPart {
+        commands: compact.commands,
+        paint: compact.paint,
+    };
+    compact.paint = ScenePaint {
+        fill: None,
+        stroke: Some(SceneStroke {
+            line_cap: SceneLineCap::Round,
+            line_join: SceneLineJoin::Round,
+            ..SceneStroke::new(solid(outline), casing_width)
+        }),
+    };
+    compact.overflow_visible = Some(true);
+    let reference = SceneMarkerRef(markers.len());
+    markers.push(OwnedMarker {
+        spec: compact,
+        underlay,
+        foreground: Some(foreground),
+    });
+    Ok(reference)
+}
+
+#[cfg(feature = "layout-shoal")]
+fn translate_marker_commands(
+    commands: &[ScenePathCommand],
+    dx: f64,
+) -> Result<Vec<ScenePathCommand>> {
+    commands
+        .iter()
+        .map(|&command| {
+            Ok(match command {
+                ScenePathCommand::MoveTo(p) => ScenePathCommand::MoveTo(point([p[0] + dx, p[1]])?),
+                ScenePathCommand::LineTo(p) => ScenePathCommand::LineTo(point([p[0] + dx, p[1]])?),
+                ScenePathCommand::QuadTo { control, end } => ScenePathCommand::QuadTo {
+                    control: point([control[0] + dx, control[1]])?,
+                    end: point([end[0] + dx, end[1]])?,
+                },
+                ScenePathCommand::CubicTo {
+                    control1,
+                    control2,
+                    end,
+                } => ScenePathCommand::CubicTo {
+                    control1: point([control1[0] + dx, control1[1]])?,
+                    control2: point([control2[0] + dx, control2[1]])?,
+                    end: point([end[0] + dx, end[1]])?,
+                },
+                ScenePathCommand::ArcTo {
+                    radii,
+                    x_axis_rotation_deg,
+                    large_arc,
+                    clockwise,
+                    end,
+                } => ScenePathCommand::ArcTo {
+                    radii,
+                    x_axis_rotation_deg,
+                    large_arc,
+                    clockwise,
+                    end: point([end[0] + dx, end[1]])?,
+                },
+                ScenePathCommand::Close => ScenePathCommand::Close,
+            })
+        })
+        .collect()
+}
+
+#[cfg(feature = "layout-shoal")]
+fn parse_shoal_path(
+    d: &str,
+    work: &OperationWorkMeter,
+) -> Result<(BezPath, Vec<ScenePathCommand>)> {
+    work.charge_emit_work(1 + d.len().div_ceil(16))?;
+    let path = BezPath::from_svg(d).map_err(|_| unsupported("C4 invalid Shoal relation path"))?;
+    let elements = path.elements();
+    work.charge_emit_work(elements.len())?;
+    let mut commands = try_vec_with_capacity(elements.len())?;
+    for (index, element) in elements.iter().enumerate() {
+        if index.is_multiple_of(64) {
+            work.checkpoint(OperationPhase::Emit)?;
+        }
+        let command = match *element {
+            PathEl::MoveTo(end) => ScenePathCommand::MoveTo(point([end.x, end.y])?),
+            PathEl::LineTo(end) => ScenePathCommand::LineTo(point([end.x, end.y])?),
+            PathEl::QuadTo(control, end) => ScenePathCommand::QuadTo {
+                control: point([control.x, control.y])?,
+                end: point([end.x, end.y])?,
+            },
+            PathEl::CurveTo(first, second, end) => ScenePathCommand::CubicTo {
+                control1: point([first.x, first.y])?,
+                control2: point([second.x, second.y])?,
+                end: point([end.x, end.y])?,
+            },
+            PathEl::ClosePath => ScenePathCommand::Close,
+        };
+        commands.push(command);
+    }
+    if !commands.is_empty() && !matches!(commands[0], ScenePathCommand::MoveTo(_)) {
+        return Err(unsupported("C4 invalid Shoal relation path"));
+    }
+    Ok((path, commands))
+}
+
+#[cfg(feature = "layout-shoal")]
+fn cutout_frame(bounds: Rect, holes: &[Rect]) -> Result<Rect> {
+    finite([bounds.x0, bounds.y0, bounds.x1, bounds.y1])?;
+    let frame = holes
+        .iter()
+        .copied()
+        .filter(|gap| gap.is_finite() && gap.x0 < gap.x1 && gap.y0 < gap.y1)
+        .fold(bounds.abs(), |acc, gap| acc.union(gap))
+        .inflate(1.0, 1.0);
+    finite([frame.x0, frame.y0, frame.x1, frame.y1])?;
+    if canonicalize_number(frame.x0) >= canonicalize_number(frame.x1)
+        || canonicalize_number(frame.y0) >= canonicalize_number(frame.y1)
+    {
+        return Err(unsupported("C4 invalid shaft cutout frame"));
+    }
+    Ok(frame)
+}
+
+fn relation_tooltip<'a>(
+    model: &'a C4DiagramModel,
+    index: usize,
+    owner_id: &str,
+    work: &OperationWorkMeter,
+) -> Result<Option<(String, Cow<'a, str>)>> {
+    let Some(text) = model.rels[index].descr.as_ref() else {
+        return Ok(None);
+    };
+    let text = text.as_str();
+    work.charge_emit_work(text.len().div_ceil(32))?;
+    Ok(
+        metadata_text((!text.trim().is_empty()).then_some(text), false, work)?
+            .map(|text| (owner_id.to_owned(), text)),
+    )
 }
 
 fn node_shape(
@@ -904,6 +1713,7 @@ fn unified_row_text(words: &[String], work: &OperationWorkMeter) -> Result<Strin
 struct LegacyFont<'a> {
     row_size: f64,
     style: StyledLabelStyle<'a>,
+    kind: TextRowKind,
 }
 
 impl<'a> LegacyFont<'a> {
@@ -912,6 +1722,7 @@ impl<'a> LegacyFont<'a> {
         default_weight: &str,
         fill: SceneColor,
         slant: FontStyle,
+        kind: TextRowKind,
         work: &OperationWorkMeter,
     ) -> Result<Self> {
         let row_size = font
@@ -931,7 +1742,11 @@ impl<'a> LegacyFont<'a> {
         let style = label_style(family, font.measurement_style.font_size, weight, fill)
             .base
             .with_font_style(slant);
-        Ok(Self { row_size, style })
+        Ok(Self {
+            row_size,
+            style,
+            kind,
+        })
     }
 }
 
@@ -969,7 +1784,7 @@ fn legacy_rows<'a>(
             at: point([x, y + dy])?,
             style: font.style,
             anchor: SceneTextAnchor::Middle,
-            kind: TextRowKind::Mathematical,
+            kind: font.kind,
             width: exact_width(widths.get(i).copied().unwrap_or(0.0))?,
             reserved_x: None,
         });
@@ -1016,14 +1831,41 @@ fn label_style(
     .with_font_style(FontStyle::Normal)
 }
 
+#[cfg(feature = "layout-shoal")]
+struct OwnedWindowedPath {
+    commands: Vec<ScenePathCommand>,
+    paint: ScenePaint,
+    start_marker: Option<SceneMarkerRef>,
+    end_marker: Option<SceneMarkerRef>,
+    frame: Rect,
+    cutouts: Vec<Rect>,
+    separate_markers: bool,
+}
+
 struct GroupText<'a> {
+    #[cfg(feature = "layout-shoal")]
+    windowed_paths: Vec<OwnedWindowedPath>,
     rows: Vec<TextRow<'a>>,
     tooltip: Option<(String, Cow<'a, str>)>,
 }
 
+impl<'a> GroupText<'a> {
+    fn with_rows(rows: Vec<TextRow<'a>>) -> Self {
+        Self {
+            #[cfg(feature = "layout-shoal")]
+            windowed_paths: Vec::new(),
+            rows,
+            tooltip: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 enum TextRowKind {
     Alphabetic,
     Mathematical,
+    #[cfg(feature = "layout-shoal")]
+    Middle,
 }
 
 struct TextRow<'a> {
@@ -1048,25 +1890,31 @@ impl TextRow<'_> {
         }
         work.charge_emit_work(1 + self.text.len() + self.style.base.family.len().div_ceil(32))?;
         let [x, mut y] = self.at;
-        if matches!(self.kind, TextRowKind::Mathematical) {
-            // The legacy tspan's mathematical alignment overrides the parent middle baseline.
-            // Lower it to an alphabetic baseline using a font-constant half ascent so sibling
-            // labels in the same font share one baseline even under per-glyph host measurers.
-            let style = self.style.measurement_style();
-            let ascent = measurer
-                .measure_svg_raw_text_bbox_y_offset_px("H", &style)
-                .map_or_else(|| svg_title_bbox_vertical_extents_px(&style).0, |top| -top);
-            if !ascent.is_finite() || ascent < 0.0 {
-                return Err(unsupported("C4 invalid mathematical text baseline"));
+        let baseline = match self.kind {
+            TextRowKind::Alphabetic => LabelBaseline::Alphabetic,
+            #[cfg(feature = "layout-shoal")]
+            TextRowKind::Middle => LabelBaseline::Middle,
+            TextRowKind::Mathematical => {
+                // The legacy tspan's mathematical alignment overrides the parent middle baseline.
+                // Lower it to an alphabetic baseline using a font-constant half ascent so sibling
+                // labels in the same font share one baseline even under per-glyph host measurers.
+                let style = self.style.measurement_style();
+                let ascent = measurer
+                    .measure_svg_raw_text_bbox_y_offset_px("H", &style)
+                    .map_or_else(|| svg_title_bbox_vertical_extents_px(&style).0, |top| -top);
+                if !ascent.is_finite() || ascent < 0.0 {
+                    return Err(unsupported("C4 invalid mathematical text baseline"));
+                }
+                y += ascent / 2.0;
+                work.checkpoint(OperationPhase::Emit)?;
+                LabelBaseline::Alphabetic
             }
-            y += ascent / 2.0;
-            work.checkpoint(OperationPhase::Emit)?;
-        }
+        };
         if let Some(label) = label_styled(
             &self.text,
             Point::new(x, y),
             self.anchor,
-            LabelBaseline::Alphabetic,
+            baseline,
             self.style,
             measurer,
         )? {
@@ -1225,6 +2073,11 @@ fn checked_paint(
 ) -> Result<ScenePaint> {
     work.charge_emit_work(1 + fill.len().div_ceil(32) + stroke.len().div_ceil(32))?;
     paint(fill, stroke, width)
+}
+
+fn checked_fill(value: &str, work: &OperationWorkMeter) -> Result<Option<SceneColor>> {
+    work.charge_emit_work(1 + value.len().div_ceil(32))?;
+    fill(value)
 }
 
 fn checked_ink(value: &str, work: &OperationWorkMeter) -> Result<SceneColor> {

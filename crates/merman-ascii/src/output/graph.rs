@@ -3,18 +3,245 @@
 //! N/G keys are reader identities, E keys identify individual relationships. Remaining authored
 //! properties stay with their owner in compact detail records without JSON roundtrips.
 
+#[cfg(feature = "diagram-flowchart")]
+pub(crate) mod flowchart {
+    use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+    pub(crate) fn render_primary(
+        model: &merman_model::families::flowchart::FlowchartModel,
+        ctx: FamilyContext<'_>,
+    ) -> crate::Result<RenderedPrimary> {
+        let options = &ctx.policies.options;
+
+        merman_ascii_graph::render_flowchart_model(
+            model,
+            options,
+            ctx.policies.layout.flowchart,
+            &ctx.execution,
+        )
+        .map(RenderedPrimary::diagrammatic)
+    }
+
+    pub(crate) fn render_fallback(
+        model: &merman_model::families::flowchart::FlowchartModel,
+        ctx: FallbackContext<'_>,
+    ) -> crate::Result<String> {
+        super::read_flowchart(model, ctx)
+    }
+}
+
 #[cfg(feature = "diagram-state")]
-use super::record::{DetailRecord, RecordWriter, sorted_map_entries, write_plain_record};
+pub(crate) mod state {
+    use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+    pub(crate) fn render_primary(
+        model: merman_model::families::state::StateTerminalView<'_>,
+        ctx: FamilyContext<'_>,
+    ) -> crate::Result<RenderedPrimary> {
+        let options = &ctx.policies.options;
+
+        merman_ascii_graph::render_state_model(
+            model,
+            options,
+            ctx.policies.layout.state,
+            &ctx.execution,
+        )
+        .map(RenderedPrimary::diagrammatic)
+    }
+
+    pub(crate) fn render_fallback(
+        model: merman_model::families::state::StateTerminalView<'_>,
+        ctx: FallbackContext<'_>,
+    ) -> crate::Result<String> {
+        let mut doc = ctx.reading()?;
+        if let Some(title) = ctx.family.source.title {
+            doc.title(title)?;
+        }
+        let arrow =
+            merman_ascii_core::primitives::Glyphs::new(&ctx.family.policies.options).solid_arrow;
+        let mut names = std::collections::HashMap::new();
+        for node in model.nodes().iter() {
+            let label = match node.shape {
+                "stateStart" => "start",
+                "stateEnd" => "end",
+                "divider" => "region",
+                _ => node
+                    .label
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(node.id),
+            };
+            names.insert(node.id, label);
+            doc.line(label)?;
+            if let Some(rows) = node.label.and_then(serde_json::Value::as_array) {
+                for row in rows.iter().filter_map(serde_json::Value::as_str) {
+                    doc.indented(1, row)?;
+                }
+            }
+        }
+        for edge in model.edges().iter() {
+            let from = names.get(edge.start).copied().unwrap_or(edge.start);
+            let to = names.get(edge.end).copied().unwrap_or(edge.end);
+            doc.line(&format!("{from} {arrow} {to} {}", edge.label))?;
+        }
+        doc.finish()
+    }
+}
+
+#[cfg(feature = "diagram-swimlane")]
+pub(crate) mod swimlane {
+    use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+    pub(crate) fn render_primary(
+        model: &merman_model::families::flowchart::FlowchartModel,
+        ctx: FamilyContext<'_>,
+    ) -> crate::Result<RenderedPrimary> {
+        let options = &ctx.policies.options;
+
+        merman_ascii_graph::render_flowchart_model(
+            model,
+            options,
+            ctx.policies.layout.flowchart,
+            &ctx.execution,
+        )
+        .map(RenderedPrimary::diagrammatic)
+    }
+
+    pub(crate) fn render_fallback(
+        model: &merman_model::families::flowchart::FlowchartModel,
+        ctx: FallbackContext<'_>,
+    ) -> crate::Result<String> {
+        super::read_flowchart(model, ctx)
+    }
+}
+
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(all(test, feature = "diagram-state"))]
+use super::record::sorted_map_entries;
+#[cfg(feature = "diagram-state")]
+#[cfg(test)]
+use super::record::{DetailRecord, RecordWriter, write_plain_record};
+#[cfg(test)]
 use super::record::{RecordPart, SemanticRecordWriter, write_record};
-use super::{AsciiDiagram, AsciiError, Result};
+use super::{AsciiError, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
+#[cfg(test)]
 use crate::resource::{AsciiResourceLimitId, ResourceContext};
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(test)]
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 
+#[cfg(test)]
 type Identities<'a> = HashMap<&'a str, String>;
 
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+fn read_flowchart(
+    model: &merman_model::families::flowchart::FlowchartModel,
+    ctx: merman_ascii_core::output::FallbackContext<'_>,
+) -> Result<String> {
+    let family = ctx.family.source.diagram_type;
+    let mut doc = ctx.reading()?;
+    let mut line = |text: &str| {
+        doc.line(text).map_err(|error| match error {
+            AsciiError::WidthOverflow {
+                max_width,
+                actual_width,
+                ..
+            } => AsciiError::FallbackUnavailable {
+                diagram_type: family.to_owned(),
+                max_width,
+                actual_width,
+            },
+            other => other,
+        })
+    };
+    line(&format!("family: {family}"))?;
+    if let Some(title) = ctx.family.source.title {
+        line(title)?;
+    }
+    for group in &model.subgraphs {
+        line(&group.title)?;
+        for member in &group.nodes {
+            line(&format!("  {member}"))?;
+        }
+    }
+    let resources = ctx
+        .family
+        .execution
+        .new_resource_context(merman_model::OperationPhase::Semantic);
+    resources
+        .charge_layout_work(resources.checked_work_add(model.nodes.len(), model.edges.len())?)?;
+    let mut labels = HashMap::new();
+    let mut names = HashMap::new();
+    for node in &model.nodes {
+        let label = model.node_label_source(node).unwrap_or(&node.id);
+        *names.entry(label).or_insert(0usize) += 1;
+        labels.insert(node.id.as_str(), label);
+    }
+    let mut degrees = HashMap::new();
+    let mut pairs = HashMap::new();
+    for edge in &model.edges {
+        *degrees.entry(&edge.from).or_insert(0usize) += 1;
+        *degrees.entry(&edge.to).or_insert(0usize) += 1;
+        *pairs.entry((&edge.from, &edge.to)).or_insert(0usize) += 1;
+    }
+    let repeated_pairs = pairs.len() != model.edges.len();
+    let mut display = HashMap::new();
+    let mut used = std::collections::HashSet::new();
+    for node in &model.nodes {
+        let label = labels[node.id.as_str()];
+        let degree = degrees.get(&node.id).copied().unwrap_or(0);
+        let compact = degree > 1 && (repeated_pairs || label.len() > ctx.max_width / 3);
+        let mut name = if compact || label.is_empty() {
+            node.id.clone()
+        } else {
+            label.to_owned()
+        };
+        if name != node.id && (names[label] > 1 || labels.contains_key(name.as_str())) {
+            name.push_str(&format!(" [{}]", node.id));
+        }
+        while (name != node.id && labels.contains_key(name.as_str())) || used.contains(&name) {
+            resources.charge_layout_work(name.len() + node.id.len() + 3)?;
+            name.push_str(&format!(" [{}]", node.id));
+        }
+        resources.charge_layout_work(name.len() + 1)?;
+        used.insert(name.clone());
+        if !node.is_subgraph_anchor() {
+            if compact && label != node.id {
+                line(&format!("{name}: {label}"))?;
+            } else if degree == 0 {
+                line(&name)?;
+            }
+        }
+        display.insert(node.id.as_str(), name);
+    }
+    for (index, edge) in model.edges.iter().enumerate() {
+        let mut caption = if pairs[&(&edge.from, &edge.to)] > 1 {
+            format!("E{}: ", index + 1)
+        } else {
+            String::new()
+        };
+        let from = display.get(edge.from.as_str()).unwrap_or(&edge.from);
+        let to = display.get(edge.to.as_str()).unwrap_or(&edge.to);
+        resources.charge_layout_work(from.len() + to.len())?;
+        let connector = if edge.arrow.is_empty() {
+            "-->"
+        } else {
+            edge.arrow.as_str()
+        };
+        caption.push_str(&format!("{from} {connector} {to}"));
+        if let Some(label) = model.edge_label_source(index, edge) {
+            caption.push_str(": ");
+            caption.push_str(label);
+        }
+        line(&caption)?;
+    }
+    doc.finish()
+}
+
+#[cfg(test)]
 pub(super) fn write_if_graph(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -31,6 +258,7 @@ pub(super) fn write_if_graph(
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(test)]
 fn write_flowchart(
     model: &merman_model::families::flowchart::FlowchartModel,
     source: AsciiSourceContext<'_>,
@@ -413,6 +641,7 @@ fn write_flowchart(
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(test)]
 fn write_flow_node_details(
     key: &str,
     node: &merman_model::families::flowchart::FlowNode,
@@ -465,6 +694,7 @@ fn write_flow_node_details(
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(test)]
 fn flow_marker_name(marker: merman_model::families::flowchart::FlowEdgeMarker) -> &'static str {
     use merman_model::families::flowchart::FlowEdgeMarker;
     match marker {
@@ -476,6 +706,7 @@ fn flow_marker_name(marker: merman_model::families::flowchart::FlowEdgeMarker) -
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(test)]
 fn flow_marker_glyph(
     marker: merman_model::families::flowchart::FlowEdgeMarker,
     start: bool,
@@ -491,6 +722,7 @@ fn flow_marker_glyph(
 }
 
 #[cfg(feature = "diagram-state")]
+#[cfg(test)]
 fn write_state(
     model: merman_model::families::state::StateTerminalView<'_>,
     source: AsciiSourceContext<'_>,
@@ -874,6 +1106,7 @@ fn write_state(
 }
 
 #[cfg(feature = "diagram-state")]
+#[cfg(test)]
 fn format_owner_scope(
     prefix: String,
     ids: &str,
@@ -890,6 +1123,7 @@ fn format_owner_scope(
     )
 }
 
+#[cfg(test)]
 fn append_graph_ids<'a>(
     mut line: String,
     ids: impl IntoIterator<Item = Result<&'a str>>,
@@ -904,6 +1138,7 @@ fn append_graph_ids<'a>(
     Ok(line)
 }
 
+#[cfg(test)]
 fn extend_graph_record(
     line: &mut String,
     parts: &[&str],
@@ -928,6 +1163,7 @@ fn extend_graph_record(
 }
 
 #[cfg(feature = "diagram-state")]
+#[cfg(test)]
 fn write_state_document_reference(
     scope: &str,
     doc_index: usize,
@@ -940,6 +1176,7 @@ fn write_state_document_reference(
 }
 
 #[cfg(feature = "diagram-state")]
+#[cfg(test)]
 fn state_statement_has_details(state: &merman_model::families::state::StateStatementState) -> bool {
     !state.classes.is_empty()
         || state
@@ -955,6 +1192,7 @@ fn state_statement_has_details(state: &merman_model::families::state::StateState
 }
 
 #[cfg(feature = "diagram-state")]
+#[cfg(test)]
 fn write_state_statement_details(
     state: &merman_model::families::state::StateStatementState,
     details: &mut DetailRecord<'_, '_>,
@@ -995,6 +1233,7 @@ fn write_state_statement_details(
     Ok(())
 }
 
+#[cfg(test)]
 fn append_direction(kind: &mut String, direction: Option<&str>, explicit: bool) {
     if let Some(direction) = direction {
         if explicit {
@@ -1005,6 +1244,7 @@ fn append_direction(kind: &mut String, direction: Option<&str>, explicit: bool) 
     }
 }
 
+#[cfg(test)]
 fn identity<'a>(identities: &'a Identities<'_>, id: &str) -> Result<&'a str> {
     identities
         .get(id)
@@ -1012,10 +1252,12 @@ fn identity<'a>(identities: &'a Identities<'_>, id: &str) -> Result<&'a str> {
         .ok_or_else(invalid_projection)
 }
 
+#[cfg(test)]
 fn authored_identity<'a>(identities: &'a Identities<'_>, id: &'a str) -> &'a str {
     identities.get(id).map_or(id, String::as_str)
 }
 
+#[cfg(test)]
 fn invalid_projection() -> AsciiError {
     AsciiError::UnsupportedFeature {
         diagram_type: "graph",

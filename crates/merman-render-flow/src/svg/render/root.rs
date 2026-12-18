@@ -3,7 +3,9 @@
 use crate::graph::{FlowchartClusterPass, FlowchartGraph, FlowchartGraphTimings, StepBadges};
 
 use super::super::edge_fill::FlowchartEdgeFillPlan;
-use super::super::paint::{FlowchartEdgeLabels, prepare_rough_edge_paths};
+use super::super::paint::FlowchartEdgeLabels;
+#[cfg(feature = "rough-svg")]
+use super::super::paint::prepare_rough_edge_paths;
 use super::super::render_input::FlowchartRenderEdgeRef;
 use super::super::*;
 use super::cluster::render_flowchart_cluster_pass;
@@ -119,7 +121,11 @@ impl FlowchartRootPaint<'_, '_> {
     }
 
     pub(crate) fn prepare_edges(&mut self, edges: &[FlowchartRenderEdgeRef<'_>]) -> Result<()> {
+        #[cfg(not(feature = "rough-svg"))]
+        let _ = edges;
+        #[cfg(feature = "rough-svg")]
         prepare_rough_edge_paths(self.ctx, edges, self.edge_cache)?;
+        #[cfg(feature = "rough-svg")]
         if self.ctx.hand_drawn_seed.seed().may_use_math_random() {
             self.edge_labels
                 .update(self.ctx, self.hierarchy_plan, self.edge_cache, edges)?;

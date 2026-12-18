@@ -24,6 +24,7 @@ fn request(context: NativeFontContext) -> SvgRequest {
             .unwrap(),
         ..Default::default()
     }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
 }
 
 fn render(renderer: &Renderer, source: &str, request: SvgRequest) -> SvgOutput {
@@ -37,6 +38,7 @@ fn render(renderer: &Renderer, source: &str, request: SvgRequest) -> SvgOutput {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn native_requirement_rejects_retained_font_shorthand_before_measurement() {
     let request = request(context());
     for (style, property) in [

@@ -22,15 +22,26 @@ use {
         feature = "diagram-swimlane"
     )
 ))]
+use kurbo::{Affine, BezPath};
+
+#[cfg(feature = "rough-svg")]
+#[cfg(all(
+    feature = "canonical-edge-paint",
+    any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    )
+))]
 use {
     crate::node_body::NodeBodyGeometry,
-    kurbo::{Affine, BezPath},
     merman_render_core::rough_svg::paths::{
         RoughGeometryTarget, RoughHachure, RoughPathPair, prepare_hachure_svg_path,
         roughjs_prepare_pinned_stroke,
     },
 };
 
+#[cfg(feature = "rough-svg")]
 #[cfg(all(
     feature = "canonical-edge-paint",
     any(
@@ -192,6 +203,7 @@ impl CylinderBody {
     }
 
     #[cfg(feature = "canonical-edge-paint")]
+    #[cfg(feature = "rough-svg")]
     pub(crate) fn advance_rough_geometry(&self, geometry: NodeBodyGeometry<'_>) {
         let target = RoughGeometryTarget::Query;
         let _ = prepare_body_paths(&geometry, target, &self.outer_path());
@@ -208,9 +220,11 @@ impl CylinderBody {
     pub fn write(
         self,
         out: &mut impl SvgOutput,
-        #[cfg_attr(not(feature = "canonical-edge-paint"), allow(unused_mut))] mut svg: NodeBodySvg<
-            '_,
-        >,
+        #[cfg_attr(
+            not(all(feature = "canonical-edge-paint", feature = "rough-svg")),
+            allow(unused_mut)
+        )]
+        mut svg: NodeBodySvg<'_>,
         security_level_loose: bool,
     ) {
         let translation = self.translation();
@@ -220,6 +234,7 @@ impl CylinderBody {
                 security_level_loose.then_some(self.ry)
             }
         };
+        #[cfg(feature = "rough-svg")]
         #[cfg(feature = "canonical-edge-paint")]
         if svg.geometry.hand_drawn && svg.rough_backing.is_some() {
             let body = self.outer_path();
@@ -324,6 +339,7 @@ impl CylinderBody {
     }
 
     #[cfg(feature = "canonical-edge-paint")]
+    #[cfg(feature = "rough-svg")]
     fn rim_paths(&self) -> String {
         if matches!(self.shape, CylinderShape::Horizontal) {
             return format!(
@@ -344,6 +360,7 @@ impl CylinderBody {
     }
 
     #[cfg(feature = "canonical-edge-paint")]
+    #[cfg(feature = "rough-svg")]
     fn vertical_rim(&self, y: f64) -> String {
         format!(
             "M0,{} a{},{} 0,0,0 {},0",
@@ -363,6 +380,7 @@ impl CylinderBody {
         feature = "diagram-swimlane"
     )
 ))]
+#[cfg(feature = "rough-svg")]
 fn prepare_body_paths(
     geometry: &NodeBodyGeometry<'_>,
     target: RoughGeometryTarget,
@@ -387,6 +405,7 @@ fn prepare_body_paths(
         feature = "diagram-swimlane"
     )
 ))]
+#[cfg(feature = "rough-svg")]
 fn write_hand_drawn_cylinder(
     out: &mut impl SvgOutput,
     svg: &mut NodeBodySvg<'_>,

@@ -208,6 +208,7 @@ pub struct IndexedFlowNode {
     pub constraint: Option<TextRef>,
     pub asset_width: Option<f64>,
     pub asset_height: Option<f64>,
+    pub pin: Option<(f64, f64)>,
     pub classes: Vec<TextRef>,
     pub styles: Vec<TextRef>,
     pub link: IndexedFlowNodeLink,
@@ -387,6 +388,9 @@ impl IndexedFlowchart {
             .iter()
             .map(|node| {
                 let id = text.get(node.id);
+                if let Some(pin) = node.pin {
+                    label_sources.insert_node_pin(id.to_owned(), pin);
+                }
                 self.project_label_sources(
                     FlowchartLabelSourceOwner::Node(id),
                     node.label_sources,

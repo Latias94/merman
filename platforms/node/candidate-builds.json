@@ -11,6 +11,8 @@
       "layout-elk",
       "layout-shoal",
       "math",
+      "parity-svg",
+      "rough-svg",
       "svg"
     ]
   },
@@ -97,6 +99,7 @@
       "info",
       "ishikawa",
       "journey",
+      "json",
       "kanban",
       "mindmap",
       "packet",

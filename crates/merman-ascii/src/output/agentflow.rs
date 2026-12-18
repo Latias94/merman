@@ -1,34 +1,164 @@
-//! Complete Agentflow reading records over the borrowed canonical model.
-//!
-//! Reading keys belong to source-ordered declarations, rather than authored IDs. Shared IDs
-//! retain every node, flow, and connector identity; references disclose all matching records.
-//! Containment and edges remain authored, including cycles, hidden members, and internal edges
-//! of collapsed flows.
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
 
+pub(crate) fn render_primary(
+    model: &merman_model::families::agentflow::AgentflowDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    use merman_ascii_graph::AgentflowOverview;
+    let diagram = match merman_ascii_graph::render_agentflow_overview(
+        model,
+        options,
+        ctx.policies.layout.agentflow,
+        ctx.source.title.is_some(),
+        ctx.execution,
+    )? {
+        AgentflowOverview::SpatialOnly(text) | AgentflowOverview::SpatialWithRecords(text) => {
+            Some(text)
+        }
+        AgentflowOverview::RecordsOnly => None,
+    };
+    if let Some(mut text) = diagram {
+        if let Some(title) = ctx
+            .source
+            .title
+            .or(model.title.as_deref())
+            .filter(|title| !title.is_empty())
+        {
+            let mut heading = ctx.reading(usize::MAX)?;
+            heading.title(title)?;
+            let mut prefix = heading.finish()?;
+            let resources = ctx
+                .execution
+                .new_resource_context(merman_model::OperationPhase::Emit);
+            if options.color_mode == crate::AsciiColorMode::Html {
+                prefix = crate::safe_text::encode_safe_html_document(&prefix, &resources)?;
+            }
+            let mut output = crate::resource::CheckedOutput::new(&resources);
+            output.push_str(&prefix)?;
+            output.push_char('\n')?;
+            output.push_str(&text)?;
+            text = output.finish();
+        }
+        return Ok(RenderedPrimary::diagrammatic(text));
+    }
+    ctx.reading_primary(80, |width| reading(model, ctx, width))
+}
+
+pub(crate) fn render_fallback(
+    model: &merman_model::families::agentflow::AgentflowDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    reading(model, ctx.family, ctx.max_width)?.finish()
+}
+
+fn reading<'a>(
+    model: &merman_model::families::agentflow::AgentflowDiagramModel,
+    ctx: FamilyContext<'a>,
+    width: usize,
+) -> crate::Result<merman_ascii_core::reading::ReadingDoc<'a>> {
+    let mut doc = ctx.reading(width)?;
+    if let Some(title) = ctx.source.title.or(model.title.as_deref()) {
+        doc.title(title)?;
+    }
+    let arrow = merman_ascii_core::primitives::Glyphs::new(&ctx.policies.options).solid_arrow;
+    for group in &model.sub_graphs {
+        doc.line(group.title.as_deref().unwrap_or(&group.id))?;
+        for member in &group.nodes {
+            doc.indented(1, member)?;
+        }
+    }
+    for node in &model.vertices {
+        let role = match node.vertex_kind {
+            AgentflowVertexKind::Task => "task",
+            AgentflowVertexKind::Tool => "tool",
+            AgentflowVertexKind::Action => "action",
+            AgentflowVertexKind::Refdoc => "reference",
+            AgentflowVertexKind::Input => "input",
+            AgentflowVertexKind::Decision => "decision",
+            AgentflowVertexKind::Connector => "connector",
+        };
+        doc.line(&format!(
+            "{} [{role}] {}",
+            node.id,
+            node.label.as_deref().unwrap_or_default()
+        ))?;
+        for (key, value) in &node.metadata {
+            if key != "shape" {
+                doc.property(1, key, value)?;
+            }
+        }
+    }
+    for connector in &model.connectors {
+        doc.line(&format!(
+            "{} [connector] {}",
+            connector.id,
+            connector.title.as_deref().unwrap_or_default()
+        ))?;
+    }
+    for edge in &model.edges {
+        let glyph = match edge.edge_semantic {
+            AgentflowEdgeSemantic::Sequence => arrow,
+            AgentflowEdgeSemantic::Reference => "-.-",
+            AgentflowEdgeSemantic::Failure => "--x",
+        };
+        doc.line(&format!(
+            "{} {glyph} {} {}",
+            edge.start,
+            edge.end,
+            edge.label.as_deref().unwrap_or_default()
+        ))?;
+        if edge.is_user_defined_id
+            && let Some(id) = &edge.id
+        {
+            doc.indented(1, &format!("id: {id}"))?;
+        }
+        for (key, value) in &edge.metadata {
+            doc.property(1, key, value)?;
+        }
+    }
+    for diagnostic in &model.diagnostics {
+        doc.line(&diagnostic.message)?;
+    }
+    Ok(doc)
+}
+
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(test)]
 use super::record::{
     RecordPart, RecordWriter, SemanticRecordWriter, sorted_map_entries, write_plain_record,
     write_record,
 };
-use super::{AsciiDiagram, AsciiError, Result};
+#[cfg(test)]
+use super::{AsciiError, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
+#[cfg(test)]
 use crate::resource::ResourceContext;
-use merman_model::families::agentflow::{
-    AgentflowAuthoredStyles, AgentflowDiagramModel, AgentflowEdgeSemantic, AgentflowVertexKind,
-};
+#[cfg(test)]
+use merman_model::families::agentflow::{AgentflowAuthoredStyles, AgentflowDiagramModel};
+use merman_model::families::agentflow::{AgentflowEdgeSemantic, AgentflowVertexKind};
+#[cfg(test)]
 use serde::Serialize;
+#[cfg(test)]
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg(test)]
 struct ReadingKey {
     prefix: char,
     number: usize,
 }
 
+#[cfg(test)]
 struct Identities<'a> {
     by_id: HashMap<&'a str, Vec<ReadingKey>>,
     resources: ResourceContext,
 }
 
+#[cfg(test)]
 pub(super) fn write_if_agentflow(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -217,6 +347,7 @@ pub(super) fn write_if_agentflow(
     Ok(true)
 }
 
+#[cfg(test)]
 fn write_authored(
     authored: &AgentflowAuthoredStyles,
     lines: &mut SemanticRecordWriter<'_>,
@@ -236,6 +367,7 @@ fn write_authored(
     })
 }
 
+#[cfg(test)]
 fn write_authored_map<V: Serialize>(
     name: &str,
     map: &HashMap<String, V>,
@@ -259,6 +391,7 @@ fn write_authored_map<V: Serialize>(
     Ok(())
 }
 
+#[cfg(test)]
 impl<'a> Identities<'a> {
     fn new(model: &'a AgentflowDiagramModel, lines: &SemanticRecordWriter<'_>) -> Result<Self> {
         let resources = lines.semantic_resources.clone();
@@ -355,6 +488,7 @@ impl<'a> Identities<'a> {
     }
 }
 
+#[cfg(test)]
 fn allocation_failed() -> AsciiError {
     AsciiError::allocation_failed("ascii_semantic_fallback")
 }

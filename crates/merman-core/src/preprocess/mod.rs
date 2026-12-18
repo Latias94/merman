@@ -62,10 +62,8 @@ use crate::{
     diagram::CapturedPanic,
 };
 use merman_core_preprocess::SourceEdit;
+pub(crate) use merman_core_preprocess::directives::DirectiveRecoveryMode;
 use merman_core_preprocess::directives::directive_blocks_controlled;
-pub(crate) use merman_core_preprocess::directives::{
-    DirectiveRecoveryMode, directive_removal_ranges_controlled,
-};
 pub use merman_core_preprocess::frontmatter::{
     FrontmatterBlock, FrontmatterBlockLocation, FrontmatterByteSpan,
     locate_frontmatter_block_controlled, split_frontmatter_block,
@@ -83,6 +81,7 @@ pub use unavailable_yaml::{
 };
 #[cfg(not(feature = "source-config"))]
 mod unavailable_yaml;
+use crate::CompatibilityPolicy;
 use merman_core_preprocess::text::{
     PreprocessMarkers, cleanup_text_controlled, encode_mermaid_entities_like_upstream_controlled,
     trim_source_start_controlled,
@@ -169,6 +168,44 @@ struct LocalConfigKeyEvidence {
     rewrite_safe: bool,
 }
 
+#[derive(Clone, Copy)]
+struct PreprocessPolicy {
+    compatibility: CompatibilityPolicy,
+    directive_recovery: DirectiveRecoveryMode,
+    #[cfg_attr(not(feature = "source-config"), allow(dead_code))]
+    reject_yaml_anchors: bool,
+}
+
+impl PreprocessPolicy {
+    fn new(
+        compatibility: CompatibilityPolicy,
+        recovery: DirectiveRecoveryMode,
+        site: &MermaidConfig,
+        control: &OperationControl,
+    ) -> Self {
+        Self {
+            compatibility,
+            directive_recovery: versioned_directive_recovery(compatibility, recovery),
+            reject_yaml_anchors: crate::config::compatibility::reject_yaml_anchors(
+                compatibility,
+                site,
+                control,
+            ),
+        }
+    }
+}
+
+pub(crate) fn versioned_directive_recovery(
+    policy: CompatibilityPolicy,
+    requested: DirectiveRecoveryMode,
+) -> DirectiveRecoveryMode {
+    if policy.is_mermaid_13() {
+        DirectiveRecoveryMode::RecoverLine
+    } else {
+        requested
+    }
+}
+
 impl PreprocessResult<'_> {
     pub fn code(&self) -> &str {
         self.source.text()
@@ -209,6 +246,11 @@ pub(crate) fn select_family_parser_source_controlled<'source>(
     control: &OperationControl,
 ) -> OperationControlResult<PreprocessedSource<'source>> {
     control.checkpoint()?;
+    if diagram_type == "json"
+        && let Some(with_comments) = with_comments
+    {
+        return Ok(with_comments);
+    }
     if matches!(diagram_type, "agentflow" | "eventmodeling")
         && let Some(mut with_comments) = with_comments
     {
@@ -234,12 +276,16 @@ pub(crate) fn select_family_parser_source_controlled<'source>(
 pub(crate) fn preprocess_builtin_semantic_controlled<'source>(
     input: &'source str,
     diagram_type: Option<&str>,
+    policy: CompatibilityPolicy,
+    site: &MermaidConfig,
     control: &OperationControl,
 ) -> OperationControlResult<Result<PreprocessResult<'source>>> {
     preprocess_builtin_semantic_with_directive_recovery_controlled(
         input,
         diagram_type,
         DirectiveRecoveryMode::Strict,
+        policy,
+        site,
         control,
     )
 }
@@ -248,17 +294,19 @@ pub(crate) fn preprocess_builtin_semantic_with_directive_recovery_controlled<'so
     input: &'source str,
     diagram_type: Option<&str>,
     directive_recovery: DirectiveRecoveryMode,
+    policy: CompatibilityPolicy,
+    site: &MermaidConfig,
     control: &OperationControl,
 ) -> OperationControlResult<Result<PreprocessResult<'source>>> {
     let detector = |text: &str, control: &OperationControl| {
-        Ok(crate::detect::detect_builtin_controlled(text, control)?.map(|fact| fact.id))
+        Ok(crate::detect::detect_builtin_controlled(text, policy, control)?.map(|fact| fact.id))
     };
     Ok(preprocess_source_capture_controlled(
         input,
         &detector,
         &|_| false,
         diagram_type,
-        directive_recovery,
+        PreprocessPolicy::new(policy, directive_recovery, site, control),
         #[cfg(feature = "editor-facts")]
         SourceConfigCaptureMode::Omit,
         control,
@@ -271,17 +319,19 @@ pub(crate) fn preprocess_builtin_semantic_with_evidence_controlled<'source>(
     input: &'source str,
     diagram_type: Option<&str>,
     editor_demand: crate::family::EditorFactsDemand,
+    policy: CompatibilityPolicy,
+    site: &MermaidConfig,
     control: &OperationControl,
 ) -> OperationControlResult<PreprocessCaptureOutcome<'source>> {
     let detector = |text: &str, control: &OperationControl| {
-        Ok(crate::detect::detect_builtin_controlled(text, control)?.map(|fact| fact.id))
+        Ok(crate::detect::detect_builtin_controlled(text, policy, control)?.map(|fact| fact.id))
     };
     preprocess_source_capture_controlled(
         input,
         &detector,
         &|_| false,
         diagram_type,
-        DirectiveRecoveryMode::RecoverLine,
+        PreprocessPolicy::new(policy, DirectiveRecoveryMode::RecoverLine, site, control),
         if editor_demand.captures_rich() {
             SourceConfigCaptureMode::Collect
         } else {
@@ -296,7 +346,7 @@ fn preprocess_source_capture_controlled<'source>(
     detector: &DiagramTypeDetector<'_>,
     admits_extension: &dyn Fn(&str) -> bool,
     diagram_type: Option<&str>,
-    directive_recovery: DirectiveRecoveryMode,
+    policy: PreprocessPolicy,
     #[cfg(feature = "editor-facts")] capture_mode: SourceConfigCaptureMode,
     control: &OperationControl,
 ) -> OperationControlResult<PreprocessCaptureOutcome<'source>> {
@@ -312,11 +362,21 @@ fn preprocess_source_capture_controlled<'source>(
     // The cleanup passes add only newlines and single quotes. Later config and comment
     // removal passes delete text, so the original marker set covers all of their inputs.
     let markers = PreprocessMarkers::scan(input, control)?;
-    if cleanup_text_controlled(source.mapped_mut(), markers, control)? {
+    let raw_json_source = diagram_type == Some("json")
+        || (diagram_type.is_none()
+            && policy.compatibility.is_mermaid_13()
+            && looks_like_json_diagram_controlled(source.text(), control)?);
+    let cleanup_markers = if raw_json_source {
+        markers.without(PreprocessMarkers::TAG_OPEN)
+    } else {
+        markers
+    };
+    if cleanup_text_controlled(source.mapped_mut(), cleanup_markers, control)? {
         source.set_first_line_column_offset(1);
     }
     let frontmatter = process_frontmatter_controlled(
         source.text(),
+        policy,
         &|key| diagram_type == Some(key) || admits_extension(key),
         #[cfg(feature = "editor-facts")]
         capture_mode,
@@ -327,7 +387,7 @@ fn preprocess_source_capture_controlled<'source>(
         frontmatter,
         detector,
         diagram_type,
-        directive_recovery,
+        policy,
         #[cfg(feature = "editor-facts")]
         capture_mode,
         control,
@@ -339,7 +399,7 @@ fn finish_source_capture_controlled<'source>(
     frontmatter: FrontmatterCapture,
     detector: &DiagramTypeDetector<'_>,
     diagram_type: Option<&str>,
-    directive_recovery: DirectiveRecoveryMode,
+    policy: PreprocessPolicy,
     #[cfg(feature = "editor-facts")] capture_mode: SourceConfigCaptureMode,
     control: &OperationControl,
 ) -> OperationControlResult<PreprocessCaptureOutcome<'source>> {
@@ -377,7 +437,6 @@ fn finish_source_capture_controlled<'source>(
             }
         }
     }
-    let frontmatter_len = frontmatter.full.map_or(0, |full| full.end);
     let mut first_error = None;
     let (title, mut frontmatter_config, mut grid_source) = match frontmatter.result {
         Ok(processed) => {
@@ -421,22 +480,31 @@ fn finish_source_capture_controlled<'source>(
             });
         }
     };
-    if frontmatter_len > 0 {
+    if let Some(full) = frontmatter.full {
         #[cfg(feature = "editor-facts")]
         if capture_editor_evidence {
-            let expected_end = editor_evidence_line_end(source.text(), frontmatter_len);
+            let expected_end = editor_evidence_line_end(source.text(), full.end);
             source.record_global_expected_syntax(
                 EditorExpectedSyntaxKind::Frontmatter,
-                SourceSpan::new(0, expected_end),
+                SourceSpan::new(full.start, expected_end),
             );
         }
-        source.record_frontmatter_removal(frontmatter_len);
-        source.apply_edits(vec![SourceEdit::delete(0..frontmatter_len)], control)?;
+        source.record_frontmatter_removal(full.start..full.end);
+        source.apply_edits(vec![SourceEdit::delete(full.start..full.end)], control)?;
     }
 
     control.checkpoint()?;
+    let is_json_after_fm = diagram_type == Some("json")
+        || (diagram_type.is_none()
+            && policy.compatibility.is_mermaid_13()
+            && first_diagram_header_is_json_controlled(source.text(), control)?);
     let directive_blocks = if markers.contains(PreprocessMarkers::PERCENT) {
-        directive_blocks_controlled(source.text(), directive_recovery, control)?
+        let scan_text = if is_json_after_fm {
+            &source.text()[..json_preamble_limit_controlled(source.text(), control)?]
+        } else {
+            source.text()
+        };
+        directive_blocks_controlled(scan_text, policy.directive_recovery, control)?
     } else {
         Vec::new()
     };
@@ -446,7 +514,7 @@ fn finish_source_capture_controlled<'source>(
         directive_blocks,
         #[cfg(feature = "editor-facts")]
         capture_mode,
-        first_error.is_none(),
+        first_error.is_none().then_some(policy.compatibility),
         if diagram_type.is_some() {
             GridInitDetection::KnownType
         } else {
@@ -568,7 +636,7 @@ fn finish_source_capture_controlled<'source>(
     // These families opt into Mermaid's comment-preserving parser input. Keep the existing
     // edit map with that buffer so editor byte spans and domain lexer positions remain distinct.
     let preserve_comments = match diagram_type {
-        Some(diagram_type) => matches!(diagram_type, "agentflow" | "eventmodeling"),
+        Some(diagram_type) => matches!(diagram_type, "agentflow" | "eventmodeling" | "json"),
         None => {
             let header = source
                 .text()
@@ -578,6 +646,7 @@ fn finish_source_capture_controlled<'source>(
                 .unwrap_or("");
             crate::detect::detector_agentflow(header)
                 || crate::detect::detector_eventmodeling(header)
+                || (policy.compatibility.is_mermaid_13() && crate::detect::detector_json(header))
         }
     };
     let with_comments = preserve_comments.then(|| source.clone());
@@ -615,6 +684,129 @@ fn finish_source_capture_controlled<'source>(
         #[cfg(feature = "editor-facts")]
         source_config,
     })
+}
+
+fn looks_like_json_diagram_controlled(
+    input: &str,
+    control: &OperationControl,
+) -> OperationControlResult<bool> {
+    let text = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let mut fm_indent: Option<usize> = None;
+    let mut saw_frontmatter = false;
+    let mut in_directive = false;
+    for (line_no, raw_line) in text.lines().enumerate() {
+        if line_no.is_multiple_of(64) {
+            control.checkpoint()?;
+        }
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = line.trim();
+        let lead_indent = line.len() - line.trim_start().len();
+        if let Some(open_indent) = fm_indent {
+            if lead_indent == open_indent && line[open_indent..].trim_end() == "---" {
+                fm_indent = None;
+            }
+            continue;
+        }
+        if in_directive {
+            if trimmed.contains("}%%") {
+                in_directive = false;
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("%%{") {
+            if !rest.contains("}%%") {
+                in_directive = true;
+            }
+            continue;
+        }
+        if trimmed.starts_with("%%") {
+            continue;
+        }
+        if !saw_frontmatter && trimmed == "---" {
+            fm_indent = Some(lead_indent);
+            saw_frontmatter = true;
+            continue;
+        }
+        return Ok(crate::detect::detector_json(trimmed));
+    }
+    Ok(false)
+}
+
+fn first_diagram_header_is_json_controlled(
+    text: &str,
+    control: &OperationControl,
+) -> OperationControlResult<bool> {
+    let mut in_directive = false;
+    for (line_no, raw_line) in text.lines().enumerate() {
+        if line_no.is_multiple_of(64) {
+            control.checkpoint()?;
+        }
+        let trimmed = raw_line.trim();
+        if in_directive {
+            if trimmed.contains("}%%") {
+                in_directive = false;
+            }
+            continue;
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("%%{") {
+            if !rest.contains("}%%") {
+                in_directive = true;
+            }
+            continue;
+        }
+        if trimmed.starts_with("%%") {
+            continue;
+        }
+        return Ok(crate::detect::detector_json(trimmed));
+    }
+    Ok(false)
+}
+
+fn json_preamble_limit_controlled(
+    text: &str,
+    control: &OperationControl,
+) -> OperationControlResult<usize> {
+    #[cfg(feature = "diagram-json")]
+    {
+        merman_core_structured::json::json_preamble_end_byte_controlled(text, control)
+    }
+    #[cfg(not(feature = "diagram-json"))]
+    {
+        let mut offset = 0usize;
+        let mut in_directive = false;
+        for (line_no, raw_line) in text.split_inclusive('\n').enumerate() {
+            if line_no.is_multiple_of(64) {
+                control.checkpoint()?;
+            }
+            let trimmed = raw_line.trim();
+            if in_directive {
+                offset += raw_line.len();
+                if trimmed.contains("}%%") {
+                    in_directive = false;
+                }
+                continue;
+            }
+            if let Some(rest) = trimmed.strip_prefix("%%{") {
+                offset += raw_line.len();
+                if !rest.contains("}%%") {
+                    in_directive = true;
+                }
+                continue;
+            }
+            if trimmed.is_empty() || trimmed.starts_with("%%") {
+                offset += raw_line.len();
+                continue;
+            }
+            return Ok(offset + raw_line.len());
+        }
+        Ok(text.len())
+    }
 }
 
 pub fn diagram_config_key_for_type(diagram_type: &str) -> &str {

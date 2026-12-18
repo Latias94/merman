@@ -379,9 +379,19 @@ pub(crate) enum GraphGroupKind {
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GraphGroupStyle {
+    pub(super) border_title: bool,
     pub(super) title: Option<AsciiRgb>,
     pub(super) border: Option<AsciiRgb>,
     pub(super) background: Option<AsciiRgb>,
+}
+
+impl GraphGroupStyle {
+    pub(crate) fn with_border_title(self) -> Self {
+        Self {
+            border_title: true,
+            ..self
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

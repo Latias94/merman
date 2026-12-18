@@ -2,8 +2,9 @@ mod capability;
 pub(crate) mod native_typography;
 mod preparation;
 
-pub use capability::{RenderCapabilityPlan, plan_render, supports_diagram_type};
 #[doc(hidden)]
+pub use capability::parsed_render_requires_math;
+pub use capability::{RenderCapabilityPlan, plan_render, supports_diagram_type};
 pub use capability::{has_edge_geometry, plan_render_with_options, validate_layout_options};
 
 use crate::environment::{RenderSession, RenderSessionReport};
@@ -89,12 +90,44 @@ pub fn validate_svg_output_profile(
         cfg!(feature = "diagram-git-graph") && family == Some(DiagramFamilyId::GIT_GRAPH);
     let journey = cfg!(feature = "diagram-journey") && family == Some(DiagramFamilyId::JOURNEY);
     let c4 = cfg!(feature = "diagram-c4") && family == Some(DiagramFamilyId::C4);
+    let swimlane = cfg!(feature = "diagram-swimlane") && family == Some(DiagramFamilyId::SWIMLANE);
+    let block = cfg!(feature = "diagram-block") && family == Some(DiagramFamilyId::BLOCK);
+    let mindmap = cfg!(feature = "diagram-mindmap") && family == Some(DiagramFamilyId::MINDMAP);
+    let architecture = cfg!(all(
+        feature = "diagram-architecture",
+        feature = "layout-shoal-flat"
+    )) && family == Some(DiagramFamilyId::ARCHITECTURE);
+    let requirement =
+        cfg!(feature = "diagram-requirement") && family == Some(DiagramFamilyId::REQUIREMENT);
+    let usecase = cfg!(feature = "diagram-usecase") && family == Some(DiagramFamilyId::USECASE);
+    let json = cfg!(feature = "diagram-json") && family == Some(DiagramFamilyId::JSON);
+    let info = cfg!(feature = "diagram-info") && family == Some(DiagramFamilyId::INFO);
+    let cynefin = cfg!(feature = "diagram-cynefin") && family == Some(DiagramFamilyId::CYNEFIN);
+    let event_modeling =
+        cfg!(feature = "diagram-event-modeling") && family == Some(DiagramFamilyId::EVENT_MODELING);
+    let ishikawa = cfg!(feature = "diagram-ishikawa") && family == Some(DiagramFamilyId::ISHIKAWA);
+    let sankey = cfg!(feature = "diagram-sankey") && family == Some(DiagramFamilyId::SANKEY);
+    let wardley = cfg!(feature = "diagram-wardley") && family == Some(DiagramFamilyId::WARDLEY);
+    let venn = cfg!(feature = "diagram-venn") && family == Some(DiagramFamilyId::VENN);
+    let zenuml = cfg!(feature = "diagram-zenuml") && family == Some(DiagramFamilyId::ZENUML);
     if cfg!(feature = "native-compact")
         && (sequence
             || flowchart
             || agentflow
-            || (graph_layout && (class || state))
-            || er
+            || swimlane
+            || (graph_layout && (class || state || er || requirement || usecase))
+            || block
+            || mindmap
+            || architecture
+            || json
+            || info
+            || cynefin
+            || event_modeling
+            || ishikawa
+            || sankey
+            || wardley
+            || venn
+            || zenuml
             || kanban
             || packet
             || quadrant
@@ -160,7 +193,10 @@ pub(crate) fn compact_family_unavailable() -> Error {
     }
 }
 
-#[cfg(feature = "diagram-packet")]
+#[cfg(any(
+    feature = "diagram-packet",
+    all(feature = "diagram-mindmap", feature = "layout-shoal")
+))]
 fn native_canvas_padding(session: &RenderSession) -> f64 {
     session
         .native_theme()
@@ -212,6 +248,7 @@ pub enum RenderFamilyKind {
     XyChart,
     GitGraph,
     TreeView,
+    Json,
     Ishikawa,
     EventModeling,
     Venn,
@@ -251,6 +288,7 @@ impl RenderFamilyKind {
             DiagramFamilyId::XY_CHART => RenderFamilyKind::XyChart,
             DiagramFamilyId::GIT_GRAPH => RenderFamilyKind::GitGraph,
             DiagramFamilyId::TREE_VIEW => RenderFamilyKind::TreeView,
+            DiagramFamilyId::JSON => RenderFamilyKind::Json,
             DiagramFamilyId::ISHIKAWA => RenderFamilyKind::Ishikawa,
             DiagramFamilyId::EVENT_MODELING => RenderFamilyKind::EventModeling,
             DiagramFamilyId::VENN => RenderFamilyKind::Venn,
@@ -293,6 +331,7 @@ impl RenderFamilyKind {
             Self::XyChart => "xychart",
             Self::GitGraph => "gitGraph",
             Self::TreeView => "treeView",
+            Self::Json => "json",
             Self::Ishikawa => "ishikawa",
             Self::EventModeling => "eventmodeling",
             Self::Venn => "venn",
@@ -767,6 +806,7 @@ impl<'parsed> VennFamilyArtifact<'parsed> {
 pub(crate) struct BlockFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::block::BlockDiagramRenderModel, BlockDiagramLayout>,
     prepared_labels: crate::block::BlockPreparedLabels,
+    #[cfg_attr(not(feature = "parity-svg"), allow(dead_code))]
     node_bindings: crate::block::BlockNodeBindings,
     edge_routes: crate::block::BlockEdgeRoutes,
     typography_theme: crate::block::BlockTypographyThemePlan,
@@ -788,6 +828,7 @@ impl<'parsed> BlockFamilyArtifact<'parsed> {
         &self.typography_theme
     }
 
+    #[cfg(feature = "parity-svg")]
     pub(crate) const fn node_bindings(&self) -> &crate::block::BlockNodeBindings {
         &self.node_bindings
     }
@@ -847,6 +888,7 @@ impl<'parsed> RailroadFamilyArtifact<'parsed> {
 #[derive(Debug)]
 pub(crate) struct ErrorFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::error::ErrorDiagramModel, ErrorDiagramLayout>,
+    #[cfg_attr(not(feature = "parity-svg"), allow(dead_code))]
     typography_theme: crate::error::ErrorTypographyThemePlan,
 }
 
@@ -857,6 +899,7 @@ impl<'parsed> ErrorFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(feature = "parity-svg")]
     pub(crate) const fn typography_theme(&self) -> &crate::error::ErrorTypographyThemePlan {
         &self.typography_theme
     }
@@ -1304,6 +1347,8 @@ pub(crate) enum BuiltinFamilyArtifact<'parsed> {
     GitGraph(Box<GitGraphFamilyArtifact<'parsed>>),
     #[cfg(feature = "diagram-tree-view")]
     TreeView(Box<TreeViewFamilyArtifact<'parsed>>),
+    #[cfg(feature = "diagram-json")]
+    Json(Box<FamilyPair<&'parsed diagrams::json::JsonDiagramModel, JsonDiagramLayout>>),
     #[cfg(feature = "diagram-ishikawa")]
     Ishikawa(Box<IshikawaFamilyArtifact<'parsed>>),
     #[cfg(feature = "diagram-event-modeling")]
@@ -1443,6 +1488,8 @@ enum LayoutProjection<'a> {
     GitGraphDiagram(&'a GitGraphDiagramLayout),
     #[cfg(feature = "diagram-tree-view")]
     TreeViewDiagram(&'a TreeViewDiagramLayout),
+    #[cfg(feature = "diagram-json")]
+    JsonDiagram(&'a JsonDiagramLayout),
     #[cfg(feature = "diagram-ishikawa")]
     IshikawaDiagram(&'a IshikawaDiagramLayout),
     #[cfg(feature = "diagram-event-modeling")]
@@ -1528,6 +1575,8 @@ impl BuiltinFamilyArtifact<'_> {
             Self::GitGraph(_) => DiagramFamilyId::GIT_GRAPH,
             #[cfg(feature = "diagram-tree-view")]
             Self::TreeView(_) => DiagramFamilyId::TREE_VIEW,
+            #[cfg(feature = "diagram-json")]
+            Self::Json(_) => DiagramFamilyId::JSON,
             #[cfg(feature = "diagram-ishikawa")]
             Self::Ishikawa(_) => DiagramFamilyId::ISHIKAWA,
             #[cfg(feature = "diagram-event-modeling")]
@@ -1758,6 +1807,8 @@ impl BuiltinFamilyArtifact<'_> {
                     .pair
                     .compatibility_json(metadata, output_context, &control)
             }
+            #[cfg(feature = "diagram-json")]
+            Self::Json(pair) => pair.compatibility_json(metadata, output_context, &control),
             #[cfg(feature = "diagram-ishikawa")]
             Self::Ishikawa(artifact) => {
                 artifact
@@ -1862,6 +1913,8 @@ impl BuiltinFamilyArtifact<'_> {
             Self::GitGraph(artifact) => LayoutProjection::GitGraphDiagram(artifact.pair.layout()),
             #[cfg(feature = "diagram-tree-view")]
             Self::TreeView(artifact) => LayoutProjection::TreeViewDiagram(artifact.pair.layout()),
+            #[cfg(feature = "diagram-json")]
+            Self::Json(pair) => LayoutProjection::JsonDiagram(pair.layout()),
             #[cfg(feature = "diagram-ishikawa")]
             Self::Ishikawa(artifact) => LayoutProjection::IshikawaDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-event-modeling")]
@@ -2115,6 +2168,16 @@ impl RenderedFamilySvg {
             return Ok(self);
         }
         let output_metadata = self.output_metadata()?;
+        #[cfg(feature = "svg-inline-contract")]
+        if self.output_profile == SvgOutputProfile::NativeCompact
+            && pipeline.supports_compact_inline(&output_metadata)
+        {
+            self.svg =
+                pipeline.process_compact_inline(self.svg, &output_metadata, &self.session)?;
+            self.output_mutated |= pipeline.has_host_postprocessors(output_metadata.family_id());
+            self.session.checkpoint(OperationPhase::Postprocess)?;
+            return Ok(self);
+        }
         let source_svg = std::mem::take(&mut self.svg);
         // NativeCompact already emitted or applied native math fallback directly in its scene;
         // do not re-run HTML math fallback/projection against Parity placeholder markers.
@@ -2455,6 +2518,22 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                     )
                 })
             }
+            #[cfg(all(feature = "diagram-mindmap", feature = "layout-shoal"))]
+            BuiltinFamilyArtifact::Mindmap(pair) => self.context.fit_width.map(|requested_width| {
+                let content_width = pair
+                    .layout()
+                    .layout()
+                    .bounds
+                    .as_ref()
+                    .map_or(0.0, |bounds| (bounds.max_x - bounds.min_x).max(0.0));
+                crate::LayoutAdaptationObservation::fit_width(
+                    requested_width,
+                    content_width
+                        + 2.0
+                            * (pair.layout().viewport_padding()
+                                + native_canvas_padding(self.context.session())),
+                )
+            }),
             _ => self.graph_placement().and_then(|layout| layout.adaptation),
         }
     }
@@ -2874,7 +2953,8 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                 | DiagramFamilyId::C4
                 | DiagramFamilyId::ARCHITECTURE
                 | DiagramFamilyId::FLOWCHART
-                | DiagramFamilyId::AGENTFLOW,
+                | DiagramFamilyId::AGENTFLOW
+                | DiagramFamilyId::REQUIREMENT,
                 Some(observation),
                 Some(width),
             ) => Some(crate::LayoutAdaptationObservation::fit_width(
@@ -2924,6 +3004,21 @@ fn admit_rendered_svg_output(session: &RenderSession, svg: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(
+    not(feature = "rough-svg"),
+    feature = "layout-shoal-flat",
+    any(
+        feature = "diagram-c4",
+        feature = "diagram-class",
+        feature = "diagram-architecture",
+        feature = "diagram-usecase",
+        feature = "diagram-state",
+        feature = "diagram-er",
+        feature = "diagram-requirement"
+    )
+))]
+pub(crate) use merman_render_core::missing_rough_svg_capability as missing_rough_svg;
+
 #[inline(never)]
 fn render_family_artifact_svg(
     artifact: &FamilyRenderArtifact,
@@ -2932,8 +3027,12 @@ fn render_family_artifact_svg(
     generation: crate::svg::SvgGeneration,
     output_profile: SvgOutputProfile,
 ) -> Result<(String, bool, Option<f64>)> {
-    let options = crate::svg::normalize_svg_render_options(request, artifact.context.session())?;
+    let session = artifact.context.session();
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
+    let options = crate::svg::normalize_svg_render_options(request, session)?;
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     let execution = artifact.context.execution();
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     let metadata = artifact.paint_metadata();
     if output_profile == SvgOutputProfile::NativeCompact {
         #[cfg(feature = "native-compact")]
@@ -2948,27 +3047,36 @@ fn render_family_artifact_svg(
         #[cfg(not(feature = "native-compact"))]
         return Err(compact_family_unavailable());
     }
-    #[cfg(all(
-        feature = "diagram-architecture",
-        any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
-    ))]
-    if let BuiltinFamilyArtifact::Architecture(architecture) = &artifact.family {
-        return crate::svg::render_architecture_family_artifact(
-            architecture,
+    #[cfg(feature = "parity-svg")]
+    if session.supports_capability(RenderCapability::ParitySvg) {
+        #[cfg(all(
+            feature = "diagram-architecture",
+            any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
+        ))]
+        if let BuiltinFamilyArtifact::Architecture(architecture) = &artifact.family {
+            return crate::svg::render_architecture_family_artifact(
+                architecture,
+                metadata,
+                execution,
+                &options,
+                debug,
+            );
+        }
+        return crate::svg::render_builtin_family_artifact(
+            &artifact.family,
             metadata,
             execution,
             &options,
             debug,
+            generation,
         );
     }
-    crate::svg::render_builtin_family_artifact(
-        &artifact.family,
-        metadata,
-        execution,
-        &options,
-        debug,
-        generation,
-    )
+    #[cfg(not(feature = "parity-svg"))]
+    let _ = (session, request, debug, generation);
+    Err(Error::MissingCapability {
+        capability: RenderCapability::ParitySvg,
+        diagram_type: artifact.family_id().as_str().to_owned(),
+    })
 }
 
 #[cfg(feature = "diagram-agentflow")]
@@ -3084,14 +3192,23 @@ fn prepare_for_with_config<'parsed>(
     preparation: FamilyPreparation,
     config: Option<merman_model::presentation::PresentationConfig>,
 ) -> Result<FamilyRenderArtifact<'parsed>> {
-    let (plan, adaptation) = capability::plan_render_request_with_config(
-        parsed,
-        Some(options),
-        &session,
-        config
-            .as_ref()
-            .unwrap_or(&parsed.metadata().effective_config),
-    )?;
+    let effective = config
+        .as_ref()
+        .unwrap_or(&parsed.metadata().effective_config);
+    if crate::requests_rough_rendering(
+        effective.get_str("look"),
+        effective.get_str("theme"),
+        session
+            .native_theme()
+            .is_some_and(|theme| crate::config::is_sketch_edge(theme.resolved().form().edge_style)),
+    ) && !session.supports_capability(RenderCapability::RoughSvg)
+    {
+        return Err(crate::missing_rough_svg_capability(
+            &parsed.metadata().diagram_type,
+        ));
+    }
+    let (plan, adaptation) =
+        capability::plan_render_request_with_config(parsed, Some(options), &session, effective)?;
     plan.ensure_available()?;
     let resolved;
     let options = if adaptation == options.adaptation {

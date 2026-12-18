@@ -53,9 +53,9 @@ impl SvgOutputProfileOption {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum SvgOutputProfileSelection {
-    #[default]
     Parity,
     Compact,
+    #[default]
     Auto,
 }
 

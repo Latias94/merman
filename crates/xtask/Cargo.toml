@@ -21,6 +21,8 @@ render-parity = [
     "merman-bindings-core/layout-elk",
     "merman-bindings-core/layout-shoal",
     "merman-bindings-core/math",
+    "merman-bindings-core/parity-svg",
+    "merman-bindings-core/rough-svg",
     "merman-bindings-core/svg",
 ]
 wasm-host = ["dep:wasmi"]

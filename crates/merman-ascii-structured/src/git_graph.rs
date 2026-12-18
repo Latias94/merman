@@ -3,10 +3,10 @@
 use crate::error::AsciiError;
 use crate::operation::AsciiExecution;
 use crate::resource::ResourceContext;
-use crate::safe_text::BudgetedTextDocument;
-use crate::{AsciiColorMode, AsciiProjection, AsciiRenderOptions, Result};
+
+use crate::{AsciiProjection, AsciiRenderOptions, Result};
+use merman_model::MermaidConfig;
 use merman_model::families::git_graph::{GitGraphCommit, GitGraphDiagramModel};
-use merman_model::{MermaidConfig, OperationPhase};
 
 mod complexity;
 mod tracks;
@@ -19,33 +19,15 @@ pub fn render_git_graph_overview(
     resources: &ResourceContext,
     execution: AsciiExecution<'_>,
 ) -> Result<(String, AsciiProjection)> {
-    let admission = tracks::plan(model, config, resources)?;
-    let projection = match &admission {
-        tracks::Admission::Spatial(_) => AsciiProjection::Diagrammatic,
-        tracks::Admission::Records(_) => AsciiProjection::StructuredText,
-    };
-    let mut document = BudgetedTextDocument::from_resources(
-        resources.scoped(),
-        &options.with_color_mode(AsciiColorMode::Plain),
-    );
-    execution.rebind_resource_context(document.resources_mut(), OperationPhase::Emit);
-    match admission {
-        tracks::Admission::Spatial(tracks) => tracks.write(
-            model,
-            options,
-            execution.max_width().unwrap_or(80),
-            &mut document,
-        )?,
+    match tracks::plan(model, config, options, resources)? {
+        tracks::Admission::Spatial(tracks) => Ok((
+            tracks.draw(model, options, resources, execution)?,
+            AsciiProjection::Diagrammatic,
+        )),
         tracks::Admission::Records(reason) => {
-            let width = execution.max_width().unwrap_or(80);
-            document.push_wrapped_prefixed_line_with("", "  ", width, |line| {
-                line.push_str("Git branch tracks unavailable: ")?;
-                line.push_str(reason)
-            })?;
+            Ok((reason.to_owned(), AsciiProjection::StructuredText))
         }
     }
-    let topology = document.finish()?;
-    Ok((topology, projection))
 }
 
 pub fn validate_commit_types(

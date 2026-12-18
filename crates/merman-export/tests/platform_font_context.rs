@@ -1,4 +1,4 @@
-#![cfg(feature = "experimental-system-font-query")]
+#![cfg(feature = "platform-font-query")]
 
 use merman_export::{NativeFontContext, NativeFontError, NativeFontLimits, NativeFontOptions};
 use merman_model::{OperationControl, OperationLedgerError, OperationPhase};

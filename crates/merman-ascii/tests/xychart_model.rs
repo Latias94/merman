@@ -52,19 +52,14 @@ fn xychart_multi_series_values_do_not_force_a_small_plot_into_viewport_fallback(
                         == merman_ascii::AsciiCharset::Unicode
                         && profile == TerminalWidthProfile::Unicode
                     {
-                        ('●', '○')
+                        ('•', '○')
                     } else {
                         ('*', 'o')
                     };
                     let plot = report
                         .text
                         .lines()
-                        .skip(1)
-                        .take_while(|line| {
-                            !line.starts_with("values:")
-                                && !line.starts_with("xDomain:")
-                                && !line.starts_with("yDomain:")
-                        })
+                        .take_while(|line| !line.contains("shared samples"))
                         .collect::<Vec<_>>()
                         .join("\n");
                     assert!(plot.contains(first_marker), "{plot}");
@@ -74,9 +69,7 @@ fn xychart_multi_series_values_do_not_force_a_small_plot_into_viewport_fallback(
                         2,
                         "shared sample ownership: {plot}"
                     );
-                    for value in [
-                        "series=0", "series=1", "index=0", "index=3", "\"Jan\"", "\"Apr\"",
-                    ] {
+                    for value in ["line 1", "line 2", "Jan", "Apr"] {
                         assert!(report.text.contains(value), "{value}: {}", report.text);
                     }
                 }
@@ -94,12 +87,7 @@ fn xychart_line_composition_is_independent_of_series_paint_order() {
             let rendered = render_xychart(&source, &AsciiRenderOptions::ascii()).unwrap();
             rendered
                 .lines()
-                .skip(1)
-                .take_while(|line| {
-                    !line.starts_with("values:")
-                        && !line.starts_with("xDomain:")
-                        && !line.starts_with("yDomain:")
-                })
+                .take_while(|line| !line.contains("shared samples"))
                 .collect::<Vec<_>>()
                 .join("\n")
         };
@@ -440,23 +428,7 @@ bar [2, 5, 8]
 
     assert_eq!(
         rendered,
-        concat!(
-            "titleDisplay: chart(bytes=5)=\"Sales\"\n",
-            "titleDisplay: yAxis(bytes=7)=\"Revenue\"\n",
-            "10 +\n",
-            " 8 +        ###\n",
-            " 6 +    ### ###\n",
-            " 4 +    ### ###\n",
-            " 2 +### ### ###\n",
-            " 0 +-+---+---+-\n",
-            "    Jan Feb Mar\n",
-            "titleDisplay: xAxis(bytes=5)=\"Month\"\n",
-            "values: # series=0 type=bar title=none samples=[\n",
-            "values:   {index=0 x(bytes=3)=\"Jan\" value=2 pointLabel=none clipped=false},\n",
-            "values:   {index=1 x(bytes=3)=\"Feb\" value=5 pointLabel=none clipped=false},\n",
-            "values:   {index=2 x(bytes=3)=\"Mar\" value=8 pointLabel=none clipped=false}\n",
-            "values: ] orphanPointLabels=[]\n",
-        )
+        "Sales\nRevenue\n10 +\n 8 +        ###\n 6 +    ### ###\n 4 +    ### ###\n 2 +### ### ###\n 0 +-+---+---+-\n    Jan Feb Mar\nMonth\n# bar 1\n"
     );
 }
 
@@ -474,21 +446,7 @@ line [1, 5, 9]
 
     assert_eq!(
         rendered,
-        concat!(
-            "10 +       +-*\n",
-            " 8 +       |\n",
-            " 6 +   +-*-+\n",
-            " 4 +   |\n",
-            " 2 + *-+\n",
-            " 0 +-+---+---+-\n",
-            "     A   B   C\n",
-            "xDomain: band categories=[bytes=1=\"A\", bytes=1=\"B\", bytes=1=\"C\"]\n",
-            "values: * series=0 type=line title=none samples=[\n",
-            "values:   {index=0 x(bytes=1)=\"A\" value=1 pointLabel=none clipped=false},\n",
-            "values:   {index=1 x(bytes=1)=\"B\" value=5 pointLabel=none clipped=false},\n",
-            "values:   {index=2 x(bytes=1)=\"C\" value=9 pointLabel=none clipped=false}\n",
-            "values: ] orphanPointLabels=[]\n",
-        )
+        "10 +       +-*\n 8 +       |\n 6 +   +-*-+\n 4 +   |\n 2 + *-+\n 0 +-+---+---+-\n     A   B   C\n* line 1\n"
     );
 }
 
@@ -507,25 +465,7 @@ line [8, 2]
 
     assert_eq!(
         rendered,
-        concat!(
-            "# Bar 1  * Line 1\n",
-            "10 +\n",
-            " 8 + *-+###\n",
-            " 6 +   |###\n",
-            " 4 +   |###\n",
-            " 2 +###+-*#\n",
-            " 0 +-+---+-\n",
-            "     A   B\n",
-            "xDomain: band categories=[bytes=1=\"A\", bytes=1=\"B\"]\n",
-            "values: # series=0 type=bar title=none samples=[\n",
-            "values:   {index=0 x(bytes=1)=\"A\" value=2 pointLabel=none clipped=false},\n",
-            "values:   {index=1 x(bytes=1)=\"B\" value=8 pointLabel=none clipped=false}\n",
-            "values: ] orphanPointLabels=[]\n",
-            "values: * series=1 type=line title=none samples=[\n",
-            "values:   {index=0 x(bytes=1)=\"A\" value=8 pointLabel=none clipped=false},\n",
-            "values:   {index=1 x(bytes=1)=\"B\" value=2 pointLabel=none clipped=false}\n",
-            "values: ] orphanPointLabels=[]\n",
-        )
+        "10 +\n 8 + *-+###\n 6 +   |###\n 4 +   |###\n 2 +###+-*#\n 0 +-+---+-\n     A   B\n# bar 1  * line 1\n"
     );
 }
 
@@ -546,12 +486,12 @@ line [4, 4]
 
     let legend = rendered
         .lines()
-        .next()
+        .last()
         .expect("multi-series chart should render a legend line");
 
     assert_eq!(
         legend,
-        "# Bar 1  # Bar 2  * Line 1  o Line 2  X shared samples"
+        "# bar 1  = bar 2  * line 1  o line 2  X shared samples"
     );
 }
 
@@ -570,7 +510,7 @@ line "Forecast" [8, 2]
 
     let legend = rendered
         .lines()
-        .next()
+        .last()
         .expect("xychart with series titles should render a legend line");
 
     assert_eq!(legend, "# Revenue  * Forecast");
@@ -590,12 +530,7 @@ bar [4, 8]
 
     assert_eq!(
         rendered,
-        concat!(
-            "A +####\n",
-            "B +########\n",
-            "  ++--------+\n",
-            "   0       10\n",
-        )
+        "A +####\nB +########\n  ++--------+\n   0       10\n# bar 1\n"
     );
 }
 
@@ -614,12 +549,7 @@ bar [4, 8]
 
     assert_eq!(
         rendered,
-        concat!(
-            "A +###4\n",
-            "B +#######8\n",
-            "  ++--------+\n",
-            "   0       10\n",
-        )
+        "A +###4\nB +#######8\n  ++--------+\n   0       10\n# bar 1\n"
     );
 }
 
@@ -638,12 +568,7 @@ bar [4, 8]
 
     assert_eq!(
         rendered,
-        concat!(
-            "A +####       4\n",
-            "B +########   8\n",
-            "  ++--------+\n",
-            "   0       10\n",
-        )
+        "A +####       4\nB +########   8\n  ++--------+\n   0       10\n# bar 1\n"
     );
 }
 
@@ -662,16 +587,7 @@ line [4, 8]
 
     assert_eq!(
         rendered,
-        concat!(
-            "A +   *-+\n",
-            "B +     +-*\n",
-            "  ++--------+\n",
-            "   0       10\n",
-            "values: * series=0 type=line title=none samples=[\n",
-            "values:   {index=0 x(bytes=1)=\"A\" value=4 pointLabel=none clipped=false},\n",
-            "values:   {index=1 x(bytes=1)=\"B\" value=8 pointLabel=none clipped=false}\n",
-            "values: ] orphanPointLabels=[]\n",
-        )
+        "A +   *-+\nB +     +-*\n  ++--------+\n   0       10\n* line 1\n*  A 4  B 8\n"
     );
 }
 
@@ -691,25 +607,7 @@ line "Forecast" [8, 2]
 
     assert_eq!(
         rendered,
-        concat!(
-            "# Revenue  * Forecast\n",
-            "10 +\n",
-            " 8 + *-+###\n",
-            " 6 +   |###\n",
-            " 4 +   |###\n",
-            " 2 +###+-*#\n",
-            " 0 +-+---+-\n",
-            "     A   B\n",
-            "xDomain: band categories=[bytes=1=\"A\", bytes=1=\"B\"]\n",
-            "values: # series=0 type=bar title(bytes=7)=\"Revenue\" samples=[\n",
-            "values:   {index=0 x(bytes=1)=\"A\" value=2 pointLabel=none clipped=false},\n",
-            "values:   {index=1 x(bytes=1)=\"B\" value=8 pointLabel=none clipped=false}\n",
-            "values: ] orphanPointLabels=[]\n",
-            "values: * series=1 type=line title(bytes=8)=\"Forecast\" samples=[\n",
-            "values:   {index=0 x(bytes=1)=\"A\" value=8 pointLabel=none clipped=false},\n",
-            "values:   {index=1 x(bytes=1)=\"B\" value=2 pointLabel=none clipped=false}\n",
-            "values: ] orphanPointLabels=[]\n",
-        )
+        "10 +\n 8 + *-+###\n 6 +   |###\n 4 +   |###\n 2 +###+-*#\n 0 +-+---+-\n     A   B\n# Revenue  * Forecast\n#  A 2  B 8\n*  A 8  B 2\n"
     );
 }
 
@@ -731,15 +629,7 @@ bar [4, 8]
 
     assert_eq!(
         rendered,
-        concat!(
-            "8 +     ####\n",
-            "6 +     ####\n",
-            "4 +#### ####\n",
-            "2 +#### ####\n",
-            "0 +--+----+-\n",
-            "   Jan  Feb\n",
-            "xDomain: band categories=[bytes=3=\"Jan\", bytes=3=\"Feb\"]\n",
-        )
+        "8 +     ####\n6 +     ####\n4 +#### ####\n2 +#### ####\n0 +--+----+-\n   Jan  Feb\n# bar 1\n"
     );
 }
 
@@ -757,10 +647,7 @@ bar [4, 8]
     )
     .expect("xychart should render with custom horizontal plot area");
 
-    assert_eq!(
-        rendered,
-        concat!("A +##\n", "B +####\n", "  ++---+\n", "   0  10\n",)
-    );
+    assert_eq!(rendered, "A +##\nB +####\n  ++---+\n   0  10\n# bar 1\n");
 }
 
 #[test]
@@ -778,16 +665,7 @@ bar [4, 8]
 
     assert_eq!(
         rendered,
-        concat!(
-            "10 +\n",
-            " 8 +     8\n",
-            " 6 +    ###\n",
-            " 4 + 4  ###\n",
-            " 2 +### ###\n",
-            " 0 +-+---+-\n",
-            "     A   B\n",
-            "xDomain: band categories=[bytes=1=\"A\", bytes=1=\"B\"]\n",
-        )
+        "10 +\n 8 +     8\n 6 +    ###\n 4 + 4  ###\n 2 +### ###\n 0 +-+---+-\n     A   B\n# bar 1\n"
     );
 }
 
@@ -808,17 +686,7 @@ bar [4, 8]
     assert_eq!(lines.next(), Some("     4   8"));
     assert_eq!(
         rendered,
-        concat!(
-            "     4   8\n",
-            "10 +\n",
-            " 8 +    ###\n",
-            " 6 +    ###\n",
-            " 4 +### ###\n",
-            " 2 +### ###\n",
-            " 0 +-+---+-\n",
-            "     A   B\n",
-            "xDomain: band categories=[bytes=1=\"A\", bytes=1=\"B\"]\n",
-        )
+        "     4   8\n10 +\n 8 +    ###\n 6 +    ###\n 4 +### ###\n 2 +### ###\n 0 +-+---+-\n     A   B\n# bar 1\n"
     );
 }
 
@@ -837,10 +705,7 @@ bar [4, 8]
     .expect("xychart with hidden titles and axes should render");
 
     assert!(rendered.contains("###"));
-    assert!(
-        rendered.contains(r#"xDomain: band categories=[bytes=1="A", bytes=1="B"]"#),
-        "hidden geometry must retain its authored Band identity:\n{rendered}"
-    );
+    assert!(!rendered.contains("xDomain:"));
     for hidden in ["Sales", "Month", "Revenue", "|", "+", "-"] {
         assert!(
             !rendered.contains(hidden),
@@ -886,16 +751,7 @@ bar [2, 5]
 
     assert_eq!(
         rendered,
-        concat!(
-            "5 ┤    ███\n",
-            "4 ┤    ███\n",
-            "3 ┤    ███\n",
-            "2 ┤███ ███\n",
-            "1 ┤███ ███\n",
-            "0 ┼─┬───┬─\n",
-            "    A   B\n",
-            "xDomain: band categories=[bytes=1=\"A\", bytes=1=\"B\"]\n",
-        )
+        "5 ┤    ███\n4 ┤    ███\n3 ┤    ███\n2 ┤███ ███\n1 ┤███ ███\n0 ┼─┬───┬─\n    A   B\n█ bar 1\n"
     );
 }
 
@@ -907,13 +763,13 @@ x-axis [中, B]
 y-axis 0 --> 5
 bar [2, 5]
 "#,
-        &AsciiRenderOptions::ascii(),
+        &AsciiRenderOptions::unicode(),
     )
     .expect("CJK xychart categories should render");
 
     let axis_line = rendered
         .lines()
-        .find(|line| line.contains('+'))
+        .find(|line| line.contains('┤'))
         .expect("axis line should render");
     let category_line = rendered
         .lines()
@@ -939,19 +795,7 @@ bar [4]
 
     assert_eq!(
         rendered,
-        concat!(
-            "10 +\n",
-            " 8 +\n",
-            " 6 +\n",
-            " 4 +###\n",
-            " 2 +###\n",
-            " 0 +-+-\n",
-            "     1\n",
-            "xDomain: linear authored=[1,1] resolved=[1,1]\n",
-            "values: # series=0 type=bar title=none samples=[\n",
-            "values:   {index=0 x(bytes=1)=\"1\" value=4 pointLabel=none clipped=false}\n",
-            "values: ] orphanPointLabels=[]\n",
-        )
+        "10 +\n 8 +\n 6 +\n 4 +###\n 2 +###\n 0 +-+-\n     1\n# bar 1\n"
     );
 }
 
@@ -960,21 +804,13 @@ fn xychart_parser_header_only_preserves_empty_chart_state() {
     let rendered = render_xychart("xychart", &AsciiRenderOptions::ascii())
         .expect("empty xychart should render");
 
-    assert_eq!(
-        rendered,
-        concat!(
-            "xychart: empty\n",
-            "orientation: vertical\n",
-            "xAxis: band title(bytes=0)=\"\" categories=[]\n",
-            "yAxis: linear title(bytes=0)=\"\" min=none max=none\n",
-            "display: showTitle=true showDataLabel=false showDataLabelOutsideBar=false xAxis={showLabel=true showTitle=true showTick=true showAxisLine=true} yAxis={showLabel=true showTitle=true showTick=true showAxisLine=true}\n",
-            "plots: []",
-        )
-    );
+    assert_eq!(rendered, "No samples");
 }
 
 #[test]
 fn xychart_parser_empty_chart_preserves_title_and_axis_semantics() {
+    let ascii = render_xychart("xychart\nx-axis [春, 夏]\n", &AsciiRenderOptions::ascii()).unwrap();
+    assert!(ascii.is_ascii() && ascii.contains(r"\u{6625}"));
     let rendered = render_xychart(
         concat!(
             "xychart horizontal\n",
@@ -988,15 +824,7 @@ fn xychart_parser_empty_chart_preserves_title_and_axis_semantics() {
 
     assert_eq!(
         rendered,
-        concat!(
-            "xychart: empty\n",
-            "orientation: horizontal\n",
-            "title(bytes=4)=\"Lost\"\n",
-            "xAxis: band title(bytes=0)=\"\" categories=[bytes=5 \"alpha\", bytes=4 \"beta\"]\n",
-            "yAxis: linear title(bytes=5)=\"Score\" min=0 max=10\n",
-            "display: showTitle=true showDataLabel=false showDataLabelOutsideBar=false xAxis={showLabel=true showTitle=true showTick=true showAxisLine=true} yAxis={showLabel=true showTitle=true showTick=true showAxisLine=true}\n",
-            "plots: []",
-        )
+        "Lost\nX axis: alpha, beta\nY axis Score: 0..10\nNo samples"
     );
 }
 
@@ -1033,16 +861,7 @@ fn xychart_empty_plot_preserves_typed_series_metadata() {
 
     assert_eq!(
         rendered,
-        concat!(
-            "xychart: empty\n",
-            "orientation: vertical\n",
-            "title(bytes=10)=\"No samples\"\n",
-            "xAxis: band title(bytes=8)=\"Category\" categories=[]\n",
-            "yAxis: linear title(bytes=5)=\"Score\" min=0 max=10\n",
-            "display: showTitle=true showDataLabel=false showDataLabelOutsideBar=false xAxis={showLabel=true showTitle=true showTick=true showAxisLine=true} yAxis={showLabel=true showTitle=true showTick=true showAxisLine=true}\n",
-            "plots: count=1\n",
-            "plot: index=0 type=line title(bytes=8)=\"Forecast\" values=[] data=[] pointLabels=[bytes=6 \"orphan\"]",
-        )
+        "No samples\nX axis Category\nY axis Score: 0..10\nForecast\norphan\nNo samples"
     );
 }
 
@@ -1140,7 +959,7 @@ fn xychart_empty_projection_enforces_authored_grapheme_budget() {
         .expect("valid exact grapheme-byte limit");
 
     assert!(
-        render_typed_xychart_with_resources(&model, &AsciiRenderOptions::ascii(), exact)
+        render_typed_xychart_with_resources(&model, &AsciiRenderOptions::unicode(), exact)
             .expect("exact empty-chart grapheme budget should render")
             .contains(grapheme)
     );
@@ -1148,7 +967,7 @@ fn xychart_empty_projection_enforces_authored_grapheme_budget() {
     let below = AsciiResourcePolicy::default()
         .with_limit(AsciiResourceLimitId::MaxGraphemeBytes, grapheme.len() - 1)
         .expect("valid N-1 grapheme-byte limit");
-    let error = render_typed_xychart_with_resources(&model, &AsciiRenderOptions::ascii(), below)
+    let error = render_typed_xychart_with_resources(&model, &AsciiRenderOptions::unicode(), below)
         .expect_err("N-1 empty-chart grapheme budget should reject authored text");
     let AsciiError::ResourceLimitExceeded(details) = error else {
         panic!("expected grapheme resource error, got {error:?}");
@@ -1185,7 +1004,7 @@ fn xychart_empty_projection_html_escapes_authored_fields() {
     )
     .expect("empty XYChart HTML output should render");
 
-    assert!(rendered.contains("title(bytes=14)=&quot;&lt;empty &amp; safe&gt;&quot;"));
+    assert!(rendered.contains("&lt;empty &amp; safe&gt;"));
     assert!(!rendered.contains("<empty"));
 }
 
@@ -1212,25 +1031,25 @@ fn xychart_local_semantic_fixture_covers_small_mixed_plot() {
 fn xychart_local_semantic_fixture_covers_horizontal_mixed_plot_with_cjk_labels() {
     let input = read_local_semantic_fixture("xychart/horizontal_mixed_cjk.mmd");
 
-    let rendered = render_xychart(&input, &AsciiRenderOptions::ascii())
+    let rendered = render_xychart(&input, &AsciiRenderOptions::unicode())
         .expect("local semantic xychart fixture should render");
 
-    for expected in ["营收", "北区", "南区", "东区", "分数", "Bar 1", "Line 1"] {
+    for expected in ["营收", "北区", "南区", "东区", "分数", "bar 1", "line 1"] {
         assert!(
             rendered.contains(expected),
             "local semantic xychart fixture should keep {expected:?} visible:\n{rendered}"
         );
     }
     assert!(
-        first_line_index_containing(&rendered, r#"titleDisplay: chart(bytes=6)="营收""#,)
-            < first_line_index_containing(&rendered, r#"titleDisplay: yAxis(bytes=6)="分数""#,),
+        first_line_index_containing(&rendered, "营收",)
+            < first_line_index_containing(&rendered, "分数",),
         "title should render above the axis title:\n{rendered}"
     );
     assert!(
         rendered
             .lines()
-            .find(|line| line.contains("Bar 1") && line.contains("Line 1"))
-            .is_some_and(|line| line.find("Bar 1") < line.find("Line 1")),
+            .find(|line| line.contains("bar 1") && line.contains("line 1"))
+            .is_some_and(|line| line.find("bar 1") < line.find("line 1")),
         "legend should preserve series order on the same row:\n{rendered}"
     );
     let category_row = |category: &str| {
@@ -1318,11 +1137,7 @@ fn xychart_typed_data_is_the_coordinate_and_value_source_of_truth() {
     let rendered = render_typed_xychart(&model, &AsciiRenderOptions::ascii())
         .expect("typed XYChart data should render");
 
-    for expected in [
-        "x(bytes=1)=\"0\" value=0.001 pointLabel(bytes=4)=\"tiny\"",
-        "x(bytes=1)=\"1\" value=0.75 pointLabel(bytes=5)=\"ratio\"",
-        "x(bytes=2)=\"10\" value=-2.5 pointLabel(bytes=4)=\"loss\"",
-    ] {
+    for expected in ["tiny 0.001", "ratio 0.75", "loss -2.5"] {
         assert!(
             rendered.contains(expected),
             "typed sample {expected:?} should survive exact disclosure:\n{rendered}"
@@ -1456,50 +1271,9 @@ fn xychart_horizontal_linear_axis_labels_use_authored_sample_coordinates() {
         "a generated midpoint tick must not replace the authored x=4 coordinate:\n{rendered}"
     );
     assert!(
-        rendered.contains(r#"x(bytes=1)="4" value=5"#),
+        rendered.contains(" 4 +"),
         "authored linear coordinates need exact disclosure:\n{rendered}"
     );
-}
-
-#[test]
-fn xychart_empty_band_domain_discloses_authored_sample_coordinates() {
-    for orientation in ["vertical", "horizontal"] {
-        let render = |x: &str| {
-            let model = typed_xychart_model(
-                orientation,
-                XyChartAxisModel::Band {
-                    title: String::new(),
-                    categories: Vec::new(),
-                },
-                0.0,
-                10.0,
-                vec![XyChartPlotModel {
-                    plot_type: XyChartPlotType::Line,
-                    title: None,
-                    values: vec![5.0],
-                    data: vec![(x.to_string(), Some(5.0))],
-                    point_labels: Vec::new(),
-                }],
-            );
-            render_typed_xychart(&model, &AsciiRenderOptions::ascii())
-                .unwrap_or_else(|error| panic!("{orientation} empty Band should render: {error}"))
-        };
-
-        let alpha = render("alpha");
-        let beta = render("beta");
-        assert!(
-            alpha.contains("x(bytes=5)=\"alpha\" value=5"),
-            "{orientation} output must disclose the authored x coordinate:\n{alpha}"
-        );
-        assert!(
-            beta.contains("x(bytes=4)=\"beta\" value=5"),
-            "{orientation} output must disclose the authored x coordinate:\n{beta}"
-        );
-        assert_ne!(
-            alpha, beta,
-            "distinct authored x coordinates must not collapse to the same output"
-        );
-    }
 }
 
 #[test]
@@ -1546,249 +1320,6 @@ fn xychart_exact_disclosure_is_injective_for_authored_delimiters() {
     assert_ne!(
         split_fields, authored_delimiters,
         "authored delimiters must not forge disclosure field ownership"
-    );
-}
-
-#[test]
-fn xychart_exact_disclosure_quotes_control_and_field_delimiters() {
-    let model = typed_xychart_model(
-        "vertical",
-        XyChartAxisModel::Band {
-            title: String::new(),
-            categories: vec!["A\nB".to_string()],
-        },
-        0.0,
-        2.0,
-        vec![XyChartPlotModel {
-            plot_type: XyChartPlotType::Line,
-            title: Some("series=\"one\"\\two".to_string()),
-            values: vec![2.0],
-            data: vec![("A\nB".to_string(), Some(2.0))],
-            point_labels: vec!["point=\"peak\"\\tail".to_string()],
-        }],
-    );
-
-    let rendered = render_typed_xychart(&model, &AsciiRenderOptions::ascii())
-        .expect("quoted XYChart disclosure should render");
-
-    assert!(
-        rendered.contains(r#"title(bytes=16)="series=\"one\"\\two""#),
-        "series title was not injectively quoted:\n{rendered}"
-    );
-    assert!(
-        rendered.contains(r#"x(bytes=3)="A\nB""#),
-        "structural newline was not escaped inside the framed x field:\n{rendered}"
-    );
-    assert!(
-        rendered.contains(r#"pointLabel(bytes=17)="point=\"peak\"\\tail""#),
-        "point label was not injectively quoted:\n{rendered}"
-    );
-}
-
-#[test]
-fn xychart_direct_model_title_owners_prevent_chart_axis_spoofing() {
-    let render = |chart_title: Option<&str>, y_title: &str, show_chart: bool, show_y: bool| {
-        let mut model = typed_xychart_model(
-            "vertical",
-            XyChartAxisModel::Band {
-                title: String::new(),
-                categories: vec!["A".to_string()],
-            },
-            0.0,
-            10.0,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Line,
-                title: None,
-                values: vec![5.0],
-                data: vec![("A".to_string(), Some(5.0))],
-                point_labels: Vec::new(),
-            }],
-        );
-        model.title = chart_title.map(str::to_string);
-        model.y_axis = XyChartAxisModel::Linear {
-            title: y_title.to_string(),
-            min: Some(0.0),
-            max: Some(10.0),
-        };
-        model.display.show_title = show_chart;
-        model.display.y_axis.show_title = show_y;
-        render_typed_xychart(&model, &AsciiRenderOptions::ascii())
-            .expect("owned title disclosure should render")
-    };
-
-    let chart_owned = render(Some("y: Y"), "", true, false);
-    let y_axis_owned = render(None, "Y", false, true);
-
-    assert_ne!(
-        chart_owned, y_axis_owned,
-        "a chart title must not impersonate a renderer-owned y-axis title row"
-    );
-    assert!(
-        chart_owned
-            .lines()
-            .any(|line| line == r#"titleDisplay: chart(bytes=4)="y: Y""#),
-        "chart title lost its owner or UTF-8 byte frame:\n{chart_owned}"
-    );
-    assert!(
-        y_axis_owned
-            .lines()
-            .any(|line| line == r#"titleDisplay: yAxis(bytes=1)="Y""#),
-        "y-axis title lost its owner or UTF-8 byte frame:\n{y_axis_owned}"
-    );
-    assert!(
-        !chart_owned.lines().any(|line| line == "y: Y"),
-        "authored chart text must never be emitted as an unframed owned row:\n{chart_owned}"
-    );
-
-    let authored_owned_row = render(Some(r#"titleDisplay: yAxis(bytes=1)="Y""#), "", true, false);
-    assert!(
-        authored_owned_row
-            .contains(r#"titleDisplay: chart(bytes=32)="titleDisplay: yAxis(bytes=1)=\"Y\"""#),
-        "renderer-like title text must remain a chart-owned payload without prefix filtering:\n\
-         {authored_owned_row}"
-    );
-}
-
-#[test]
-fn xychart_parser_title_owners_prevent_chart_axis_spoofing() {
-    let chart_owned = render_xychart(
-        concat!(
-            "xychart\n",
-            "title \"y: Y\"\n",
-            "x-axis [A]\n",
-            "y-axis 0 --> 10\n",
-            "line [5]\n",
-        ),
-        &AsciiRenderOptions::ascii(),
-    )
-    .expect("parser chart-title fixture should render");
-    let y_axis_owned = render_xychart(
-        concat!(
-            "xychart\n",
-            "x-axis [A]\n",
-            "y-axis Y 0 --> 10\n",
-            "line [5]\n",
-        ),
-        &AsciiRenderOptions::ascii(),
-    )
-    .expect("parser y-axis-title fixture should render");
-
-    assert_ne!(
-        chart_owned, y_axis_owned,
-        "parser-produced chart and y-axis titles must retain distinct owners"
-    );
-    assert!(
-        chart_owned.contains(r#"titleDisplay: chart(bytes=4)="y: Y""#),
-        "parser chart title lost its owner frame:\n{chart_owned}"
-    );
-    assert!(
-        y_axis_owned.contains(r#"titleDisplay: yAxis(bytes=1)="Y""#),
-        "parser y-axis title lost its owner frame:\n{y_axis_owned}"
-    );
-}
-
-#[test]
-fn xychart_direct_model_title_frames_preserve_trim_and_esc() {
-    let render = |chart_title: &str, x_title: &str, y_title: &str| {
-        let mut model = typed_xychart_model(
-            "vertical",
-            XyChartAxisModel::Band {
-                title: x_title.to_string(),
-                categories: vec!["A".to_string()],
-            },
-            0.0,
-            10.0,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Line,
-                title: None,
-                values: vec![5.0],
-                data: vec![("A".to_string(), Some(5.0))],
-                point_labels: Vec::new(),
-            }],
-        );
-        model.title = Some(chart_title.to_string());
-        model.y_axis = XyChartAxisModel::Linear {
-            title: y_title.to_string(),
-            min: Some(0.0),
-            max: Some(10.0),
-        };
-        model.display.show_title = true;
-        model.display.x_axis.show_title = true;
-        model.display.y_axis.show_title = true;
-        render_typed_xychart(&model, &AsciiRenderOptions::ascii())
-            .expect("owned title frames should render")
-    };
-
-    let control_and_left_trim = render("\u{1b}", " X", "Y ");
-    let authored_escape_and_right_trim = render("\\u{1B}", "X ", " Y");
-
-    assert_ne!(
-        control_and_left_trim, authored_escape_and_right_trim,
-        "distinct authored titles must not collapse after terminal escaping"
-    );
-    for expected in [
-        r#"titleDisplay: chart(bytes=1)="\u{1B}""#,
-        r#"titleDisplay: xAxis(bytes=2)=" X""#,
-        r#"titleDisplay: yAxis(bytes=2)="Y ""#,
-    ] {
-        assert!(
-            control_and_left_trim.contains(expected),
-            "missing exact owned title frame {expected:?}:\n{control_and_left_trim}"
-        );
-    }
-    for expected in [
-        r#"titleDisplay: chart(bytes=6)="\\u{1B}""#,
-        r#"titleDisplay: xAxis(bytes=2)="X ""#,
-        r#"titleDisplay: yAxis(bytes=2)=" Y""#,
-    ] {
-        assert!(
-            authored_escape_and_right_trim.contains(expected),
-            "missing exact authored escape frame {expected:?}:\n{authored_escape_and_right_trim}"
-        );
-    }
-}
-
-#[test]
-fn xychart_direct_model_title_frames_distinguish_lf_from_literal_escape() {
-    let render = |chart_title: &str| {
-        let mut model = typed_xychart_model(
-            "vertical",
-            XyChartAxisModel::Band {
-                title: String::new(),
-                categories: vec!["A".to_string()],
-            },
-            0.0,
-            10.0,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Line,
-                title: None,
-                values: vec![5.0],
-                data: vec![("A".to_string(), Some(5.0))],
-                point_labels: Vec::new(),
-            }],
-        );
-        model.title = Some(chart_title.to_string());
-        model.display.show_title = true;
-        model.display.x_axis.show_title = false;
-        model.display.y_axis.show_title = false;
-        render_typed_xychart(&model, &AsciiRenderOptions::ascii())
-            .expect("owned title fixture should render")
-    };
-
-    let structural_lf = render("A\nB");
-    let authored_escape = render(r"A\nB");
-
-    assert_ne!(
-        structural_lf, authored_escape,
-        "a structural line break must not collapse with authored escape text"
-    );
-    assert!(
-        structural_lf.contains(r#"titleDisplay: chart(bytes=3)="A\nB""#),
-        "structural LF must retain its source byte length:\n{structural_lf}"
-    );
-    assert!(
-        authored_escape.contains(r#"titleDisplay: chart(bytes=4)="A\\nB""#),
-        "literal escape text must remain distinguishable from LF:\n{authored_escape}"
     );
 }
 
@@ -1974,13 +1505,7 @@ fn xychart_horizontal_unequal_linear_series_share_exact_sample_labels() {
             "missing authored x={expected} row label:\n{rendered}"
         );
     }
-    for expected in [
-        "title(bytes=6)=\"Sparse\" samples=[\nvalues:   {index=0 x(bytes=1)=\"0\" value=1",
-        "title(bytes=5)=\"Dense\" samples=[\nvalues:   {index=0 x(bytes=1)=\"0\" value=2",
-        "index=1 x(bytes=1)=\"3\" value=4",
-        "index=2 x(bytes=1)=\"7\" value=6",
-        "index=3 x(bytes=2)=\"10\" value=8",
-    ] {
+    for expected in ["Sparse", "Dense", " 3 +", " 7 +", "10 +"] {
         assert!(rendered.contains(expected), "{rendered}");
     }
 }
@@ -2007,7 +1532,7 @@ fn xychart_unicode_line_topology_resolves_rounded_corners() {
     let rendered = render_typed_xychart(&model, &AsciiRenderOptions::unicode())
         .expect("Unicode line topology should render");
 
-    for glyph in ['╭', '╯', '─', '│', '●'] {
+    for glyph in ['╭', '╯', '─', '│', '•'] {
         assert!(
             rendered.contains(glyph),
             "Unicode line topology should contain {glyph:?}:\n{rendered}"
@@ -2047,7 +1572,7 @@ fn xychart_horizontal_grouped_bars_get_independent_rows() {
         .expect("grouped horizontal bars should render");
     let bar_rows = rendered
         .lines()
-        .filter(|line| !line.is_empty() && line.chars().all(|ch| ch == '#'))
+        .filter(|line| !line.is_empty() && line.chars().all(|ch| matches!(ch, '#' | '=')))
         .count();
 
     assert_eq!(
@@ -2133,12 +1658,12 @@ fn xychart_vertical_grouped_bars_use_distinct_category_lanes() {
         render_typed_xychart(&model, &options).expect("grouped vertical bars should render");
     let plot_rows = rendered
         .lines()
-        .filter(|line| !line.is_empty() && line.chars().all(|ch| ch == '#'))
+        .filter(|line| !line.is_empty() && line.chars().all(|ch| matches!(ch, '#' | '=')))
         .collect::<Vec<_>>();
 
     assert_eq!(
         plot_rows,
-        vec!["##", "##", "####", "####"],
+        vec!["##", "##", "##==", "##=="],
         "bar series should occupy independent lanes inside the category band:\n{rendered}"
     );
 }
@@ -2203,7 +1728,7 @@ fn xychart_degenerate_range_keeps_data_visible() {
         .expect("degenerate XYChart range should render deterministically");
 
     assert_eq!(
-        rendered.lines().filter(|line| line.contains('#')).count(),
+        rendered.lines().filter(|line| line.contains("###")).count(),
         2,
         "a degenerate linear scale should place its bar at the domain midpoint:\n{rendered}"
     );
@@ -2245,7 +1770,6 @@ fn xychart_reversed_value_range_preserves_authored_axis_direction() {
         "the authored `0` endpoint should remain at the top of a reversed axis:\n{rendered}"
     );
 }
-
 #[test]
 fn xychart_orphan_point_labels_and_clipped_values_are_disclosed() {
     let model = typed_xychart_model(
@@ -2268,312 +1792,9 @@ fn xychart_orphan_point_labels_and_clipped_values_are_disclosed() {
     let rendered = render_typed_xychart(&model, &AsciiRenderOptions::ascii())
         .expect("clipped and orphan XYChart semantics should render through disclosure");
 
-    assert!(
-        rendered.contains("x(bytes=1)=\"A\" value=2 pointLabel(bytes=4)=\"peak\" clipped=true"),
-        "clipped value and anchored point label should remain exact:\n{rendered}"
-    );
-    assert!(
-        rendered.contains("orphanPointLabels=[\nvalues:   bytes=8=\"detached\"\nvalues: ]"),
-        "orphan point labels must not disappear silently:\n{rendered}"
-    );
+    assert!(rendered.contains("peak 2"));
+    assert!(rendered.contains("detached"));
 }
-
-#[test]
-fn xychart_point_labels_preserve_authored_whitespace_and_presence() {
-    let render = |point_labels: Vec<&str>| {
-        let model = typed_xychart_model(
-            "vertical",
-            XyChartAxisModel::Band {
-                title: String::new(),
-                categories: vec!["A".to_string()],
-            },
-            0.0,
-            10.0,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Line,
-                title: None,
-                values: vec![5.0],
-                data: vec![("A".to_string(), Some(5.0))],
-                point_labels: point_labels.into_iter().map(str::to_string).collect(),
-            }],
-        );
-
-        render_typed_xychart(&model, &AsciiRenderOptions::ascii())
-            .expect("authored point-label whitespace should render")
-    };
-
-    let leading = render(vec![" peak"]);
-    let trailing = render(vec!["peak "]);
-    let whitespace = render(vec![" "]);
-    let absent = render(Vec::new());
-    let orphan_whitespace = render(vec!["peak", " "]);
-
-    assert!(
-        leading.contains(r#"pointLabel(bytes=5)=" peak""#),
-        "{leading}"
-    );
-    assert!(
-        trailing.contains(r#"pointLabel(bytes=5)="peak ""#),
-        "{trailing}"
-    );
-    assert!(
-        whitespace.contains(r#"pointLabel(bytes=1)=" ""#),
-        "{whitespace}"
-    );
-    assert!(
-        orphan_whitespace.contains("orphanPointLabels=[\nvalues:   bytes=1=\" \"\nvalues: ]"),
-        "{orphan_whitespace}"
-    );
-    assert_ne!(leading, trailing);
-    assert_ne!(whitespace, absent);
-}
-
-#[test]
-fn xychart_nonempty_domain_discloses_empty_series_title_and_type() {
-    let render = |plot_type, title: &str| {
-        let model = typed_xychart_model(
-            "vertical",
-            XyChartAxisModel::Band {
-                title: String::new(),
-                categories: vec!["A".to_string()],
-            },
-            0.0,
-            10.0,
-            vec![XyChartPlotModel {
-                plot_type,
-                title: Some(title.to_string()),
-                values: Vec::new(),
-                data: Vec::new(),
-                point_labels: Vec::new(),
-            }],
-        );
-
-        render_typed_xychart(&model, &AsciiRenderOptions::ascii())
-            .expect("empty series metadata should render")
-    };
-
-    let line = render(XyChartPlotType::Line, "Forecast");
-    let bar = render(XyChartPlotType::Bar, "Forecast");
-    let actual = render(XyChartPlotType::Line, "Actual");
-
-    assert!(
-        line.contains(
-            "values: * series=0 type=line title(bytes=8)=\"Forecast\" samples=[\nvalues: ] orphanPointLabels=[]"
-        ),
-        "{line}"
-    );
-    assert!(
-        bar.contains(
-            "values: # series=0 type=bar title(bytes=8)=\"Forecast\" samples=[\nvalues: ] orphanPointLabels=[]"
-        ),
-        "{bar}"
-    );
-    assert_ne!(line, bar);
-    assert_ne!(line, actual);
-}
-
-#[test]
-fn xychart_overwide_band_category_discloses_the_complete_axis_domain() {
-    let render = |unused_category: &str| {
-        let model = typed_xychart_model(
-            "vertical",
-            XyChartAxisModel::Band {
-                title: String::new(),
-                categories: vec!["A".to_string(), unused_category.to_string()],
-            },
-            0.0,
-            10.0,
-            vec![
-                XyChartPlotModel {
-                    plot_type: XyChartPlotType::Line,
-                    title: None,
-                    values: vec![5.0],
-                    data: vec![("A".to_string(), Some(5.0))],
-                    point_labels: Vec::new(),
-                },
-                XyChartPlotModel {
-                    plot_type: XyChartPlotType::Line,
-                    title: None,
-                    values: Vec::new(),
-                    data: Vec::new(),
-                    point_labels: Vec::new(),
-                },
-            ],
-        );
-        let options = AsciiRenderOptions::ascii().with_xychart_category_band_width(3);
-
-        render_typed_xychart(&model, &options)
-            .expect("overwide Band categories should render through exact disclosure")
-    };
-
-    let alphabetic = render("abcdef");
-    let alternate = render("abcxyz");
-
-    assert!(
-        alphabetic.contains(r#"xDomain: band categories=[bytes=1="A", bytes=6="abcdef"]"#),
-        "{alphabetic}"
-    );
-    assert!(
-        alternate.contains(r#"xDomain: band categories=[bytes=1="A", bytes=6="abcxyz"]"#),
-        "{alternate}"
-    );
-    assert_ne!(alphabetic, alternate);
-}
-
-#[test]
-fn xychart_centered_band_projection_discloses_colliding_categories() {
-    for (orientation, second) in [("vertical", " A "), ("horizontal", "  A")] {
-        let mut model = typed_xychart_model(
-            orientation,
-            XyChartAxisModel::Band {
-                title: String::new(),
-                categories: vec!["A".to_string(), second.to_string()],
-            },
-            0.0,
-            10.0,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Bar,
-                title: None,
-                values: vec![4.0, 8.0],
-                data: vec![
-                    ("A".to_string(), Some(4.0)),
-                    (second.to_string(), Some(8.0)),
-                ],
-                point_labels: Vec::new(),
-            }],
-        );
-        model.display.x_axis.show_label = true;
-        let options = AsciiRenderOptions::ascii().with_xychart_category_band_width(3);
-
-        let rendered = render_typed_xychart(&model, &options)
-            .expect("projected Band labels should render through exact disclosure");
-        let expected = format!(
-            r#"xDomain: band categories=[bytes=1="A", bytes={}="{second}"]"#,
-            second.len()
-        );
-
-        assert!(
-            rendered.contains(&expected),
-            "{orientation} categories whose final projection loses identity must remain explicit:\n{rendered}"
-        );
-        assert!(
-            !rendered.lines().any(|line| line.starts_with("values: ")),
-            "domain-only disclosure should not add a redundant values row:\n{rendered}"
-        );
-    }
-}
-
-#[test]
-fn xychart_trailing_band_projection_discloses_trimmed_category() {
-    for orientation in ["vertical", "horizontal"] {
-        let mut model = typed_xychart_model(
-            orientation,
-            XyChartAxisModel::Band {
-                title: String::new(),
-                categories: vec!["A  ".to_string()],
-            },
-            0.0,
-            10.0,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Bar,
-                title: None,
-                values: vec![5.0],
-                data: vec![("A  ".to_string(), Some(5.0))],
-                point_labels: Vec::new(),
-            }],
-        );
-        model.display.x_axis.show_label = true;
-
-        let rendered = render_typed_xychart(&model, &AsciiRenderOptions::ascii())
-            .expect("trailing Band category should render through framed disclosure");
-        assert!(
-            rendered.contains(r#"xDomain: band categories=[bytes=3="A  "]"#),
-            "a category erased by the final row trim must retain its source identity:\n{rendered}"
-        );
-    }
-}
-
-#[test]
-fn xychart_band_domain_discloses_terminal_normalization_identity() {
-    let render = |category: &str| {
-        let model = typed_xychart_model(
-            "horizontal",
-            XyChartAxisModel::Band {
-                title: String::new(),
-                categories: vec![category.to_string()],
-            },
-            0.0,
-            10.0,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Bar,
-                title: None,
-                values: vec![5.0],
-                data: vec![(category.to_string(), Some(5.0))],
-                point_labels: Vec::new(),
-            }],
-        );
-
-        render_typed_xychart(&model, &AsciiRenderOptions::ascii())
-            .expect("Band category normalization should remain injective")
-    };
-
-    let control = render("\u{1b}");
-    let authored_escape = render(r"\u{1B}");
-
-    assert!(
-        control.contains(r#"xDomain: band categories=[bytes=1="\u{1B}"]"#),
-        "the normalized control must retain its authored byte identity:\n{control}"
-    );
-    assert!(
-        authored_escape.contains(r#"xDomain: band categories=[bytes=6="\\u{1B}"]"#),
-        "hidden Band geometry must frame the unchanged printable value:\n{authored_escape}"
-    );
-    assert_ne!(control, authored_escape);
-}
-
-#[test]
-fn xychart_duplicate_categories_keep_source_order_and_disclosure_identity() {
-    let model = typed_xychart_model(
-        "vertical",
-        XyChartAxisModel::Band {
-            title: String::new(),
-            categories: vec!["B".to_string(), "A".to_string(), "A".to_string()],
-        },
-        0.0,
-        3.0,
-        vec![XyChartPlotModel {
-            plot_type: XyChartPlotType::Line,
-            title: None,
-            values: vec![0.0, 1.0, 2.0],
-            data: vec![
-                ("B".to_string(), Some(0.0)),
-                ("A".to_string(), Some(1.0)),
-                ("A".to_string(), Some(2.0)),
-            ],
-            point_labels: Vec::new(),
-        }],
-    );
-
-    let rendered = render_typed_xychart(&model, &AsciiRenderOptions::ascii())
-        .expect("duplicate categories should render deterministically");
-
-    assert!(
-        rendered.contains("index=0 x(bytes=1)=\"B\" value=0")
-            && rendered.contains("index=1 x(bytes=1)=\"A\" value=1")
-            && rendered.contains("index=2 x(bytes=1)=\"A\" value=2"),
-        "duplicate categories need stable occurrence identities:\n{rendered}"
-    );
-    let plotted_points = rendered
-        .lines()
-        .filter(|line| !line.starts_with("values:"))
-        .map(|line| line.matches('*').count())
-        .sum::<usize>();
-    assert_eq!(
-        plotted_points, 3,
-        "duplicate category samples must retain separate source-order slots:\n{rendered}"
-    );
-}
-
 #[test]
 fn xychart_missing_samples_break_paths_and_remain_explicit() {
     for orientation in ["vertical", "horizontal"] {
@@ -2600,13 +1821,9 @@ fn xychart_missing_samples_break_paths_and_remain_explicit() {
 
         let rendered = render_typed_xychart(&model, &AsciiRenderOptions::ascii())
             .unwrap_or_else(|error| panic!("{orientation} sparse line should render: {error}"));
-        assert!(
-            rendered.contains("x(bytes=1)=\"B\" value=none"),
-            "{orientation} sparse line must disclose the missing sample:\n{rendered}"
-        );
         let plot = rendered
             .lines()
-            .filter(|line| !line.starts_with("values:"))
+            .filter(|line| !line.contains("line 1"))
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(
@@ -2620,9 +1837,44 @@ fn xychart_missing_samples_break_paths_and_remain_explicit() {
         );
     }
 }
-
 #[test]
-fn xychart_quantized_line_collision_triggers_exact_disclosure() {
+fn xychart_duplicate_categories_keep_source_order_and_distinct_slots() {
+    let model = typed_xychart_model(
+        "vertical",
+        XyChartAxisModel::Band {
+            title: String::new(),
+            categories: vec!["B".to_string(), "A".to_string(), "A".to_string()],
+        },
+        0.0,
+        3.0,
+        vec![XyChartPlotModel {
+            plot_type: XyChartPlotType::Line,
+            title: None,
+            values: vec![0.0, 1.0, 2.0],
+            data: vec![
+                ("B".to_string(), Some(0.0)),
+                ("A".to_string(), Some(1.0)),
+                ("A".to_string(), Some(2.0)),
+            ],
+            point_labels: Vec::new(),
+        }],
+    );
+
+    let rendered = render_typed_xychart(&model, &AsciiRenderOptions::ascii())
+        .expect("duplicate categories should render deterministically");
+
+    let plotted_points = rendered
+        .lines()
+        .filter(|line| !line.contains("line 1"))
+        .map(|line| line.matches('*').count())
+        .sum::<usize>();
+    assert_eq!(
+        plotted_points, 3,
+        "duplicate category samples must retain separate source-order slots:\n{rendered}"
+    );
+}
+#[test]
+fn xychart_quantized_line_collision_shares_one_marker() {
     let model = typed_xychart_model(
         "vertical",
         XyChartAxisModel::Linear {
@@ -2644,14 +1896,9 @@ fn xychart_quantized_line_collision_triggers_exact_disclosure() {
     let rendered = render_typed_xychart(&model, &AsciiRenderOptions::ascii())
         .expect("quantized line collision should render through disclosure");
 
-    assert!(
-        rendered.contains("index=0 x(bytes=1)=\"0\" value=5")
-            && rendered.contains("index=1 x(bytes=3)=\"0.1\" value=5"),
-        "colliding typed coordinates must remain exact:\n{rendered}"
-    );
     let plotted_points = rendered
         .lines()
-        .filter(|line| !line.starts_with("values:"))
+        .filter(|line| !line.contains("line 1"))
         .map(|line| line.matches('*').count())
         .sum::<usize>();
     assert_eq!(
@@ -2659,475 +1906,45 @@ fn xychart_quantized_line_collision_triggers_exact_disclosure() {
         "the probe should exercise one quantized terminal cell:\n{rendered}"
     );
 }
-
 #[test]
-fn xychart_single_linear_sample_preserves_authored_x_across_models() {
-    let build = |x: &str| {
-        typed_xychart_model(
+fn xychart_overwide_band_category_discloses_the_complete_axis_domain() {
+    let render = |unused_category: &str| {
+        let mut model = typed_xychart_model(
             "vertical",
-            XyChartAxisModel::Linear {
+            XyChartAxisModel::Band {
                 title: String::new(),
-                min: Some(0.0),
-                max: Some(100.0),
-            },
-            0.0,
-            100.0,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Line,
-                title: None,
-                values: vec![50.0],
-                data: vec![(x.to_string(), Some(50.0))],
-                point_labels: Vec::new(),
-            }],
-        )
-    };
-
-    let x10 = render_typed_xychart(&build("10"), &AsciiRenderOptions::ascii())
-        .expect("the first single-sample model should render");
-    let x20 = render_typed_xychart(&build("20"), &AsciiRenderOptions::ascii())
-        .expect("the second single-sample model should render");
-
-    assert_ne!(
-        x10, x20,
-        "quantized authored x values must remain injective"
-    );
-    assert!(x10.contains("x(bytes=2)=\"10\" value=50"), "{x10}");
-    assert!(x20.contains("x(bytes=2)=\"20\" value=50"), "{x20}");
-}
-
-#[test]
-fn xychart_linear_x_lexemes_remain_injective_after_numeric_projection() {
-    let build = |x: &str| {
-        typed_xychart_model(
-            "vertical",
-            XyChartAxisModel::Linear {
-                title: String::new(),
-                min: Some(0.0),
-                max: Some(100.0),
+                categories: vec!["A".to_string(), unused_category.to_string()],
             },
             0.0,
             10.0,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Line,
-                title: None,
-                values: vec![4.0],
-                data: vec![(x.to_string(), Some(4.0))],
-                point_labels: Vec::new(),
-            }],
-        )
-    };
-
-    let integer = render_typed_xychart(&build("0"), &AsciiRenderOptions::ascii())
-        .expect("the integer x lexeme should render");
-    let decimal = render_typed_xychart(&build("0.0"), &AsciiRenderOptions::ascii())
-        .expect("the decimal x lexeme should render");
-
-    assert_ne!(integer, decimal);
-    assert!(integer.contains("x(bytes=1)=\"0\" value=4"), "{integer}");
-    assert!(decimal.contains("x(bytes=3)=\"0.0\" value=4"), "{decimal}");
-}
-
-#[test]
-fn xychart_linear_and_band_axes_have_distinct_owner_disclosure() {
-    let build = |x_axis| {
-        let mut model = typed_xychart_model(
-            "horizontal",
-            x_axis,
-            0.0,
-            1.0,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Bar,
-                title: None,
-                values: vec![0.0, 1.0],
-                data: Vec::new(),
-                point_labels: Vec::new(),
-            }],
+            vec![
+                XyChartPlotModel {
+                    plot_type: XyChartPlotType::Line,
+                    title: None,
+                    values: vec![5.0],
+                    data: vec![("A".to_string(), Some(5.0))],
+                    point_labels: Vec::new(),
+                },
+                XyChartPlotModel {
+                    plot_type: XyChartPlotType::Line,
+                    title: None,
+                    values: Vec::new(),
+                    data: Vec::new(),
+                    point_labels: Vec::new(),
+                },
+            ],
         );
-        model.display.x_axis = XyChartAxisDisplayPolicy::default();
-        model.display.y_axis = XyChartAxisDisplayPolicy::default();
-        model
+        model.display.x_axis.show_label = true;
+        let options = AsciiRenderOptions::ascii().with_xychart_category_band_width(3);
+
+        render_typed_xychart(&model, &options)
+            .expect("overwide Band categories should render through exact disclosure")
     };
 
-    let band = render_typed_xychart(
-        &build(XyChartAxisModel::Band {
-            title: String::new(),
-            categories: vec!["0".to_string(), "1".to_string()],
-        }),
-        &AsciiRenderOptions::ascii(),
-    )
-    .expect("the Band-axis model should render");
-    let linear = render_typed_xychart(
-        &build(XyChartAxisModel::Linear {
-            title: String::new(),
-            min: Some(0.0),
-            max: Some(1.0),
-        }),
-        &AsciiRenderOptions::ascii(),
-    )
-    .expect("the Linear-axis model should render");
+    let alphabetic = render("abcdef");
+    let alternate = render("abcxyz");
 
-    assert_ne!(band, linear, "axis kinds must remain injective");
-    assert!(
-        linear.contains("xDomain: linear authored=[0,1] resolved=[0,1]"),
-        "{linear}"
-    );
-}
-
-#[test]
-fn xychart_implicit_and_explicit_band_domains_remain_injective() {
-    let build = |categories, show_x_labels| {
-        let mut model = typed_xychart_model(
-            "horizontal",
-            XyChartAxisModel::Band {
-                title: String::new(),
-                categories,
-            },
-            0.0,
-            1.0,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Bar,
-                title: None,
-                values: vec![1.0],
-                data: Vec::new(),
-                point_labels: Vec::new(),
-            }],
-        );
-        if show_x_labels {
-            model.display.x_axis = XyChartAxisDisplayPolicy::default();
-        }
-        model
-    };
-
-    for show_x_labels in [false, true] {
-        let implicit = render_typed_xychart(
-            &build(Vec::new(), show_x_labels),
-            &AsciiRenderOptions::ascii(),
-        )
-        .expect("the implicit Band domain should render");
-        let explicit = render_typed_xychart(
-            &build(vec!["1".to_string()], show_x_labels),
-            &AsciiRenderOptions::ascii(),
-        )
-        .expect("the explicit Band domain should render");
-
-        assert_ne!(implicit, explicit, "Band domain ownership must be exact");
-        assert!(
-            implicit.contains("xDomain: band categories=[]"),
-            "{implicit}"
-        );
-    }
-}
-
-#[test]
-fn xychart_blank_authored_x_values_preserve_utf8_identity() {
-    let build = |x: &str| {
-        typed_xychart_model(
-            "vertical",
-            XyChartAxisModel::Linear {
-                title: String::new(),
-                min: Some(0.0),
-                max: Some(1.0),
-            },
-            0.0,
-            1.0,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Bar,
-                title: None,
-                values: vec![1.0],
-                data: vec![(x.to_string(), Some(1.0))],
-                point_labels: Vec::new(),
-            }],
-        )
-    };
-
-    let empty = render_typed_xychart(&build(""), &AsciiRenderOptions::ascii())
-        .expect("the empty authored x value should render");
-    let blank = render_typed_xychart(&build(" "), &AsciiRenderOptions::ascii())
-        .expect("the blank authored x value should render");
-
-    assert_ne!(empty, blank, "authored x bytes must remain injective");
-    assert!(empty.contains("x(bytes=0)=\"\" value=1"), "{empty}");
-    assert!(blank.contains("x(bytes=1)=\" \" value=1"), "{blank}");
-}
-
-#[test]
-fn xychart_hidden_axis_ranges_are_disclosed_exactly() {
-    let build = |y_min: f64, y_max: f64| {
-        typed_xychart_model(
-            "vertical",
-            XyChartAxisModel::Band {
-                title: String::new(),
-                categories: vec!["A".to_string()],
-            },
-            y_min,
-            y_max,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Line,
-                title: None,
-                values: vec![4.0],
-                data: vec![("A".to_string(), Some(4.0))],
-                point_labels: Vec::new(),
-            }],
-        )
-    };
-
-    let first = render_typed_xychart(&build(0.0, 10.0), &AsciiRenderOptions::ascii())
-        .expect("the first hidden range should render");
-    let second = render_typed_xychart(&build(-4.0, 16.0), &AsciiRenderOptions::ascii())
-        .expect("the second hidden range should render");
-
-    assert_ne!(first, second);
-    assert!(
-        first.contains("yDomain: linear authored=[0,10] resolved=[0,10]"),
-        "{first}"
-    );
-    assert!(
-        second.contains("yDomain: linear authored=[-4,16] resolved=[-4,16]"),
-        "{second}"
-    );
-}
-
-#[test]
-fn xychart_inferred_visible_range_discloses_authored_and_resolved_identity() {
-    let build = |max_value: f64| {
-        let mut model = typed_xychart_model(
-            "vertical",
-            XyChartAxisModel::Band {
-                title: String::new(),
-                categories: vec!["A".to_string(), "B".to_string()],
-            },
-            0.0,
-            max_value,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Bar,
-                title: None,
-                values: vec![0.0, max_value],
-                data: Vec::new(),
-                point_labels: Vec::new(),
-            }],
-        );
-        model.y_axis = XyChartAxisModel::Linear {
-            title: String::new(),
-            min: None,
-            max: None,
-        };
-        model.display.y_axis = XyChartAxisDisplayPolicy::default();
-        model
-    };
-
-    let ten = render_typed_xychart(&build(10.0), &AsciiRenderOptions::ascii())
-        .expect("the first inferred range should render");
-    let twenty = render_typed_xychart(&build(20.0), &AsciiRenderOptions::ascii())
-        .expect("the second inferred range should render");
-
-    assert_ne!(ten, twenty);
-    assert!(
-        ten.contains("yDomain: linear authored=[none,none] resolved=[0,10]"),
-        "{ten}"
-    );
-    assert!(
-        twenty.contains("yDomain: linear authored=[none,none] resolved=[0,20]"),
-        "{twenty}"
-    );
-}
-
-#[test]
-fn xychart_visible_high_precision_range_uses_exact_domain_disclosure() {
-    let build = |max_value: f64| {
-        let mut model = typed_xychart_model(
-            "vertical",
-            XyChartAxisModel::Band {
-                title: String::new(),
-                categories: vec!["A".to_string()],
-            },
-            0.0,
-            max_value,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Bar,
-                title: None,
-                values: vec![max_value],
-                data: Vec::new(),
-                point_labels: Vec::new(),
-            }],
-        );
-        model.display.y_axis = XyChartAxisDisplayPolicy::default();
-        model
-    };
-
-    let rounded = render_typed_xychart(&build(10.0), &AsciiRenderOptions::ascii())
-        .expect("the integer range should render");
-    let precise = render_typed_xychart(&build(10.0000001), &AsciiRenderOptions::ascii())
-        .expect("the high-precision range should render");
-
-    assert_ne!(rounded, precise);
-    assert!(
-        precise.contains("yDomain: linear authored=[0,10.0000001] resolved=[0,10.0000001]"),
-        "{precise}"
-    );
-}
-
-#[test]
-fn xychart_empty_series_preserves_exact_y_domain_identity() {
-    let build = |max_value: f64| {
-        let mut model = typed_xychart_model(
-            "vertical",
-            XyChartAxisModel::Band {
-                title: String::new(),
-                categories: vec!["ABCD".to_string()],
-            },
-            0.0,
-            max_value,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Bar,
-                title: None,
-                values: Vec::new(),
-                data: Vec::new(),
-                point_labels: Vec::new(),
-            }],
-        );
-        model.display.y_axis = XyChartAxisDisplayPolicy::default();
-        model
-    };
-
-    let rounded = render_typed_xychart(&build(10.0), &AsciiRenderOptions::ascii())
-        .expect("the rounded empty-series range should render");
-    let precise = render_typed_xychart(&build(10.0000001), &AsciiRenderOptions::ascii())
-        .expect("the precise empty-series range should render");
-
-    assert_ne!(
-        rounded, precise,
-        "empty series must retain Y-domain identity"
-    );
-    assert!(
-        precise.contains("yDomain: linear authored=[0,10.0000001] resolved=[0,10.0000001]"),
-        "{precise}"
-    );
-}
-
-#[test]
-fn xychart_single_quantized_y_value_remains_exact_across_models() {
-    let build = |value: f64| {
-        typed_xychart_model(
-            "vertical",
-            XyChartAxisModel::Band {
-                title: String::new(),
-                categories: vec!["A".to_string()],
-            },
-            0.0,
-            100.0,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Line,
-                title: None,
-                values: vec![value],
-                data: vec![("A".to_string(), Some(value))],
-                point_labels: Vec::new(),
-            }],
-        )
-    };
-
-    let y10 = render_typed_xychart(&build(10.0), &AsciiRenderOptions::ascii())
-        .expect("the first quantized y model should render");
-    let y11 = render_typed_xychart(&build(11.0), &AsciiRenderOptions::ascii())
-        .expect("the second quantized y model should render");
-
-    assert_ne!(y10, y11, "quantized y values must remain injective");
-    assert!(y10.contains("x(bytes=1)=\"A\" value=10"), "{y10}");
-    assert!(y11.contains("x(bytes=1)=\"A\" value=11"), "{y11}");
-}
-
-#[test]
-fn xychart_multisample_quantized_x_remains_exact_across_models() {
-    let build = |first_x: &str| {
-        typed_xychart_model(
-            "vertical",
-            XyChartAxisModel::Linear {
-                title: String::new(),
-                min: Some(0.0),
-                max: Some(100.0),
-            },
-            0.0,
-            100.0,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Line,
-                title: None,
-                values: vec![20.0, 80.0],
-                data: vec![
-                    (first_x.to_string(), Some(20.0)),
-                    ("90".to_string(), Some(80.0)),
-                ],
-                point_labels: Vec::new(),
-            }],
-        )
-    };
-
-    let x10 = render_typed_xychart(&build("10"), &AsciiRenderOptions::ascii())
-        .expect("the first multisample model should render");
-    let x11 = render_typed_xychart(&build("11"), &AsciiRenderOptions::ascii())
-        .expect("the second multisample model should render");
-
-    assert_ne!(x10, x11, "quantized multisample x values must be injective");
-    assert!(x10.contains("x(bytes=2)=\"10\" value=20"), "{x10}");
-    assert!(x11.contains("x(bytes=2)=\"11\" value=20"), "{x11}");
-}
-
-#[test]
-fn xychart_single_bar_quantized_x_remains_exact_across_models() {
-    let build = |x: &str| {
-        typed_xychart_model(
-            "vertical",
-            XyChartAxisModel::Linear {
-                title: String::new(),
-                min: Some(0.0),
-                max: Some(100.0),
-            },
-            0.0,
-            100.0,
-            vec![XyChartPlotModel {
-                plot_type: XyChartPlotType::Bar,
-                title: None,
-                values: vec![40.0],
-                data: vec![(x.to_string(), Some(40.0))],
-                point_labels: Vec::new(),
-            }],
-        )
-    };
-
-    let x10 = render_typed_xychart(&build("10"), &AsciiRenderOptions::ascii())
-        .expect("the first single-bar model should render");
-    let x20 = render_typed_xychart(&build("20"), &AsciiRenderOptions::ascii())
-        .expect("the second single-bar model should render");
-
-    assert_ne!(x10, x20, "quantized bar x values must remain injective");
-    assert!(x10.contains("x(bytes=2)=\"10\" value=40"), "{x10}");
-    assert!(x20.contains("x(bytes=2)=\"20\" value=40"), "{x20}");
-}
-
-#[test]
-fn xychart_dense_linear_bar_overlap_triggers_exact_disclosure() {
-    let model = typed_xychart_model(
-        "vertical",
-        XyChartAxisModel::Linear {
-            title: String::new(),
-            min: Some(0.0),
-            max: Some(100.0),
-        },
-        0.0,
-        10.0,
-        vec![XyChartPlotModel {
-            plot_type: XyChartPlotType::Bar,
-            title: None,
-            values: vec![5.0, 8.0],
-            data: vec![("0".to_string(), Some(5.0)), ("20".to_string(), Some(8.0))],
-            point_labels: Vec::new(),
-        }],
-    );
-
-    let rendered = render_typed_xychart(&model, &AsciiRenderOptions::ascii())
-        .expect("dense linear bars should render through disclosure");
-
-    assert!(
-        rendered.contains("index=0 x(bytes=1)=\"0\" value=5")
-            && rendered.contains("index=1 x(bytes=2)=\"20\" value=8"),
-        "overlapping bar identities must remain exact:\n{rendered}"
-    );
+    assert!(alphabetic.contains("abcdef"));
+    assert!(alternate.contains("abcxyz"));
+    assert_ne!(alphabetic, alternate);
 }

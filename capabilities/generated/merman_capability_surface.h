@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define MERMAN_CAPABILITY_DESCRIPTOR_SCHEMA_VERSION 1
-#define MERMAN_CAPABILITY_DESCRIPTOR_DIGEST "sha256:6755b6a5ae6ed6e5b8212766a310674c38dd47b9b4ca32c2920f4526acbb2325"
+#define MERMAN_CAPABILITY_DESCRIPTOR_DIGEST "sha256:1adeedc1fe979f2b31914679ea4987efb72e21d5ce46124a0ac2b2a42699326c"
 
 #define MERMAN_TARGET_NATIVE "native"
 #define MERMAN_TARGET_TYPST "typst"
@@ -32,8 +32,10 @@
 #define MERMAN_CAPABILITY_NETWORK_ICONS "network-icons"
 #define MERMAN_CAPABILITY_OUTLINED_SVG "outlined-svg"
 #define MERMAN_CAPABILITY_PARALLEL_MARKDOWN "parallel-markdown"
+#define MERMAN_CAPABILITY_PARITY_SVG "parity-svg"
 #define MERMAN_CAPABILITY_PDF "pdf"
 #define MERMAN_CAPABILITY_PNG "png"
+#define MERMAN_CAPABILITY_ROUGH_SVG "rough-svg"
 #define MERMAN_CAPABILITY_RUSTDOC "rustdoc"
 #define MERMAN_CAPABILITY_SHELL_COMPLETIONS "shell-completions"
 #define MERMAN_CAPABILITY_SVG "svg"
@@ -197,10 +199,6 @@ static const char *const MERMAN_CAPABILITY_LAYOUT_SHOAL_TARGETS[] = {
     "web",
 };
 
-static const char *const MERMAN_CAPABILITY_LAYOUT_SHOAL_IMPLICATIONS[] = {
-    "svg",
-};
-
 static const char *const MERMAN_CAPABILITY_MARKDOWN_TARGETS[] = {
     "native",
 };
@@ -234,12 +232,32 @@ static const char *const MERMAN_CAPABILITY_PARALLEL_MARKDOWN_TARGETS[] = {
     "native",
 };
 
+static const char *const MERMAN_CAPABILITY_PARITY_SVG_TARGETS[] = {
+    "native",
+    "typst",
+    "web",
+};
+
+static const char *const MERMAN_CAPABILITY_PARITY_SVG_IMPLICATIONS[] = {
+    "svg",
+};
+
 static const char *const MERMAN_CAPABILITY_PDF_TARGETS[] = {
     "native",
 };
 
 static const char *const MERMAN_CAPABILITY_PNG_TARGETS[] = {
     "native",
+};
+
+static const char *const MERMAN_CAPABILITY_ROUGH_SVG_TARGETS[] = {
+    "native",
+    "typst",
+    "web",
+};
+
+static const char *const MERMAN_CAPABILITY_ROUGH_SVG_IMPLICATIONS[] = {
+    "svg",
 };
 
 static const char *const MERMAN_CAPABILITY_RUSTDOC_TARGETS[] = {
@@ -290,15 +308,17 @@ static const MermanCapabilityDescriptor MERMAN_CAPABILITIES[] = {
     { "layout-elk", "engine", "Enable Mermaid ELK-backed layout behavior.", MERMAN_CAPABILITY_LAYOUT_ELK_TARGETS, 3, MERMAN_CAPABILITY_LAYOUT_ELK_IMPLICATIONS, 1 },
     { "layout-grid", "engine", "Select Mermaid Grid for Flowchart, Swimlane, Agentflow, Class, ER, Mindmap, Requirement, State, and Usecase SVG layout.", MERMAN_CAPABILITY_LAYOUT_GRID_TARGETS, 2, MERMAN_CAPABILITY_LAYOUT_GRID_IMPLICATIONS, 1 },
     { "layout-layered", "engine", "Select Mermaid Layered for Flowchart, Swimlane, Agentflow, Class, ER, Mindmap, Requirement, State, and Usecase SVG layout.", MERMAN_CAPABILITY_LAYOUT_LAYERED_TARGETS, 2, MERMAN_CAPABILITY_LAYOUT_LAYERED_IMPLICATIONS, 1 },
-    { "layout-shoal", "engine", "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.", MERMAN_CAPABILITY_LAYOUT_SHOAL_TARGETS, 3, MERMAN_CAPABILITY_LAYOUT_SHOAL_IMPLICATIONS, 1 },
+    { "layout-shoal", "engine", "Prefer Shoal by default when available for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports layout-shoal and layout-shoal-flat.", MERMAN_CAPABILITY_LAYOUT_SHOAL_TARGETS, 3, NULL, 0 },
     { "markdown", "tool", "Compile CLI Markdown batch conversion.", MERMAN_CAPABILITY_MARKDOWN_TARGETS, 1, NULL, 0 },
     { "math", "engine", "Render Mermaid math labels with the selected math engine.", MERMAN_CAPABILITY_MATH_TARGETS, 2, MERMAN_CAPABILITY_MATH_IMPLICATIONS, 1 },
     { "native-fonts", "adapter", "Compile reusable native font measurement for shared graphical text, wrapping, bounds and computed lengths; CLI use requires runtime opt-in and shares selected font bytes with native painting while reporting unsupported or missing-glyph fallbacks.", MERMAN_CAPABILITY_NATIVE_FONTS_TARGETS, 1, NULL, 0 },
     { "network-icons", "tool", "Compile CLI network icon loading commands.", MERMAN_CAPABILITY_NETWORK_ICONS_TARGETS, 1, NULL, 0 },
     { "outlined-svg", "engine", "Convert SVG text to outlines using the same native fonts as diagram layout.", MERMAN_CAPABILITY_OUTLINED_SVG_TARGETS, 1, MERMAN_CAPABILITY_OUTLINED_SVG_IMPLICATIONS, 1 },
     { "parallel-markdown", "tool", "Compile parallel CLI Markdown batch processing.", MERMAN_CAPABILITY_PARALLEL_MARKDOWN_TARGETS, 1, NULL, 0 },
+    { "parity-svg", "engine", "Emit Mermaid v12 parity SVG and run its DOM postprocessing and validation pipeline.", MERMAN_CAPABILITY_PARITY_SVG_TARGETS, 3, MERMAN_CAPABILITY_PARITY_SVG_IMPLICATIONS, 1 },
     { "pdf", "output", "Export rendered diagrams as PDF.", MERMAN_CAPABILITY_PDF_TARGETS, 1, NULL, 0 },
     { "png", "output", "Export rendered diagrams as PNG.", MERMAN_CAPABILITY_PNG_TARGETS, 1, NULL, 0 },
+    { "rough-svg", "engine", "Render hand-drawn and sketch geometry using RoughJS-compatible paths.", MERMAN_CAPABILITY_ROUGH_SVG_TARGETS, 3, MERMAN_CAPABILITY_ROUGH_SVG_IMPLICATIONS, 1 },
     { "rustdoc", "tool", "Compile checked static Mermaid fragment generation for Rustdoc.", MERMAN_CAPABILITY_RUSTDOC_TARGETS, 1, MERMAN_CAPABILITY_RUSTDOC_IMPLICATIONS, 2 },
     { "shell-completions", "tool", "Compile CLI shell completion generation.", MERMAN_CAPABILITY_SHELL_COMPLETIONS_TARGETS, 1, NULL, 0 },
     { "svg", "output", "Render Mermaid input as SVG through the standard SVG API. The lean-compact-svg Cargo entry point independently exposes the direct Compact SVG writer.", MERMAN_CAPABILITY_SVG_TARGETS, 3, NULL, 0 },
@@ -307,7 +327,7 @@ static const MermanCapabilityDescriptor MERMAN_CAPABILITIES[] = {
     { "system-timezone", "adapter", "Compile the native system time-zone adapter.", MERMAN_CAPABILITY_SYSTEM_TIMEZONE_TARGETS, 1, NULL, 0 },
     { "system-timing", "adapter", "Compile the native monotonic timing adapter.", MERMAN_CAPABILITY_SYSTEM_TIMING_TARGETS, 1, NULL, 0 },
 };
-#define MERMAN_CAPABILITY_COUNT 28u
+#define MERMAN_CAPABILITY_COUNT 30u
 
 static const char *const MERMAN_OUTPUT_ASCII_TARGETS[] = {
     "native",

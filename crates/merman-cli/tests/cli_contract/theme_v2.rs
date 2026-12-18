@@ -642,7 +642,7 @@ fn mermaid_selector_overrides_config_and_honors_source_precedence() {
     )
     .unwrap();
     let render = |args: &[&str], source| {
-        let mut command = vec!["render", "-"];
+        let mut command = vec!["render", "--svg-profile", "parity", "-"];
         command.extend_from_slice(args);
         let output = run_with_stdin_in_dir(&command, source, Some(directory.path()));
         success(&output);

@@ -161,15 +161,39 @@ impl SequenceSemanticFailure {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn parse_sequence_semantic_model_controlled(
     code: &str,
     meta: &SemanticMetadata,
     #[cfg(feature = "editor-facts")] editor_demand: EditorFactsDemand,
     control: &OperationControl,
 ) -> OperationControlResult<SemanticConstruction<SequenceDiagramModel>> {
+    parse_sequence_semantic_model_with_policy_controlled(
+        code,
+        meta,
+        crate::CompatibilityPolicy::default(),
+        #[cfg(feature = "editor-facts")]
+        editor_demand,
+        control,
+    )
+}
+
+pub(crate) fn parse_sequence_semantic_model_with_policy_controlled(
+    code: &str,
+    meta: &SemanticMetadata,
+    compatibility_policy: crate::CompatibilityPolicy,
+    #[cfg(feature = "editor-facts")] editor_demand: EditorFactsDemand,
+    control: &OperationControl,
+) -> OperationControlResult<SemanticConstruction<SequenceDiagramModel>> {
+    let reject_yaml_anchors = crate::config::compatibility::reject_yaml_anchors(
+        compatibility_policy,
+        &meta.semantic_config,
+        control,
+    );
     let construction = construct_sequence_semantic_source(
         code,
         sequence_wrap_enabled_from_config(&meta.semantic_config),
+        reject_yaml_anchors,
         #[cfg(feature = "editor-facts")]
         editor_demand,
         control,
@@ -208,6 +232,7 @@ pub(crate) fn parse_sequence_semantic_model_controlled(
 pub(super) fn construct_sequence_semantic_source(
     code: &str,
     wrap_enabled: Option<bool>,
+    reject_yaml_anchors: bool,
     #[cfg(feature = "editor-facts")] facts_demand: EditorFactsDemand,
     control: &OperationControl,
 ) -> OperationControlResult<std::result::Result<SequenceSemanticSource, Box<SequenceSemanticFailure>>>
@@ -223,7 +248,11 @@ pub(super) fn construct_sequence_semantic_source(
             control,
         )?),
     };
-    let model = match syntax.into_model_checked(wrap_enabled, control)? {
+    let model = match syntax.into_model_checked_with_yaml_policy(
+        wrap_enabled,
+        reject_yaml_anchors,
+        control,
+    )? {
         Ok(model) => model,
         Err(error) => {
             return Ok(Err(Box::new(match error.into_parse_error() {
@@ -869,6 +898,7 @@ mod tests {
             let Err(failure) = construct_sequence_semantic_source(
                 source,
                 None,
+                false,
                 #[cfg(feature = "editor-facts")]
                 EditorFactsDemand::Omit,
                 &OperationControl::new(),

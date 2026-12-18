@@ -928,6 +928,7 @@ dependencies = [
  "merman-model",
  "merman-theme-contract",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "unicode-segmentation",
  "unicode-width",
@@ -1164,6 +1165,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "merman-layout-shoal"
+version = "0.12.5"
+
+[[package]]
 name = "merman-markup"
 version = "0.12.5"
 dependencies = [
@@ -1198,8 +1203,10 @@ version = "0.12.5"
 dependencies = [
  "dugong",
  "indexmap",
+ "kurbo",
  "manatee",
  "merman-layout-elk",
+ "merman-layout-shoal",
  "merman-model",
  "merman-render-charts",
  "merman-render-core",
@@ -1250,6 +1257,7 @@ dependencies = [
  "manatee",
  "memchr",
  "merman-layout-elk",
+ "merman-layout-shoal",
  "merman-markup",
  "merman-model",
  "merman-theme-contract",
@@ -1284,6 +1292,7 @@ dependencies = [
  "kurbo",
  "memchr",
  "merman-layout-elk",
+ "merman-layout-shoal",
  "merman-markup",
  "merman-model",
  "merman-render-core",

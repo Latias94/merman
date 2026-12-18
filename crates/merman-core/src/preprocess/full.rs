@@ -2,9 +2,11 @@
 use super::PreprocessCaptureOutcome;
 #[cfg(feature = "editor-facts")]
 use super::SourceConfigCaptureMode;
-use super::{DirectiveRecoveryMode, PreprocessResult, preprocess_source_capture_controlled};
+use super::{
+    DirectiveRecoveryMode, PreprocessPolicy, PreprocessResult, preprocess_source_capture_controlled,
+};
 use crate::presentation::SourcePresentationConfig;
-use crate::{DetectorRegistry, OperationControl, OperationControlResult, Result};
+use crate::{DetectorRegistry, MermaidConfig, OperationControl, OperationControlResult, Result};
 
 fn registry_detector(
     registry: &DetectorRegistry,
@@ -36,6 +38,7 @@ pub fn preprocess_diagram_with_known_type<'source>(
         registry,
         diagram_type,
         DirectiveRecoveryMode::Strict,
+        &MermaidConfig::empty_object(),
         &control,
     )
     .expect("a private parse control cannot be cancelled")
@@ -46,6 +49,7 @@ pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_controll
     registry: &DetectorRegistry,
     diagram_type: Option<&str>,
     directive_recovery: DirectiveRecoveryMode,
+    site: &MermaidConfig,
     control: &OperationControl,
 ) -> OperationControlResult<Result<PreprocessResult<'source>>> {
     Ok(preprocess_source_capture_controlled(
@@ -53,7 +57,12 @@ pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_controll
         &registry_detector(registry),
         &|key| registry.has_custom_id(key),
         diagram_type,
-        directive_recovery,
+        PreprocessPolicy::new(
+            registry.compatibility_policy(),
+            directive_recovery,
+            site,
+            control,
+        ),
         #[cfg(feature = "editor-facts")]
         SourceConfigCaptureMode::Omit,
         control,
@@ -69,6 +78,7 @@ pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_evidence
     registry: &DetectorRegistry,
     diagram_type: Option<&str>,
     directive_recovery: DirectiveRecoveryMode,
+    site: &MermaidConfig,
     control: &OperationControl,
 ) -> OperationControlResult<PreprocessCaptureOutcome<'source>> {
     preprocess_source_capture_controlled(
@@ -76,7 +86,12 @@ pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_evidence
         &registry_detector(registry),
         &|key| registry.has_custom_id(key),
         diagram_type,
-        directive_recovery,
+        PreprocessPolicy::new(
+            registry.compatibility_policy(),
+            directive_recovery,
+            site,
+            control,
+        ),
         SourceConfigCaptureMode::Collect,
         control,
     )
@@ -115,6 +130,8 @@ mod tests {
             let builtin = preprocess_builtin_semantic_controlled(
                 input,
                 diagram_type,
+                registry.compatibility_policy(),
+                &MermaidConfig::empty_object(),
                 &OperationControl::new(),
             )
             .expect("active operation")

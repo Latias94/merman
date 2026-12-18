@@ -2023,3 +2023,54 @@ fn body_width_rejects_non_finite_padding_sum() {
     let err = super::body_width(0, &pass, &mut expanded, &mut work).unwrap_err();
     assert_eq!(err, LayoutError::Work(crate::WorkError::ArithmeticOverflow));
 }
+
+#[test]
+fn mixed_direction_platform_service_member_and_group_captions_clear_titles_and_terminals() {
+    let mut platform = group(0, None, Direction::Down);
+    let mut service = group(1, Some(0), Direction::Right);
+    platform.title = Some(size(64., 14.));
+    service.title = Some(size(48., 12.));
+    for target in [Endpoint::Node(NodeId(0)), Endpoint::Group(GroupId(1))] {
+        let mut wire = edge(GroupId(0), target);
+        wire.label = Some(size(38., 12.));
+        wire.start_label = Some(size(10., 8.));
+        wire.end_label = Some(size(10., 8.));
+        wire.end_marker = MarkerMetrics {
+            length: 7.,
+            width: 5.,
+        };
+        let graph = Graph {
+            groups: vec![platform, service],
+            nodes: vec![node(2, 80., 40., Some(1))],
+            edges: vec![wire],
+            ..Graph::default()
+        };
+        let mut options = independent();
+        options.routing = RoutingStyle::Curved;
+        let drawing = layout(&graph, &options).unwrap();
+        let route = &drawing.edges[0];
+        let caption = centered(route.label_center.unwrap(), wire.label.unwrap());
+        assert!(inside(caption.center(), drawing.groups[0].rect));
+        assert!(!overlap(caption, drawing.groups[1].rect));
+        for (frame, spec) in drawing.groups.iter().zip(&graph.groups) {
+            assert!(!overlap(
+                caption,
+                centered(frame.title_center.unwrap(), spec.title.unwrap())
+            ));
+        }
+        for terminal in [route.start_label_center, route.end_label_center] {
+            assert!(!overlap(
+                caption,
+                centered(terminal.unwrap(), size(10., 8.))
+            ));
+        }
+        assert_eq!(route, &layout(&graph, &options).unwrap().edges[0]);
+        assert_eq!(drawing.groups[0].effective_direction, Direction::Down);
+        assert_eq!(drawing.groups[1].effective_direction, Direction::Right);
+        if matches!(target, Endpoint::Group(_)) {
+            // The longest leg midpoint is y=50. The first legal optical
+            // candidate lies below it, nearer the midpoint of the whole path.
+            assert!(caption.center().y > route.points[0].y.midpoint(route.points[1].y));
+        }
+    }
+}

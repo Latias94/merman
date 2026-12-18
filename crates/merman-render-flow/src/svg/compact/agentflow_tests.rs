@@ -999,6 +999,34 @@ fn scene_error(
     result.unwrap_err()
 }
 
+#[cfg(all(not(feature = "rough-svg"), feature = "layout-shoal-flat"))]
+#[test]
+fn hand_drawn_requires_rough_svg() {
+    for look in ["handDrawn", "sketch"] {
+        let mut values = config("linear");
+        values["look"] = json!(look);
+        with_request(
+            Backend::Shoal {
+                struck_title: false,
+            },
+            agentflow(false),
+            values,
+            None,
+            |request, services| {
+                let missing = |error| matches!(error, Error::MissingCapability { capability: merman_render_core::RenderCapability::RoughSvg, diagram_type } if diagram_type == "agentflow");
+                assert!(missing(scene_error(request, services)));
+                let error = crate::svg::paint::with_flowchart_paint_context(
+                    request,
+                    services,
+                    |_, _, _| Ok(()),
+                )
+                .unwrap_err();
+                assert!(missing(error));
+            },
+        );
+    }
+}
+
 #[test]
 fn agentflow_compact_rejects_unsupported_input_and_emit_cancellation_before_visit() {
     #[cfg(feature = "layout-dagre")]
@@ -1015,6 +1043,7 @@ fn agentflow_compact_rejects_unsupported_input_and_emit_cancellation_before_visi
 
     for (key, value) in [
         ("look", json!("neo")),
+        #[cfg(feature = "rough-svg")]
         ("look", json!("handDrawn")),
         ("htmlLabels", json!(true)),
     ] {

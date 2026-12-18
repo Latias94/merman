@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(feature = "svg")]
 
 use merman::{
@@ -27,15 +28,21 @@ fn render_svg_with_site_config(
     source: &str,
     site_config: SourcePresentationConfig,
 ) -> String {
+    let renderer = Renderer::new()
+        .with_presentation_engine(MermaidEngine::new().with_site_config(site_config));
+    render_svg_with_renderer(name, source, &renderer)
+}
+
+fn render_svg_with_renderer(name: &str, source: &str, renderer: &Renderer) -> String {
     let request = SvgRequest {
         options: merman::svg::SvgRenderOptions {
             diagram_id: Some(name.to_string()),
             ..Default::default()
         },
-        ..Default::default()
-    };
-    let output = Renderer::new()
-        .with_presentation_engine(MermaidEngine::new().with_site_config(site_config))
+        ..renderer.default_svg_request()
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
+    let output = renderer
         .render(
             RenderRequest::svg(source, OperationControl::new(), request)
                 .with_parse_options(merman::ParseOptions::strict()),
@@ -197,7 +204,10 @@ fn theme_smoke_rejects_malformed_svg_even_when_expected_strings_exist() {
 }
 
 #[test]
-#[cfg(feature = "layout-cytoscape")]
+#[cfg(all(
+    feature = "layout-cytoscape",
+    any(feature = "layout-dagre", feature = "layout-elk")
+))]
 fn representative_dark_theme_diagrams_emit_theme_markup_and_label_nodes() {
     let cases: &[(&str, &str, &[&str], &[&str])] = &[
         (
@@ -606,8 +616,11 @@ data ItemAddedData {
         ),
     ];
 
+    let renderer = Renderer::parity_v12().with_presentation_engine(
+        MermaidEngine::new().with_site_config(legacy_init_theme_compat_config()),
+    );
     for (name, source, expected_labels, expected_markup) in cases {
-        let svg = render_svg(name, source);
+        let svg = render_svg_with_renderer(name, source, &renderer);
         assert_theme_markup_and_labels(name, &svg, expected_labels, expected_markup);
     }
 }

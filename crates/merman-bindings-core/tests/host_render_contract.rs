@@ -107,13 +107,13 @@ fn render(source: &str, options: &Value) -> String {
 
 #[cfg(feature = "ascii")]
 #[test]
-fn gantt_ascii_hosts_preserve_source_config_records_and_the_selected_projection() {
+fn gantt_ascii_hosts_preserve_source_config_readings_and_the_selected_projection() {
     let body = concat!(
         "gantt\ndateFormat YYYY-MM-DD\nsection Delivery work\n",
         "Build phase: done, build, 2026-01-01, 2d\n",
         "Review phase: crit, active, review, after build, 1d\n",
     );
-    for (compact_mode, width) in [(false, 60_u64), (false, 59), (true, 59)] {
+    for (compact_mode, width) in [(false, 60_u64), (false, 20), (false, 59), (true, 59)] {
         let gantt_config = if compact_mode {
             "  gantt:\n    displayMode: compact\n"
         } else {
@@ -138,7 +138,7 @@ fn gantt_ascii_hosts_preserve_source_config_records_and_the_selected_projection(
         let once_metadata: Value = serde_json::from_slice(once.metadata_json()).unwrap();
         assert_eq!(cached_metadata["output_plan"], once_metadata["output_plan"]);
         let plan = &cached_metadata["output_plan"];
-        let fallback = !compact_mode && width < 60;
+        let fallback = width == 20;
         assert_eq!(plan["kind"], "ascii");
         assert_eq!(plan["schema_version"], 4);
         assert_eq!(plan["family"], "gantt");
@@ -151,7 +151,7 @@ fn gantt_ascii_hosts_preserve_source_config_records_and_the_selected_projection(
         );
         assert_eq!(
             plan["projection"],
-            if compact_mode || fallback {
+            if fallback {
                 "structured_text"
             } else {
                 "diagrammatic"
@@ -161,33 +161,36 @@ fn gantt_ascii_hosts_preserve_source_config_records_and_the_selected_projection(
         assert!(plan["emitted_width"].as_u64().unwrap() <= width);
         let text = std::str::from_utf8(cached.data()).unwrap();
         assert!(!text.contains('\u{1b}'));
-        let records: String = text
-            .lines()
-            .map(|line| line.strip_prefix("  ").unwrap_or(line))
-            .collect();
-        for expected in [
-            "sourceTitle:\"Host release plan\"",
-            "label=\"Build phase\"",
-            "label=\"Review phase\"",
-            "section=\"Delivery work\"",
-            "T1 interval (UTC): 2026-01-01 -> 2026-01-03",
-            "T2 interval (UTC): 2026-01-03 -> 2026-01-04",
-        ] {
-            assert!(records.contains(expected), "missing {expected:?}: {text}");
-        }
         let compact: String = text.split_whitespace().collect();
-        for expected in ["ganttdetails:{", "sourceConfig:{", "\"theme\":\"dark\""] {
-            assert!(compact.contains(expected), "missing {expected:?}: {text}");
+        assert!(!compact.contains("Ganttrecords"));
+        for field in ["Deliverywork", "Buildphase", "Reviewphase"] {
+            assert!(compact.contains(field), "missing {field}: {compact}");
         }
-        if compact_mode {
-            assert!(compact.contains("\"gantt\":{\"displayMode\":\"compact\"}"));
+        assert!(compact.find("Buildphase") < compact.find("Reviewphase"));
+        if fallback {
+            for field in [
+                "(build)",
+                "(review)",
+                "2026-01-01to2026-01-03",
+                "2026-01-03to2026-01-04",
+                "Afterbuild",
+                "done",
+                "active,critical",
+            ] {
+                assert!(compact.contains(field), "missing {field}: {compact}");
+            }
+        } else {
+            assert!(
+                compact.contains("Jan1") && compact.contains("Jan4"),
+                "{compact}"
+            );
         }
     }
 }
 
 #[cfg(all(feature = "ascii", feature = "diagram-git-graph"))]
 #[test]
-fn gitgraph_ascii_hosts_keep_track_records_and_the_actual_output_plan() {
+fn gitgraph_ascii_hosts_keep_track_readings_and_the_actual_output_plan() {
     let body = "gitGraph LR:\ncommit id:\"A\"\nbranch feature\ncommit id:\"F\"\ncheckout main\ncommit id:\"B\"\nmerge feature id:\"M\" tag:\"v1\"\n";
     for (parallel, width) in [(false, 80), (false, 20), (true, 80)] {
         let source = format!(
@@ -219,23 +222,22 @@ fn gitgraph_ascii_hosts_keep_track_records_and_the_actual_output_plan() {
         );
         assert_eq!(plan.fallback_attempted(), width == 20);
         assert!(plan.emitted_width() <= width);
-        let records: String = std::str::from_utf8(cached.data())
-            .unwrap()
-            .split_once("GitGraph records")
-            .unwrap()
-            .1
-            .split_whitespace()
-            .collect();
-        assert_eq!(records.matches("[commit]").count(), 4);
-        assert!(records.contains("parents=[\"B\",\"F\"]"));
-        assert!(records.contains("sourceTitle:\"Hosthistory\""));
-        assert!(records.contains("\"theme\":\"dark\""));
+        let text = std::str::from_utf8(cached.data()).unwrap();
+        let compact: String = text.split_whitespace().collect();
+        assert!(!text.contains("GitGraph records"));
+        for field in ["main", "feature", "A", "F", "B", "M", "v1"] {
+            assert!(compact.contains(field), "{text}");
+        }
+        if parallel || width == 20 {
+            assert_eq!(compact.matches("Commit").count(), 4);
+            assert!(compact.contains("ParentBParentF"), "{text}");
+        }
     }
 }
 
 #[cfg(feature = "ascii")]
 #[test]
-fn zenuml_ascii_hosts_keep_source_records_and_the_complete_width_fallback() {
+fn zenuml_ascii_hosts_keep_source_readings_and_the_complete_width_fallback() {
     let source = format!("---\ntitle: Host ZenUML\nconfig:\n  theme: dark\n---\n{ZENUML}");
     for width in [None, Some(10)] {
         let mut options = json!({"ascii": {"colorMode": "plain", "overflow": "fallback"}});
@@ -284,18 +286,7 @@ fn zenuml_ascii_hosts_keep_source_records_and_the_complete_width_fallback() {
         let text = std::str::from_utf8(cached.data()).unwrap();
         assert!(!text.contains('\u{1b}'));
         let compact: String = text.split_whitespace().collect();
-        for expected in [
-            "zenumldetails:{",
-            "sourceTitle:\"HostZenUML\"",
-            "sourceConfig:{",
-            "\"theme\":\"dark\"",
-            "Alice",
-            "Bob",
-            "Hello",
-            "Reply",
-            "zenuml-statement-0",
-            "zenuml-statement-1",
-        ] {
+        for expected in ["Alice", "Bob", "Hello", "Reply"] {
             assert!(compact.contains(expected), "missing {expected:?}: {text}");
         }
     }

@@ -2,6 +2,7 @@
 
 use crate::node_body::CylinderBody;
 #[cfg(feature = "canonical-edge-paint")]
+#[cfg(feature = "rough-svg")]
 use crate::shapes::FlowchartShape;
 
 use crate::svg::SvgOutput;
@@ -11,6 +12,7 @@ use super::super::{
     FlowchartNodeGeometry, FlowchartNodeLabelState, FlowchartNodeRenderCommon, helpers,
 };
 #[cfg(feature = "canonical-edge-paint")]
+#[cfg(feature = "rough-svg")]
 use super::body_geometry;
 use super::body_svg;
 
@@ -75,6 +77,7 @@ fn horizontal_body(
 }
 
 #[cfg(feature = "canonical-edge-paint")]
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(
     ctx: &FlowchartRenderCtx<'_>,
     common: &FlowchartNodeGeometry<'_>,

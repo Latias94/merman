@@ -61,6 +61,24 @@ fn full_engine_materializations() -> (usize, usize) {
 }
 
 #[cfg(all(
+    feature = "native-compact",
+    not(feature = "parity-svg"),
+    feature = "diagram-flowchart",
+    feature = "layout-shoal"
+))]
+#[test]
+fn empty_svg_options_select_compact_and_explicit_parity_is_strict() {
+    let source = b"flowchart LR\nA --> B";
+    let engine = BindingEngine::new(b"").unwrap();
+    let request = crate::BindingOperationRequest::new("svg", source);
+    let output = engine.execute(request.clone()).unwrap();
+    assert_eq!(output.metadata().svg_profile(), Some("compact"));
+    let parity =
+        engine.execute(request.with_options_json(br#"{"version":4,"svg":{"profile":"parity"}}"#));
+    assert_eq!(parity.unwrap_err().capability_id(), Some("parity-svg"));
+}
+
+#[cfg(all(
     feature = "svg-slim",
     feature = "diagram-flowchart",
     feature = "layout-dagre"
@@ -142,9 +160,18 @@ fn diagram_id_overrides_keep_the_full_projection_for_wrapped_constructors() {
     let spec = ArtifactContractSpec::new(TargetKey::Native, BindingTransportKey::Rust)
         .with_operations(&[OperationKey::Svg]);
     let contract = if cfg!(feature = "layout-elk") {
-        spec.with_supplemental_capabilities(&[CapabilityKey::LayoutDagre, CapabilityKey::LayoutElk])
+        spec.with_supplemental_capabilities(&[
+            #[cfg(feature = "parity-svg")]
+            CapabilityKey::ParitySvg,
+            CapabilityKey::LayoutDagre,
+            CapabilityKey::LayoutElk,
+        ])
     } else {
-        spec.with_supplemental_capabilities(&[CapabilityKey::LayoutDagre])
+        spec.with_supplemental_capabilities(&[
+            #[cfg(feature = "parity-svg")]
+            CapabilityKey::ParitySvg,
+            CapabilityKey::LayoutDagre,
+        ])
     }
     .materialize();
 
@@ -1098,7 +1125,11 @@ fn engine_can_render_concurrently() {
     }
 }
 
-#[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
+#[cfg(all(
+    feature = "diagram-flowchart",
+    feature = "layout-dagre",
+    feature = "parity-svg"
+))]
 #[test]
 fn svg_profile_v4_defaults_to_parity() {
     let source = b"flowchart LR\nA[Start] --> B[End]";
@@ -1281,6 +1312,7 @@ fn invalid_svg_profile_is_an_options_error() {
     feature = "diagram-sequence"
 ))]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn compact_svg_uses_native_primitives_for_flowchart_and_sequence() {
     use crate::BindingOperationRequest;
 
@@ -1290,7 +1322,7 @@ fn compact_svg_uses_native_primitives_for_flowchart_and_sequence() {
         b"---\nconfig:\n  layout: dagre\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\nflowchart LR\nA[Start] -->|Notify| B[End]".as_slice(),
         b"---\nconfig:\n  look: classic\n  theme: default\n---\nsequenceDiagram\nAlice->>Bob: Notify\nBob-->>Alice: Received",
     ] {
-        let parity = engine.render_svg(source).unwrap();
+        let parity = crate::render_svg(source, br#"{"version":4,"svg":{"profile":"parity"}}"#).unwrap();
         let options = BindingOperationRequest::new("svg", source).with_options_json(compact);
         let result = engine.execute(options.clone()).unwrap();
         let svg = std::str::from_utf8(result.data()).unwrap();

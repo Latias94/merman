@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 export const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION = 1 as const;
-export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:6755b6a5ae6ed6e5b8212766a310674c38dd47b9b4ca32c2920f4526acbb2325" as const;
+export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:1adeedc1fe979f2b31914679ea4987efb72e21d5ce46124a0ac2b2a42699326c" as const;
 
 export const TARGETS = [
   {
@@ -157,11 +157,9 @@ export const CAPABILITIES = [
     ]
   },
   {
-    "description": "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.",
+    "description": "Prefer Shoal by default when available for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports layout-shoal and layout-shoal-flat.",
     "id": "layout-shoal",
-    "implications": [
-      "svg"
-    ],
+    "implications": [],
     "kind": "engine",
     "targets": [
       "native",
@@ -229,6 +227,19 @@ export const CAPABILITIES = [
     ]
   },
   {
+    "description": "Emit Mermaid v12 parity SVG and run its DOM postprocessing and validation pipeline.",
+    "id": "parity-svg",
+    "implications": [
+      "svg"
+    ],
+    "kind": "engine",
+    "targets": [
+      "native",
+      "typst",
+      "web"
+    ]
+  },
+  {
     "description": "Export rendered diagrams as PDF.",
     "id": "pdf",
     "implications": [],
@@ -244,6 +255,19 @@ export const CAPABILITIES = [
     "kind": "output",
     "targets": [
       "native"
+    ]
+  },
+  {
+    "description": "Render hand-drawn and sketch geometry using RoughJS-compatible paths.",
+    "id": "rough-svg",
+    "implications": [
+      "svg"
+    ],
+    "kind": "engine",
+    "targets": [
+      "native",
+      "typst",
+      "web"
     ]
   },
   {
@@ -672,8 +696,10 @@ export const CAPABILITY_IDS = [
   "network-icons",
   "outlined-svg",
   "parallel-markdown",
+  "parity-svg",
   "pdf",
   "png",
+  "rough-svg",
   "rustdoc",
   "shell-completions",
   "svg",

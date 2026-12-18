@@ -10,6 +10,7 @@ use super::bounds::{include_path_d, include_xywh};
 use super::context::ClassEmitCheckpoint;
 use super::label::{class_math_html_label, class_note_html_div_style};
 use super::node::ClassNodeRenderPosition;
+#[cfg(feature = "rough-svg")]
 use super::rough::{
     class_rough_hachure_rect_paths, class_rough_rect_stroke_path_and_bounds,
     write_class_rough_backing, write_class_rough_hatch,
@@ -28,13 +29,16 @@ pub(super) struct ClassNoteRenderContext<'a> {
     pub text_style: &'a TextStyle,
     pub line_height: f64,
     pub use_html_labels: bool,
+    #[cfg(feature = "rough-svg")]
     pub uses_canonical_routes: bool,
+    #[cfg(feature = "rough-svg")]
     pub rough_backing: bool,
     pub mermaid_config: &'a merman_model::presentation::PresentationConfig,
     pub math_renderer: Option<&'a (dyn merman_render_core::math::MathRenderer + Send + Sync)>,
     pub prepared_math: Option<&'a str>,
     pub look: &'a str,
-    pub hand_drawn_seed: roughr::core::RoughRandomness,
+    #[cfg(feature = "rough-svg")]
+    pub hand_drawn_seed: merman_render_core::rough_svg::RoughRandomness,
     pub timing: RenderTiming,
     pub emit: ClassEmitCheckpoint<'a>,
 }
@@ -108,6 +112,7 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
                 .bbox_y_offset(ctx.measurer, ctx.text_style)
     };
     let hand_drawn = ctx.look == "handDrawn";
+    #[cfg(feature = "rough-svg")]
     let rough_seed = if ctx.uses_canonical_routes && hand_drawn {
         ctx.emit.work_meter.charge_emit_work(note.id.len())?;
         merman_render_core::rough_svg::element_randomness(
@@ -134,37 +139,6 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
     );
     let path_bounds_start = ctx.timing.start();
     let (note_fill, note_stroke) = ctx.relation_theme.note_paint();
-    let (note_fill_d, note_stroke_d) = if hand_drawn {
-        class_rough_hachure_rect_paths(
-            [left, top, w, h],
-            note_fill,
-            note_stroke,
-            1.3,
-            "0 0",
-            ctx.emit.work_meter,
-            &rough_seed,
-            ctx.rough_backing,
-            ctx.uses_canonical_routes,
-        )
-        .unwrap_or_else(|| {
-            let (stroke_d, _) =
-                class_rough_rect_stroke_path_and_bounds(left, top, w, h, &rough_seed);
-            (String::new(), stroke_d)
-        })
-    } else {
-        let (stroke_d, _) = class_rough_rect_stroke_path_and_bounds(left, top, w, h, &rough_seed);
-        (String::new(), stroke_d)
-    };
-    include_path_d(
-        content_bounds,
-        &note_stroke_d,
-        position.node_bounds_tx,
-        position.node_bounds_ty,
-    );
-    if let Some(s) = path_bounds_start {
-        stats.path_bounds += s.elapsed();
-        stats.path_bounds_calls += 1;
-    }
     #[cfg(feature = "native-compact")]
     if let Some(mut scene) = ctx.emit.scene() {
         use super::compact::{OwnedPath, color, fill, stroke, unsupported};
@@ -175,7 +149,6 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
             return Err(unsupported("class-math-label"));
         }
         super::compact::plain(note_src)?;
-        scene.begin(SceneRole::Note, Some(note.id));
         let bounds = kurbo::Rect::from_origin_size(
             (
                 position.node_bounds_tx + left,
@@ -183,6 +156,12 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
             ),
             (w, h),
         );
+        include_xywh(content_bounds, bounds.x0, bounds.y0, w, h);
+        if let Some(s) = path_bounds_start {
+            stats.path_bounds += s.elapsed();
+            stats.path_bounds_calls += 1;
+        }
+        scene.begin(SceneRole::Note, Some(note.id));
         let fold = (w / 5.0).min(h / 4.0).min(8.0);
         let at = |x, y| [x, y];
         let crease = at(bounds.x1 - fold, bounds.y0 + fold);
@@ -229,6 +208,40 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
         }
         return Ok(stats);
     }
+    #[cfg(not(feature = "rough-svg"))]
+    let note_stroke_d = crate::rect_path(left, top, w, h);
+    #[cfg(feature = "rough-svg")]
+    let (note_fill_d, note_stroke_d) = if hand_drawn {
+        class_rough_hachure_rect_paths(
+            [left, top, w, h],
+            note_fill,
+            note_stroke,
+            1.3,
+            "0 0",
+            ctx.emit.work_meter,
+            &rough_seed,
+            ctx.rough_backing,
+            ctx.uses_canonical_routes,
+        )
+        .unwrap_or_else(|| {
+            let (stroke_d, _) =
+                class_rough_rect_stroke_path_and_bounds(left, top, w, h, &rough_seed);
+            (String::new(), stroke_d)
+        })
+    } else {
+        let (stroke_d, _) = class_rough_rect_stroke_path_and_bounds(left, top, w, h, &rough_seed);
+        (String::new(), stroke_d)
+    };
+    include_path_d(
+        content_bounds,
+        &note_stroke_d,
+        position.node_bounds_tx,
+        position.node_bounds_ty,
+    );
+    if let Some(s) = path_bounds_start {
+        stats.path_bounds += s.elapsed();
+        stats.path_bounds_calls += 1;
+    }
 
     let note_shape_style = format!("fill:{note_fill} !important;stroke:{note_stroke} !important");
     let note_node_class = if hand_drawn {
@@ -239,6 +252,7 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
     let note_data_look_attr = format!(r#" data-look="{}""#, escape_attr_display(ctx.look));
     let note_label_class = "label noteLabel";
     let mut note_shape = String::new();
+    #[cfg(feature = "rough-svg")]
     if hand_drawn {
         note_shape.push_str(r#"<g class="basic label-container outer-path">"#);
         if ctx.rough_backing {
@@ -257,7 +271,8 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
             escape_attr_display(&note_stroke_d),
             escape_attr_display(&note_stroke),
         );
-    } else {
+    }
+    if !hand_drawn {
         let _ = write!(
             &mut note_shape,
             r##"<g class="basic label-container outer-path"><path d="M{} {} L{} {} L{} {} L{} {}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="1.3" fill="none" stroke-dasharray="0 0" style="{}"/></g>"##,

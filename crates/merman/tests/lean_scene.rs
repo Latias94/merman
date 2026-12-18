@@ -265,8 +265,8 @@ fn flowchart_layout_admission_and_work_budget() {
     assert!(matches!(
         render(&dagre),
         Err(RenderError::Svg(
-            SceneRenderError::UnsupportedSvgOutputProfile {
-                reason: "flowchart-requires-shoal",
+            SceneRenderError::UnsupportedLayoutBackend {
+                backend: "dagre",
                 ..
             }
         ))

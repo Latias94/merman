@@ -2,6 +2,7 @@
   mermaid,
   mermaid-figure,
   mermaid-profile,
+  mermaid-result,
   mermaid-svg,
   show-mermaid-blocks,
 )
@@ -21,14 +22,7 @@
 
 #let layout-source = "flowchart LR\n  Source --> Layout\n  Layout --> SVG"
 #let shoal = mermaid-profile(site-config: (layout: "shoal"))
-#let dagre = mermaid-profile(site-config: (layout: "dagre"))
 #let default-svg = mermaid-svg(layout-source, id: "layout-check", pipeline: "readable")
-#let direct-dagre-svg = mermaid-svg(
-  layout-source,
-  id: "layout-check",
-  pipeline: "readable",
-  site-config: (layout: "dagre"),
-)
 #let direct-shoal-svg = mermaid-svg(
   layout-source,
   id: "layout-check",
@@ -41,12 +35,14 @@
   pipeline: "readable",
   profile: shoal,
 )
-#assert.eq(default-svg, direct-dagre-svg, message: "default flowchart layout must use Dagre when ELK is excluded")
-#assert(default-svg != direct-shoal-svg, message: "Shoal must change the default flowchart layout")
+#assert.eq(default-svg, direct-shoal-svg, message: "default flowchart layout must use Shoal")
 #assert.eq(profile-shoal-svg, direct-shoal-svg, message: "profile must select Shoal just like site-config")
+#let dagre-missing = mermaid-result(layout-source, site-config: (layout: "dagre"))
+#assert(not dagre-missing.ok, message: "uncompiled legacy Dagre backend must fail closed")
+#assert.eq(dagre-missing.kind, "missing-capability")
+#assert.eq(dagre-missing.capability_id, "layout-dagre")
 
 #mermaid(layout-source, profile: shoal)
-#mermaid(layout-source, profile: dagre)
 
 #let diagram-style = mermaid-profile(
   theme: "studio",

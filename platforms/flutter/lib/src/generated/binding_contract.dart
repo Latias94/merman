@@ -197,9 +197,7 @@ const Map<String, MermanBindingCapabilitySpec> mermanBindingCapabilitySpecs =
   ),
   "layout-shoal": MermanBindingCapabilitySpec(
     id: "layout-shoal",
-    implicationIds: <String>{
-      "svg",
-    },
+    implicationIds: <String>{},
   ),
   "markdown": MermanBindingCapabilitySpec(
     id: "markdown",
@@ -229,6 +227,12 @@ const Map<String, MermanBindingCapabilitySpec> mermanBindingCapabilitySpecs =
     id: "parallel-markdown",
     implicationIds: <String>{},
   ),
+  "parity-svg": MermanBindingCapabilitySpec(
+    id: "parity-svg",
+    implicationIds: <String>{
+      "svg",
+    },
+  ),
   "pdf": MermanBindingCapabilitySpec(
     id: "pdf",
     implicationIds: <String>{},
@@ -236,6 +240,12 @@ const Map<String, MermanBindingCapabilitySpec> mermanBindingCapabilitySpecs =
   "png": MermanBindingCapabilitySpec(
     id: "png",
     implicationIds: <String>{},
+  ),
+  "rough-svg": MermanBindingCapabilitySpec(
+    id: "rough-svg",
+    implicationIds: <String>{
+      "svg",
+    },
   ),
   "rustdoc": MermanBindingCapabilitySpec(
     id: "rustdoc",
@@ -515,6 +525,12 @@ const Map<String, MermanBindingOptionGroupSpec> mermanBindingOptionGroupSpecs =
     alwaysAvailable: false,
     anyCapabilityIds: <String>{},
     requiresSvgPipeline: true,
+  ),
+  "compatibility": MermanBindingOptionGroupSpec(
+    id: "compatibility",
+    alwaysAvailable: true,
+    anyCapabilityIds: <String>{},
+    requiresSvgPipeline: false,
   ),
   "draw_list": MermanBindingOptionGroupSpec(
     id: "draw_list",

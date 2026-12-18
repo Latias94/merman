@@ -12,10 +12,12 @@ pub enum RenderCapability {
     LayoutDagre,
     LayoutGrid,
     LayoutLayered,
+    ParitySvg,
+    RoughSvg,
 }
 
 impl RenderCapability {
-    const fn bit(self) -> u8 {
+    const fn bit(self) -> u16 {
         match self {
             Self::LayoutCytoscape => 1 << 0,
             Self::LayoutElk => 1 << 1,
@@ -24,6 +26,8 @@ impl RenderCapability {
             Self::LayoutDagre => 1 << 4,
             Self::LayoutGrid => 1 << 5,
             Self::LayoutLayered => 1 << 6,
+            Self::ParitySvg => 1 << 7,
+            Self::RoughSvg => 1 << 8,
         }
     }
 
@@ -36,17 +40,21 @@ impl RenderCapability {
             Self::LayoutDagre => "layout-dagre",
             Self::LayoutGrid => "layout-grid",
             Self::LayoutLayered => "layout-layered",
+            Self::ParitySvg => "parity-svg",
+            Self::RoughSvg => "rough-svg",
         }
     }
 }
 
-const ALL_RENDER_CAPABILITY_BITS: u8 = RenderCapability::LayoutCytoscape.bit()
+const ALL_RENDER_CAPABILITY_BITS: u16 = RenderCapability::LayoutCytoscape.bit()
     | RenderCapability::LayoutElk.bit()
     | RenderCapability::Math.bit()
     | RenderCapability::LayoutShoal.bit()
     | RenderCapability::LayoutDagre.bit()
     | RenderCapability::LayoutGrid.bit()
-    | RenderCapability::LayoutLayered.bit();
+    | RenderCapability::LayoutLayered.bit()
+    | RenderCapability::ParitySvg.bit()
+    | RenderCapability::RoughSvg.bit();
 
 /// Operation-level permission for optional renderer capabilities.
 ///
@@ -56,7 +64,7 @@ const ALL_RENDER_CAPABILITY_BITS: u8 = RenderCapability::LayoutCytoscape.bit()
 /// owner-selected capability contract without depending on binding-specific types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RenderCapabilityPolicy {
-    allowed_bits: u8,
+    allowed_bits: u16,
 }
 
 impl RenderCapabilityPolicy {

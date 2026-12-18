@@ -7,6 +7,7 @@ use crate::{LayoutAdaptation, LayoutOptions};
 use std::fmt::Write as _;
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn painted_decision_branch_metrics() {
     let branches = "A[Start] --> B{Condition?}\nB -->|Yes| C[Execute]\nB -->|No| D[End]";
     for (case, direction, bypass) in [
@@ -186,6 +187,7 @@ fn step_micro_jogs_and_wide_corner_arms_are_reported() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn studio_decision_branches_stay_symmetric_in_curved_and_rounded_modes() {
     let body = "A[Start] --> B{Condition?}\nB -->|Yes| C[Execute]\nB -->|No| D[End]\nC --> D";
     for html_labels in [false, true] {
@@ -242,6 +244,7 @@ fn studio_decision_branches_stay_symmetric_in_curved_and_rounded_modes() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn forced_label_subrank_preserves_sibling_departure_symmetry() {
     let source = "flowchart TD\n\
         A[Start] --> B{Condition?}\n\
@@ -287,6 +290,7 @@ fn forced_label_subrank_preserves_sibling_departure_symmetry() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn studio_compound_fork_avoids_flat_pancake_sweeps() {
     let source = "flowchart TD\n\
         req([Pull Request]) --> gate{CI Gate}\n\
@@ -307,6 +311,7 @@ fn studio_compound_fork_avoids_flat_pancake_sweeps() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn studio_nested_clusters_and_compound_fill_avoid_wiggles_bananas_and_crushed_sweeps() {
     let nested =
         include_str!("../../../../../merman/benches/fixtures/flowchart_nested_clusters.mmd");
@@ -461,6 +466,7 @@ fn sibling_metrics_compare_turns_at_both_ends() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn large_curved_fans_keep_one_cubic_per_edge_on_average() {
     for nodes in [250, 500] {
         for fan_in in [true, false] {
@@ -567,6 +573,7 @@ fn painted_route_gate_checks_tracks_corners_returns_and_caption_coverage() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn stadium_fan_keeps_separate_painted_turns_at_natural_and_fitted_widths() {
     use super::super::aesthetic::painted_geometry;
 
@@ -590,6 +597,7 @@ fn stadium_fan_keeps_separate_painted_turns_at_natural_and_fitted_widths() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn cyclic_size_boundary_does_not_jump_at_49_nodes() {
     let sizes = [
         include_str!(
@@ -612,6 +620,7 @@ fn cyclic_size_boundary_does_not_jump_at_49_nodes() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn sketch_connector_color_and_marker_size_survive_svg_emission() {
     let source = include_str!(
         "../../../../../../fixtures/_verification/shoal-stress/mmd/S87_flow_linkstyle_rainbow_handdrawn.mmd"
@@ -664,6 +673,7 @@ fn sketch_connector_color_and_marker_size_survive_svg_emission() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn s88_nested_returns_and_adjacent_size_continuity() {
     let source = include_str!(
         "../../../../../../fixtures/_verification/shoal-stress/mmd/S88_flow_compound_6tier_8back_constrained.mmd"

@@ -4,6 +4,8 @@ use merman_model::{families::ishikawa::IshikawaDiagramModel, presentation::Prese
 use merman_render_core::{Result, text::TextMeasurer};
 use merman_theme_contract::v2::FamilyTheme;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod config;
 mod layout;
 mod model;
@@ -11,6 +13,8 @@ mod render;
 mod svg;
 mod theme;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_ishikawa_compact_scene;
 pub use config::{IshikawaConfigView, IshikawaLayoutSettings};
 pub use layout::{IshikawaTextBaseline, layout_ishikawa_diagram_typed};
 pub use model::{
@@ -19,8 +23,15 @@ pub use model::{
     IshikawaTextLayout,
 };
 pub use render::render_ishikawa_diagram_svg;
-pub use svg::{IshikawaRoughPaint, write_classic_svg_body, write_hand_drawn_svg_body};
+pub use svg::write_classic_svg_body;
+#[cfg(feature = "rough-svg")]
+pub use svg::{IshikawaRoughPaint, write_hand_drawn_svg_body};
 pub use theme::IshikawaTextThemePlan;
+
+#[cfg(not(feature = "rough-svg"))]
+fn missing_rough_svg() -> merman_render_core::Error {
+    merman_render_core::missing_rough_svg_capability("ishikawa")
+}
 
 /// Binds typography before layout and prepares the terminal paint from the same configuration.
 pub fn prepare_ishikawa_diagram(

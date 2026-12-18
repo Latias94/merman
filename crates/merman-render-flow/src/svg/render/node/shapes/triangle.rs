@@ -6,7 +6,8 @@ use crate::svg::util;
 
 use super::super::geom::path_from_points;
 use super::super::helpers;
-use super::super::roughjs::{roughjs_paths_for_hand_drawn_svg_path, roughjs_paths_for_svg_path};
+#[cfg(feature = "rough-svg")]
+use super::super::roughjs::roughjs_paths_for_hand_drawn_svg_path;
 
 pub(in crate::svg::render::node) fn render_triangle_extract(
     out: &mut impl crate::svg::SvgOutput,
@@ -20,6 +21,7 @@ pub(in crate::svg::render::node) fn render_triangle_extract(
     let h = triangle.height;
     let path_data = path_from_points(&triangle.points);
     if common.look_is_hand_drawn() {
+        #[cfg(feature = "rough-svg")]
         let rough_paths = helpers::timed_node_roughjs(common.timing, details, || {
             roughjs_paths_for_hand_drawn_svg_path(
                 &path_data,
@@ -29,6 +31,8 @@ pub(in crate::svg::render::node) fn render_triangle_extract(
                 common.hand_drawn_seed,
             )
         });
+        #[cfg(not(feature = "rough-svg"))]
+        let rough_paths: Option<(String, String)> = None;
         if let Some((fill_d, stroke_d)) =
             rough_paths.filter(|(fill_d, stroke_d)| !fill_d.is_empty() && !stroke_d.is_empty())
         {
@@ -53,16 +57,8 @@ pub(in crate::svg::render::node) fn render_triangle_extract(
                 escape_attr(common.style),
             );
         }
-    } else if let Some((fill_d, stroke_d)) =
-        helpers::timed_node_roughjs(common.timing, details, || {
-            roughjs_paths_for_svg_path(
-                &path_data,
-                common.stroke_width,
-                common.stroke_dasharray,
-                common.work_meter,
-                common.hand_drawn_seed,
-            )
-        })
+    } else if let Some((fill_d, stroke_d)) = super::body_svg(common, details)
+        .mermaid_path_pair(&path_data)
         .filter(|(fill_d, stroke_d)| !fill_d.is_empty() && !stroke_d.is_empty())
     {
         let body = super::body_svg(common, details);
@@ -140,6 +136,7 @@ fn prepare_triangle_extract_geometry(
     (metrics.height, triangle)
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_triangle_extract_rough_geometry(
     ctx: &crate::svg::types::FlowchartRenderCtx<'_>,
     common: &super::super::FlowchartNodeGeometry<'_>,

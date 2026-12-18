@@ -8,10 +8,16 @@
     )
 ))]
 
-#[path = "native_compact/contracts.rs"]
-#[allow(dead_code)]
-mod contracts;
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
+use super::native_compact_contracts as contracts;
 
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 fn assert_draw_list_roundtrip(
     renderer: &merman::Renderer,
     source: &str,
@@ -54,6 +60,10 @@ fn assert_draw_list_roundtrip(
 }
 
 #[cfg(all(feature = "native-compact", feature = "diagram-treemap"))]
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 mod treemap_wave2 {
     use super::{assert_draw_list_roundtrip, contracts};
     use merman::{Renderer, SvgEnvironment, SvgRequest};
@@ -87,6 +97,7 @@ treemap-beta
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn treemap_honors_compact_draw_list_auto_and_document_contracts() {
         let renderer = Renderer::new();
         contracts::assert_standalone_compact_and_auto_supported(
@@ -151,6 +162,10 @@ treemap-beta
 }
 
 #[cfg(all(feature = "native-compact", feature = "diagram-gantt"))]
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 mod gantt_wave2 {
     use super::{assert_draw_list_roundtrip, contracts};
     use merman::{Renderer, SvgEnvironment, SvgRequest};
@@ -193,6 +208,7 @@ gantt
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn gantt_honors_compact_draw_list_auto_and_document_contracts() {
         let renderer = Renderer::new();
         contracts::assert_standalone_compact_and_auto_supported(
@@ -261,6 +277,10 @@ gantt
 }
 
 #[cfg(all(feature = "native-compact", feature = "diagram-timeline"))]
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 mod timeline_wave2 {
     use super::{assert_draw_list_roundtrip, contracts};
     use merman::{Renderer, SvgEnvironment, SvgRequest};
@@ -291,6 +311,7 @@ timeline
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn timeline_honors_compact_draw_list_auto_and_document_contracts() {
         let renderer = Renderer::new();
         contracts::assert_standalone_compact_and_auto_supported(
@@ -355,6 +376,10 @@ timeline
 }
 
 #[cfg(all(feature = "native-compact", feature = "diagram-git-graph"))]
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 mod gitgraph_wave2 {
     use super::{assert_draw_list_roundtrip, contracts};
     use merman::{Renderer, SvgEnvironment, SvgRequest};
@@ -404,6 +429,7 @@ gitGraph
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn gitgraph_honors_compact_draw_list_auto_and_document_contracts() {
         let renderer = Renderer::new();
         for source in [GITGRAPH_LR_TAGS, GITGRAPH_TB_PARALLEL] {
@@ -532,8 +558,13 @@ fn dump_wave2_visual_comparison_pngs() {
     feature = "diagram-git-graph"
 ))]
 mod wave2_audit_regressions {
+    #[cfg(any(
+        feature = "parity-svg",
+        all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+    ))]
     use super::contracts;
     use merman::draw_list::DrawItem;
+    #[cfg(feature = "parity-svg")]
     use merman::svg::SvgOutputProfile;
     use merman::{OperationControl, Renderer, SvgEnvironment, SvgRequest};
 
@@ -584,7 +615,7 @@ mod wave2_audit_regressions {
                 })
                 .collect();
             assert!(
-                texts.iter().any(|text| *text == expected_text),
+                texts.contains(&expected_text),
                 "{family} draw list did not decode entity to {expected_text:?}; got {texts:?}"
             );
             assert!(
@@ -595,6 +626,7 @@ mod wave2_audit_regressions {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn wave2_edge_cases_match_parity_contracts() {
         let renderer = Renderer::new();
 

@@ -3,8 +3,6 @@
 use super::html_wrap::{
     HtmlWhiteSpace, NormalizedHtmlText, break_spaces_line, html_line_fits, plan_html_lines,
 };
-#[cfg(all(feature = "layout-shoal", feature = "resources"))]
-use super::is_monospace_font_family;
 #[cfg(feature = "svg-output")]
 use super::measurement::BuiltinSvgComputedLength;
 use super::measurement::TRUSTED_MEASUREMENT;
@@ -16,6 +14,8 @@ use super::{
     HeuristicTextWidth, TextMeasurer, TextMetrics, TextStyle, WrapMode,
     trim_end_html_collapsible_ascii_whitespace, trim_html_collapsible_ascii_whitespace,
 };
+#[cfg(all(feature = "layout-shoal", feature = "resources"))]
+use super::{is_arimo_font_family, is_monospace_font_family};
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -62,6 +62,16 @@ impl DeterministicMode {
                     .as_deref()
                     .and_then(|value| super::resolve_css_font_weight(value, 400))
                     .is_some_and(|weight| weight >= 600);
+                if is_arimo_font_family(style.font_family.as_deref()) {
+                    return (
+                        if bold {
+                            HeuristicTextWidth::ArimoBold
+                        } else {
+                            HeuristicTextWidth::ArimoRegular
+                        },
+                        size,
+                    );
+                }
                 (
                     HeuristicTextWidth::Calibrated,
                     if bold { size * 1.06 } else { size },

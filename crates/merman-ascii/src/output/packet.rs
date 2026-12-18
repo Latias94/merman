@@ -1,9 +1,49 @@
 //! Complete narrow Packet records, including numeric values JSON cannot represent.
 
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+pub(crate) fn render_primary(
+    model: &merman_model::families::packet::PacketDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    merman_ascii_structured::render_packet_model(
+        model,
+        options,
+        Some(ctx.source.semantic_config),
+        &ctx.execution,
+    )
+}
+
+pub(crate) fn render_fallback(
+    model: &merman_model::families::packet::PacketDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    let mut doc = ctx.reading()?;
+    if let Some(title) = &model.title {
+        doc.title(title)?;
+    }
+    for block in model.packet.iter().flatten() {
+        doc.line(&format!(
+            "{}..{} ({} bits)  {}",
+            ryu_js::Buffer::new().format(block.start),
+            ryu_js::Buffer::new().format(block.end),
+            ryu_js::Buffer::new().format(block.bits),
+            block.label
+        ))?;
+    }
+    doc.finish()
+}
+
+#[cfg(test)]
 use super::record::SemanticRecordWriter;
+#[cfg(test)]
 use super::{AsciiDiagram, Result, flatten_json_value};
+#[cfg(test)]
 use crate::AsciiSourceContext;
 
+#[cfg(test)]
 pub(super) fn write_if_packet(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,

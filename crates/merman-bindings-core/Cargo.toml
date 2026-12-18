@@ -34,6 +34,7 @@ all-diagrams = [
     "diagram-info",
     "diagram-ishikawa",
     "diagram-journey",
+    "diagram-json",
     "diagram-kanban",
     "diagram-mindmap",
     "diagram-packet",
@@ -55,31 +56,7 @@ all-diagrams = [
     "diagram-xychart",
     "diagram-zenuml",
 ]
-ascii-diagrams = [
-    "diagram-agentflow",
-    "diagram-architecture",
-    "diagram-block",
-    "diagram-c4",
-    "diagram-class",
-    "diagram-er",
-    "diagram-flowchart",
-    "diagram-gantt",
-    "diagram-git-graph",
-    "diagram-journey",
-    "diagram-kanban",
-    "diagram-mindmap",
-    "diagram-packet",
-    "diagram-pie",
-    "diagram-requirement",
-    "diagram-sequence",
-    "diagram-state",
-    "diagram-swimlane",
-    "diagram-timeline",
-    "diagram-tree-view",
-    "diagram-usecase",
-    "diagram-xychart",
-    "diagram-zenuml",
-]
+ascii-diagrams = ["all-diagrams"]
 diagram-architecture = ["merman-analysis?/diagram-architecture", "merman/diagram-architecture"]
 diagram-block = ["merman-analysis?/diagram-block", "merman/diagram-block"]
 diagram-c4 = ["merman-analysis?/diagram-c4", "merman/diagram-c4"]
@@ -98,6 +75,7 @@ diagram-git-graph = ["merman-analysis?/diagram-git-graph", "merman/diagram-git-g
 diagram-info = ["merman-analysis?/diagram-info", "merman/diagram-info"]
 diagram-ishikawa = ["merman-analysis?/diagram-ishikawa", "merman/diagram-ishikawa"]
 diagram-journey = ["merman-analysis?/diagram-journey", "merman/diagram-journey"]
+diagram-json = ["merman-analysis?/diagram-json", "merman/diagram-json"]
 diagram-kanban = ["merman-analysis?/diagram-kanban", "merman/diagram-kanban"]
 diagram-mindmap = ["merman-analysis?/diagram-mindmap", "merman/diagram-mindmap"]
 diagram-packet = ["merman-analysis?/diagram-packet", "merman/diagram-packet"]
@@ -136,6 +114,8 @@ analysis = ["dep:merman-analysis"]
 ascii = ["merman/ascii"]
 compat-json = ["merman/compat-json"]
 export-resource-metadata = ["dep:merman-export", "merman-export/resource-metadata"]
+parity-svg = ["svg", "merman/parity-svg"]
+rough-svg = ["svg", "merman/rough-svg"]
 svg = ["svg-slim", "compat-json"]
 svg-slim = ["dep:quick-xml", "merman/svg"]
 operation-deadlines = []

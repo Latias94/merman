@@ -25,7 +25,7 @@ fn er_canonical_edge_painter<'a>(
 ) -> impl for<'points> Fn(
     &merman_render_core::LayoutEdge,
     kurbo::Vec2,
-    &roughr::core::RoughRandomness,
+    &merman_render_core::rough_svg::RoughRandomness,
     &'points mut merman_render_core::route_paint::CanonicalPaintScratch,
 ) -> Result<ErCanonicalEdge<'points>>
 + 'a {

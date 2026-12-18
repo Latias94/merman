@@ -36,6 +36,7 @@ Query the loaded resource catalog instead of copying numerical profile defaults 
 ```json
 {
   "version": 4,
+  "compatibility": "mermaid-13",
   "runtime_policy": "deterministic",
   "fixed_today": "2026-02-15",
   "fixed_local_offset_minutes": 0,
@@ -156,6 +157,7 @@ Every field is optional.
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `version` | integer | `4` | Current options-schema version. Earlier versions are rejected. Omitting the field selects the current grammar; durable integrations should send `4` explicitly and use a matching runtime artifact. |
+| `compatibility` | string | `mermaid-13` | `mermaid-13` or `mermaid-12` (aliases `mermaid13`/`mermaid12`/`v13`/`v12`). Selects the input compatibility policy across parse, analysis, ASCII, and render. Setting `mermaid-12` disables implicit Shoal when `layout.prefer_shoal` is omitted, rejects `svg.profile: "compact"`, and routes lean/slim compact renderers to the complete SVG renderer. Fixed during `prepare_source`. |
 | `runtime_policy` | string | `deterministic` | `deterministic` or `native`. The native policy is an explicit opt-in and fails with a typed missing-capability error unless the artifact contains the required system clock, time-zone, and random adapters. |
 | `fixed_today` | string | selected policy date | Overrides the selected policy's local "today" date with a canonical signed-32-bit civil date. Years `0000` through `9999` use `YYYY-MM-DD`; later years use `+YEAR-MM-DD`, and negative years use `-YEAR-MM-DD`. The deterministic policy otherwise uses `1970-01-01`; the native policy reads the system date. |
 | `fixed_unix_millis` | integer or null | selected policy instant | Exact Unix milliseconds in JavaScript Date's inclusive range `[-8640000000000000, 8640000000000000]`. Derives the local date through the selected time zone and preserves time of day. Cannot be combined with a non-null `fixed_today`. |
@@ -817,7 +819,7 @@ If the operation exceeds the limit, it returns a structured resource error witho
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `svg.diagram_id` | string | renderer default | Overrides the root SVG diagram id. |
-| `svg.profile` | `"parity"`, `"compact"`, or `"auto"` | `"parity"` | Selects the SVG producer. `"parity"` preserves Mermaid v12 DOM structure; `"compact"` strictly requires lean native SVG without `<foreignObject>` or Base64 `data-points` (requires the `native-compact` capability and compact-admitted diagram config); `"auto"` projects compact-compatible defaults where unowned, uses Compact when admitted, and falls back to Parity on unsupported families, constructs, or missing `native-compact` capability. Standalone SVG results record the actual executed producer (`"compact"` or `"parity"`) in `metadata.svg_profile`. See [Choosing modes and best practices](../integrations/CHOOSING_MODES.md). |
+| `svg.profile` | `"parity"`, `"compact"`, or `"auto"` | Parity where available, Auto on Compact-only builds | `"parity"` requires `parity-svg` and selects v12 markup. `"compact"` requires an admitted native scene. `"auto"` projects inherited defaults and can fall back to compiled Parity. Missing required capabilities fail explicitly. Read `metadata.svg_profile` for the executed producer. [Choosing modes](../integrations/CHOOSING_MODES.md) |
 | `svg.viewbox_padding` / `svg.viewBoxPadding` | non-negative finite number | `8` | Extra CSS-pixel padding around the computed SVG viewBox. |
 | `svg.pipeline` | string | `parity` | `parity`, `static`, `readable`, or `resvg-safe`. |
 | `svg.outlines` | boolean | `false` | Convert SVG text to font-independent outlines. Requires the `outlined-svg` capability and selects `resvg-safe` when no pipeline is given. |

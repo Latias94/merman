@@ -1,5 +1,8 @@
+#[cfg(feature = "rough-svg")]
 use rustc_hash::FxHashMap;
+#[cfg(feature = "rough-svg")]
 use std::cell::RefCell;
+#[cfg(feature = "rough-svg")]
 use std::rc::Rc;
 
 #[derive(Debug, Default, Clone)]
@@ -12,6 +15,7 @@ pub(super) struct StateRenderDetails {
     pub(super) leaf_nodes_style_parse: std::time::Duration,
     pub(super) leaf_nodes_roughjs: std::time::Duration,
     pub(super) leaf_roughjs_calls: u32,
+    #[cfg(feature = "rough-svg")]
     pub(super) leaf_roughjs_unique: std::collections::HashSet<StateRoughCacheKey>,
     pub(super) leaf_nodes_measure: std::time::Duration,
     pub(super) leaf_nodes_label_html: std::time::Duration,
@@ -20,6 +24,7 @@ pub(super) struct StateRenderDetails {
     pub(super) self_loop_placeholders: std::time::Duration,
 }
 
+#[cfg(feature = "rough-svg")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct StateRoughCacheKey {
     pub(super) tag: u8,
@@ -29,17 +34,20 @@ pub(super) struct StateRoughCacheKey {
     pub(super) seed: roughr::core::RoughJsSeed,
 }
 
+#[cfg(feature = "rough-svg")]
 #[derive(Clone)]
 enum StateRoughGeometry {
     Circle(Rc<String>),
     Paths(Rc<String>, Rc<String>),
 }
 
+#[cfg(feature = "rough-svg")]
 #[derive(Default)]
 pub(super) struct StateRoughCache {
     entries: RefCell<FxHashMap<StateRoughCacheKey, StateRoughGeometry>>,
 }
 
+#[cfg(feature = "rough-svg")]
 impl StateRoughCache {
     pub(super) fn get_or_build_circle(
         &self,
@@ -119,7 +127,7 @@ pub(super) fn detail_guard<'a>(
     timing.section(dst)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rough-svg"))]
 mod tests {
     use super::*;
     use std::cell::Cell;

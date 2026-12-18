@@ -31,9 +31,8 @@ SVG-enabled reactors expose `export-theme-preset` and `resolve-theme` through th
 `merman_wasi_execute` entry point. See the [WASI ABI guide](../../crates/merman-wasi/README.md#theme-presets-and-editable-documents)
 for the source payloads and result ownership.
 
-The `sdk-wasi-*` archive recipes select Dagre and Cytoscape. Full also selects ELK.
-Shoal is opt-in for custom `merman-wasi` builds with `layout-shoal` and the required
-diagram features. It is not part of any of these prebuilt recipes.
+The `sdk-wasi-*` archive recipes include Shoal, Dagre, and Cytoscape. Full also includes ELK.
+Shoal is preferred for supported diagram families. Explicit ELK requests require the full tier.
 
 Math/full have a reviewed dependency-export residual: RaTeX's pinned embedded-font
 closure retains several wasm-bindgen allocation/closure helpers even without a

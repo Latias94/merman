@@ -40,6 +40,19 @@ impl SequenceSyntax {
         control: &OperationControl,
     ) -> OperationControlResult<Result<SequenceDiagramModel, SourceParseFailure<SequenceModelError>>>
     {
+        self.into_model_checked_with_yaml_policy(wrap_enabled, false, control)
+    }
+
+    /// Constructs the same model while enforcing an optional YAML anchor/alias policy on
+    /// participant inline metadata alongside a shared per-diagram materialization budget.
+    #[doc(hidden)]
+    pub fn into_model_checked_with_yaml_policy(
+        self,
+        wrap_enabled: Option<bool>,
+        reject_yaml_anchors: bool,
+        control: &OperationControl,
+    ) -> OperationControlResult<Result<SequenceDiagramModel, SourceParseFailure<SequenceModelError>>>
+    {
         let actions = match self.into_actions(control)? {
             Ok(actions) => actions,
             Err(diagnostic) => {
@@ -48,7 +61,7 @@ impl SequenceSyntax {
                 ))));
             }
         };
-        let db = match build_sequence_db(actions, wrap_enabled, control)? {
+        let db = match build_sequence_db(actions, wrap_enabled, reject_yaml_anchors, control)? {
             Ok(db) => db,
             Err(error) => return Ok(Err(error.map_parse(SequenceModelError::Db))),
         };
@@ -60,9 +73,10 @@ impl SequenceSyntax {
 fn build_sequence_db(
     actions: Vec<Action>,
     wrap_enabled: Option<bool>,
+    reject_yaml_anchors: bool,
     control: &OperationControl,
 ) -> OperationControlResult<Result<SequenceDb, SourceParseFailure<String>>> {
-    let mut db = SequenceDb::new(wrap_enabled);
+    let mut db = SequenceDb::with_yaml_anchor_policy(wrap_enabled, reject_yaml_anchors);
     for (index, action) in actions.into_iter().enumerate() {
         if index % 128 == 0 {
             control.checkpoint()?;
@@ -208,7 +222,7 @@ mod tests {
             .unwrap()
             .expect("Sequence parser accepts the workload");
         control.cancel_after_checkpoints(16);
-        let Err(error) = build_sequence_db(actions, None, &control) else {
+        let Err(error) = build_sequence_db(actions, None, false, &control) else {
             panic!("replay returns cancellation through the outer result");
         };
         assert_eq!(error.reason, CancelReason::Requested);

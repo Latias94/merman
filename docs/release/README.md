@@ -2,6 +2,23 @@
 
 Use this index to choose an upgrade path by the version you have installed. Stable `0.9.3` retains Mermaid `12.1.0`, the Presentation API, and Options JSON schema `2`. Published prerelease `0.10.0-alpha.1` retains Mermaid `12.2.0` and Options JSON schema `3`. Use the [host installation guide](PREBUILT_PRODUCTS.md) for independently delivered package versions and channels. Typst, Tree-sitter, Roughr, Fonttide, and the VS Code extension use independent version numbers.
 
+## Merman 0.13.0 (unreleased)
+
+Merman 0.13.0 adopts Mermaid 13 input semantics and preserves the 0.12.x wire, schema and ABI
+versions. Rust and CLI use Auto for SVG. Plain diagrams in all 35 families use Compact, with
+Shoal as the default layout for 11 families. The Rust library and Rustdoc macro omit ELK,
+Parity and Rough by default. [Choose a setup](../integrations/CHOOSING_MODES.md)
+
+JSON and YAML share one new family. The release adds `c4-beta`, calibrated Arimo metrics and
+theme aliases. DrawList v1, DirectPaint and terminal output cover all 35 families.
+
+- [0.12.x to 0.13.0 upgrade guide](V012X_TO_V0130_UPGRADE_GUIDE.md): Rust, CLI, and binding rollback
+  recipes, feature changes, and security defaults.
+- [Mermaid 13.0 alignment migration](../migrations/mermaid-13-0.md): adopted semantics, `json`/`yaml`
+  details, and deferred items.
+- [Unreleased contract version audit](UNRELEASED_CONTRACT_VERSIONS.md#unreleased-v0130-changes) and
+  [changelog](../../CHANGELOG.md#unreleased).
+
 ## Merman 0.12.5
 
 The [0.12.5 changelog](../../CHANGELOG.md#0125---2026-12-16) keeps all `0.12.0`–`0.12.4` wire, schema, and ABI contracts intact while tightening Mermaid `12.4.1` and `@mermaid-js/parser@2.0.1` syntax, directive, frontmatter, and sanitizer parity across 22 diagram families and upgrading `merman-export` to **`fonttide 0.3.3`** (incorporating `0.3.1` cross-platform discovery cache speedups, `0.3.2` opt-in `ResidentBytes` auto-LRU eviction and OS/DPI-aware CJK presets, and `0.3.3` WASI reactor compatibility).
@@ -69,7 +86,7 @@ The [0.10.0 changelog](../../CHANGELOG.md#0100---2026-11-12) is cumulative from 
 
 Merman `0.10.0` selects Mermaid `12.3.0` and ELK `0.12.1`, adds prepared rendering and reusable theme recipes, and groups the built-in catalog into **11 designs with 14 concrete appearances**. Paper Cut, Carbon Copy and Pop Art are presets; Editor, Gruvbox and Ayu provide paired Light/Dark choices. The Playground shipped with **28 designs**, including all 11 built-in preset groups and standalone Reading and Prism pairs. See the [visual showcase and examples](../../CHANGELOG.md#designed-themes-ready-to-customize) and [tagged theme guide](https://github.com/Latias94/merman/blob/v0.10.0/docs/rendering/custom-diagram-themes.md#choose-an-appearance) for editable JSON and concrete selection.
 
-Use matching source-built wrappers, generated glue and runtimes: the final Web transport API is `10`, CLI contract is `7`, Options JSON schema is `3`, analysis facts schema is `3`, and theme execution evidence schema is `2`. Theme recipes retain schema `1`. Source-default Rust/CLI builds keep math opt-in, including `complete-svg` / `complete-svg-elk`; the [upgrade guide](V093_TO_V0100_UPGRADE_GUIDE.md#select-math-and-font-services-explicitly) gives explicit feature choices.
+Use matching source-built wrappers, generated glue and runtimes: the final Web transport API is `10`, CLI contract is `7`, Options JSON schema is `3`, analysis facts schema is `3`, and theme execution evidence schema is `2`. Theme recipes retain schema `1`. Rust and CLI source builds opt into mathematical labels with `math`. See the [feature guide](../FEATURES.md) for current feature choices.
 
 The [host installation guide](PREBUILT_PRODUCTS.md) owns installable package/version choices; [Publish Order](PUBLISH_ORDER.md) owns qualification and channel status. Independent Typst wrapper `0.6.0` bundles Merman `0.10.0`; wrapper `0.5.0` retains Merman `0.9.0`. Tree-sitter `0.3.4` supplies the LSP's grammar fixes; Roughr remains `0.12.6`. Published alpha.2 artifacts retain their historical 11-preset, 15-design inventory.
 

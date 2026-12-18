@@ -1,14 +1,17 @@
 //! Single-contour Flowchart bodies using the Mermaid outer-path group.
 
-use merman_render_core::{
-    number_format::canonical_number as fmt,
-    rough_svg::{closed_path_d_from_points, mermaid_arc_points, paths::RoughGeometryTarget},
-    svg_output::SvgOutput,
-};
+use crate::node_body::closed_path_d_from_points;
+#[cfg(feature = "rough-svg")]
+use crate::node_body::prepare_node_path;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::mermaid_arc_points;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::RoughGeometryTarget;
+use merman_render_core::{number_format::canonical_number as fmt, svg_output::SvgOutput};
 
-use super::{
-    NodeBodyGeometry, NodeBodySvg, escape_attr, prepare_node_path, write_raw_filled_stroked_path,
-};
+#[cfg(feature = "rough-svg")]
+use super::NodeBodyGeometry;
+use super::{NodeBodySvg, escape_attr, write_raw_filled_stroked_path};
 
 /// Translation spelling used by the SVG group for a single contour.
 #[derive(Clone, Copy)]
@@ -109,6 +112,16 @@ impl OuterPathBody {
         let mut points: Vec<(f64, f64)> = Vec::new();
         points.push((w / 2.0, -h / 2.0));
         points.push((-w / 2.0, -h / 2.0));
+        #[cfg(not(feature = "rough-svg"))]
+        let arc = |x: f64, direction: f64| {
+            (0..20).map(move |index| {
+                let angle = std::f64::consts::PI * (index as f64 / 19.0 - 0.5);
+                (x - rx * angle.cos(), direction * ry * angle.sin())
+            })
+        };
+        #[cfg(not(feature = "rough-svg"))]
+        points.extend(arc(-w / 2.0, 1.0));
+        #[cfg(feature = "rough-svg")]
         points.extend(mermaid_arc_points(
             -w / 2.0,
             -h / 2.0,
@@ -119,6 +132,9 @@ impl OuterPathBody {
             false,
         ));
         points.push((w / 2.0, h / 2.0));
+        #[cfg(not(feature = "rough-svg"))]
+        points.extend(arc(w / 2.0, -1.0));
+        #[cfg(feature = "rough-svg")]
         points.extend(mermaid_arc_points(
             w / 2.0,
             h / 2.0,
@@ -172,6 +188,7 @@ impl OuterPathBody {
         out.push_str("</g>");
     }
 
+    #[cfg(feature = "rough-svg")]
     pub fn advance_rough_geometry(self, geometry: NodeBodyGeometry<'_>) {
         let _ = prepare_node_path(&geometry, &self.path, RoughGeometryTarget::Query);
     }

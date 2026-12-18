@@ -5,8 +5,7 @@ use merman_model::runtime::OperationContext;
     test,
     feature = "diagram-gantt",
     feature = "diagram-block",
-    feature = "diagram-git-graph",
-    feature = "diagram-mindmap"
+    feature = "diagram-git-graph"
 ))]
 use merman_model::runtime::RuntimePolicy;
 #[cfg(test)]
@@ -45,7 +44,7 @@ pub(crate) fn today_local() -> CivilDate {
     active_operation_context().today_local()
 }
 
-#[cfg(any(test, feature = "diagram-git-graph", feature = "diagram-mindmap"))]
+#[cfg(any(test, feature = "diagram-git-graph"))]
 pub(crate) fn generated_id_hex(domain: &str, counter: u64, len: usize) -> String {
     let context = active_operation_context();
     context.derive_hex(domain, counter, len)
@@ -55,8 +54,7 @@ pub(crate) fn generated_id_hex(domain: &str, counter: u64, len: usize) -> String
     test,
     feature = "diagram-gantt",
     feature = "diagram-block",
-    feature = "diagram-git-graph",
-    feature = "diagram-mindmap"
+    feature = "diagram-git-graph"
 ))]
 pub(crate) fn active_operation_context() -> OperationContext {
     OPERATION_CONTEXT

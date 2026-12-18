@@ -60,7 +60,8 @@ fn render_with_pipeline(name: &str, source: &str, pipeline: Option<SvgPipeline>)
                 },
                 pipeline,
                 ..Default::default()
-            },
+            }
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .unwrap_or_else(|error| panic!("{name}: render failed: {error}"));
     let RenderOutput::Svg(Some(svg)) = output else {
@@ -360,7 +361,8 @@ fn gitgraph_zero_font_units_produce_identical_native_pixels() {
                 &source,
                 OperationControl::new(),
                 merman::PngRequest {
-                    svg: SvgRequest::default(),
+                    svg: SvgRequest::default()
+                        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
                     options: merman::svg::export::RasterOptions::default()
                         .with_font_context(fonts.clone()),
                 },
@@ -531,6 +533,7 @@ fn class_diagram_fallback_keeps_source_context_typography() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn parity_pipeline_remains_separate_from_the_typography_adapter() {
     let source = r#"classDiagram
     class User {
@@ -826,6 +829,7 @@ fn class_native_title_paint_reaches_usvg_and_png() {
         pipeline: Some(SvgPipeline::resvg_safe()),
         ..Default::default()
     }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
     .with_native_theme(ThemeSelection::compiled(theme));
     let renderer = Renderer::new();
     let svg = renderer

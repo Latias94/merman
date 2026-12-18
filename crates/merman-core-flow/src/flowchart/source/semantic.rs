@@ -41,6 +41,7 @@ pub(super) struct FlowchartSemanticContext<'a, 'ast> {
     #[cfg(feature = "presentation")]
     pub(super) collapsed_subgraphs: Option<&'a mut rustc_hash::FxHashSet<String>>,
     pub(super) grid_replay: Option<&'a mut InlineGridReplay>,
+    pub(super) retain_manual_pins: bool,
     pub(super) vertex_calls: &'a mut Vec<usize>,
     pub(super) warning_facts: &'a mut Vec<DiagramWarningFact>,
     pub(super) class_defs: &'a mut IndexMap<String, Vec<String>>,
@@ -516,6 +517,17 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             replay
                 .vertices
                 .update(idx, metadata, Some(data.span), document.grid_nonfinite);
+        } else if self.retain_manual_pins
+            && let Some(pin_x) = value
+                .get("x")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|number| number.is_finite())
+            && let Some(pin_y) = value
+                .get("y")
+                .and_then(serde_json::Value::as_f64)
+                .filter(|number| number.is_finite())
+        {
+            self.nodes[idx].pin = Some(((pin_x, pin_y), data.span));
         }
         Ok(Ok(()))
     }
@@ -865,6 +877,7 @@ mod tests {
                 #[cfg(feature = "presentation")]
                 collapsed_subgraphs: None,
                 grid_replay: None,
+                retain_manual_pins: false,
                 vertex_calls: &mut vertex_calls,
                 warning_facts: &mut warning_facts,
                 class_defs: &mut class_defs,

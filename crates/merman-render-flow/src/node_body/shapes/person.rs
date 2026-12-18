@@ -1,16 +1,20 @@
 //! Flowchart v2 person shape.
 
+use crate::node_body::closed_path_d_from_points as path_from_points;
+#[cfg(feature = "rough-svg")]
+use crate::node_body::prepare_node_path;
 use kurbo::Size;
 #[cfg(feature = "canonical-edge-paint")]
 use kurbo::{BezPath, Circle, Rect, Shape};
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::RoughGeometryTarget;
 
-use super::super::{NodeBodyGeometry, NodeBodySvg, circle_backing, escape_attr, prepare_node_path};
+#[cfg(feature = "rough-svg")]
+use super::super::circle_backing;
+use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr};
 use super::rounded_rect_points;
 use merman_render_core::{
-    number_format::canonical_number as fmt,
-    rough_svg::{closed_path_d_from_points as path_from_points, paths::RoughGeometryTarget},
-    svg_output::SvgOutput,
-    text::TextMetrics,
+    number_format::canonical_number as fmt, svg_output::SvgOutput, text::TextMetrics,
 };
 
 pub(super) fn render_person(
@@ -49,6 +53,7 @@ pub(super) fn render_person(
                 escape_attr(&svg.grouped_child_style()),
             );
         }
+        #[cfg(feature = "rough-svg")]
         if let Some((fill_d, stroke_d)) = svg.timed_rough(|geometry| {
             geometry
                 .rough_circle(
@@ -161,6 +166,7 @@ impl PersonGeometry {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_rough_geometry(
     geometry: NodeBodyGeometry<'_>,
     metrics: TextMetrics,

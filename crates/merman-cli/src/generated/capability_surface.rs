@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 pub const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION: u32 = 1;
-pub const CAPABILITY_DESCRIPTOR_DIGEST: &str = "sha256:6755b6a5ae6ed6e5b8212766a310674c38dd47b9b4ca32c2920f4526acbb2325";
+pub const CAPABILITY_DESCRIPTOR_DIGEST: &str = "sha256:1adeedc1fe979f2b31914679ea4987efb72e21d5ce46124a0ac2b2a42699326c";
 
 pub const TARGET_IDS: &[&str] = &[
     "native",
@@ -30,8 +30,10 @@ pub const CAPABILITY_IDS: &[&str] = &[
     "network-icons",
     "outlined-svg",
     "parallel-markdown",
+    "parity-svg",
     "pdf",
     "png",
+    "rough-svg",
     "rustdoc",
     "shell-completions",
     "svg",
@@ -129,8 +131,10 @@ pub enum CapabilityKey {
     NetworkIcons,
     OutlinedSvg,
     ParallelMarkdown,
+    ParitySvg,
     Pdf,
     Png,
+    RoughSvg,
     Rustdoc,
     ShellCompletions,
     Svg,
@@ -161,8 +165,10 @@ impl CapabilityKey {
         Self::NetworkIcons,
         Self::OutlinedSvg,
         Self::ParallelMarkdown,
+        Self::ParitySvg,
         Self::Pdf,
         Self::Png,
+        Self::RoughSvg,
         Self::Rustdoc,
         Self::ShellCompletions,
         Self::Svg,
@@ -193,8 +199,10 @@ impl CapabilityKey {
             "network-icons" => Some(Self::NetworkIcons),
             "outlined-svg" => Some(Self::OutlinedSvg),
             "parallel-markdown" => Some(Self::ParallelMarkdown),
+            "parity-svg" => Some(Self::ParitySvg),
             "pdf" => Some(Self::Pdf),
             "png" => Some(Self::Png),
+            "rough-svg" => Some(Self::RoughSvg),
             "rustdoc" => Some(Self::Rustdoc),
             "shell-completions" => Some(Self::ShellCompletions),
             "svg" => Some(Self::Svg),
@@ -231,15 +239,17 @@ impl CapabilityKey {
             Self::NetworkIcons => &CAPABILITIES[16],
             Self::OutlinedSvg => &CAPABILITIES[17],
             Self::ParallelMarkdown => &CAPABILITIES[18],
-            Self::Pdf => &CAPABILITIES[19],
-            Self::Png => &CAPABILITIES[20],
-            Self::Rustdoc => &CAPABILITIES[21],
-            Self::ShellCompletions => &CAPABILITIES[22],
-            Self::Svg => &CAPABILITIES[23],
-            Self::SystemClock => &CAPABILITIES[24],
-            Self::SystemRandom => &CAPABILITIES[25],
-            Self::SystemTimezone => &CAPABILITIES[26],
-            Self::SystemTiming => &CAPABILITIES[27],
+            Self::ParitySvg => &CAPABILITIES[19],
+            Self::Pdf => &CAPABILITIES[20],
+            Self::Png => &CAPABILITIES[21],
+            Self::RoughSvg => &CAPABILITIES[22],
+            Self::Rustdoc => &CAPABILITIES[23],
+            Self::ShellCompletions => &CAPABILITIES[24],
+            Self::Svg => &CAPABILITIES[25],
+            Self::SystemClock => &CAPABILITIES[26],
+            Self::SystemRandom => &CAPABILITIES[27],
+            Self::SystemTimezone => &CAPABILITIES[28],
+            Self::SystemTiming => &CAPABILITIES[29],
         }
     }
 }
@@ -275,6 +285,8 @@ impl CapabilityKey {
             Self::LayoutLayered => 1_u64 << 25,
             Self::OutlinedSvg => 1_u64 << 26,
             Self::DrawList => 1_u64 << 27,
+            Self::ParitySvg => 1_u64 << 28,
+            Self::RoughSvg => 1_u64 << 29,
         }
     }
 }
@@ -787,9 +799,9 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         key: CapabilityKey::LayoutShoal,
         id: "layout-shoal",
         kind: "engine",
-        description: "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.",
+        description: "Prefer Shoal by default when available for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports layout-shoal and layout-shoal-flat.",
         targets: &[TargetKey::Native, TargetKey::Typst, TargetKey::Web, ],
-        implications: &[CapabilityKey::Svg, ],
+        implications: &[],
     },
     CapabilityDescriptor {
         key: CapabilityKey::Markdown,
@@ -840,6 +852,14 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         implications: &[],
     },
     CapabilityDescriptor {
+        key: CapabilityKey::ParitySvg,
+        id: "parity-svg",
+        kind: "engine",
+        description: "Emit Mermaid v12 parity SVG and run its DOM postprocessing and validation pipeline.",
+        targets: &[TargetKey::Native, TargetKey::Typst, TargetKey::Web, ],
+        implications: &[CapabilityKey::Svg, ],
+    },
+    CapabilityDescriptor {
         key: CapabilityKey::Pdf,
         id: "pdf",
         kind: "output",
@@ -854,6 +874,14 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         description: "Export rendered diagrams as PNG.",
         targets: &[TargetKey::Native, ],
         implications: &[],
+    },
+    CapabilityDescriptor {
+        key: CapabilityKey::RoughSvg,
+        id: "rough-svg",
+        kind: "engine",
+        description: "Render hand-drawn and sketch geometry using RoughJS-compatible paths.",
+        targets: &[TargetKey::Native, TargetKey::Typst, TargetKey::Web, ],
+        implications: &[CapabilityKey::Svg, ],
     },
     CapabilityDescriptor {
         key: CapabilityKey::Rustdoc,

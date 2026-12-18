@@ -66,7 +66,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "terminal roles and frames approximate browser geometry; icons and authored metadata remain records"
+      "terminal frames approximate service shapes and omit graphical icons"
     ]
   },
   {
@@ -128,7 +128,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "terminal role rectangles approximate browser C4 shapes; icons and authored styles remain records"
+      "terminal rectangles approximate C4 shapes and omit browser styling"
     ]
   },
   {
@@ -164,18 +164,33 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
   },
   {
     "diagram_type": "cynefin",
-    "display_name": "cynefin",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Cynefin",
+    "semantic_coverage": "partial",
+    "primary_projection": "diagrammatic",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "partial",
     "limits": [
-      "no terminal projection is available"
+      "transitions appear below the domain grid"
     ]
   },
   {
@@ -211,18 +226,33 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
   },
   {
     "diagram_type": "eventmodeling",
-    "display_name": "eventmodeling",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Event Modeling",
+    "semantic_coverage": "partial",
+    "primary_projection": "diagrammatic",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "partial",
     "limits": [
-      "no terminal projection is available"
+      "wide sequences can exceed the viewport"
     ]
   },
   {
@@ -287,7 +317,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "terminal endpoints are rounded to cells; collapsed intervals use a marker"
+      "task bars and vertical guides are rounded to terminal cells; collapsed intervals use a marker"
     ]
   },
   {
@@ -318,46 +348,76 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "parallel commits and ambiguous or non-tip routes use complete record primaries"
+      "parallel commits and ambiguous or non-tip routes use a text summary"
     ]
   },
   {
     "diagram_type": "info",
-    "display_name": "info",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Info",
+    "semantic_coverage": "partial",
+    "primary_projection": "structured_text",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "summary",
     "limits": [
-      "no terminal projection is available"
+      "does not emit styled browser banner SVG geometry"
     ]
   },
   {
     "diagram_type": "ishikawa",
-    "display_name": "ishikawa",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Ishikawa",
+    "semantic_coverage": "partial",
+    "primary_projection": "diagrammatic",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "partial",
     "limits": [
-      "no terminal projection is available"
+      "branch spacing follows terminal cell widths"
     ]
   },
   {
     "diagram_type": "journey",
     "display_name": "Journey",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -379,16 +439,47 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "does not draw Mermaid journey chart geometry"
+      "ratings use discrete terminal cells"
+    ]
+  },
+  {
+    "diagram_type": "json",
+    "display_name": "JSON / YAML",
+    "semantic_coverage": "partial",
+    "primary_projection": "diagrammatic",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "partial",
+    "limits": [
+      "browser styles and color swatches are omitted"
     ]
   },
   {
     "diagram_type": "kanban",
     "display_name": "Kanban",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -410,16 +501,16 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "drag and board presentation metadata are not terminal output"
+      "nested groups share the available column width"
     ]
   },
   {
     "diagram_type": "mindmap",
     "display_name": "Mindmap",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -441,9 +532,9 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "icons and rich browser node shapes are disclosed as text rather than styled"
+      "node shapes use terminal glyphs"
     ]
   },
   {
@@ -474,7 +565,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "spatial admission requires integer packet.bitsPerRow in 1..=64; this is a terminal bound, not a Mermaid syntax limit"
+      "the terminal grid supports 1 to 64 bits per row and uses compact row ranges for large offsets"
     ]
   },
   {
@@ -510,50 +601,95 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
   },
   {
     "diagram_type": "quadrantchart",
-    "display_name": "quadrantchart",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Quadrant",
+    "semantic_coverage": "partial",
+    "primary_projection": "diagrammatic",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "partial",
     "limits": [
-      "no terminal projection is available"
+      "nearby coordinates can share a cell"
     ]
   },
   {
     "diagram_type": "radar",
-    "display_name": "radar",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Radar",
+    "semantic_coverage": "partial",
+    "primary_projection": "diagrammatic",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "partial",
     "limits": [
-      "no terminal projection is available"
+      "bars use a common scale in terminal cells"
     ]
   },
   {
     "diagram_type": "railroad",
-    "display_name": "railroad",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Railroad",
+    "semantic_coverage": "partial",
+    "primary_projection": "diagrammatic",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "partial",
     "limits": [
-      "no terminal projection is available"
+      "nested alternatives can produce wide tracks"
     ]
   },
   {
@@ -590,18 +726,33 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
   },
   {
     "diagram_type": "sankey",
-    "display_name": "sankey",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Sankey",
+    "semantic_coverage": "partial",
+    "primary_projection": "diagrammatic",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "partial",
     "limits": [
-      "no terminal projection is available"
+      "shared routes can overlap at terminal resolution"
     ]
   },
   {
@@ -707,7 +858,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "diagram_type": "timeline",
     "display_name": "Timeline",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -729,16 +880,16 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "does not draw Mermaid timeline geometry"
+      "LR tracks stack vertically when their labels exceed the viewport"
     ]
   },
   {
     "diagram_type": "treeView",
     "display_name": "TreeView",
     "semantic_coverage": "partial",
-    "primary_projection": "structured_text",
+    "primary_projection": "diagrammatic",
     "structured_text_fallback": true,
     "layout_profiles": [
       "canonical"
@@ -760,25 +911,40 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     "fallback_encodings": [
       "plain"
     ],
-    "support_level": "summary",
+    "support_level": "partial",
     "limits": [
-      "outline output does not claim two-dimensional diagram geometry"
+      "icons and styles depend on terminal glyphs"
     ]
   },
   {
     "diagram_type": "treemap",
-    "display_name": "treemap",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Treemap",
+    "semantic_coverage": "partial",
+    "primary_projection": "diagrammatic",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "partial",
     "limits": [
-      "no terminal projection is available"
+      "small regions have limited space for labels"
     ]
   },
   {
@@ -814,34 +980,64 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
   },
   {
     "diagram_type": "venn",
-    "display_name": "venn",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Venn",
+    "semantic_coverage": "partial",
+    "primary_projection": "diagrammatic",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "partial",
     "limits": [
-      "no terminal projection is available"
+      "bar lengths approximate relative sizes"
     ]
   },
   {
     "diagram_type": "wardley",
-    "display_name": "wardley",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Wardley",
+    "semantic_coverage": "partial",
+    "primary_projection": "diagrammatic",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "partial",
     "limits": [
-      "no terminal projection is available"
+      "coordinates are rounded to terminal cells"
     ]
   },
   {
@@ -872,7 +1068,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "browser hover tooltips are replaced by deterministic terminal disclosure"
+      "empty charts use a structured text summary"
     ]
   },
   {
@@ -903,7 +1099,7 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
     ],
     "support_level": "partial",
     "limits": [
-      "missing references, duplicate identities, invalid groups, and invalid lifecycles use complete StructuredText primaries"
+      "invalid references, groups, identities, or lifecycles can produce a structured text view"
     ]
   }
 ];

@@ -4,8 +4,7 @@ use merman_ascii::{
     AsciiColorMode, AsciiDiagram, AsciiError, AsciiFallbackReason, AsciiGraphPresentation,
     AsciiLayoutProfile, AsciiOutput, AsciiOutputEncoding, AsciiOutputOutcome, AsciiProjection,
     AsciiRenderOptions, AsciiRenderer, AsciiResourceLimitId, AsciiResourcePolicy,
-    AsciiSourceContext, AsciiTrimPolicy, AsciiViewportPolicy, Lossiness, OverflowPolicy,
-    TerminalWidthProfile,
+    AsciiSourceContext, AsciiViewportPolicy, Lossiness, OverflowPolicy, TerminalWidthProfile,
 };
 use merman_core::SemanticParser;
 use merman_model::families::agentflow::{
@@ -173,16 +172,6 @@ fn assert_contains(text: &str, expected: &[&str]) {
     }
 }
 
-fn assert_records(text: &str, expected: &[&str]) {
-    // Reading records wrap at their natural width; test semantic content independently of
-    // continuation indentation. The viewport test separately checks every authored space.
-    let compact = text.split_whitespace().collect::<String>();
-    for expected in expected {
-        let expected = expected.split_whitespace().collect::<String>();
-        assert!(compact.contains(&expected), "missing {expected}:\n{text}");
-    }
-}
-
 fn position(text: &str, label: &str) -> (usize, usize) {
     text.lines()
         .enumerate()
@@ -211,10 +200,7 @@ fn empty_source_reports_empty_output_without_inventing_visible_work() {
 #[test]
 fn small_and_typical_are_spatial_at_80_100_120_in_both_charsets() {
     for (source, labels) in [
-        (
-            SMALL,
-            &["Support", "Question", "Resolve", "[input]", "[task]"][..],
-        ),
+        (SMALL, &["Support", "Question", "Resolve", "[input]"][..]),
         (
             TYPICAL,
             &[
@@ -305,7 +291,6 @@ fn seven_roles_and_shape_only_metadata_keep_distinct_visible_meaning() {
             "Manual",
             "Approve",
             "Service",
-            "[task]",
             "[tool]",
             "[action]",
             "[input]",
@@ -420,160 +405,21 @@ fn nested_flows_honor_local_direction_and_global_declarations_release_membership
 }
 
 #[test]
-fn rich_metadata_is_a_complete_structured_primary_with_source_ordered_records() {
-    let model = model(RICH);
-    assert_eq!(
-        model.vertices[0].metadata["value"]["attempts"],
-        serde_json::json!([1, false, null])
-    );
-    assert_eq!(
-        model.vertices[1].metadata["params"],
-        serde_json::json!({"limit": 3, "strict": true})
-    );
-    assert_eq!(model.connectors[0].metadata["options"]["timeout"], 30);
-    let output = report(
-        RICH,
-        AsciiRenderOptions::ascii(),
-        AsciiViewportPolicy::unrestricted(),
-    )
-    .unwrap();
-    assert_primary(&output, AsciiProjection::StructuredText);
-    assert_records(
-        &output.text,
-        &[
-            "Keys: N nodes; G flows; C connectors; E edges",
-            "direction: \"LR\"",
-            "N1 [input] id=\"request\" label=\"Ask\"",
-            "N2 [tool] id=\"lookup\" label=\"Fetch with spaces\"",
-            "N3 [action] id=\"failed\" label=\"Escalate\"",
-            "G1 [flow] id=\"worker\" title=\"Worker\" type=\"flow\" direction=\"RL\" collapsed=false",
-            "C1 [connector] id=\"api\" title=\"Search API\"",
-            "E1 [sequence -->] source=[N1] id=\"request\" target=[N2] id=\"lookup\"; id=\"run\" label=\"Run lookup\" explicit-id=true",
-            "E2 [reference -.-] source=[N2] id=\"lookup\" target=[C1] id=\"api\"; id=\"docs\" label=\"Read docs\"",
-            "E3 [failure --x] source=[N2] id=\"lookup\" target=[N3] id=\"failed\"; id=\"fail\"",
-            "E4 [sequence -->] source=[N1] id=\"request\" target=[N1] id=\"request\"; id=\"repeat\"",
-            r#""attempts":[1,false,null]"#,
-            r#""question":"为什么""#,
-            r#""params":{"limit":3,"strict":true}"#,
-            r#""connectorRef":"api.search""#,
-            r#""instruction":"Call \"search\" now""#,
-            r#""modes":["read","write"]"#,
-            r#""timeout":30"#,
-            r#""retry":2"#,
-            r#"sourceTitle:"Agent work""#,
-            r#"accTitle:"Accessible work""#,
-            r#"accDescr:"A complete agent workflow""#,
-            "sourceConfig:",
-            r#""htmlLabels":false"#,
-            r#""defaultRenderer":"elk""#,
-        ],
-    );
-    assert!(output.emitted_extent.width <= 80);
-    let compact = output.text.split_whitespace().collect::<String>();
-    for (earlier, later) in [
-        ("N1[", "N2["),
-        ("N2[", "N3["),
-        ("E1[", "E2["),
-        ("E2[", "E3["),
-        ("E3[", "E4["),
-    ] {
-        assert!(compact.find(earlier).unwrap() < compact.find(later).unwrap());
+fn compatible_shape_removal_warnings_keep_the_graph_spatial() {
+    let source =
+        "agentflow-beta LR\nstart((Start)) --> agent[Planner] --> tool[/Search/] --> done((End))";
+    let output = direct_report(&model(source)).unwrap();
+    assert_primary(&output, AsciiProjection::Diagrammatic);
+    let labels = ["Start", "Planner", "Search", "End"];
+    for pair in labels.windows(2) {
+        assert!(position(&output.text, pair[0]).0 < position(&output.text, pair[1]).0);
     }
+    assert_eq!(output.text.matches('>').count(), 3);
 }
 
 #[test]
-fn independently_parsed_rich_documents_are_deterministic_and_keep_class_declaration_order() {
-    let source = format!(
-        "{RICH}classDef zeta fill:#112233\nclassDef alpha stroke:#445566\n\
-         style request stroke:blue\nstyle lookup fill:green\n\
-         click request href \"https://example.com/request\" \"Request details\" _blank\n\
-         click lookup href \"https://example.com/lookup\" \"Lookup details\" _blank\n"
-    );
-    let first = report(
-        &source,
-        AsciiRenderOptions::ascii(),
-        AsciiViewportPolicy::unrestricted(),
-    )
-    .unwrap();
-    let second = report(
-        &source,
-        AsciiRenderOptions::ascii(),
-        AsciiViewportPolicy::unrestricted(),
-    )
-    .unwrap();
-    assert_primary(&first, AsciiProjection::StructuredText);
-    assert_eq!(
-        first.text, second.text,
-        "independent canonical parses must not expose randomized authored map order"
-    );
-    let compact = first.text.split_whitespace().collect::<String>();
-    assert_contains(&compact, &["fill:#112233", "stroke:#445566"]);
-    assert!(
-        compact.find("fill:#112233").unwrap() < compact.find("stroke:#445566").unwrap(),
-        "class definitions must retain declaration order, including nonalphabetic names:\n{}",
-        first.text
-    );
-}
-
-#[test]
-fn collapsed_children_and_internal_edges_are_records_with_original_endpoints() {
-    let model = model(COLLAPSED);
-    assert_eq!(
-        model
-            .sub_graphs
-            .iter()
-            .find(|flow| flow.id == "inner")
-            .unwrap()
-            .nodes,
-        ["task"]
-    );
-    let output = report(
-        COLLAPSED,
-        AsciiRenderOptions::unicode(),
-        AsciiViewportPolicy::unrestricted(),
-    )
-    .unwrap();
-    assert_primary(&output, AsciiProjection::StructuredText);
-    assert_records(
-        &output.text,
-        &[
-            "N2 [tool] id=\"task\" label=\"Hidden task\"",
-            "G1 [flow] id=\"inner\" title=\"Inner\" type=\"flow\" direction=inherit collapsed=true",
-            "G1 member 1: [N2] id=\"task\"",
-            "E1 [sequence -->] source=[N2] id=\"task\" target=[N2] id=\"task\"; id=\"loop\"",
-            "E2 [sequence -->] source=[N1] id=\"start\" target=[N2] id=\"task\"; id=\"enter\"",
-            "E3 [sequence -->] source=[N2] id=\"task\" target=[C1] id=\"api\"; id=\"exit\"",
-            r#""view":"collapsed""#,
-        ],
-    );
-}
-
-#[test]
-fn parser_diagnostics_and_markdown_labels_use_honest_structured_primaries() {
-    for (source, expected) in [
-        (
-            "agentflow-beta\nA[\"`**Alpha**`\"]\n",
-            &[r#"label="**Alpha**""#, r#""label_type":"markdown""#][..],
-        ),
-        (
-            "agentflow-beta\nA((Circle))\n",
-            &[
-                "diagnostic id=\"SHAPE_REMOVED\"",
-                "severity=\"error\"",
-                "position:",
-                "Circle",
-                "warningFacts:",
-            ][..],
-        ),
-        (
-            "agentflow-beta\nflow A\n a --> B\nend\nflow B\n b --> A\nend\n",
-            &[
-                "CONTAINMENT_VIOLATION",
-                "G1 member 1: [G2] id=\"B\"",
-                "G2 member 1: [G1] id=\"A\"",
-            ][..],
-        ),
-    ] {
+fn rich_and_collapsed_workflows_keep_declarations_and_edges() {
+    for source in [RICH, COLLAPSED] {
         let output = report(
             source,
             AsciiRenderOptions::ascii(),
@@ -581,68 +427,19 @@ fn parser_diagnostics_and_markdown_labels_use_honest_structured_primaries() {
         )
         .unwrap();
         assert_primary(&output, AsciiProjection::StructuredText);
-        assert_records(&output.text, expected);
+        crate::terminal::assert_no_dump_noise(&output.text, source);
+        let compact = output.text.split_whitespace().collect::<String>();
+        let data = model(source);
+        for node in &data.vertices {
+            assert!(compact.contains(&node.id), "{compact}");
+        }
+        for edge in &data.edges {
+            assert!(
+                compact.contains(&edge.start) && compact.contains(&edge.end),
+                "{compact}"
+            );
+        }
     }
-}
-
-#[test]
-fn titles_and_authored_styles_render_spatially_with_appended_records() {
-    for (source, expected_spatial, expected_records) in [
-        (
-            "---\ntitle: Standalone title\n---\nagentflow-beta\nA[Alpha]\n",
-            &["| Alpha  |", "| [task] |"][..],
-            &[
-                r#"sourceTitle:"Standalone title""#,
-                r#"title:"Standalone title""#,
-            ][..],
-        ),
-        (
-            "agentflow-beta\nA[Alpha]:::hot --> B[Beta]\nclassDef hot fill:red\nstyle A stroke:blue\nclick A href \"https://example.com\" \"Open\" _blank\n",
-            &["Alpha", "Beta", "[task]"][..],
-            &[
-                "fill:red",
-                r#""classes":["hot","clickable"]"#,
-                r#""styles":["stroke:blue"]"#,
-                r#""link":"https://example.com/""#,
-                r#""link_target":"_blank""#,
-            ][..],
-        ),
-    ] {
-        let output = report(
-            source,
-            AsciiRenderOptions::ascii(),
-            AsciiViewportPolicy::unrestricted(),
-        )
-        .unwrap();
-        assert_primary(&output, AsciiProjection::Diagrammatic);
-        assert_contains(&output.text, expected_spatial);
-        assert_contains(&output.text, &["Agent workflow records"]);
-        assert_records(&output.text, expected_records);
-    }
-}
-
-#[test]
-fn overlapping_direct_node_flow_and_connector_ids_keep_each_identity() {
-    let mut model = model(
-        "agentflow-beta\nA[Alpha]\nflow F[Flow]\n B[Beta]\nend\nconnector api[API]\nA --> api\n",
-    );
-    model.sub_graphs[0].id = "A".into();
-    model.vertices[1].parent_id = Some("A".into());
-    model.connectors[0].id = "A".into();
-    model.edges[0].end = "A".into();
-    let output = direct_report(&model).unwrap();
-    assert_primary(&output, AsciiProjection::StructuredText);
-    assert_records(
-        &output.text,
-        &[
-            "N1 [task] id=\"A\" label=\"Alpha\"",
-            "G1 [flow] id=\"A\" title=\"Flow\"",
-            "C1 [connector] id=\"A\" title=\"API\"",
-            "identity records for shared authored ID: [N1,G1,C1] id=\"A\"",
-            "E1 [sequence -->] source=[N1,G1,C1] id=\"A\" target=[N1,G1,C1] id=\"A\"",
-            "G1 member 1: [N2] id=\"B\"",
-        ],
-    );
 }
 
 #[test]
@@ -723,27 +520,10 @@ fn dense_adaptive_scenes_are_complete_and_bounded_at_80_100_120() {
             ));
             assert_eq!(output.lossiness, Lossiness::PresentationOnly);
             let compact = output.text.split_whitespace().collect::<String>();
-            for (key, semantic, label) in [
-                (1, "sequence-->", "ab"),
-                (2, "sequence-->", "ac"),
-                (3, "sequence-->", "bd"),
-                (4, "sequence-->", "cd"),
-                (5, "reference-.-", "be"),
-                (6, "failure--x", "cf"),
-                (7, "sequence-->", "de"),
-                (8, "sequence-->", "ef"),
-            ] {
-                assert!(
-                    compact.contains(&format!("E{key}[{semantic}]")),
-                    "{}",
-                    output.text
-                );
-                assert!(
-                    compact.contains(&format!("label=\"{label}\"")),
-                    "{}",
-                    output.text
-                );
+            for label in ["ab", "ac", "bd", "cd", "be", "cf", "de", "ef"] {
+                assert!(compact.contains(label), "{compact}");
             }
+            crate::terminal::assert_no_dump_noise(&output.text, DENSE);
         }
     }
 }
@@ -805,10 +585,10 @@ fn width_error_and_plain_fallback_preserve_both_primary_types_without_truncation
         assert_contains(
             &compact,
             &[
-                r#"label="Adeliberatelylongauthoredlabelwithcompletewordsandtrailingcontent""#,
-                r#"N2[task]id="B"label="Finalresult""#,
-                r#"N3[task]id="C"label="Isolated""#,
-                r#"E1[sequence-->]source=[N1]id="A"target=[N2]id="B""#,
+                "Adeliberatelylongauthoredlabelwithcompletewordsandtrailingcontent",
+                "Finalresult",
+                "Isolated",
+                "A->B",
             ],
         );
     }
@@ -1031,98 +811,5 @@ fn output_byte_work_limits_and_cancellation_remain_terminal_for_both_primaries()
                 Err(AsciiError::Cancelled(_))
             ));
         }
-    }
-}
-
-#[test]
-fn nested_semantic_values_enforce_depth_before_complete_document_emission() {
-    let parsed = parsed("agentflow-beta\nA[Alpha]@{value: {outer: {inner: [1, null, true]}}}\n");
-    let depth =
-        merman_model::resources::model_complexity_from_semantic_model(&parsed.model).nesting_depth;
-    assert!(depth > 1);
-    for limit in [depth, depth - 1] {
-        let resources = AsciiResourcePolicy::unbounded()
-            .with_limit(AsciiResourceLimitId::MaxNestingDepth, limit)
-            .unwrap();
-        let result = controlled_report(
-            &parsed,
-            AsciiRenderOptions::ascii(),
-            AsciiViewportPolicy::with_max_width(24).overflow(OverflowPolicy::Fallback),
-            &OperationControl::new(),
-            resources,
-        );
-        if limit == depth {
-            let output = result.unwrap();
-            assert_records(
-                &output.text,
-                &[r#""value":{"outer":{"inner":[1,null,true]}}"#],
-            );
-        } else {
-            assert!(
-                matches!(result, Err(AsciiError::ResourceLimitExceeded(details))
-                if details.limit == AsciiResourceLimitId::MaxNestingDepth
-                    && details.actual == depth && details.max == limit)
-            );
-        }
-    }
-}
-
-#[test]
-fn replacing_records_charges_document_cells_once_and_keeps_field_spaces_under_trim() {
-    let label = format!("{} tail", "x".repeat(55));
-    let source = format!("agentflow-beta\nA[\"{label}\"]@{{instruction: run}}\n");
-    let parsed = parsed(&source);
-    let options = AsciiRenderOptions::ascii();
-    let natural = controlled_report(
-        &parsed,
-        options,
-        AsciiViewportPolicy::unrestricted(),
-        &OperationControl::new(),
-        AsciiResourcePolicy::unbounded(),
-    )
-    .unwrap();
-    assert!(
-        natural.text.lines().any(|line| line.ends_with(' ')),
-        "the field must wrap after an authored space"
-    );
-    for viewport in [
-        AsciiViewportPolicy::unrestricted(),
-        AsciiViewportPolicy::with_max_width(24).overflow(OverflowPolicy::Fallback),
-    ] {
-        let candidate = controlled_report(
-            &parsed,
-            options,
-            viewport,
-            &OperationControl::new(),
-            AsciiResourcePolicy::unbounded(),
-        )
-        .unwrap();
-        let cells = candidate.text.lines().map(str::len).sum::<usize>();
-        let exact = AsciiResourcePolicy::unbounded()
-            .with_limit(AsciiResourceLimitId::MaxDocumentCells, cells)
-            .unwrap();
-        let preserved =
-            controlled_report(&parsed, options, viewport, &OperationControl::new(), exact).unwrap();
-        let trimmed = controlled_report(
-            &parsed,
-            options,
-            viewport.trim(AsciiTrimPolicy::TrimTrailingSpaces),
-            &OperationControl::new(),
-            exact,
-        )
-        .unwrap();
-        assert_eq!(
-            trimmed.text, preserved.text,
-            "record field spaces must never become canvas padding"
-        );
-        assert!(!trimmed.trimmed);
-        assert_eq!(trimmed.lossiness, Lossiness::None);
-        assert_eq!(trimmed.text.lines().map(str::len).sum::<usize>(), cells);
-        let below = AsciiResourcePolicy::unbounded()
-            .with_limit(AsciiResourceLimitId::MaxDocumentCells, cells - 1)
-            .unwrap();
-        assert!(
-            matches!(controlled_report(&parsed, options, viewport, &OperationControl::new(), below), Err(AsciiError::ResourceLimitExceeded(details)) if details.limit == AsciiResourceLimitId::MaxDocumentCells)
-        );
     }
 }

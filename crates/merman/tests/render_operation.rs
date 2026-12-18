@@ -154,7 +154,9 @@ fn render_host_measured_document_with_profile(
             .with_text_measurement_policy(measurement)
             .with_theme_portability_requirement(portability),
         ..merman::SvgRequest::default()
-    };
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     assert_eq!(request.environment.text_measurement_routes(), routes);
     let output = Renderer::new()
         .render(
@@ -324,6 +326,7 @@ fn svg_request_with_resources(resources: merman::svg::RenderResourcePolicy) -> m
         environment: merman::SvgEnvironment::deterministic().with_resource_policy(resources),
         ..Default::default()
     }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
 }
 
 #[cfg(feature = "svg")]
@@ -579,7 +582,8 @@ fn default_svg_policy_admits_nested_class_diagrams_with_independent_budgets() {
             .render(RenderRequest::svg(
                 source,
                 OperationControl::new(),
-                merman::SvgRequest::default(),
+                merman::SvgRequest::default()
+                    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
             ))
             .expect("the default policy must admit the ordinary nested class diagram")
         else {
@@ -611,7 +615,8 @@ fn typed_svg_targets_share_the_prepared_operation() {
         .render(RenderRequest::layout_json(
             source,
             OperationControl::new(),
-            merman::SvgRequest::default(),
+            merman::SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .expect("layout target should succeed");
     let RenderOutput::LayoutJson(Some(layout)) = layout else {
@@ -623,7 +628,8 @@ fn typed_svg_targets_share_the_prepared_operation() {
         .render(RenderRequest::svg_plan(
             source,
             OperationControl::new(),
-            merman::SvgRequest::default(),
+            merman::SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .expect("SVG plan target should succeed");
     let RenderOutput::SvgPlan(Some(plan)) = plan else {
@@ -640,7 +646,9 @@ fn layout_json_rejects_require_portable_without_target_admission() {
             merman::svg::ThemePortabilityRequirement::RequirePortable,
         ),
         ..merman::SvgRequest::default()
-    };
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     let renderer = Renderer::new();
 
     let error = renderer
@@ -721,8 +729,14 @@ fn layout_json_writer_finishes_once_emission_commits() {
 
     let renderer = Renderer::new();
     let source = "flowchart TD\nA[Start] --> B[Done]";
-    let request =
-        |control| RenderRequest::layout_json(source, control, merman::SvgRequest::default());
+    let request = |control| {
+        RenderRequest::layout_json(
+            source,
+            control,
+            merman::SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
+        )
+    };
     let mut expected = Vec::new();
     assert!(
         renderer
@@ -759,7 +773,9 @@ fn layout_json_cancellation_precedes_require_portable_rejection() {
             merman::svg::ThemePortabilityRequirement::RequirePortable,
         ),
         ..merman::SvgRequest::default()
-    };
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     let error = artifact
         .render(merman::RenderTarget::LayoutJson(request))
         .expect_err("cancellation must win over target portability rejection");
@@ -787,7 +803,9 @@ fn layout_json_deadline_precedes_require_portable_rejection() {
             merman::svg::ThemePortabilityRequirement::RequirePortable,
         ),
         ..merman::SvgRequest::default()
-    };
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     let error = artifact
         .render(merman::RenderTarget::LayoutJson(request))
         .expect_err("deadline must win over target portability rejection");
@@ -803,7 +821,8 @@ fn layout_json_deadline_precedes_require_portable_rejection() {
 #[cfg(all(feature = "svg", feature = "diagram-sequence"))]
 #[test]
 fn completed_svg_reports_family_and_native_theme_identity() {
-    let request = merman::SvgRequest::default();
+    let request = merman::SvgRequest::default()
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
 
     let output = Renderer::new()
         .render(
@@ -837,7 +856,8 @@ fn unthemed_svg_reports_mermaid_parity() {
         .render(RenderRequest::svg(
             "flowchart TD\nA[Start] --> B[Done]",
             OperationControl::new(),
-            merman::SvgRequest::default(),
+            merman::SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .expect("unthemed SVG should render");
     let RenderOutput::Svg(Some(output)) = output else {
@@ -851,6 +871,7 @@ fn unthemed_svg_reports_mermaid_parity() {
 
 #[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn svg_request_setters_override_graphical_defaults() {
     use merman::svg::{LayoutOptions, SvgPipeline, SvgRenderOptions};
     use merman::theme::Color;
@@ -859,6 +880,7 @@ fn svg_request_setters_override_graphical_defaults() {
     let source = "flowchart TD\nA[Start] --> B[Done]";
     let renderer = Renderer::builder()
         .with_default_layout(LayoutBackend::Dagre)
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
         .with_svg_pipeline(SvgPipeline::resvg_safe())
         .with_background(Color::rgb(0x12, 0x34, 0x56))
         .build()
@@ -891,6 +913,7 @@ fn svg_request_setters_override_graphical_defaults() {
 
     let renderer = Renderer::builder()
         .with_default_layout(LayoutBackend::Dagre)
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
         .with_svg_pipeline(SvgPipeline::resvg_safe())
         .build()
         .unwrap();
@@ -980,7 +1003,11 @@ fn jpeg_request_setters_select_svg_theme_and_raster_scale() {
         .build()
         .unwrap();
     let request = JpegRequest::default()
-        .with_svg(SvgRequest::default().with_native_theme(studio_dark()))
+        .with_svg(
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+                .with_native_theme(studio_dark()),
+        )
         .with_options(
             RasterOptions::default()
                 .with_font_context(export_test_fonts())
@@ -1015,7 +1042,11 @@ fn pdf_request_setters_select_svg_theme_and_page_dimensions() {
         .build()
         .unwrap();
     let request = PdfRequest::default()
-        .with_svg(SvgRequest::default().with_native_theme(studio_dark()))
+        .with_svg(
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+                .with_native_theme(studio_dark()),
+        )
         .with_options(
             PdfOptions::default()
                 .with_font_context(export_test_fonts())
@@ -1064,6 +1095,7 @@ fn unsupported_native_treatments_are_quiet_in_best_effort_and_rejected_in_portab
                     .with_theme_portability_requirement(requirement),
                 ..Default::default()
             }
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
             .with_native_theme(ThemeSelection::preset(preset, None));
             renderer.render(RenderRequest::svg("info", OperationControl::new(), request))
         };
@@ -1094,7 +1126,9 @@ fn custom_native_treatments_report_unsupported_features() {
             None,
         )
         .unwrap();
-    let request = merman::SvgRequest::default().with_native_theme(ThemeSelection::compiled(theme));
+    let request = merman::SvgRequest::default()
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+        .with_native_theme(ThemeSelection::compiled(theme));
     let RenderOutput::Svg(Some(output)) = Renderer::new()
         .render(RenderRequest::svg("info", OperationControl::new(), request))
         .unwrap()
@@ -1130,6 +1164,7 @@ fn portable_packet_rejects_a_requested_corner_radius() {
             .with_theme_portability_requirement(ThemePortabilityRequirement::RequirePortable),
         ..Default::default()
     }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
     .with_native_theme(ThemeSelection::compiled(theme));
     let error = Renderer::new()
         .render(RenderRequest::svg(
@@ -1151,7 +1186,9 @@ fn standalone_native_class_svg_preserves_font_portability() {
     let request = merman::SvgRequest {
         pipeline: Some(merman::svg::SvgPipeline::resvg_safe()),
         ..merman::SvgRequest::default()
-    };
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     let output = Renderer::new()
         .render(
             RenderRequest::svg(
@@ -1197,7 +1234,8 @@ fn custom_postprocessing_is_visible_in_render_evidence() {
                 .with_postprocessor(merman::svg::RootBackgroundPostprocessor::new("#111827")),
         ),
         ..Default::default()
-    };
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     let output = Renderer::new()
         .render(
             RenderRequest::svg(
@@ -1225,7 +1263,8 @@ fn rendered_document_retains_selected_theme_and_portability() {
             RenderRequest::document(
                 "flowchart TD\nA[Start] --> B[Done]",
                 OperationControl::new(),
-                merman::SvgRequest::default(),
+                merman::SvgRequest::default()
+                    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
             )
             .with_native_theme(studio_dark()),
         )
@@ -1266,7 +1305,8 @@ fn rendered_document_retains_the_shoal_frame_and_can_replay_without_capture() {
                 merman::SvgRequest {
                     layout,
                     ..Default::default()
-                },
+                }
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
             ))
             .unwrap();
         let RenderOutput::Document(Some(document)) = output else {
@@ -1293,7 +1333,8 @@ fn rendered_document_binds_prepared_math_terminal_proof() {
         .render(RenderRequest::document(
             "flowchart TD\nA[$$x^2$$]",
             OperationControl::new(),
-            merman::SvgRequest::default(),
+            merman::SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .expect("prepared-math document should render");
     let RenderOutput::Document(Some(document)) = output else {
@@ -1330,7 +1371,8 @@ fn native_export_admits_the_theme_canvas_texture() {
             RenderRequest::document(
                 "flowchart TD\nA[Root canvas]",
                 OperationControl::new(),
-                merman::SvgRequest::default(),
+                merman::SvgRequest::default()
+                    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
             )
             .with_native_theme(theme),
         )
@@ -1418,7 +1460,9 @@ fn require_portable_svg_target_rejects_actual_host_display_measurements() {
             ),
         pipeline: Some(merman::svg::SvgPipeline::resvg_safe()),
         ..merman::SvgRequest::default()
-    };
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
 
     let error = Renderer::new()
         .render(
@@ -1464,7 +1508,9 @@ fn portable_svg_data_matches_the_result_for_a_scene_without_font_dependencies() 
         ),
         pipeline: Some(merman::svg::SvgPipeline::resvg_safe()),
         ..merman::SvgRequest::default()
-    };
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     let renderer = Renderer::new();
     let output = renderer
         .render(RenderRequest::svg(
@@ -1502,7 +1548,9 @@ fn ordinary_svg_leaves_native_admission_unverified() {
                 merman::SvgRequest {
                     pipeline: pipeline.clone(),
                     ..merman::SvgRequest::default()
-                },
+                        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+                }
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
             );
             if let Some(theme) = theme {
                 request = request.with_native_theme(theme);
@@ -1534,7 +1582,9 @@ fn svg_admission_preserves_the_caller_selected_pipeline() {
         let request = merman::SvgRequest {
             pipeline: Some(pipeline),
             ..merman::SvgRequest::default()
-        };
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+        }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
         let output = Renderer::new()
             .render(
                 RenderRequest::svg(SOURCE, OperationControl::new(), request)
@@ -1555,7 +1605,9 @@ fn svg_admission_preserves_the_caller_selected_pipeline() {
                 ),
             pipeline: Some(pipeline),
             ..merman::SvgRequest::default()
-        };
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+        }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
         let error = Renderer::new()
             .render(
                 RenderRequest::svg(SOURCE, OperationControl::new(), request)
@@ -1638,7 +1690,9 @@ fn ordinary_svg_reports_postprocessing_without_native_observation() {
                     merman::SvgRequest {
                         pipeline: Some(pipeline),
                         ..merman::SvgRequest::default()
-                    },
+                            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+                    }
+                    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
                 )
                 .with_native_theme(studio_dark()),
             )
@@ -1687,7 +1741,9 @@ fn ordinary_svg_reports_postprocessing_without_native_observation() {
                             .with_postprocessor(MissingFragmentPostprocessor),
                     ),
                     ..merman::SvgRequest::default()
-                },
+                        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+                }
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
             )
             .with_native_theme(studio_dark()),
         )
@@ -1767,7 +1823,9 @@ fn require_portable_svg_accepts_valid_postprocessing() {
                 .with_postprocessor(merman::svg::RootBackgroundPostprocessor::new("#111827")),
         ),
         ..merman::SvgRequest::default()
-    };
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     let renderer = Renderer::new();
     let output = renderer
         .render(RenderRequest::svg(
@@ -1802,7 +1860,9 @@ fn require_portable_svg_retains_prepared_math_after_a_root_background_pass() {
                 .with_postprocessor(merman::svg::RootBackgroundPostprocessor::new("#111827")),
         ),
         ..merman::SvgRequest::default()
-    };
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     let output = Renderer::new()
         .render(RenderRequest::svg(
             "flowchart TD\nA[$$x^2$$]",
@@ -1830,7 +1890,8 @@ fn native_math_fallback_reports_residual_and_retains_native_formulas() {
                 .with_theme_portability_requirement(requirement),
             pipeline: Some(SvgPipeline::resvg_safe().with_native_math_fallback(policy)),
             ..Default::default()
-        };
+        }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
         Renderer::new().render(RenderRequest::svg(source, OperationControl::new(), request))
     };
 
@@ -1954,7 +2015,8 @@ fn standalone_validation_failed_svg_still_reports_native_math_fallback_residual(
                     .with_postprocessor(DeepNonMathGroup),
             ),
             ..Default::default()
-        };
+        }
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
         Renderer::new().render(RenderRequest::svg(source, OperationControl::new(), request))
     };
 
@@ -2007,7 +2069,8 @@ fn strict_document_completion_allows_an_explicit_standalone_svg_evaluation() {
             merman::svg::ThemePortabilityRequirement::RequirePortable,
         ),
         ..Default::default()
-    };
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
 
     let output = Renderer::new()
         .render(
@@ -2042,7 +2105,8 @@ fn strict_document_png_projection_is_evaluated_by_the_png_target() {
             merman::svg::ThemePortabilityRequirement::RequirePortable,
         ),
         ..Default::default()
-    };
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
 
     let output = Renderer::new()
         .render(
@@ -2084,7 +2148,8 @@ fn one_rendered_document_projects_all_native_targets_with_atomic_receipts() {
         .render(RenderRequest::document(
             "info",
             OperationControl::new(),
-            merman::SvgRequest::default(),
+            merman::SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .expect("rendered document should complete");
     let RenderOutput::Document(Some(document)) = output else {
@@ -2139,7 +2204,8 @@ fn rendered_document_prepares_each_native_target_before_encoding() {
         .render(RenderRequest::document(
             "info",
             OperationControl::new(),
-            merman::SvgRequest::default(),
+            merman::SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .expect("rendered document should complete");
     let RenderOutput::Document(Some(document)) = output else {
@@ -2181,7 +2247,8 @@ fn rendered_document_prepares_each_native_target_before_encoding() {
 #[cfg(all(feature = "png", feature = "diagram-info"))]
 #[test]
 fn png_output_retains_render_evidence_and_native_theme_outcome() {
-    let svg = merman::SvgRequest::default();
+    let svg = merman::SvgRequest::default()
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
 
     let output = Renderer::new()
         .render(
@@ -2219,7 +2286,8 @@ fn png_output_retains_render_evidence_and_native_theme_outcome() {
 #[cfg(all(feature = "svg", feature = "math"))]
 #[test]
 fn svg_evidence_carries_preparation_owned_capability_requirements() {
-    let request = merman::SvgRequest::default();
+    let request = merman::SvgRequest::default()
+        .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
     let output = Renderer::new()
         .render(RenderRequest::svg(
             "sequenceDiagram\nA->>B: $$x$$",
@@ -2290,7 +2358,8 @@ fn layout_json_observes_cancellation_after_layout_preparation() {
     let request = merman::SvgRequest {
         environment: merman::SvgEnvironment::deterministic().with_text_measurement_policy(policy),
         ..Default::default()
-    };
+    }
+    .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity);
 
     let error = Renderer::new()
         .render(RenderRequest::layout_json(
@@ -2316,7 +2385,8 @@ fn svg_request_cancellation_is_not_reported_as_a_resource_limit() {
         .render(RenderRequest::svg(
             "flowchart TD\nA --> B",
             control,
-            merman::SvgRequest::default(),
+            merman::SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .expect_err("cancelled SVG request must stop");
     assert!(matches!(error, RenderError::Cancelled(_)));

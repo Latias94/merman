@@ -93,6 +93,7 @@ export function classifyDiagramForSlim(source: string, options?: SlimRenderOptio
   if (options?.profile === "parity" || options?.svg?.profile === "parity" || options?.svg?.pipeline === "parity") {
     return full("parity-requested");
   }
+  if (options?.compatibility != null && /^(?:mermaid-?12|v?12)$/i.test(String(options.compatibility).trim())) return full("compatibility");
   if (options?.fitWidth || options?.layout?.adaptation !== undefined) return full("layout-adaptation");
   if (options?.layout?.backend && options.layout.backend !== "shoal") return full("layout-backend");
   if (options?.theme != null || options?.themeCSS != null || options?.themeVariables != null) return full("custom-theme");
@@ -115,6 +116,7 @@ export function classifyDiagramForSlim(source: string, options?: SlimRenderOptio
   if (body.includes("$$")) return full("math-label");
   if (body.includes("@{")) return full("shape-syntax");
   if (tier === "slim-flowchart") {
+    if (options?.layout?.prefer_shoal === false && !options.layout.backend) return full("layout-preference");
     if (flowchartTitle.test(body)) return full("diagram-metadata");
     if (compound.test(body)) return full("compound-subgraph");
     if (click.test(body)) return full("flowchart-styling-or-interaction");
@@ -148,14 +150,13 @@ function render(
   options: SlimRenderOptions = {},
 ): string {
   const { profile, fitWidth, themeCSS, themeVariables, iconPacks, hostTextMeasurer, svg, layout, ...wire } = options;
-  const isFlowchart = tier === "slim-flowchart";
   const backend = layout?.backend === "cytoscape" ? "cose-bilkent" : layout?.backend;
   if (
     tier !== "full" && session.renderSvgCompact && Object.keys(wire).length === 0 &&
     Object.keys(svg ?? {}).every(key => key === "profile" || key === "diagram_id") &&
     Object.keys(layout ?? {}).every(key => key === "backend")
   ) {
-    return session.renderSvgCompact(source, svg?.diagram_id, isFlowchart ? "shoal" : backend);
+    return session.renderSvgCompact(source, svg?.diagram_id, backend);
   }
 
   const scope = wire.analysis ? "analysis" : wire.merman ? "merman" : undefined;
@@ -177,9 +178,9 @@ function render(
     ...wire,
     ...(siteConfig && (scope ? { [scope]: { ...site, ...siteConfig } } : siteConfig)),
     svg: { ...svg, profile: tier !== "full" ? "compact" : fullProfile },
-    layout: (isFlowchart || layout || fitWidth) ? {
+    layout: (layout || fitWidth) ? {
       ...layout,
-      backend: isFlowchart ? "shoal" : backend,
+      backend,
       adaptation: fitWidth ? "fit-width" : layout?.adaptation,
     } : undefined,
   });

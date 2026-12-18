@@ -173,12 +173,13 @@ mod scene {
     #[test]
     fn flowchart_replays_shapes_clusters_edge_captions_and_markers() {
         let body = "flowchart LR\nsubgraph Bay[Work bay]\nA{Check} -->|approved| B((Ship))\nend\nB --> C[(Archive)]";
-        for backend in [
+        let backends = [
             #[cfg(feature = "layout-dagre")]
             "dagre",
             #[cfg(feature = "layout-shoal")]
             "shoal",
-        ] {
+        ];
+        for backend in backends {
             let draw = compare_compact(&flowchart(backend, body), "flowchart");
             assert!(
                 draw.groups()
@@ -1055,14 +1056,15 @@ fn bounded_facade_json_rejects_before_writing_and_finishes_after_commit() {
 #[test]
 fn rejects_unadmitted_families_and_flowchart_constructs() {
     let renderer = merman::Renderer::new();
-    for source in [
+    let sources = [
         #[cfg(feature = "diagram-sankey")]
-        "sankey-beta\nA,B,10",
+        "---\nconfig:\n  sankey:\n    linkColor: gradient\n---\nsankey-beta\nA,B,10",
         #[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
         "---\nconfig:\n  layout: dagre\n  htmlLabels: true\n  flowchart:\n    curve: linear\n---\nflowchart LR\nA --> B",
         #[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
         "---\nconfig:\n  layout: dagre\n  look: handDrawn\n  htmlLabels: false\n  flowchart:\n    curve: linear\n---\nflowchart LR\nA --> B",
-    ] {
+    ];
+    for source in sources {
         assert!(matches!(
             renderer.render_draw_list(source),
             Err(merman::RenderError::Svg(

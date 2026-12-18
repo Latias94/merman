@@ -1,5 +1,6 @@
 use crate::Result;
 use crate::svg::pipeline::{SvgPostprocessContext, SvgPostprocessor};
+#[cfg(feature = "parity-svg")]
 use merman_render_core::svg_css::strip_css_important;
 use std::borrow::Cow;
 
@@ -34,17 +35,26 @@ impl SvgPostprocessor for CssOverridePostprocessor {
         svg: Cow<'a, str>,
         ctx: &SvgPostprocessContext<'_>,
     ) -> Result<Cow<'a, str>> {
-        ctx.check_css_override(self.policy)?;
-        match self.policy {
-            CssOverridePolicy::Preserve => Ok(svg),
-            CssOverridePolicy::StripExistingImportant => {
-                strip_css_important(svg, ctx.execution().work_meter())
+        #[cfg(not(feature = "parity-svg"))]
+        {
+            let _ = svg;
+            Err(super::super::missing_parity(ctx.diagram_type()))
+        }
+        #[cfg(feature = "parity-svg")]
+        {
+            ctx.check_css_override(self.policy)?;
+            match self.policy {
+                CssOverridePolicy::Preserve => Ok(svg),
+                CssOverridePolicy::StripExistingImportant => {
+                    strip_css_important(svg, ctx.execution().work_meter())
+                }
             }
         }
     }
 }
 
 #[cfg(test)]
+#[cfg(feature = "parity-svg")]
 mod tests {
     use super::*;
     use crate::svg::pipeline::SvgPipeline;

@@ -1,4 +1,4 @@
-//! Bounded reading records and direct typed detail emission without whole-model JSON roundtrips.
+//! Test fixtures for bounded serialization and exact resource accounting.
 
 use crate::AsciiExtent;
 use crate::AsciiSourceContext;
@@ -10,6 +10,11 @@ use crate::text::display_width_with_profile;
 use merman_ascii_core::output::{MeasuredOutput, OutputMetrics};
 use merman_model::OperationPhase;
 use serde::Serialize;
+#[cfg(any(
+    feature = "diagram-state",
+    feature = "diagram-agentflow",
+    feature = "diagram-gantt"
+))]
 use std::collections::HashMap;
 use std::fmt::{self, Write as FmtWrite};
 use std::io::{self, Write as IoWrite};
@@ -710,10 +715,11 @@ impl<'a, 'operation> DetailRecord<'a, 'operation> {
     }
 }
 
-#[cfg_attr(
-    not(feature = "all-diagrams"),
-    allow(dead_code, reason = "Used by diagram-specific typed record emitters")
-)]
+#[cfg(any(
+    feature = "diagram-state",
+    feature = "diagram-agentflow",
+    feature = "diagram-gantt"
+))]
 pub(super) fn sorted_map_entries<'a, V>(
     map: &'a HashMap<String, V>,
     resources: &ResourceContext,

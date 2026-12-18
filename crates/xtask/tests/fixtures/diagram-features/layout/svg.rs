@@ -157,8 +157,14 @@ fn main() {
         "dagre" => {
             draw(&renderer, &explicit, "Start", capability);
             draw(&renderer, FLOWCHART, "Start", capability);
-            draw(
+            missing(
                 &renderer,
+                &configured("elk", FLOWCHART),
+                LayoutElk,
+                RenderCapabilityPolicy::unrestricted(),
+            );
+            draw(
+                &Renderer::parity_v12(),
                 &configured("elk", FLOWCHART),
                 "Start",
                 capability,
@@ -181,9 +187,10 @@ fn main() {
         }
         "shoal" => {
             draw(&renderer, &explicit, "Start", capability);
+            draw(&renderer, FLOWCHART, "Start", capability);
             missing(
                 &renderer,
-                FLOWCHART,
+                &configured("elk", FLOWCHART),
                 LayoutElk,
                 RenderCapabilityPolicy::unrestricted(),
             );

@@ -35,6 +35,8 @@ fn native_render_gantt_uses_precise_host_instants_with_fixed_offsets() {
         let output = run_with_stdin(
             &[
                 "render",
+                "--svg-profile",
+                "parity",
                 "-",
                 "--format",
                 "svg",
@@ -1573,6 +1575,8 @@ fn compatibility_export_renders_a_svg_file() {
         .current_dir(&root)
         .args([
             "mmdc",
+            "--svg-profile",
+            "parity",
             "-i",
             fixture.to_string_lossy().as_ref(),
             "-o",

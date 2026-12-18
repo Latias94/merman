@@ -1380,6 +1380,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn hand_drawn_paper_cut_keeps_the_layered_node_shadows() {
         use crate::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
 
@@ -1418,6 +1419,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn rendered_point_markers_follow_authored_css_color_and_width() {
         for look in ["handDrawn", "neo"] {
             let source = format!(

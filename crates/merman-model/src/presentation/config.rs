@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::config::NATIVE_THEME_ROOT_KEYS;
+use crate::config::{CompatibilityPolicy, NATIVE_THEME_ROOT_KEYS};
 use crate::resources::InputResourcePolicy;
 use crate::{MermaidConfig, OperationControl, OperationControlResult};
 
@@ -22,6 +22,7 @@ use super::{
 pub struct FrozenPresentationConfigParts {
     values: MermaidConfig,
     authored_paths: Arc<BTreeSet<Arc<str>>>,
+    compatibility_policy: CompatibilityPolicy,
 }
 
 impl FrozenPresentationConfigParts {
@@ -29,7 +30,14 @@ impl FrozenPresentationConfigParts {
         Self {
             values,
             authored_paths: Arc::default(),
+            compatibility_policy: CompatibilityPolicy::default(),
         }
+    }
+
+    /// Sets the input compatibility policy that produced these frozen declarations.
+    pub fn with_compatibility_policy(mut self, policy: CompatibilityPolicy) -> Self {
+        self.compatibility_policy = policy;
+        self
     }
 
     /// Retains exact dotted ownership spellings, including empty segments and the root owner.
@@ -50,11 +58,14 @@ impl FrozenPresentationConfigParts {
 pub struct PresentationConfig {
     values: MermaidConfig,
     authored_paths: Arc<BTreeSet<Arc<str>>>,
+    compatibility_policy: CompatibilityPolicy,
 }
 
 impl PartialEq for PresentationConfig {
     fn eq(&self, other: &Self) -> bool {
-        self.authored_paths == other.authored_paths && self.values == other.values
+        self.compatibility_policy == other.compatibility_policy
+            && self.authored_paths == other.authored_paths
+            && self.values == other.values
     }
 }
 
@@ -74,7 +85,13 @@ impl PresentationConfig {
         Self {
             values: MermaidConfig::empty_object(),
             authored_paths: Arc::default(),
+            compatibility_policy: CompatibilityPolicy::default(),
         }
+    }
+
+    /// Returns the input compatibility policy used to freeze this configuration.
+    pub const fn compatibility_policy(&self) -> CompatibilityPolicy {
+        self.compatibility_policy
     }
 
     /// Freezes ordinary caller-authored values, owning their provided leaves and containers.
@@ -98,6 +115,7 @@ impl PresentationConfig {
         Ok(Ok(Self {
             values,
             authored_paths: Arc::new(authored_paths),
+            compatibility_policy: CompatibilityPolicy::default(),
         }))
     }
 
@@ -119,6 +137,7 @@ impl PresentationConfig {
         Ok(Ok(Self {
             values: parts.values,
             authored_paths: parts.authored_paths,
+            compatibility_policy: parts.compatibility_policy,
         }))
     }
 
@@ -173,6 +192,7 @@ impl PresentationConfig {
         FrozenPresentationConfigParts {
             values: self.values.clone(),
             authored_paths: Arc::clone(&self.authored_paths),
+            compatibility_policy: self.compatibility_policy,
         }
     }
 
@@ -191,6 +211,7 @@ impl PresentationConfig {
         Ok(Some(Self {
             values,
             authored_paths,
+            compatibility_policy: self.compatibility_policy,
         }))
     }
 
@@ -216,6 +237,7 @@ impl PresentationConfig {
         Ok(Some(Self {
             values,
             authored_paths,
+            compatibility_policy: self.compatibility_policy,
         }))
     }
 

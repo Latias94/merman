@@ -3,7 +3,7 @@
 Choose a surface by host and workflow, not by Merman's internal crate layout. Browser packages are
 browser-only, the Node.js packages are scoped to deterministic rendering and geometry, and
 lint-only hosts do not need to carry rendering or editor-session code. If you are deciding between
-default Mermaid v12 parity, fast compact SVG (`Shoal` + `compact`), direct native PNG/JPEG/PDF/Outlined
+opt-in Mermaid v12 Parity, default Rust Auto SVG, direct native PNG/JPEG/PDF/Outlined
 export, or progressive slim browser loading, start with
 [Choosing modes and best practices](CHOOSING_MODES.md).
 

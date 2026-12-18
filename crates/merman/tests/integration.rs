@@ -32,6 +32,11 @@ mod draw_list_graph_families;
 #[path = "draw_list_math.rs"]
 mod draw_list_math;
 
+#[cfg(feature = "native-compact")]
+#[path = "native_compact/contracts.rs"]
+#[allow(dead_code)]
+mod native_compact_contracts;
+
 #[path = "draw_list_prewave_contracts.rs"]
 mod draw_list_prewave_contracts;
 
@@ -43,6 +48,12 @@ mod draw_list_wave2_families;
 
 #[path = "draw_list_wave3_families.rs"]
 mod draw_list_wave3_families;
+
+#[path = "draw_list_wave4_families.rs"]
+mod draw_list_wave4_families;
+
+#[path = "draw_list_wave5_families.rs"]
+mod draw_list_wave5_families;
 
 #[path = "edge_geometry_output.rs"]
 mod edge_geometry_output;
@@ -78,9 +89,6 @@ mod layered_public_surface;
 #[path = "layout_model_resource.rs"]
 mod layout_model_resource;
 
-#[path = "lean_scene.rs"]
-mod lean_scene;
-
 #[path = "native_export_residuals.rs"]
 mod native_export_residuals;
 
@@ -106,6 +114,7 @@ mod renderer_ergonomics;
 #[path = "resvg_producer_paint.rs"]
 mod resvg_producer_paint;
 
+#[cfg(feature = "parity-svg")]
 #[path = "resvg_safe_typography.rs"]
 mod resvg_safe_typography;
 

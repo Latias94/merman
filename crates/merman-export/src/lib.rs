@@ -66,7 +66,13 @@ pub use fonts::{
     NativeFontOptions,
 };
 
-#[cfg(feature = "native-fonts")]
+#[cfg(any(
+    feature = "native-fonts",
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 pub use usvg;
 
 /// Returns production Cousine regular, bold, and italic font bytes in that order.

@@ -859,12 +859,11 @@ fn prepare_rustdoc_renderer(
         },
     };
     let render = crate::invocation::ResolvedRenderOptions {
-        svg_profile: Default::default(),
-        fast: false,
+        svg_profile: crate::cli::SvgProfileKind::Parity,
         explicit_svg_pipeline: false,
         native_math_fallback: merman::svg::NativeMathFallbackPolicy::Strict,
-        #[cfg(feature = "draw-list")]
         layout_backend: None,
+        compatibility_policy: Default::default(),
         #[cfg(feature = "layout-shoal")]
         preview_frame_in: None,
         #[cfg(feature = "layout-shoal")]

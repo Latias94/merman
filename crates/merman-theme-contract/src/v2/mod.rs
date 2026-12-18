@@ -39,7 +39,7 @@ pub const SCHEMA_VERSION: u32 = 2;
 pub const MAX_FAMILY_OVERRIDES: usize = 32;
 
 /// Maximum number of target family IDs in one override rule (matches the logical family catalog).
-pub const MAX_FAMILIES_PER_OVERRIDE: usize = 34;
+pub const MAX_FAMILIES_PER_OVERRIDE: usize = 35;
 
 /// Canonical logical family ID for pie charts, whose slices apply `form.chart.pie_opacity`.
 pub const PIE_FAMILY_ID: &str = "pie";

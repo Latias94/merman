@@ -726,6 +726,15 @@ fn draw_group_title(
         let Some(position) = group.title_line_position(line_index) else {
             continue;
         };
+        if (position.y == group.y || position.y == group.bottom()) && !line.is_empty() {
+            let start = transform.text_x(position.x, group.title.line_width(line), width);
+            canvas.set(start - 1, transform.text_y(position.y, height), ' ')?;
+            canvas.set(
+                start + group.title.line_width(line),
+                transform.text_y(position.y, height),
+                ' ',
+            )?;
+        }
         write_group_title(
             canvas,
             transform.text_x(position.x, group.title.line_width(line), width),

@@ -1,5 +1,6 @@
 """Compare two external workload reports on their fixed, repeatable request intersection."""
 
+from hashlib import sha256
 import json
 import re
 from math import isfinite
@@ -12,6 +13,76 @@ from .svg import EXPECTED_OUTCOMES
 _WORKLOADS = json.loads((Path(__file__).resolve().parents[1] / "workloads.json").read_bytes())
 NODE_PRODUCTS = _WORKLOADS["node_products"]
 LAYOUTS = ("dagre", "elk", "shoal")
+SITE_LAYOUTS = tuple(_WORKLOADS["node_site_layouts"])
+MERMAN_APIS = _WORKLOADS["merman_apis"]
+OUTPUT_MODES = _WORKLOADS["mermaid_output_modes"]
+
+
+def locked_versions(manifest, lock):
+    versions = json.loads(manifest)["dependencies"]
+    packages = json.loads(lock)["packages"]
+    if versions != packages[""]["dependencies"]:
+        raise ValueError("reference package.json and package-lock.json select different versions")
+    for name, version in versions.items():
+        if (not re.fullmatch(r"\d+\.\d+\.\d+", version)
+                or packages.get(f"node_modules/{name}", {}).get("version") != version):
+            raise ValueError(f"expected an exact locked reference version for {name}")
+    return versions
+
+
+def execution_identity(report):
+    engine = report["engine"]
+    variant = report.get("variant", {})
+    registry = NODE_PRODUCTS[engine]
+    if engine == "merman":
+        registry = MERMAN_APIS.get(variant.get("api", "string"), {})
+    if report.get("render_api") != registry.get("render_api") or not registry:
+        raise ValueError("unrecognized Node render API")
+    if "execution_mode" not in report and "protocol_sha256" not in report:
+        return {}
+    mode = report.get("execution_mode")
+    protocol = report.get("protocol_sha256")
+    if mode != registry["execution_mode"] or not re.fullmatch("[0-9a-f]{64}", protocol or ""):
+        raise ValueError("invalid Node execution mode or protocol")
+    identity = dict(execution_mode=mode, protocol_sha256=protocol)
+    if report.get("locked_reference"):
+        identity["locked_reference"] = True
+    if engine.startswith("mermaid-v13"):
+        selection = report.get("mermaid_output_mode")
+        if selection not in OUTPUT_MODES or report.get("output") != OUTPUT_MODES[selection]:
+            raise ValueError("invalid Mermaid output mode")
+        identity.update(mermaid_output_mode=selection, output=OUTPUT_MODES[selection])
+    if engine != "merman":
+        if type(report.get("now")) is not int or report["now"] != 0:
+            raise ValueError("expected deterministic Node clock")
+        identity["now"] = 0
+    fields = [protocol, engine, report["render_api"], mode, identity.get("mermaid_output_mode"),
+              identity.get("output"), identity.get("now"), variant.get("site_layout"),
+              variant.get("options_json"), variant.get("direct_id", False)]
+    if "engine_options_json" in variant:
+        fields.append(variant["engine_options_json"])
+    digest = sha256(json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+    if report.get("collector_sha256") != digest:
+        raise ValueError("Node execution identity differs from collector fingerprint")
+    return identity
+
+
+def same_svg_contract(left, right):
+    """Bridge, buffer and preparation costs can differ with identical rendering settings."""
+    def settings(report):
+        variant = report.get("variant", {})
+        options = json.loads(variant.get("options_json") or "{}")
+        engine_options = json.loads(variant["engine_options_json"]) if "engine_options_json" in variant else None
+        return (report["package"], report["version"], report["backend"], variant.get("site_layout"),
+                engine_options, options, report.get("mermaid_output_mode"))
+    return settings(left) == settings(right)
+
+
+def matching_protocol(products, collectors):
+    protocols = [p.get("protocol_sha256") for p in products]
+    if any(protocols):
+        return bool(protocols[0]) and protocols[0] == protocols[1]
+    return bool(collectors[0]) and collectors[0] == collectors[1]
 
 
 def node_expected_layout_capabilities(diagram_type, site_layout):
@@ -107,7 +178,6 @@ def _product(report, node):
                    else product.get("alternatives", {}).get(name))
         if (
             not backend or report.get("backend") != backend
-            or report.get("render_api") != product["render_api"]
             or not isinstance(version, str) or not version
             or ("major" in product and version.partition(".")[0] != str(product["major"]))
         ):
@@ -121,7 +191,7 @@ def _product(report, node):
                 raise ValueError("product artifact evidence differs from the Node entry")
         variant = report.get("variant")
         if "variant" in report:
-            if (not isinstance(variant, dict) or variant.keys() - {"site_layout", "direct_id"} != {"label", "options_json"}
+            if (not isinstance(variant, dict) or variant.keys() - {"site_layout", "direct_id", "api", "engine_options_json"} != {"label", "options_json"}
                     or not valid_node_variant_label(variant["label"])):
                 raise ValueError("invalid Node variant identity")
             options = variant["options_json"]
@@ -129,7 +199,9 @@ def _product(report, node):
                 raise ValueError("explicit Options JSON requires a Merman variant")
             if "direct_id" in variant and (variant["direct_id"] is not True or engine != "merman" or options is not None):
                 raise ValueError("direct diagram IDs require a Merman variant without Options JSON")
-            if "site_layout" in variant and (engine != "merman" or variant["site_layout"] not in LAYOUTS):
+            if "api" in variant and (engine != "merman" or variant["api"] not in MERMAN_APIS):
+                raise ValueError("invalid Merman API")
+            if "site_layout" in variant and (engine != "merman" or variant["site_layout"] not in SITE_LAYOUTS):
                 raise ValueError("a site layout requires a Merman variant and a supported backend")
         return dict(
             engine=engine,
@@ -138,7 +210,8 @@ def _product(report, node):
             entry_sha256=package.get("entry_sha256"),
             artifact_identity=identity,
             backend=backend,
-            render_api=product["render_api"],
+            render_api=report["render_api"],
+            **execution_identity(report),
             node_project=report.get("node_project"),
             **({"variant": variant} if variant else {}),
         )
@@ -248,6 +321,9 @@ def _scenario(left, right, node, png, samples, allow_ratio, drawings, *, identic
     requests, timing_groups = [], {}
     completed = stable = rejections = 0
     different_svg = False
+    topology_issue = False
+    if identical_svg and left.get("realized") != right.get("realized"):
+        identical_svg = False
     # Older raw reports omit the request flag. An audit binds the declared indices to the plan.
     declared = {case["request_index"] for side in drawings.values() for case in side.get("cases", [])}
     for i, (a, b) in enumerate(zip(left["requests"], right["requests"])):
@@ -255,7 +331,7 @@ def _scenario(left, right, node, png, samples, allow_ratio, drawings, *, identic
         same_labels = a.get("expected_labels", []) == b.get("expected_labels", [])
         outcome = expected_outcome(a)
         drawing_required = a.get("drawing_required", i in declared)
-        if (not same_labels or outcome != expected_outcome(b)
+        if (a.get("expected_topology") != b.get("expected_topology") or not same_labels or outcome != expected_outcome(b)
                 or type(drawing_required) is not bool or drawing_required is not b.get("drawing_required", i in declared)
                 or (i in declared and not drawing_required)
                 or any(not a.get(k) or a[k] != b.get(k) for k in keys)):
@@ -273,6 +349,8 @@ def _scenario(left, right, node, png, samples, allow_ratio, drawings, *, identic
             request["expected_labels"] = a["expected_labels"]
         if drawing_required:
             request["drawing_required"] = True
+        if "expected_topology" in a:
+            request["expected_topology"] = a["expected_topology"]
         requests.append(request)
         if all(output["statuses"] == ["ok"] for output in outputs):
             completed += 1
@@ -280,6 +358,12 @@ def _scenario(left, right, node, png, samples, allow_ratio, drawings, *, identic
             rejections += 1
         if all(output["state"] == "stable" for output in outputs):
             stable += 1
+            if node:
+                topologies = [batch["results"][i].get("topology") for side in observed for batch in side]
+                expected = a.get("expected_topology") or topologies[0]
+                if expected or any(topologies):
+                    topology_issue |= (not isinstance(expected, dict) or not expected.get("nodes")
+                                       or any(item != expected for item in topologies))
             if identical_svg:
                 first, second = (side[0]["results"][i] for side in observed)
                 different_svg |= (first["output_sha256"], first["output_bytes"]) != (
@@ -301,12 +385,26 @@ def _scenario(left, right, node, png, samples, allow_ratio, drawings, *, identic
     )
     if worker_failures:
         result["worker_failures"] = worker_failures
+    if topology_issue:
+        result["ratio_withheld_reason"] = "SVG topology unavailable or different."
+        allow_ratio = False
     if different_svg:
-        result["ratio_withheld_reason"] = "Same-backend Merman settings returned different SVG bytes."
+        result["ratio_withheld_reason"] = "Equivalent rendering settings returned different SVG bytes."
         allow_ratio = False
     if any(r.get("drawing_required") for r in requests):
         checks = {side: audit.get("status", "not-checked") for side, audit in drawings.items()}
         result["drawing_checks"] = checks
+        required = [i for i, r in enumerate(requests) if r.get("drawing_required")]
+        for side, audit in drawings.items():
+            if checks[side] != "passed":
+                continue
+            cases = audit.get("cases", [])
+            if ([c.get("request_index") for c in cases] != required
+                    or any(c.get("status") != "passed" or not c.get("facts")
+                           or any(f.get("status") != "passed" for f in c["facts"]) for c in cases)
+                    or audit.get("facts") != sum(len(c["facts"]) for c in cases)
+                    or audit.get("occurrences") != len(required)):
+                checks[side] = "unavailable"
         allow_ratio = allow_ratio and all(s == "passed" for s in checks.values())
     result["render_timing_groups"] = []
     for (outcome, kind), indices in timing_groups.items():
@@ -370,7 +468,7 @@ def compare_reference(left: dict, right: dict, *, drawing_products=None) -> dict
     if variants and product_label(products[0]).casefold() == product_label(products[1]).casefold():
         raise ValueError("Node comparison requires distinct variant labels")
     withheld = None
-    if node and "mermaid-v13" in engines:
+    if node and any(engine.startswith("mermaid-v13") for engine in engines):
         project = left.get("node_project")
         files = project.get("digests") if isinstance(project, dict) else None
         if (not isinstance(files, dict) or not files.get("package.json") or len(files) < 2
@@ -393,13 +491,12 @@ def compare_reference(left: dict, right: dict, *, drawing_products=None) -> dict
     settings = "explicit, different or unknown" if withheld else "renderer defaults"
     if variants:
         settings = "declared Node variants"
-    identical_svg = (
-        variants == 2 and engines == {"merman"}
-        and products[0]["backend"] == products[1]["backend"]
-        and left["variant"].get("site_layout") == right["variant"].get("site_layout")
-    )
+    identical_svg = node and same_svg_contract(*products)
+    if node and all(engine.startswith("mermaid-v13") for engine in engines):
+        if products[0].get("mermaid_output_mode") != products[1].get("mermaid_output_mode"):
+            withheld = "Mermaid output modes differ."
     collectors = [report.get("collector_sha256") for report in (left, right)]
-    if not collectors[0] or collectors[0] != collectors[1]:
+    if not matching_protocol(products, collectors):
         reason = "The collector or its output checks differ or lack a recorded fingerprint."
         withheld = f"{withheld} {reason}" if withheld else reason
     unknown = [product_label(p) for p in products if p["artifact_identity"]["status"] == "unknown"]

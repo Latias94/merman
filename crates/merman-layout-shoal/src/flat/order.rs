@@ -722,6 +722,16 @@ impl Rules<'_> {
         self.fixed.contains(&Some(rank))
     }
 
+    fn exchangeable(&self, a: u32, b: u32) -> bool {
+        let (a, b) = (a as usize, b as usize);
+        self.pin(a) == self.pin(b)
+            && self.lane(a) == self.lane(b)
+            && self
+                .groups
+                .as_ref()
+                .is_none_or(|groups| groups.owner[a] == groups.owner[b])
+    }
+
     fn can_mirror<const LIMITED: bool>(&self) -> bool {
         !LIMITED || self.pins.is_empty() && self.lanes.is_empty() && self.fixed == [None; 2]
     }
@@ -1142,13 +1152,7 @@ fn transpose_with_keys<const LIMITED: bool>(
             let mut moved = false;
             for i in row.start..row.end - 1 {
                 let (a, b) = (order.ids[i], order.ids[i + 1]);
-                if LIMITED
-                    && (rules.pin(a as usize) != rules.pin(b as usize)
-                        || rules.lane(a as usize) != rules.lane(b as usize)
-                        || rules.groups.as_ref().is_some_and(|groups| {
-                            groups.owner[a as usize] != groups.owner[b as usize]
-                        }))
-                {
+                if LIMITED && !rules.exchangeable(a, b) {
                     continue;
                 }
                 let (up_old, up_new) = up.pair(&ports.target, a, b, work)?;
@@ -1175,6 +1179,107 @@ fn transpose_with_keys<const LIMITED: bool>(
         }
         if !changed {
             break;
+        }
+    }
+    Ok(count)
+}
+
+/// Try one insertion per vertex. Keys depend only on adjacent ranks, so each
+/// crossed peer contributes exactly its pair delta, even across a plateau.
+fn sift<const EDITOR: bool>(
+    order: &mut Order,
+    ports: &Ports<'_>,
+    mut count: u64,
+    rules: &Rules<'_>,
+    (nodes, preference): (&[NodeSpec], &[usize]),
+    [up, down]: &mut [NeighborKeys; 2],
+    work: &mut Work<'_>,
+) -> LayoutResult<u64> {
+    const WIDTH: usize = 32;
+    const REACH: usize = 6;
+    work.charge(ports.source.segments.len())?;
+    work.charge(ports.target.segments.len())?;
+    up.reset(ports.target.segments.len(), order.ranks())?;
+    down.reset(ports.source.segments.len(), order.ranks())?;
+    // Bound the net displacement too: later insertions can push a peer
+    // which has already been sifted in this pass.
+    let mut origin = [0_usize; 256];
+    for rank in 0..order.ranks() {
+        let row = order.range(rank);
+        work.visit(row.len() + 1)?;
+        if !(2..=WIDTH).contains(&row.len())
+            || rules.fixed(rank)
+            || order.ids[row.clone()].iter().any(|&id| {
+                nodes.get(id as usize).is_some_and(|n| {
+                    // Active position anchors require an editor order hint. Keep the
+                    // stateless baseline independent of optional projection data.
+                    (EDITOR && n.editor_order_hint().is_some()) || n.solver.boundary.is_some()
+                })
+            })
+        {
+            continue;
+        }
+        up.prepare(rank, order, ports, true, work)?;
+        down.prepare(rank, order, ports, false, work)?;
+        let mut original = [0; WIDTH];
+        original[..row.len()].copy_from_slice(&order.ids[row.clone()]);
+        for (slot, &id) in original[..row.len()].iter().enumerate() {
+            origin[id as usize] = row.start + slot;
+        }
+        for &id in &original[..row.len()] {
+            let from = row.start + order.place[id as usize].pos;
+            let mut best = (count, 0_i32, from);
+            for left in [true, false] {
+                let mut crossings = count;
+                let mut inversions = 0;
+                for distance in 1..=REACH {
+                    let to = if left {
+                        from.wrapping_sub(distance)
+                    } else {
+                        from + distance
+                    };
+                    if !row.contains(&to) {
+                        break;
+                    }
+                    work.visit(1)?;
+                    let peer = order.ids[to];
+                    let pushed_to = if left { to + 1 } else { to - 1 };
+                    if origin[id as usize].abs_diff(to) > REACH
+                        || origin[peer as usize].abs_diff(pushed_to) > REACH
+                        || !rules.exchangeable(id, peer)
+                    {
+                        break;
+                    }
+                    let (a, b) = if left { (peer, id) } else { (id, peer) };
+                    let (old_up, new_up) = up.pair(&ports.target, a, b, work)?;
+                    let (old_down, new_down) = down.pair(&ports.source, a, b, work)?;
+                    crossings = crossings - old_up - old_down + new_up + new_down;
+                    if let (Some(&x), Some(&y)) =
+                        (preference.get(a as usize), preference.get(b as usize))
+                        && x != NO_PREFERENCE
+                        && y != NO_PREFERENCE
+                    {
+                        inversions += i32::from(x < y) - i32::from(x > y);
+                    }
+                    if crossings < count {
+                        best = best.min((crossings, inversions, to));
+                    }
+                }
+            }
+            let (next, _, to) = best;
+            if next < count {
+                work.visit(from.abs_diff(to))?;
+                for i in (to..from).rev() {
+                    order.swap(i, ports);
+                }
+                for i in from..to {
+                    order.swap(i, ports);
+                }
+                count = next;
+                if count == 0 {
+                    return Ok(0);
+                }
+            }
         }
     }
     Ok(count)
@@ -1287,7 +1392,7 @@ impl OrderScratch {
 }
 
 fn search<const LIMITED: bool, const EDITOR: bool>(
-    (g, options): (&Expanded, &Options),
+    (g, nodes, options): (&Expanded, &[NodeSpec], &Options),
     order: &mut Order,
     preference: &[usize],
     ports: &Ports<'_>,
@@ -1409,6 +1514,33 @@ fn search<const LIMITED: bool, const EDITOR: bool>(
             break;
         }
     }
+    if small && chosen_score.0 > 0 && chosen.len() <= 256 {
+        order.restore(&chosen, ports, work)?;
+        let count = sift::<EDITOR>(
+            order,
+            ports,
+            chosen_score.0,
+            rules,
+            (nodes, preference),
+            neighbors,
+            work,
+        )?;
+        if count < chosen_score.0 {
+            chosen_score = (
+                count,
+                selected_inversions::<EDITOR>(
+                    &order.ids,
+                    &order.start,
+                    preference,
+                    &ranks,
+                    tree,
+                    work,
+                )?,
+            );
+            work.charge(chosen.len())?;
+            chosen.copy_from_slice(&order.ids);
+        }
+    }
     if chosen_score != (0, 0)
         && rules.can_mirror::<LIMITED>()
         && let Some(score) = improved_mirror::<EDITOR>(
@@ -1443,7 +1575,7 @@ fn minimize<const LIMITED: bool>(
         rules.initial(&mut order, &ports, work)?;
     }
     let (stateless, (count, _)) = search::<LIMITED, false>(
-        (g, options),
+        (g, nodes, options),
         &mut order,
         &declaration,
         &ports,
@@ -1499,7 +1631,7 @@ fn minimize<const LIMITED: bool>(
         rules.initial(&mut order, &ports, work)?;
     }
     let (hinted, hint_score) = search::<LIMITED, true>(
-        (g, options),
+        (g, nodes, options),
         &mut order,
         &seed.preference,
         &ports,
@@ -1573,6 +1705,7 @@ pub(super) fn constrained(
     publish::<true>(g, &c.nodes, options, &mut rules, work)
 }
 
+#[cfg_attr(not(feature = "lanes"), allow(dead_code))]
 pub(super) fn constrained_lanes(
     g: &mut Expanded,
     c: &Component,

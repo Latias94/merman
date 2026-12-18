@@ -20,6 +20,24 @@ pub fn unsupported(reason: &'static str) -> Error {
     }
 }
 
+pub fn checked_svg_color(color: SceneColor, reason: &'static str) -> Result<SceneColor> {
+    color_channels_valid(color)
+        .then_some(color)
+        .ok_or_else(|| unsupported(reason))
+}
+
+pub fn svg_number(value: f64) -> bool {
+    value.is_finite() && value.abs() <= f64::from(f32::MAX)
+}
+
+pub fn nonnegative_svg_number(value: f64) -> bool {
+    value >= 0.0 && svg_number(value)
+}
+
+pub fn positive_svg_number(value: f64) -> bool {
+    svg_number(value) && crate::number_format::canonicalize_number(value) > 0.0
+}
+
 pub fn fill(value: &str) -> Result<Option<SceneColor>> {
     if value.trim().eq_ignore_ascii_case("none") {
         return Ok(None);

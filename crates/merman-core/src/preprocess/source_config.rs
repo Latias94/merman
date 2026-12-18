@@ -386,6 +386,7 @@ pub struct SourceConfigEvidence {
     frontmatter: Option<FrontmatterSourceEvidence>,
     directives: Vec<SourceDirectiveEvidence>,
     keys: Vec<SourceConfigKeyEvidence>,
+    warning_facts: Vec<crate::DiagramWarningFact>,
     config_insert_span: SourceSpan,
     legacy_init_namespace: Option<&'static str>,
     rewrite_safe: bool,
@@ -406,6 +407,7 @@ impl SourceConfigEvidence {
             frontmatter: None,
             directives: Vec::new(),
             keys: Vec::new(),
+            warning_facts: Vec::new(),
             config_insert_span: SourceSpan::new(0, 0),
             legacy_init_namespace: None,
             rewrite_safe: true,
@@ -434,6 +436,15 @@ impl SourceConfigEvidence {
 
     pub fn keys(&self) -> &[SourceConfigKeyEvidence] {
         &self.keys
+    }
+
+    /// Configuration diagnostics, including recovered directives and normalized security levels.
+    pub fn warning_facts(&self) -> &[crate::DiagramWarningFact] {
+        &self.warning_facts
+    }
+
+    pub(crate) fn push_warning(&mut self, warning: crate::DiagramWarningFact) {
+        self.warning_facts.push(warning);
     }
 
     pub fn appearance(&self) -> &SourceAppearanceSummary {

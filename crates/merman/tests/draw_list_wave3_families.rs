@@ -7,9 +7,7 @@
     )
 ))]
 
-#[path = "native_compact/contracts.rs"]
-#[allow(dead_code)]
-mod contracts;
+use super::native_compact_contracts as contracts;
 
 fn assert_draw_list_roundtrip(
     renderer: &merman::Renderer,
@@ -17,8 +15,7 @@ fn assert_draw_list_roundtrip(
     expected_family: &str,
     expected_labels: &[&str],
 ) {
-    let request =
-        merman::SvgRequest::default().with_environment(merman::SvgEnvironment::deterministic());
+    let request = renderer.default_svg_request();
     let dl = renderer
         .render_draw_list_with(
             source,
@@ -455,6 +452,10 @@ agentflow-beta LR
 }
 
 #[cfg(all(feature = "native-compact", feature = "diagram-journey"))]
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 mod journey_wave3 {
     use super::{assert_draw_list_roundtrip, contracts};
     use merman::{Renderer, SvgEnvironment, SvgRequest};
@@ -499,6 +500,7 @@ journey
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn journey_honors_compact_draw_list_auto_and_document_contracts() {
         let renderer = Renderer::new();
         contracts::assert_standalone_compact_and_auto_supported(
@@ -658,6 +660,10 @@ journey
 }
 
 #[cfg(all(feature = "native-compact", feature = "diagram-c4"))]
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 mod c4_wave3 {
     use super::{assert_draw_list_roundtrip, contracts};
     use merman::{Renderer, SvgEnvironment, SvgRequest};
@@ -716,7 +722,7 @@ C4Context
 "#;
 
     #[cfg(feature = "layout-shoal")]
-    const C4_UNSUPPORTED_SHOAL: &str = r#"---
+    const C4_SHOAL: &str = r#"---
 config:
   layout: shoal
 ---
@@ -727,10 +733,13 @@ C4Context
 "#;
 
     fn deterministic_request() -> SvgRequest {
-        SvgRequest::default().with_environment(SvgEnvironment::deterministic())
+        SvgRequest::default()
+            .with_environment(SvgEnvironment::deterministic())
+            .with_prefer_shoal_layout(false)
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn c4_honors_compact_draw_list_auto_and_document_contracts() {
         let renderer = Renderer::new();
         for source in [C4_CONTEXT, C4_CONTAINER] {
@@ -808,10 +817,12 @@ C4Context
             deterministic_request(),
         );
         #[cfg(feature = "layout-shoal")]
-        contracts::assert_standalone_explicit_rejects_and_auto_falls_back(
-            &renderer,
-            C4_UNSUPPORTED_SHOAL,
-            deterministic_request(),
+        contracts::assert_standalone_compact_and_auto_supported(
+            &Renderer::new(),
+            C4_SHOAL,
+            SvgRequest::default()
+                .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+                .with_environment(SvgEnvironment::deterministic()),
         );
     }
 
@@ -819,7 +830,7 @@ C4Context
     #[test]
     fn c4_png_matches_independent_parity_and_honors_sealed_fallbacks() {
         let renderer = Renderer::new();
-        let req = contracts::deterministic_bundled_svg_request();
+        let req = contracts::deterministic_bundled_svg_request().with_prefer_shoal_layout(false);
         for source in [C4_CONTEXT, C4_CONTAINER] {
             contracts::png_checks::assert_independent_parity_png_match(
                 &renderer,
@@ -828,6 +839,17 @@ C4Context
                 0.05,
             );
             contracts::png_checks::assert_png_fallbacks(&renderer, source, req.clone());
+        }
+        #[cfg(feature = "layout-shoal")]
+        {
+            let shoal_req = contracts::deterministic_bundled_svg_request();
+            contracts::png_checks::assert_independent_parity_png_match(
+                &renderer,
+                C4_SHOAL,
+                shoal_req.clone(),
+                0.05,
+            );
+            contracts::png_checks::assert_png_fallbacks(&renderer, C4_SHOAL, shoal_req);
         }
     }
 
@@ -839,7 +861,7 @@ C4Context
             contracts::pdf_checks::assert_direct_pdf_and_page_box(
                 &renderer,
                 source,
-                contracts::deterministic_bundled_svg_request(),
+                contracts::deterministic_bundled_svg_request().with_prefer_shoal_layout(false),
             );
         }
     }

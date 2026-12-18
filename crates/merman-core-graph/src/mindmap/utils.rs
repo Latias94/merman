@@ -380,5 +380,5 @@ fn node_type_for(start: &str, end: &str) -> i32 {
 #[cfg(feature = "presentation")]
 pub(super) fn get_f64(cfg: &MermaidConfig, dotted_path: &str) -> Option<f64> {
     cfg.get_dotted_path(dotted_path)
-        .and_then(|value| value.as_f64())
+        .and_then(merman_model::json::finite_number)
 }

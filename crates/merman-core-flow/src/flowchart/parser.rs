@@ -6,6 +6,7 @@ use super::{
     FlowchartAst, FlowchartLexicalEvent, LexError, NodeLabelToken, Stmt, SubgraphHeader, Tok,
 };
 use merman_core_preprocess::scan::TokenStream;
+use merman_model::config::CompatibilityPolicy;
 use merman_model::{OperationCancelled, OperationControl, OperationControlResult, SourceSpan};
 
 use super::tokens::Lexeme;
@@ -165,7 +166,24 @@ pub fn parse_flowchart<Text: AsRef<str>>(
     max_edges: usize,
     source_len: usize,
 ) -> OperationControlResult<Result<FlowchartAst<Text>, FlowchartSyntaxDiagnostic>> {
-    parse_into::<Text, AstSink>(events, control, max_edges, source_len)
+    parse_flowchart_with_policy(
+        events,
+        control,
+        max_edges,
+        source_len,
+        CompatibilityPolicy::Mermaid12,
+    )
+}
+
+/// Parses and retains the input contract for the subsequent semantic replay.
+pub fn parse_flowchart_with_policy<Text: AsRef<str>>(
+    events: impl Iterator<Item = FlowchartLexicalEvent<Text>>,
+    control: &OperationControl,
+    max_edges: usize,
+    source_len: usize,
+    policy: CompatibilityPolicy,
+) -> OperationControlResult<Result<FlowchartAst<Text>, FlowchartSyntaxDiagnostic>> {
+    parse_into::<Text, AstSink>(events, control, max_edges, source_len, policy)
 }
 
 pub(super) fn parse_into<Text: AsRef<str>, Sink: StatementSink<Text>>(
@@ -173,10 +191,11 @@ pub(super) fn parse_into<Text: AsRef<str>, Sink: StatementSink<Text>>(
     control: &OperationControl,
     max_edges: usize,
     source_len: usize,
+    policy: CompatibilityPolicy,
 ) -> OperationControlResult<Result<Sink::Output, FlowchartSyntaxDiagnostic>> {
     let outcome = Parser {
         input: TokenStream::new(events, control),
-        statements: StatementArena::new(),
+        statements: StatementArena::new(policy),
         control,
         remaining_edges: max_edges,
         source_len,
@@ -345,7 +364,7 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
                     continue;
                 }
                 Tok::KwSubgraph => {
-                    let header = self.subgraph_header()?;
+                    let header = self.subgraph_header(SourceSpan::new(start, end))?;
                     self.statements.mark_subgraph();
                     sink.open(header);
                     depth += 1;
@@ -372,9 +391,18 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
         }
     }
 
-    fn subgraph_header(&mut self) -> ParseResult<SubgraphHeader> {
-        // flow.jison allows `subgraph separator`, but flowDb.addSubGraph immediately dereferences
-        // `_id.text` and throws when the subgraph has no header.
+    fn subgraph_header(&mut self, keyword_span: SourceSpan) -> ParseResult<SubgraphHeader> {
+        if self.statements.compatibility_policy.is_mermaid_13() && self.peek()? == Some(Sep) {
+            self.require(Expected::one(Sep))?;
+            return Ok(SubgraphHeader {
+                raw_id: String::new(),
+                header_span: Some(keyword_span),
+                raw_id_span: None,
+                raw_title: String::new(),
+                title_kind: super::TitleKind::Text,
+                id_equals_title: true,
+            });
+        }
         let (_, Tok::SubgraphHeader(header), _) =
             self.require(Expected::one(SubgraphHeaderToken))?
         else {

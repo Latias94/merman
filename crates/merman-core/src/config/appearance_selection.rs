@@ -1,5 +1,5 @@
-use super::config_values_equal;
-use crate::{MermaidConfig, MermaidThemeId, OperationControl, OperationControlResult, family};
+use super::{config_values_equal, site_security::canonical_theme_name};
+use crate::{CompatibilityPolicy, MermaidConfig, OperationControl, OperationControlResult, family};
 use serde_json::Value;
 use std::borrow::Cow;
 
@@ -19,6 +19,7 @@ pub(super) fn select_appearance_value<'a>(
     initialize: &'a MermaidConfig,
     site_defaults: Option<&'a MermaidConfig>,
     defaults: &'a MermaidConfig,
+    policy: CompatibilityPolicy,
 ) -> Option<(Cow<'a, Value>, AppearanceOrigin)> {
     let selected = [
         Some((source, AppearanceOrigin::Source)),
@@ -28,21 +29,23 @@ pub(super) fn select_appearance_value<'a>(
     .into_iter()
     .flatten()
     .find_map(|(layer, origin)| {
-        read_appearance(layer, section, key).map(|value| (Cow::Borrowed(value), origin))
+        read_appearance(layer, section, key, policy).map(|value| (value, origin))
     });
     if selected.is_some() {
         return selected;
     }
-    // Mindmap falls back to `cose-bilkent` only when neither source nor site configuration
-    // supplies a scoped (`mindmap.layout`) or root (`layout`) override.
     if section == "mindmap" && key == "layout" {
+        let layout = if policy.is_mermaid_13() {
+            "tidy-tree"
+        } else {
+            "cose-bilkent"
+        };
         return Some((
-            Cow::Owned(Value::String("cose-bilkent".to_owned())),
+            Cow::Owned(Value::String(layout.to_owned())),
             AppearanceOrigin::Default,
         ));
     }
-    read_appearance(defaults, section, key)
-        .map(|value| (Cow::Borrowed(value), AppearanceOrigin::Default))
+    read_appearance(defaults, section, key, policy).map(|value| (value, AppearanceOrigin::Default))
 }
 
 /// Selects the identifiers used by semantic consumers without evaluating a theme.
@@ -51,6 +54,7 @@ pub(crate) fn resolve_semantic_appearance(
     source: &MermaidConfig,
     initialize: &MermaidConfig,
     defaults: &MermaidConfig,
+    policy: CompatibilityPolicy,
     effective: &mut MermaidConfig,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
@@ -58,7 +62,7 @@ pub(crate) fn resolve_semantic_appearance(
     for key in APPEARANCE_KEYS {
         control.checkpoint()?;
         let Some((value, _)) =
-            select_appearance_value(section, key, source, initialize, None, defaults)
+            select_appearance_value(section, key, source, initialize, None, defaults, policy)
         else {
             continue;
         };
@@ -93,20 +97,35 @@ pub(super) fn appearance_value_matches(
     }
 }
 
-fn read_appearance<'a>(layer: &'a MermaidConfig, section: &str, key: &str) -> Option<&'a Value> {
+fn read_appearance<'a>(
+    layer: &'a MermaidConfig,
+    section: &str,
+    key: &str,
+    policy: CompatibilityPolicy,
+) -> Option<Cow<'a, Value>> {
     [layer.get_path(&[section, key]), layer.get(key)]
         .into_iter()
         .flatten()
-        .find(|value| match key {
-            "theme" => value
-                .as_str()
-                .is_some_and(|name| name == "null" || MermaidThemeId::NAMES.contains(&name)),
-            "look" => value
-                .as_str()
-                .is_some_and(|look| matches!(look, "classic" | "handDrawn" | "neo")),
+        .find_map(|value| match key {
+            "theme" => {
+                let name = value.as_str()?;
+                let canonical = canonical_theme_name(name, policy)?;
+                Some(if name == canonical {
+                    Cow::Borrowed(value)
+                } else {
+                    Cow::Owned(canonical.into())
+                })
+            }
+            "look" => match value.as_str()? {
+                "classic" | "neo" | "handDrawn" => Some(Cow::Borrowed(value)),
+                look if matches!(look.trim(), "handDrawn" | "sketch") => {
+                    Some(Cow::Owned("handDrawn".into()))
+                }
+                _ => None,
+            },
             // Unknown names and non-string values remain the layout registry's responsibility.
-            "layout" => true,
-            _ => false,
+            "layout" => Some(Cow::Borrowed(value)),
+            _ => None,
         })
 }
 
@@ -114,5 +133,5 @@ fn read_appearance<'a>(layer: &'a MermaidConfig, section: &str, key: &str) -> Op
 /// Pass the parse result's authored `config` rather than its effective config.
 pub fn source_declares_theme(config: &MermaidConfig, diagram_type: &str) -> bool {
     let section = family::config_namespace_for_diagram_type(diagram_type).unwrap_or(diagram_type);
-    read_appearance(config, section, "theme").is_some()
+    read_appearance(config, section, "theme", CompatibilityPolicy::default()).is_some()
 }

@@ -26,12 +26,19 @@ pub(crate) fn render_model_to_compat_json(
 
 #[cfg(feature = "compat-json")]
 pub(crate) fn parse_sequence(code: &str, meta: &SourcePresentationMetadata) -> Result<Value> {
+    let control = OperationControl::new();
+    let reject_yaml_anchors = crate::config::compatibility::reject_yaml_anchors(
+        meta.effective_config.compatibility_policy(),
+        meta.effective_config.as_config(),
+        &control,
+    );
     let construction = construct_sequence_semantic_source(
         code,
         sequence_wrap_enabled_from_config(meta.effective_config.as_config()),
+        reject_yaml_anchors,
         #[cfg(feature = "editor-facts")]
         EditorFactsDemand::Omit,
-        &OperationControl::new(),
+        &control,
     )
     .expect("a private parse control cannot be cancelled");
     let source =
@@ -45,9 +52,15 @@ pub(crate) fn parse_sequence_json_and_editor_facts(
     meta: &SourcePresentationMetadata,
     control: &OperationControl,
 ) -> OperationControlResult<crate::family::CombinedSemanticParse> {
+    let reject_yaml_anchors = crate::config::compatibility::reject_yaml_anchors(
+        meta.effective_config.compatibility_policy(),
+        meta.effective_config.as_config(),
+        control,
+    );
     let construction = construct_sequence_semantic_source(
         code,
         sequence_wrap_enabled_from_config(meta.effective_config.as_config()),
+        reject_yaml_anchors,
         EditorFactsDemand::Capture,
         control,
     )?;

@@ -1,10 +1,97 @@
-//! Exact Requirement declarations and typed relationships, independent of spatial admission.
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
 
+pub(crate) fn render_primary(
+    model: &merman_model::families::requirement::RequirementDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    let diagram = merman_ascii_graph::render_requirement_overview(
+        model,
+        options,
+        ctx.policies.layout.requirement,
+        ctx.execution,
+    )?;
+    if let Some(mut text) = diagram {
+        if let Some(title) = ctx.source.title.filter(|title| !title.is_empty()) {
+            let mut heading = ctx.reading(usize::MAX)?;
+            heading.title(title)?;
+            let mut prefix = heading.finish()?;
+            let resources = ctx
+                .execution
+                .new_resource_context(merman_model::OperationPhase::Emit);
+            if options.color_mode == crate::AsciiColorMode::Html {
+                prefix = crate::safe_text::encode_safe_html_document(&prefix, &resources)?;
+            }
+            let mut output = crate::resource::CheckedOutput::new(&resources);
+            output.push_str(&prefix)?;
+            output.push_char('\n')?;
+            output.push_str(&text)?;
+            text = output.finish();
+        }
+        return Ok(RenderedPrimary::diagrammatic(text));
+    }
+    ctx.reading_primary(80, |width| reading(model, ctx, width))
+}
+
+pub(crate) fn render_fallback(
+    model: &merman_model::families::requirement::RequirementDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    reading(model, ctx.family, ctx.max_width)?.finish()
+}
+
+fn reading<'a>(
+    model: &merman_model::families::requirement::RequirementDiagramModel,
+    ctx: FamilyContext<'a>,
+    width: usize,
+) -> crate::Result<merman_ascii_core::reading::ReadingDoc<'a>> {
+    let mut doc = ctx.reading(width)?;
+    if let Some(title) = ctx.source.title {
+        doc.title(title)?;
+    }
+    let arrow = merman_ascii_core::primitives::Glyphs::new(&ctx.policies.options).solid_arrow;
+    for node in &model.requirements {
+        doc.line(&format!(
+            "{} [{}] {}",
+            node.name, node.node_type, node.requirement_id
+        ))?;
+        if !node.text.is_empty() {
+            doc.indented(1, &node.text)?;
+        }
+        for (label, field) in [("risk", &node.risk), ("verify", &node.verify_method)] {
+            if !field.is_empty() {
+                doc.indented(1, &format!("{label}: {}", field.to_ascii_lowercase()))?;
+            }
+        }
+    }
+    for element in &model.elements {
+        doc.line(&format!(
+            "{} [{}] {}",
+            element.name, element.element_type, element.doc_ref
+        ))?;
+    }
+    for edge in &model.relationships {
+        doc.line(&format!(
+            "{} {} {arrow} {}",
+            edge.src, edge.rel_type, edge.dst
+        ))?;
+    }
+    Ok(doc)
+}
+
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(test)]
+use super::Result;
+#[cfg(test)]
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
-use super::{AsciiDiagram, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
+#[cfg(test)]
 use merman_ascii_graph::RequirementIdentities;
 
+#[cfg(test)]
 pub(super) fn write_if_requirement(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -93,6 +180,7 @@ pub(super) fn write_if_requirement(
     Ok(true)
 }
 
+#[cfg(test)]
 fn reference(
     name: &str,
     identities: &RequirementIdentities<'_>,
@@ -118,6 +206,7 @@ fn reference(
     record.quoted(name)
 }
 
+#[cfg(test)]
 fn disclose_identity(
     name: &str,
     identities: &RequirementIdentities<'_>,

@@ -1,7 +1,6 @@
 #[cfg(feature = "native-compact")]
-#[path = "native_compact/contracts.rs"]
-#[allow(dead_code)]
-mod contracts;
+#[allow(unused_imports)]
+use super::native_compact_contracts as contracts;
 
 #[cfg(all(feature = "svg", feature = "diagram-railroad"))]
 mod railroad_budget {
@@ -176,6 +175,10 @@ mod railroad_budget {
 }
 
 #[cfg(all(feature = "native-compact", feature = "diagram-packet"))]
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 mod packet_contracts {
     use super::contracts;
     use merman::{Renderer, SvgEnvironment, SvgRequest};
@@ -189,6 +192,7 @@ mod packet_contracts {
     }
 
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn packet_honors_per_output_target_svg_and_document_contracts() {
         let renderer = Renderer::new();
         contracts::assert_standalone_compact_and_auto_supported(

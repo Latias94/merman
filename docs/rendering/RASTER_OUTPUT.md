@@ -6,27 +6,19 @@ embedded bitmap strikes for color emoji) so viewers do not need the source fonts
 JPEG allocate a final pixel buffer. PDF keeps ordinary SVG geometry as vector content and
 rasterizes only operations such as filters that require a bitmap.
 
-Outlined SVG, PNG/JPEG, and PDF export all start from the explicit `SvgPipeline::resvg_safe()`
-contract by default. Callers can also request that contract for SVG output. The pipeline converts
-common `<foreignObject>` labels into SVG `<text>` fallbacks, removes the original HTML, strips
-active SVG content and unsupported CSS, and returns a sealed `ResvgCompatibleSvg` artifact. The
-default Mermaid-parity SVG path remains unchanged.
-
 ### Direct `PaintScene` export (`NativeCompact` + `DirectPaint`)
 
-When a terminal `PngRequest`, `JpegRequest`, `PdfRequest`, or `OutlinedSvgRequest` opts into
-`SvgOutputProfile::NativeCompact` (with the `native-compact` feature compiled), Merman constructs
-the `usvg::Tree` directly from the internal `PaintScene` (`ExportTreeSource::DirectPaint`),
-bypassing `ResvgSafe` XML serialization, XML/CSS parsing, and selector matching. Admitted scenes
-export significantly faster (`1.8x–2.9x` on PDF and Outlined SVG; see
-[Choosing modes and best practices](../integrations/CHOOSING_MODES.md)).
+Rust and CLI Auto requests use `ExportTreeSource::DirectPaint` for admitted scenes. PNG,
+JPEG, PDF and Outlined SVG build a `usvg::Tree` directly from `PaintScene`. Keep the Rust
+defaults, select the codec and supply fonts. [Rust example](RUST_EMBEDDING.md#export-directly-from-the-scene)
 
-Constructs outside direct-paint admission (such as `look: handDrawn`, HTML labels, `themeCSS`,
-arbitrary SVG filters, or diagram families without a compact producer) automatically fall back to
-the sealed `ResvgSafe` path and report `ExportTreeSource::SealedSvg` in the returned export report
-(`RasterExportReport::tree_source`, `PdfExportReport::tree_source`, or
-`OutlinedSvgExportReport::tree_source`). Retained `RenderedDocument` requests continue to require
-the parity SVG profile.
+For HTML labels, trusted `themeCSS` or explicit Sankey gradients, add `parity-svg` for
+`ExportTreeSource::SealedSvg` fallback. Hand-drawn output also needs `rough-svg`. A missing
+capability returns `MissingCapability`. Retained `RenderedDocument` requests require Parity.
+Inspect `export_report().tree_source` to identify the path used.
+
+`SvgPipeline::resvg_safe()` converts common HTML labels to SVG text, removes active content
+and seals SVG for compatible consumers. [Output contracts](SVG_OUTPUT_PIPELINE.md)
 
 ## Output and resource contracts
 

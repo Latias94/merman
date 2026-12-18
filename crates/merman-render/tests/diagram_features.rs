@@ -131,6 +131,7 @@ fn selected_embedding_renders_flowchart_and_gantt() {
 
 #[cfg(feature = "diagram-flowchart")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn flowchart_preserves_swimlane_layout_without_admitting_swimlane_language() {
     let (kind, svg) = render("---\nconfig:\n  layout: swimlane\n---\nflowchart LR\nA --> B");
     assert_eq!(kind, RenderFamilyKind::Swimlane);
@@ -139,6 +140,7 @@ fn flowchart_preserves_swimlane_layout_without_admitting_swimlane_language() {
 
 #[cfg(feature = "diagram-swimlane")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn swimlane_header_can_use_graph_backends_or_its_own_layout() {
     use merman_render::RenderCapability;
 
@@ -180,6 +182,7 @@ fn swimlane_header_can_use_graph_backends_or_its_own_layout() {
 
 #[cfg(feature = "diagram-flowchart")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn flowchart_plan_and_both_graphical_outputs_share_backend_admission() {
     use merman_render::{RenderCapability, RenderCapabilityPolicy};
 
@@ -255,6 +258,7 @@ fn flowchart_plan_and_both_graphical_outputs_share_backend_admission() {
 
 #[cfg(feature = "diagram-mindmap")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn mindmap_uses_shared_label_measurement_without_flowchart_implementation() {
     let (kind, svg) =
         render("---\nconfig:\n  layout: tidy-tree\n---\nmindmap\n  root[Root]\n    child[Child]");
@@ -295,7 +299,12 @@ fn mindmap_plan_and_outputs_share_the_registered_fallback() {
             || body.to_owned(),
             |layout| format!("---\nconfig:\n  layout: {layout}\n---\n{body}"),
         );
-        let parsed = parse(&source);
+        let parsed = MermaidEngine::new()
+            .with_compatibility_policy(merman_model::config::CompatibilityPolicy::Mermaid12)
+            .parse_diagram_for_render_model_sync(&source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
         for (policy, ready) in [
             (RenderCapabilityPolicy::unrestricted(), compiled),
             (RenderCapabilityPolicy::deny_all(), false),

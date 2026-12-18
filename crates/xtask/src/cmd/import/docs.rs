@@ -1115,7 +1115,8 @@ mod tests {
         let expected = merman_core::supported_diagrams()
             .iter()
             .copied()
-            .filter(|diagram| !matches!(*diagram, "info" | "agentflow" | "usecase"))
+            // `json` is tracked against the Mermaid 13.0 GA oracle rather than the pinned 12.4.1 docs.
+            .filter(|diagram| !matches!(*diagram, "info" | "agentflow" | "usecase" | "json"))
             .collect::<BTreeSet<_>>();
         let actual = UPSTREAM_DOCS_BY_DIAGRAM
             .iter()

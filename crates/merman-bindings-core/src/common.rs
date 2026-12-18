@@ -461,6 +461,22 @@ pub(crate) fn binding_fixed_local_offset_minutes(
     Ok(Some(offset_minutes))
 }
 
+pub(crate) fn parse_compatibility_policy(
+    raw: Option<&str>,
+) -> Result<merman::CompatibilityPolicy, BindingError> {
+    let Some(raw) = raw else {
+        return Ok(merman::CompatibilityPolicy::default());
+    };
+    merman::CompatibilityPolicy::parse(raw)
+        .map_err(|err| BindingError::invalid_options_json(format!("invalid compatibility: {err}")))
+}
+
+pub(crate) fn binding_compatibility_policy(
+    options: &BindingOptions,
+) -> Result<merman::CompatibilityPolicy, BindingError> {
+    parse_compatibility_policy(options.compatibility.as_deref())
+}
+
 pub(crate) fn binding_runtime_policy_from(
     options: &BindingOptions,
     mut runtime_policy: merman::model::runtime::RuntimePolicy,

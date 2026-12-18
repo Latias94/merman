@@ -8,7 +8,7 @@ The [authority map](README.md#machine-authorities) identifies the structured own
 
 | Concern | Current boundary |
 | --- | --- |
-| Development reference | Mermaid `@12.4.1`, source `9667c1be1b0735890aa3d2663b4bc3a9cd5be613` |
+| Development reference | Dual-track: Mermaid `@12.4.1` (`9667c1be1b0735890aa3d2663b4bc3a9cd5be613`) parity baseline + Mermaid `@13.0.0` GA (`4a8460282dc6802e8c818d04d4be116b79d7d48a`) [oracle](../../tools/upstreams/mermaid-v13-oracle/) |
 | Published artifacts | Retain the source baseline and capabilities of their own release |
 | Primary SVG matrix | 37 families in the executable compare facts, with selected 12.4 upstream manifests |
 | External comparison | ZenUML uses its selected companion graph and a separate browser admission lane |
@@ -94,6 +94,7 @@ not a quality ranking. Callers may select another supported mode explicitly.
 | Family | State | Evidence |
 | --- | --- | --- |
 | `zenuml` | External comparison lane | [Family notes and browser admission owners](FAMILY_NOTES.md#zenuml) |
+| `json` | Mermaid 13.0.0 GA oracle lane | Single logical family (`json`, `json-beta`, `yaml`, `yaml-beta`) under `CompatibilityPolicy::Mermaid13`; see [Mermaid 13.0 migration](../migrations/mermaid-13-0.md) |
 
 ZenUML has family-owned parsing, semantic/editor facts, typed layout, and native SVG. Its external
 plugin graph is checked in an opaque browser realm; its admission does not create built-in Mermaid

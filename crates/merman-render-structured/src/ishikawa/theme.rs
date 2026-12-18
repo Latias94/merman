@@ -120,6 +120,11 @@ impl IshikawaTypographyPlan {
             &self.text_style
         }
     }
+
+    #[cfg(feature = "native-compact")]
+    pub(super) fn has_resolved_font_size(&self) -> bool {
+        resolve_text_size(&self.font_size_css).0.is_some()
+    }
 }
 
 fn resolve_text_size(css: &str) -> (Option<f64>, bool) {
@@ -216,6 +221,11 @@ impl IshikawaTextThemePlan {
 
     pub(super) fn css_binding(&self) -> &IshikawaCssBinding {
         &self.css_binding
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub(super) fn typography(&self) -> &IshikawaTypographyPlan {
+        &self.typography
     }
 }
 

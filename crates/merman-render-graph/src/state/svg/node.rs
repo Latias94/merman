@@ -1,10 +1,31 @@
 use super::*;
 use crate::state::measure::state_leaf_label_width;
 use merman_render_core::svg_security::{
-    MermaidNavigationSecurity, normalize_mermaid_tooltip_attribute, prepare_mermaid_navigation_href,
+    normalize_mermaid_tooltip_attribute, prepare_mermaid_navigation_href,
 };
 use merman_render_core::theme_svg::edge_label_background::text_ink_style;
 
+pub(super) fn normalized_rounded_rect_radius(w: f64, h: f64, radius: f64) -> f64 {
+    let max_radius = (w.abs() / 2.0).min(h.abs() / 2.0);
+    if !radius.is_finite() || !max_radius.is_finite() || max_radius <= 0.0 {
+        0.0
+    } else {
+        radius.clamp(0.0, max_radius)
+    }
+}
+pub(super) fn state_choice_points(w: f64, h: f64) -> [(f64, f64); 4] {
+    [
+        (0.0, h / 2.0),
+        (w / 2.0, 0.0),
+        (0.0, -h / 2.0),
+        (-w / 2.0, 0.0),
+    ]
+}
+#[cfg(not(feature = "rough-svg"))]
+fn plain_circle(radius: f64) -> String {
+    format!("M{radius} 0A{radius} {radius} 0 1 0 -{radius} 0A{radius} {radius} 0 1 0 {radius} 0Z")
+}
+#[cfg(feature = "rough-svg")]
 fn rounded_rect_rough_cache_key(
     w: f64,
     h: f64,
@@ -21,6 +42,7 @@ fn rounded_rect_rough_cache_key(
     }
 }
 
+#[cfg(feature = "rough-svg")]
 fn note_rough_cache_key(
     w: f64,
     h: f64,
@@ -150,6 +172,9 @@ pub(super) fn render_state_node_svg(
     let node_dom_id = state_scoped_dom_id(ctx, &node.dom_id);
     let data_look = state_data_look(ctx);
     let effective_look = state_effective_look(ctx);
+    #[cfg(not(feature = "rough-svg"))]
+    let closed_rough_outline = "";
+    #[cfg(feature = "rough-svg")]
     let closed_rough_outline = if ctx.uses_shoal_hand_drawn() {
         r#" class="merman-rough-outline""#
     } else {
@@ -238,10 +263,8 @@ pub(super) fn render_state_node_svg(
                 node_attrs = title_attr.clone();
             }
 
-            if let Some(href) = prepare_mermaid_navigation_href(
-                &link.url,
-                MermaidNavigationSecurity::from_security_level_loose(ctx.security_level_loose),
-            ) {
+            if let Some(href) = prepare_mermaid_navigation_href(&link.url, ctx.navigation_security)
+            {
                 let target_attr = if ctx.security_level_loose {
                     r#" target="_blank""#
                 } else {
@@ -277,9 +300,11 @@ pub(super) fn render_state_node_svg(
         );
     }
 
+    #[cfg(feature = "rough-svg")]
     let rough = ctx.rough_geometry("state.node", node_id)?;
     match node.shape.as_str() {
         "stateStart" => {
+            #[cfg(feature = "rough-svg")]
             if effective_look == "handDrawn" {
                 let key = StateRoughCacheKey {
                     tag: 7,
@@ -414,40 +439,46 @@ pub(super) fn render_state_node_svg(
                     );
                 }
             }
-            let rough_start = timing.start();
-            let outer_key = StateRoughCacheKey {
-                // Shoal start and end share the same closed outer contour.
-                tag: if ctx.uses_shoal_hand_drawn() { 7 } else { 1 },
-                a: 14.0f64.to_bits(),
-                b: 0,
-                c: 0,
-                seed: rough.randomness.seed(),
-            };
-            let inner_key = StateRoughCacheKey {
-                tag: 2,
-                a: 5.0f64.to_bits(),
-                b: 0,
-                c: 0,
-                seed: rough.randomness.seed(),
-            };
-            if timing.is_enabled() {
-                details.leaf_roughjs_calls += 2;
-                details.leaf_roughjs_unique.extend([outer_key, inner_key]);
-            }
+            #[cfg(feature = "rough-svg")]
+            let (outer_d, inner_d) = {
+                let rough_start = timing.start();
+                let outer_key = StateRoughCacheKey {
+                    // Shoal start and end share the same closed outer contour.
+                    tag: if ctx.uses_shoal_hand_drawn() { 7 } else { 1 },
+                    a: 14.0f64.to_bits(),
+                    b: 0,
+                    c: 0,
+                    seed: rough.randomness.seed(),
+                };
+                let inner_key = StateRoughCacheKey {
+                    tag: 2,
+                    a: 5.0f64.to_bits(),
+                    b: 0,
+                    c: 0,
+                    seed: rough.randomness.seed(),
+                };
+                if timing.is_enabled() {
+                    details.leaf_roughjs_calls += 2;
+                    details.leaf_roughjs_unique.extend([outer_key, inner_key]);
+                }
 
-            let outer_d = ctx.rough_cache.get_or_build_circle(outer_key, || {
-                rough
-                    .rough_start_circle_path(14.0)
-                    .unwrap_or_else(|| "M0,0".to_string())
-            });
-            let inner_d = ctx.rough_cache.get_or_build_circle(inner_key, || {
-                rough
-                    .rough_start_circle_path(5.0)
-                    .unwrap_or_else(|| "M0,0".to_string())
-            });
-            if let Some(s) = rough_start {
-                details.leaf_nodes_roughjs += s.elapsed();
-            }
+                let outer_d = ctx.rough_cache.get_or_build_circle(outer_key, || {
+                    rough
+                        .rough_start_circle_path(14.0)
+                        .unwrap_or_else(|| "M0,0".to_string())
+                });
+                let inner_d = ctx.rough_cache.get_or_build_circle(inner_key, || {
+                    rough
+                        .rough_start_circle_path(5.0)
+                        .unwrap_or_else(|| "M0,0".to_string())
+                });
+                if let Some(s) = rough_start {
+                    details.leaf_nodes_roughjs += s.elapsed();
+                }
+                (outer_d, inner_d)
+            };
+            #[cfg(not(feature = "rough-svg"))]
+            let (outer_d, inner_d) = (plain_circle(7.0), plain_circle(2.5));
             // RoughJS emits the same base paints for every look. Neo's stylesheet supplies
             // its final stroke; copying that CSS into inline style would change the cascade.
             let outer_surface = crate::state::StateTerminalSurface::SpecialEndOuterClassic;
@@ -555,26 +586,35 @@ pub(super) fn render_state_node_svg(
                     );
                 }
             }
-            let rough_start = timing.start();
-            let key = StateRoughCacheKey {
-                tag: 3,
-                a: w.to_bits(),
-                b: h.to_bits(),
-                c: 0,
-                seed: rough.randomness.seed(),
+            #[cfg(feature = "rough-svg")]
+            let (fill_d, stroke_d) = {
+                let rough_start = timing.start();
+                let key = StateRoughCacheKey {
+                    tag: 3,
+                    a: w.to_bits(),
+                    b: h.to_bits(),
+                    c: 0,
+                    seed: rough.randomness.seed(),
+                };
+                if timing.is_enabled() {
+                    details.leaf_roughjs_calls += 1;
+                    details.leaf_roughjs_unique.insert(key);
+                }
+                let (fill_d, stroke_d) = ctx.rough_cache.get_or_build_paths(key, || {
+                    rough
+                        .rough_fork_join_paths(w, h)
+                        .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()))
+                });
+                if let Some(s) = rough_start {
+                    details.leaf_nodes_roughjs += s.elapsed();
+                }
+                (fill_d, stroke_d)
             };
-            if timing.is_enabled() {
-                details.leaf_roughjs_calls += 1;
-                details.leaf_roughjs_unique.insert(key);
-            }
-            let (fill_d, stroke_d) = ctx.rough_cache.get_or_build_paths(key, || {
-                rough
-                    .rough_fork_join_paths(w, h)
-                    .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()))
-            });
-            if let Some(s) = rough_start {
-                details.leaf_nodes_roughjs += s.elapsed();
-            }
+            #[cfg(not(feature = "rough-svg"))]
+            let (fill_d, stroke_d) = {
+                let path = crate::rect_path(-w / 2.0, -h / 2.0, w, h);
+                (path.clone(), path)
+            };
             let surface = crate::state::StateTerminalSurface::SpecialForkJoinClassic;
             let compatibility_fill = compatibility.terminal_paint_css(
                 surface,
@@ -634,8 +674,7 @@ pub(super) fn render_state_node_svg(
                     bounds + offset,
                     paint.stroke.map_or(0.0, |stroke| stroke.width),
                 )?;
-                let [bottom, right, top, left] =
-                    super::roughjs::state_choice_points(w, h).map(|(x, y)| [x, y]);
+                let [bottom, right, top, left] = state_choice_points(w, h).map(|(x, y)| [x, y]);
                 let commands = vec![
                     ScenePathCommand::MoveTo(bottom),
                     ScenePathCommand::LineTo(right),
@@ -654,26 +693,38 @@ pub(super) fn render_state_node_svg(
                     );
                 }
             }
-            let rough_start = timing.start();
-            let key = StateRoughCacheKey {
-                tag: 4,
-                a: w.to_bits(),
-                b: h.to_bits(),
-                c: 0,
-                seed: rough.randomness.seed(),
+            #[cfg(feature = "rough-svg")]
+            let (fill_d, stroke_d) = {
+                let rough_start = timing.start();
+                let key = StateRoughCacheKey {
+                    tag: 4,
+                    a: w.to_bits(),
+                    b: h.to_bits(),
+                    c: 0,
+                    seed: rough.randomness.seed(),
+                };
+                if timing.is_enabled() {
+                    details.leaf_roughjs_calls += 1;
+                    details.leaf_roughjs_unique.insert(key);
+                }
+                let (fill_d, stroke_d) = ctx.rough_cache.get_or_build_paths(key, || {
+                    rough
+                        .rough_choice_paths(w, h)
+                        .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()))
+                });
+                if let Some(s) = rough_start {
+                    details.leaf_nodes_roughjs += s.elapsed();
+                }
+                (fill_d, stroke_d)
             };
-            if timing.is_enabled() {
-                details.leaf_roughjs_calls += 1;
-                details.leaf_roughjs_unique.insert(key);
-            }
-            let (fill_d, stroke_d) = ctx.rough_cache.get_or_build_paths(key, || {
-                rough
-                    .rough_choice_paths(w, h)
-                    .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()))
-            });
-            if let Some(s) = rough_start {
-                details.leaf_nodes_roughjs += s.elapsed();
-            }
+            #[cfg(not(feature = "rough-svg"))]
+            let (fill_d, stroke_d) = {
+                let path = {
+                    let [(x0, y0), (x1, y1), (x2, y2), (x3, y3)] = state_choice_points(w, h);
+                    format!("M{x0} {y0}L{x1} {y1}L{x2} {y2}L{x3} {y3}Z")
+                };
+                (path.clone(), path)
+            };
 
             let surface = crate::state::StateTerminalSurface::SpecialChoiceClassic;
             let compatibility_fill = compatibility.terminal_paint_css(
@@ -750,11 +801,7 @@ pub(super) fn render_state_node_svg(
             }
             let lw = state_leaf_label_width(node, &label, metrics.width, ctx.label_min_width);
             let lh = metrics.height.max(0.0);
-            let note_radius = super::roughjs::normalized_rounded_rect_radius(
-                w,
-                h,
-                radius_override.unwrap_or(0.0),
-            );
+            let note_radius = normalized_rounded_rect_radius(w, h, radius_override.unwrap_or(0.0));
             let surface = crate::state::StateTerminalSurface::NoteClassic;
             viewport.include_rect(state_svg_rect(-lw / 2.0, -lh / 2.0, lw, lh) + offset, 0.0)?;
             #[cfg(feature = "native-compact")]
@@ -793,23 +840,38 @@ pub(super) fn render_state_node_svg(
                     );
                 }
             }
-            let rough_start = timing.start();
-            let key = note_rough_cache_key(w, h, note_radius, rough.randomness.seed());
-            if timing.is_enabled() {
-                details.leaf_roughjs_calls += 1;
-                details.leaf_roughjs_unique.insert(key);
-            }
-            let (fill_d, stroke_d) = ctx.rough_cache.get_or_build_paths(key, || {
-                if note_radius == 0.0 {
-                    rough.rough_leaf_rect_paths(w, h)
-                } else {
-                    rough.rough_rounded_rect_paths(w, h, note_radius)
+            #[cfg(feature = "rough-svg")]
+            let (fill_d, stroke_d) = {
+                let rough_start = timing.start();
+                let key = note_rough_cache_key(w, h, note_radius, rough.randomness.seed());
+                if timing.is_enabled() {
+                    details.leaf_roughjs_calls += 1;
+                    details.leaf_roughjs_unique.insert(key);
                 }
-                .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()))
-            });
-            if let Some(s) = rough_start {
-                details.leaf_nodes_roughjs += s.elapsed();
-            }
+                let (fill_d, stroke_d) = ctx.rough_cache.get_or_build_paths(key, || {
+                    if note_radius == 0.0 {
+                        rough.rough_leaf_rect_paths(w, h)
+                    } else {
+                        rough.rough_rounded_rect_paths(w, h, note_radius)
+                    }
+                    .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()))
+                });
+                if let Some(s) = rough_start {
+                    details.leaf_nodes_roughjs += s.elapsed();
+                }
+                (fill_d, stroke_d)
+            };
+            #[cfg(not(feature = "rough-svg"))]
+            let (fill_d, stroke_d) = {
+                let path = {
+                    use kurbo::Shape;
+                    kurbo::Rect::new(-w / 2.0, -h / 2.0, w / 2.0, h / 2.0)
+                        .to_rounded_rect(note_radius)
+                        .to_path(0.1)
+                        .to_svg()
+                };
+                (path.clone(), path)
+            };
             let compatibility_fill = compatibility.terminal_paint_css(
                 surface,
                 crate::state::StateTerminalPaintProperty::Fill,
@@ -1221,17 +1283,21 @@ pub(super) fn render_state_node_svg(
             let surface = compatibility
                 .node_shape_surface(node, crate::state::StateNodeKind::Ordinary)
                 .expect("ordinary State node must have a compatibility surface");
+            #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
             let compatibility_fill = compatibility.terminal_paint_css(
                 surface,
                 crate::state::StateTerminalPaintProperty::Fill,
                 ctx.diagram_id,
             );
+            #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
             let compatibility_stroke = compatibility.terminal_paint_css(
                 surface,
                 crate::state::StateTerminalPaintProperty::Stroke,
                 ctx.diagram_id,
             );
+            #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
             let fill_attr = fill_override.unwrap_or(compatibility_fill.as_ref());
+            #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
             let stroke_attr = stroke_override.unwrap_or(compatibility_stroke.as_ref());
             let stroke_width_attr = stroke_width_override
                 .unwrap_or_else(|| compatibility.terminal_stroke_width_value(surface))
@@ -1371,83 +1437,86 @@ pub(super) fn render_state_node_svg(
                 return Ok(());
             }
 
-            let rough_start = timing.start();
-            let rect_radius = super::roughjs::normalized_rounded_rect_radius(
-                w,
-                h,
-                radius_override.unwrap_or(5.0),
-            );
-            let key = rounded_rect_rough_cache_key(w, h, rect_radius, rough.randomness.seed());
-            if timing.is_enabled() {
-                details.leaf_roughjs_calls += 1;
-                details.leaf_roughjs_unique.insert(key);
-            }
-            let (fill_d, stroke_d) = ctx.rough_cache.get_or_build_paths(key, || {
-                rough
-                    .rough_rounded_rect_paths(w, h, rect_radius)
-                    .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()))
-            });
-            if let Some(s) = rough_start {
-                details.leaf_nodes_roughjs += s.elapsed();
-            }
-            viewport.include_rough_pair(
-                &fill_d,
-                &stroke_d,
-                offset,
-                rough_widths(stroke_width_attr),
-            )?;
+            #[cfg(feature = "rough-svg")]
+            {
+                let rough_start = timing.start();
+                let rect_radius = super::roughjs::normalized_rounded_rect_radius(
+                    w,
+                    h,
+                    radius_override.unwrap_or(5.0),
+                );
+                let key = rounded_rect_rough_cache_key(w, h, rect_radius, rough.randomness.seed());
+                if timing.is_enabled() {
+                    details.leaf_roughjs_calls += 1;
+                    details.leaf_roughjs_unique.insert(key);
+                }
+                let (fill_d, stroke_d) = ctx.rough_cache.get_or_build_paths(key, || {
+                    rough
+                        .rough_rounded_rect_paths(w, h, rect_radius)
+                        .unwrap_or_else(|| ("M0,0".to_string(), "M0,0".to_string()))
+                });
+                if let Some(s) = rough_start {
+                    details.leaf_nodes_roughjs += s.elapsed();
+                }
+                viewport.include_rough_pair(
+                    &fill_d,
+                    &stroke_d,
+                    offset,
+                    rough_widths(stroke_width_attr),
+                )?;
 
-            let _g_emit = detail_guard(timing, &mut details.leaf_nodes_emit);
-            if ctx.html_labels {
-                let _ = write!(
-                    out,
-                    r##"<g class="{}" id="{}" data-look="{}" transform="translate({}, {})"{}><g class="basic label-container outer-path"><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g><g class="label" style="{}" transform="translate({}, {})"><rect/><foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="{}">{}</div></foreignObject></g></g>"##,
-                    escape_attr_display(&node_class),
-                    node_dom_id,
-                    escape_attr_display(data_look),
-                    fmt_display(cx),
-                    fmt_display(cy),
-                    node_attrs,
-                    fill_d.as_str(),
-                    escape_attr_display(fill_attr),
-                    escape_attr_display(fill_path_style_attr),
-                    stroke_d.as_str(),
-                    escape_attr_display(stroke_attr),
-                    fmt_display(stroke_width_attr),
-                    escape_attr_display(stroke_path_style_attr),
-                    escape_attr_display(text_style_attr),
-                    fmt_display(-lw / 2.0),
-                    fmt_display(-lh / 2.0),
-                    fmt_display(lw),
-                    fmt_display(lh),
-                    overflow(lw, lh),
-                    escape_attr(&div_style),
-                    label_dom,
-                );
-            } else {
-                let _ = write!(
-                    out,
-                    r##"<g class="{}" id="{}" data-look="{}" transform="translate({}, {})"{}><g class="basic label-container outer-path"><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g><g class="label" style="{}" transform="translate({}, {})"><rect/>{}</g></g>"##,
-                    escape_attr_display(&node_class),
-                    node_dom_id,
-                    escape_attr_display(data_look),
-                    fmt_display(cx),
-                    fmt_display(cy),
-                    node_attrs,
-                    fill_d.as_str(),
-                    escape_attr_display(fill_attr),
-                    escape_attr_display(fill_path_style_attr),
-                    stroke_d.as_str(),
-                    escape_attr_display(stroke_attr),
-                    fmt_display(stroke_width_attr),
-                    escape_attr_display(stroke_path_style_attr),
-                    escape_attr_display(text_style_attr),
-                    fmt_display(label_x),
-                    fmt_display(-lh / 2.0),
-                    label_dom,
-                );
+                let _g_emit = detail_guard(timing, &mut details.leaf_nodes_emit);
+                if ctx.html_labels {
+                    let _ = write!(
+                        out,
+                        r##"<g class="{}" id="{}" data-look="{}" transform="translate({}, {})"{}><g class="basic label-container outer-path"><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g><g class="label" style="{}" transform="translate({}, {})"><rect/><foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="{}">{}</div></foreignObject></g></g>"##,
+                        escape_attr_display(&node_class),
+                        node_dom_id,
+                        escape_attr_display(data_look),
+                        fmt_display(cx),
+                        fmt_display(cy),
+                        node_attrs,
+                        fill_d.as_str(),
+                        escape_attr_display(fill_attr),
+                        escape_attr_display(fill_path_style_attr),
+                        stroke_d.as_str(),
+                        escape_attr_display(stroke_attr),
+                        fmt_display(stroke_width_attr),
+                        escape_attr_display(stroke_path_style_attr),
+                        escape_attr_display(text_style_attr),
+                        fmt_display(-lw / 2.0),
+                        fmt_display(-lh / 2.0),
+                        fmt_display(lw),
+                        fmt_display(lh),
+                        overflow(lw, lh),
+                        escape_attr(&div_style),
+                        label_dom,
+                    );
+                } else {
+                    let _ = write!(
+                        out,
+                        r##"<g class="{}" id="{}" data-look="{}" transform="translate({}, {})"{}><g class="basic label-container outer-path"><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g><g class="label" style="{}" transform="translate({}, {})"><rect/>{}</g></g>"##,
+                        escape_attr_display(&node_class),
+                        node_dom_id,
+                        escape_attr_display(data_look),
+                        fmt_display(cx),
+                        fmt_display(cy),
+                        node_attrs,
+                        fill_d.as_str(),
+                        escape_attr_display(fill_attr),
+                        escape_attr_display(fill_path_style_attr),
+                        stroke_d.as_str(),
+                        escape_attr_display(stroke_attr),
+                        fmt_display(stroke_width_attr),
+                        escape_attr_display(stroke_path_style_attr),
+                        escape_attr_display(text_style_attr),
+                        fmt_display(label_x),
+                        fmt_display(-lh / 2.0),
+                        label_dom,
+                    );
+                }
+                drop(_g_emit);
             }
-            drop(_g_emit);
         }
     }
     out.push_str(&link_close);
@@ -1472,6 +1541,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "rough-svg")]
     #[test]
     fn note_cache_key_tracks_normalized_radius_without_colliding_with_rects() {
         let seed = roughr::core::RoughJsSeed::new(1.0);
@@ -1490,6 +1560,7 @@ mod tests {
         assert_eq!(rounded.c, 12.0f64.to_bits());
     }
 
+    #[cfg(feature = "rough-svg")]
     #[test]
     fn rounded_rect_cache_key_tracks_normalized_radius() {
         let seed = roughr::core::RoughJsSeed::new(1.0);

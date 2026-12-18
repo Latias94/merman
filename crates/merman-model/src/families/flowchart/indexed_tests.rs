@@ -33,6 +33,7 @@ fn node(id: TextRef, first_dom_ordinal: u32) -> IndexedFlowNode {
     IndexedFlowNode {
         id,
         provenance: FlowNodeProvenance::Authored,
+        pin: None,
         label: None,
         label_type: Some(FlowLabelKind::Text),
         layout_shape: None,

@@ -4,6 +4,58 @@ All notable changes to this project will be documented in this file.
 
 The format is based on *Keep a Changelog*, and this project adheres to *Semantic Versioning*.
 
+## [Unreleased]
+
+Merman 0.13.0 adopts Mermaid 13.0.0 input semantics and keeps Mermaid 12.4.1 as the SVG Parity reference. Wire, schema and ABI versions carry forward from 0.12.x.
+
+[Choose a setup](docs/integrations/CHOOSING_MODES.md) · [Upgrade checklist](docs/release/V012X_TO_V0130_UPGRADE_GUIDE.md) · [ADR-0107](docs/adr/0107-mermaid-13-alignment-and-shoal-default.md)
+
+### Changed
+
+- ASCII and Unicode support [35 terminal families](docs/rendering/ASCII_SUPPORT_MATRIX.md) (34 diagrammatic and `Info` as structured text) without trailing record dumps. Narrow viewports can request readable fallback text on demand in `Plain` mode only.
+- **Rust and CLI default to Auto.** `Renderer::new()`, `SvgRequest::default()` and `merman-cli render` produce `NativeCompact` for bare diagrams in all 35 families.
+- **Smaller Rust defaults.** `merman` enables `all-diagrams`, `svg`, `layout-shoal` and `native-compact`. Its 125 normal packages on Windows x64 omit EPL-2.0 ELK, `roughr-merman` and the Parity emitter.
+- Auto uses SVG text and solid Sankey links for inherited settings. Explicit HTML labels, trusted `themeCSS` and `sankey.linkColor: gradient` require `parity-svg` or return `MissingCapability`.
+- Enable `rough-svg` for `handDrawn` and `sketch` paths alongside `parity-svg` for SVG output. Adding either feature preserves Auto on plain diagrams.
+- **Rustdoc** defaults to Compact and Shoal in 132 normal packages on Windows x64. `svg-inline-contract` keeps strict inline validation and isolates diagram IDs, while readable output and HTML labels require `parity-svg`.
+- Shoal now handles 11 families by default, including C4. Mindmap defaults to `tidy-tree`, and explicit unavailable layouts raise typed errors under Mermaid 13.
+- **CLI** default and distribution builds include Parity and Rough. Use `--layout` to select an engine, `--svg-profile parity` for v12 markup or `--compat mermaid12` for v12 replay.
+- **Bindings** retain Parity when `svg.profile` is omitted on capable artifacts. Compact-only builds use Auto and reject explicit `"parity"`.
+- **Typst WASM** now ships Shoal-only (`all-diagrams`, `analysis`, `layout-shoal`, `parity-svg`, `rough-svg`, `svg`), dropping legacy Dagre and Cytoscape to keep the Typst Universe package comfortably under its 15 MiB limit while retaining all 35 diagram families and all 21 Theme v2 presets.
+- Set `compatibility` and `layout.prefer_shoal` in Options JSON v4 to control input and layout separately. Standard and math native/WASI SDKs include Shoal without ELK.
+- Lean Flowchart with full Shoal and either Compact SVG or DrawList now resolves 41 normal packages on Windows x64, down from 107. Both Shoal variants build independently of SVG.
+- `ascii-diagrams` now aliases `all-diagrams`. Add `ascii` for terminal rendering.
+
+### Added
+
+- **JSON and YAML** share one diagram family with collapsible trees, exact numeric text and terminal outlines. The language server and Tree-sitter recognize all four headers.
+- **`c4-beta`** supports five views, nested boundaries, relationships, tags and styling. Legacy C4 headers match at word boundaries.
+- Compact SVG, DrawList v1 and DirectPaint now cover all 35 families. DirectPaint exports admitted scenes without Parity, while `SealedSvg` fallback requires `parity-svg`.
+- Select `layout: shoal` for obstacle-aware EventModeling routing or layered Mindmaps with width adaptation. Class diagrams gain sharper Compact borders and dividers.
+- Calibrated Arimo metrics improve deterministic text sizing. Theme aliases `auto` and `classic` select `default`, and `classic-dark` selects `dark`.
+- Frontmatter accepts leading comments, empty blocks and closing fences at EOF. Malformed directives drop individually, and root configuration accepts `curve`, `lineHops` and `markdownAlwaysOn`.
+- Flowcharts assign stable anonymous subgraph IDs, accept escaped commas and font lists, and warn about ignored position pins. [Syntax changes](docs/migrations/mermaid-13-0.md)
+
+### Removed
+
+- `merman` and `merman-rustdoc` drop `complete-svg` and `complete-svg-elk`. For v12 replay, enable `parity-svg` and `layout-mermaid-legacy` on `merman` and call `Renderer::parity_v12()`.
+- `platform-font-query` replaces `experimental-system-font-query` on `merman` and `merman-export`. CLI builds replace the old query alias and `windows-platform-font-default` with `platform-system-font-query` and `platform-system-font-default` respectively.
+
+### Security
+
+- `stricter` allows only relative links. Deprecated `antiscript` and `sandbox` normalize to `strict`.
+- Mermaid 13, `stricter` and constrained workloads reject YAML anchors and aliases. Inline metadata shares a bounded YAML budget.
+- Interactive Mermaid 13 raises `maxEdges` to 5,000. Constrained workloads and Mermaid 12 retain 500.
+
+### Performance and layout quality
+
+Windows x64 release measurements on an Intel Core i9-13900KF. [Renderer benchmarks](docs/performance/2026-12-17-mermaid-v13-ga-and-shoal-default.md)
+
+- Shoal fits up to four competing labels together per gap, reducing extra ranks. Crossings fell 11.1% on the plateau fixture and caption drift fell 99.99% on the curved compound fixture.
+- Shoal Parity ran 1.09–1.30× faster than ELK Parity across six graph workloads. Compact reduced SVG bytes by 57.2–96.4% against Parity.
+- Node N-API initialized Parity in 12.4–13.6 ms on `plan-v13`.
+- On `compare-flowchart-500`, Node N-API peak RSS was 73.1 MiB for a Compact string and 78.3 MiB for a Compact Buffer, compared with 89.7 MiB for Parity.
+
 ## [0.12.5] - 2026-12-16
 
 This parity and native-font release keeps all `0.12.0`–`0.12.4` wire, schema, and ABI contracts intact (Mermaid `12.4.1`, Options JSON `4`, Theme v2 `2`, CLI `9`, Web `12`, Node `3`, Native C / Flutter `4`, UniFFI `8`, Android JNI `2`, and ASCII `4`). It tightens Mermaid `12.4.1` and `@mermaid-js/parser@2.0.1` syntax, directive, and sanitizer validation across **22 diagram families** (closing every genuine false-accept reported in downstream `mermaid-lint` parity suites) and upgrades `merman-export` to **`fonttide 0.3.3`** (incorporating `0.3.1` cross-platform discovery cache speedups, `0.3.2` opt-in `ResidentBytes` auto-LRU eviction plus OS/DPI-aware CJK presets, and `0.3.3` single-threaded WASI reactor compatibility).

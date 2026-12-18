@@ -18,6 +18,8 @@ use merman_theme_contract::v2::FamilyTheme;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod config;
 mod css_binding;
 mod model;
@@ -25,6 +27,8 @@ mod native_theme;
 mod svg;
 mod theme;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_eventmodeling_compact_scene;
 use css_binding::EventModelingCssBinding;
 pub use model::{
     EventModelingBoxLayout, EventModelingDiagramLayout, EventModelingRelationLayout,
@@ -54,6 +58,14 @@ const HTML_LABEL_BBOX_LINE_HEIGHT: f64 = 19.0;
 pub struct EventModelingPrepared {
     style: EventModelingStyle,
     labels: EventModelingPreparedLabels,
+    relation_endpoints: Vec<(usize, usize)>,
+}
+
+impl EventModelingPrepared {
+    /// Returns the `(source_box_idx, target_box_idx)` pair for each relation in layout order.
+    pub fn relation_endpoints(&self) -> &[(usize, usize)] {
+        &self.relation_endpoints
+    }
 }
 
 /// Final XHTML terminals from the pinned `calculateTextProps` producer, indexed by box index.
@@ -257,7 +269,8 @@ pub fn prepare_eventmodeling_diagram(
 
     let relation_stroke = theme.relation_stroke.clone();
     let relation_layouts: Vec<_> = relation_specs
-        .into_iter()
+        .iter()
+        .copied()
         .map(|(source_idx, target_idx)| {
             let source = &box_layouts[source_idx];
             let target = &box_layouts[target_idx];
@@ -290,6 +303,7 @@ pub fn prepare_eventmodeling_diagram(
                 x2,
                 y2,
                 stroke: relation_stroke.clone(),
+                points: Vec::new(),
             }
         })
         .collect();
@@ -338,6 +352,7 @@ pub fn prepare_eventmodeling_diagram(
         EventModelingPrepared {
             style,
             labels: prepared_labels,
+            relation_endpoints: relation_specs,
         },
     ))
 }

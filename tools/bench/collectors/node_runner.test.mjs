@@ -327,7 +327,7 @@ test("public entries isolate duplicate scenarios, reuse one engine and preserve 
     assert.equal(report.package.version, "1.2.3");
     assert.equal(report.backend, backend);
     const identity = report.artifact_identity;
-    const entry = readFileSync(report.package.entry);
+    const entry = readFileSync(path.join(dir, "node_modules", report.package.entry));
     assert.equal(identity.scope, engine === "merman" ? "node-entry-and-transport" : "node-entry");
     assert.equal(identity.status, engine === "merman" ? "unknown" : "recorded");
     assert.deepEqual(identity.files, [{ role: "entry", path: report.package.entry, bytes: entry.length, sha256: sha256(entry) }]);
@@ -435,8 +435,8 @@ test("drawing files retain the last timed UTF-8 output at declared positions in 
   ]);
   assert.equal(status, 0, stderr);
   assert.equal(stderr.match(/^render /gm)?.length, 16);
-  assert.ok(path.isAbsolute(report.drawing_dir));
-  assert.equal(realpathSync(report.drawing_dir), realpathSync(drawings));
+  assert.equal(report.drawing_dir, "drawings/mermaid-v13");
+  assert.equal(realpathSync(path.join(dir, "bundle", report.drawing_dir)), realpathSync(drawings));
   assert.deepEqual(readdirSync(drawings).sort(), ["0-1.svg", "1-0.svg"]);
   const [first, second] = report.scenarios;
   for (const [row, index, basename, lastCall] of [[first, 1, "0-1.svg", "4"], [second, 0, "1-0.svg", "5"]]) {
@@ -496,7 +496,8 @@ test("drawing capture is opt-in and a failed exclusive write fails its scenario"
     assert.equal(failed.requests[0].drawing_required, true);
     assert.equal(Object.hasOwn(failed.requests[0], "drawing_artifact"), false);
     assert.equal(Object.hasOwn(report.scenarios[0].requests[0], "drawing_artifact"), false);
-    assert.ok(failed.error.includes(existing), failed.error);
+    assert.ok(failed.error.includes(path.basename(existing)), failed.error);
+    assert.ok(!failed.error.includes(dir), failed.error);
     assert.equal(readFileSync(existing, "utf8"), "previous report");
   }
 });
@@ -880,6 +881,9 @@ function validatorScenario(t, mode) {
   mkdirSync(path.dirname(runner));
   mkdirSync(path.join(dir, "merman_bench"));
   copyFileSync(cli, runner);
+  for (const name of ["merman_bench/topology.py", "workload_drawing_browser.mjs"]) {
+    copyFileSync(new URL("../" + name, import.meta.url), path.join(dir, name));
+  }
   copyFileSync(new URL("../workloads.json", import.meta.url), path.join(dir, "workloads.json"));
   writeFileSync(path.join(dir, "validator-case"), mode);
   writeFileSync(path.join(dir, "merman_bench", "svg.py"), `
@@ -1052,7 +1056,7 @@ test("native identity follows the candidate's loaded optional addon across same-
     const [facade, native] = report.artifact_identity.files;
     assert.equal(facade.sha256, sha256(readFileSync(entry)));
     const bytes = readFileSync(file);
-    assert.deepEqual(native, { role: "native-addon", path: realpathSync(file), bytes: bytes.length, sha256: sha256(bytes) });
+    assert.deepEqual(native, { role: "native-addon", path: "@mermanjs/node-selected/merman.node", bytes: bytes.length, sha256: sha256(bytes) });
     digests.push(native.sha256);
   }
   assert.notEqual(...digests);
@@ -1097,7 +1101,7 @@ test("WASM identity checks the loaded glue and the compiled module against the p
     assert.equal(identity.status, "recorded", identity.reason);
     assert.deepEqual(identity.files.map((file) => file.role), ["entry", "wasm-glue", "wasm-module"]);
     assert.equal(identity.files[1].sha256, sha256(readFileSync(glue)));
-    assert.deepEqual(identity.files[2], { role: "wasm-module", path: realpathSync(wasm), bytes: bytes.length, sha256: sha256(bytes) });
+    assert.deepEqual(identity.files[2], { role: "wasm-module", path: "@mermanjs/node-wasm/artifact/merman_node_bg.wasm", bytes: bytes.length, sha256: sha256(bytes) });
   }
   writeFileSync(glue, load("other.wasm"));
   writeFileSync(path.join(artifacts, "other.wasm"), moduleBytes("03"));
@@ -1127,4 +1131,53 @@ test("invalid request identity and sample counts fail before package loading", (
   assert.match(run(dir, "pele", ["--warmup-calls=-1"]).report.error, /--warmup-calls/);
   assert.match(run(dir, "pele", ["--warmup-ms", "Infinity"]).report.error, /--warmup-ms/);
   assert.match(run(dir, "pele", ["--timeout-seconds", "0"]).report.error, /--timeout-seconds/);
+});
+
+test("GA sync preload is charged to initialization and RenderResult is unwrapped synchronously", (t) => {
+  const dir = project(t);
+  install(dir, "mermaid", `
+    let loaded = false, output = {};
+    export default {
+      initialize(settings) { output = settings.output; },
+      detectType() { return "flowchart-v2"; },
+      async preload({ types }) {
+        if (types.join() !== "flowchart-v2") throw new Error("wrong preload types");
+        await new Promise(resolve => setTimeout(resolve, 16));
+        loaded = true;
+      },
+      renderSync(source, { id, now }) {
+        if (!loaded || now !== 0 || id !== "example") throw new Error("invalid setup");
+        return { svg: '<svg><text>' + String(output.cssVariables) + '</text></svg>',
+          warnings: [{ code: "ELK_NOT_INSTALLED" }], then() { throw new Error("unexpected await"); } };
+      },
+    };
+  `, "13.0.0");
+  plan(dir, [{ id: "sync", requests: [request("example", "example")] }]);
+  const fingerprints = new Set();
+  for (const mode of ["default", "no-css-vars", "no-css-vars-no-ast"]) {
+    const { report, status, stderr } = run(dir, "mermaid-v13-sync", ["--mermaid-output-mode", mode, "--samples", "1"]);
+    assert.equal(status, 0, stderr);
+    fingerprints.add(report.collector_sha256);
+    assert.equal(report.execution_mode, "sync-preloaded");
+    assert.equal(report.render_api, "mermaid.renderSync");
+    const [row] = report.scenarios;
+    assert.ok(row.preload_ms >= 10 && row.init_ms >= row.preload_ms);
+    assert.ok(row.cold_batch.init_through_first_svg_ms >= row.init_ms);
+    const [result] = row.cold_batch.results;
+    assert.equal(result.status, "ok");
+    assert.deepEqual(result.warnings, ["ELK_NOT_INSTALLED"]);
+    assert.equal(result.output_sha256, sha256("<svg><text>" + (mode === "default" ? "undefined" : "false") + "</text></svg>"));
+  }
+  assert.equal(fingerprints.size, 3);
+});
+
+test("minimum warmup calls survive a slow first call", async () => {
+  let clock = 0;
+  const result = await measureScenario([{}], () => {
+    clock += 40;
+    return Buffer.from("<svg><text>夜</text></svg>");
+  }, { now: () => clock, samples: 1, warmup: { min_calls: 2, max_calls: 4, max_ms: 1 } });
+  assert.deepEqual(result.warmup, { calls: 2, elapsed_ms: 80 });
+  assert.equal(result.cold_batch.results[0].output_bytes, Buffer.byteLength("<svg><text>夜</text></svg>"));
+  assert.equal(result.cold_batch.results[0].status, "ok");
 });

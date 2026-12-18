@@ -16,12 +16,14 @@ struct AppendLog {
     tail: Option<Vec<Bounds>>,
 }
 
+#[cfg_attr(not(feature = "grid"), allow(dead_code))]
 pub(crate) struct BoundsAppend<'a> {
     index: &'a mut BoundsIndex,
     log: AppendLog,
     original: Option<[usize; 2]>,
 }
 
+#[cfg_attr(not(feature = "grid"), allow(dead_code))]
 impl BoundsAppend<'_> {
     pub(crate) fn insert(&mut self, bounds: Bounds, work: &mut Work<'_>) -> LayoutResult<()> {
         self.index.insert_logged(bounds, Some(&mut self.log), work)
@@ -48,6 +50,7 @@ impl Drop for BoundsAppend<'_> {
 }
 
 impl BoundsIndex {
+    #[cfg_attr(not(feature = "grid"), allow(dead_code))]
     pub(crate) fn append(&mut self) -> BoundsAppend<'_> {
         BoundsAppend {
             original: Some([self.levels.len(), self.tail.len()]),

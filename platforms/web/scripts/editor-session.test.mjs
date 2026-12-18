@@ -256,6 +256,7 @@ const SVG_METADATA_IDS = [
   "theme-catalog",
 ];
 const EDITOR_OPTION_GROUP_IDS = [
+  "compatibility",
   "fixed_local_offset_minutes",
   "fixed_today",
   "fixed_unix_millis",
@@ -268,6 +269,7 @@ const EDITOR_OPTION_GROUP_IDS = [
 ];
 const SVG_OPTION_GROUP_IDS = [
   "background",
+  "compatibility",
   "environment",
   "fixed_local_offset_minutes",
   "fixed_today",
@@ -885,6 +887,7 @@ test("runtime catalog accepts unknown future IDs", async () => {
     "theme-catalog",
   ]);
   assert.deepEqual(catalog.option_group_ids, [
+    "compatibility",
     "fixed_local_offset_minutes",
     "fixed_today",
     "fixed_unix_millis",

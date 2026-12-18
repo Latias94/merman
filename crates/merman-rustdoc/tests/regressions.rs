@@ -502,7 +502,10 @@ pub mod inherited {
 #[test]
 fn rustdoc_layout_budgets_are_configurable_inherited_and_per_diagram() {
     let temp = TempDir::new().expect("create unique test directory");
-    let diagram = include_str!("fixtures/class_nested_namespaces.mmd");
+    let diagram = concat!(
+        "---\nconfig:\n  layout: elk\n---\n",
+        include_str!("fixtures/class_nested_namespaces.mmd")
+    );
     let documentation = format!("```mermaid\n{diagram}\n```");
     let default_output = rustdoc(
         temp.path(),
@@ -749,6 +752,7 @@ fn assert_unique_svg_ids(svgs: &[&str]) {
 
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn strict_mode_rejects_html_resources_and_preserves_css_resource_filtering() {
     for (name, source, evidence, reaches_svg) in [
         (
@@ -1003,7 +1007,11 @@ pub fn footnoted() {}
     assert!(footnoted[note_start..note_end].contains("<strong>Footnote tail</strong>"));
 }
 
-#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
+#[cfg(any(
+    feature = "layout-dagre",
+    feature = "layout-elk",
+    feature = "layout-shoal"
+))]
 #[test]
 fn rustdoc_math_requires_explicit_feature() {
     let temp = TempDir::new().expect("create unique test directory");
@@ -1056,8 +1064,8 @@ fn diagram_svgs(html: &str) -> Vec<&str> {
         let document = roxmltree::Document::parse(svg).expect("inline SVG is valid XML");
         if document
             .root_element()
-            .attribute("aria-roledescription")
-            .is_some()
+            .attribute("id")
+            .is_some_and(|id| id.contains("merman-rustdoc-"))
         {
             result.push(svg);
         }

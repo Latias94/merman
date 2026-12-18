@@ -440,7 +440,7 @@ fn depth_work_and_cancellation_are_terminal_instead_of_fallback() {
 }
 
 #[test]
-fn narrow_fallback_keeps_hierarchy_spans_spaces_markers_and_exact_metadata() {
+fn narrow_fallback_keeps_labels_and_hierarchy_names() {
     let model = parse(
         "block-beta\ncolumns 3\nA[\"A long authored label with terminal text\"]:2 space\nblock:frame:3\ncolumns 2\nB C\nend\nA x--o C\nclassDef hot fill:#f00,color:#fff\nclass A hot\n",
     );
@@ -457,36 +457,10 @@ fn narrow_fallback_keeps_hierarchy_spans_spaces_markers_and_exact_metadata() {
         assert_eq!(report.outcome, AsciiOutputOutcome::Fallback);
         assert!(report.text.lines().all(|line| width(line, profile) <= 32));
         let unwrapped = report.text.lines().map(str::trim_start).collect::<String>();
-        for required in [
-            "root: B0",
-            "children=[",
-            "span=2",
-            "spacer-count=",
-            "type=\"space\"",
-            "columns=2",
-            "arrow_cross",
-            "arrow_circle",
-            "fill:#f00",
-            "color:#fff",
-            "sourceConfig",
-            "sourceTitle",
-        ] {
-            assert!(
-                unwrapped.contains(required),
-                "missing {required:?}: {}",
-                report.text
-            );
+        for required in ["A long authored label", "terminal text", "frame", "B", "C"] {
+            assert!(unwrapped.contains(required), "{unwrapped}");
         }
-        for index in 0..model.blocks_flat.len() {
-            assert!(
-                report
-                    .text
-                    .lines()
-                    .any(|line| line.starts_with(&format!("B{index} ")))
-            );
-        }
-        assert!(!report.text.contains("blocks_flat["));
-        assert!(!report.text.contains("children["));
+        assert!(!unwrapped.contains("sourceConfig"));
     }
 }
 

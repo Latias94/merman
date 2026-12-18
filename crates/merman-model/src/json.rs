@@ -23,6 +23,25 @@ pub const JSON_VALUE_CHARGE_BYTES: usize = size_of::<([usize; 7], [u64; 2])>();
 pub const JSON_OBJECT_ENTRY_CHARGE_BYTES: usize =
     size_of::<String>() + JSON_VALUE_CHARGE_BYTES + 4 * size_of::<usize>();
 
+pub fn finite_number(value: &Value) -> Option<f64> {
+    let number = match value {
+        Value::Number(number) => number.as_f64()?,
+        Value::String(text) => text.trim().parse::<f64>().ok()?,
+        _ => return None,
+    };
+    number.is_finite().then_some(number)
+}
+
+#[test]
+fn config_numbers_accept_only_finite_unitless_values() {
+    assert_eq!(finite_number(&Value::from(18)), Some(18.0));
+    assert_eq!(finite_number(&Value::from(" -18.5 ")), Some(-18.5));
+    for text in ["", "  ", "NaN", "Inf", "-Infinity", "1e999", "18px", "x18"] {
+        assert_eq!(finite_number(&Value::from(text)), None, "{text}");
+    }
+    assert_eq!(finite_number(&Value::Bool(true)), None);
+}
+
 pub fn number_value(value: f64) -> Value {
     if value.is_finite()
         && value.fract() == 0.0

@@ -30,6 +30,7 @@ pub(super) fn stroke_passes(edge: &Edge<'_>) -> Result<(usize, Vec<Shaft>), Stri
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn only_the_moved_rough_stroke_hits_the_foreign_body() {
     use super::{Document, draw};
     use kurbo::ParamCurve;

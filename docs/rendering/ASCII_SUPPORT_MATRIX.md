@@ -1,9 +1,9 @@
 # ASCII/Unicode Support Matrix
 
-This document describes the user-facing `merman-ascii` support boundary. It is intentionally
-stricter than "the parser accepts this Mermaid family": ASCII output is terminal text, so browser-
-only styling, rich geometry, and some SVG container semantics may be approximated, summarized, or
-omitted.
+All **35/35** built-in families have terminal output in an all-diagrams build. **34** use a
+diagrammatic primary. **Info** uses structured text. The renderer builds a human-readable
+fallback on demand when an admitted viewport or graph policy needs it. A fitting diagram
+stands on its own without a trailing dump of model records.
 
 ## Capability Dimensions
 
@@ -47,7 +47,7 @@ used by operation metadata and platform bindings; `AsciiOutput::report()` is the
 with the same metadata plus `text`. Both use the same field names, enum strings, display-cell
 extents, and width/layout profiles. Schema 4 deliberately replaces schema 3's `overflowed` field
 and permits unavailable primary geometry; the [migration guide](../migrations/render-reuse-host-integration.md#ascii-terminal-graph-planning)
-owns the upgrade procedure. Options JSON remains version 3, outer binding operation metadata
+owns the upgrade procedure. Options JSON uses version 4, outer binding operation metadata
 remains version 1, and SVG and semantic JSON retain their existing schemas.
 
 | Result fields | Schema-4 meaning |
@@ -76,9 +76,9 @@ planning miss. It is independent of the width overflow policy:
 | Valid primary fits, or no width bound | Strict or Adaptive | Any | Retain the complete primary. |
 | Valid primary exceeds the bound | Strict or Adaptive | Allow / Error / Fallback | Emit the wide primary / return `WidthOverflow` / select a complete Plain width fallback with reason `primary_overflow`, or return `FallbackUnavailable`. |
 | `RoutingSearchExhausted` or `PortCapacityExceeded` | Strict | Any | Return the typed planning error; width fallback cannot bypass it. |
-| Same admitted planning miss | Adaptive | Allow | Emit complete natural graph records, even when wide. Report `outcome: fallback`, the planning reason, and truthful `emitted_overflowed`. |
+| Same admitted planning miss | Adaptive | Allow | Emit the natural graph reading, even when wide. Report `outcome: fallback`, the planning reason, and truthful `emitted_overflowed`. |
 | Same admitted planning miss | Adaptive | Error | Measure the natural graph document; reject it with `WidthOverflow` only if it exceeds an explicit bound. |
-| Same admitted planning miss | Adaptive | Fallback | Reflow complete graph records to the explicit bound, or return `FallbackUnavailable` if they cannot fit. Without a bound, emit the natural records. |
+| Same admitted planning miss | Adaptive | Fallback | Reflow the graph reading to the explicit bound, or return `FallbackUnavailable` if they cannot fit. Without a bound, emit the natural reading. |
 | Parse/model error, unsupported semantics, resource/allocation failure, cancellation, or deadline | Any | Any | Preserve the error with no partial output; no recovery attempt swallows it. |
 
 Successful graph recovery reports `structured_text`, `fallback`, and `presentation_only`, with
@@ -110,16 +110,9 @@ Sequence ordering, quantitative diagrams, and StructuredText families retain the
 A measured candidate owns its metrics once; fallback construction checks width and output ceilings
 incrementally, then commits one render-wide resource admission. Overflow remains a presentation
 result (`allow`, `fallback`, or `error`), never a resource success or resource failure. Cancellation
-and resource errors retain precedence over fallback selection. Semantic fallback applies typed-model
-complexity preflight; Flowchart's typed projection uses a bounded cancellation-aware JSON writer
-under bounded profiles. Flowchart, State, and Swimlane width fallback and adaptive recovery present keyed nodes/groups
-and individual relationships with complete labels, markers, strokes, membership, and authored
-details. Flowchart first-use declarations avoid a separate repeated node table. Class and ER
-width fallback uses family-owned keyed declarations, members/attributes, and individual
-relationships with independent markers or cardinalities. Known defaults and derived layout
-caches are omitted; nondefault metadata and source configuration stay with their owner. Packet
-and Gantt use the existing bounded record reflow for Plain width fallback. Other families retain
-their existing fallback projections.
+and resource errors retain precedence over fallback selection. Family adapters wrap labels,
+relationships and values at terminal cell boundaries. A reading document shares the render's
+work ledger and cancellation control. Only the selected document commits its cell count.
 
 ### Admitted profile combinations
 
@@ -128,7 +121,7 @@ their existing fallback projections.
 | Flowchart, Swimlane | `canonical`, `compact`, `auto` | `strict`, `adaptive` | `unicode`, `cjk` | `plain`, `ansi16`, `ansi256`, `truecolor`, `html` | `plain` |
 | Sequence | `canonical`, `compact`, `auto` | `strict` | `unicode`, `cjk` | `plain`, `ansi16`, `ansi256`, `truecolor`, `html` | `plain` |
 | Agentflow, Requirement, State | `canonical` | `strict`, `adaptive` | `unicode`, `cjk` | `plain`, `ansi16`, `ansi256`, `truecolor`, `html` | `plain` |
-| Class, ER, Gantt, Packet, Pie, XYChart, Usecase, Block, C4, Architecture, ZenUML, structured-text families | `canonical` | `strict` | `unicode`, `cjk` | `plain`, `ansi16`, `ansi256`, `truecolor`, `html` | `plain` |
+| Remaining supported families | `canonical` | `strict` | `unicode`, `cjk` | `plain`, `ansi16`, `ansi256`, `truecolor`, `html` | `plain` |
 | Unsupported families | none | none | none | none | none |
 
 The primary encoding list applies to Strict requests. Adaptive is Plain-only even with Allow or
@@ -144,35 +137,51 @@ fields are both retained and readable at ordinary terminal widths.
 
 | Mermaid family | Semantic coverage | Primary projection | Structured-text fallback | What renders well | Important limits |
 | --- | --- | --- | --- | --- | --- |
-| GitGraph | Partial | Diagrammatic | Yes | Fixed branch tracks follow canonical branch order in LR/TB/BT, preserve real parent endpoints and custom merge appearances, distinguish crossings from junctions, and append source-index commit/branch records with every serialized field. | Parallel commits, ambiguous identities, non-tip routes, and unsafe overlaps have complete StructuredText primaries. Cherry-pick sources remain explicit records rather than ancestry lines. Plain width fallback retains the same records; no invented branch heads, branch-count ceiling, or full SVG styling parity. See [GitGraph support](ascii/GITGRAPH_SUPPORT.md). |
+| GitGraph | Partial | Diagrammatic | Yes | Branch tracks, commits, tags and merge paths. | Parallel or ambiguous histories use a commit list with parent references. |
 | Flowchart / graph | Partial | Diagrammatic | Yes | Root directions, Dagre-compatible ranking, explicit pinned-shape dispositions, common diagrammatic node shapes, measured type compartments for admitted uncommon shapes, complete textual icon/image metadata, terminal-cell wrapped node labels, compatible branch/merge channels with shared heads and private conditions, independent mixed-marker terminals, complete shape-valid non-corner terminal ports, marked-source congestion repair, local-direction branch clearance, normal/dotted/thick/invisible edge semantics, transverse mixed-stroke crossings, committed label reservations, subgraphs, nested groups, first-parent compound ownership, boundary-aware terminal-cell routes between nodes and container endpoints, exterior container self-loops with distinct non-corner contacts, interior ancestor/member contacts, container-scoped labels, measured compound bypass clearance, scene-level route occupancy, and family-owned Compact geometry. | Icon glyphs/image pixels, callbacks, links, remaining rich object and cross-family shapes, arbitrary dense routing (including marked fan-out), and non-transverse mixed-stroke junctions remain unsupported or incomplete; bounded fallback is a typed Plain compatibility projection, not clipped geometry. |
 | Swimlane | Partial | Diagrammatic | Yes | Uses the same terminal projection and admitted profiles as Flowchart while retaining its separate language and feature identity. | Shares Flowchart's geometry and presentation limits; terminal layout is independent of the SVG lane renderer. |
 | Sequence | Partial | Diagrammatic | Yes | Mermaid-valid spaced/Unicode participant IDs, typed headless/filled/cross/point/bidirectional/half-arrow messages, central decorations, notes, lifecycles, boxes, participant-bounded nested control frames, and a family-owned compact participant-spacing policy. | Actor presentation metadata and links are accepted but omitted from the primary scene; bounded fallback discloses typed fields as Plain structured text. |
-| ZenUML | Partial | Diagrammatic | Yes | Family-owned lifelines over the borrowed ZenUML model retain declaration-ordered P participants, depth-first S statements, synchronous/asynchronous/return distinctions, self paths, creation points, nested calls, every control frame and section, group heading bands, references, and dividers. Complete appended records retain original fields, metadata, spans, and source configuration through iterative flat serialization. | Canonical and Strict only; both width profiles and standard primary encodings. Missing or ambiguous detached identities, invalid groups, and invalid lifecycles use complete StructuredText primaries. Resource/allocation failures, cancellation, and deadlines remain errors under unchanged budgets. Plain-only complete width fallback; no universal dense-scene or spatial extent guarantee. See [ZenUML support](ascii/ZENUML_SUPPORT.md). |
+| ZenUML | Partial | Diagrammatic | Yes | Participant lifelines, messages and replies. | Complex control flow can use a structured primary. |
 | State | Partial | Diagrammatic | Yes | States, transitions, notes, graph-like pseudostates, groups, terminal colors, structural empty concurrency regions, and transverse routes through intermediate region separators. | State is canonical-only and does not inherit Flowchart compact policy. Direct typed-model Divider endpoints retain dedicated routing; some presentation metadata and future shape variants are approximated. Bounded fallback is a typed Plain compatibility projection. |
-| Agentflow | Partial | Diagrammatic | Yes | Family-owned task/tool/input/refdoc/action/decision/connector roles, sequence arrows, headless dotted references, failure cross markers, expanded flow frames and global ownership. Rich metadata, collapsed views and ambiguous containment have complete keyed StructuredText primaries. | Canonical only; Adaptive is Plain-only. Reading records disclose authored contents and original endpoints, including hidden children, rather than claiming collapsed browser geometry. See [Agentflow support](ascii/AGENTFLOW_SUPPORT.md). |
-| Requirement | Partial | Diagrammatic | Yes | One global keyed graph retains shared endpoints and all seven typed relationships. Contains has a source circle and no target arrow; other kinds have dotted target arrows. Complete records retain requirement type/id/text/risk/verification, element type/docRef, styles, accessibility, and source metadata. | Canonical only; Adaptive is Plain-only. Ambiguous names, unresolved references, unknown kinds/directions, and empty models use complete StructuredText primaries. The source circle approximates Mermaid's circled plus. See [Requirement support](ascii/REQUIREMENT_SUPPORT.md). |
-| Usecase | Partial | Diagrammatic | Yes | Family-owned actor/use-case roles, boundaries/packages, membership, notes, ordered JSON tables with indexed paths and literal typed values, four directions, association/include/extend/generalization identity, independent endpoint markers, and dotted relationships through the shared graph planner. | Canonical and Strict only. Actor/ellipse rendering is a terminal approximation; JSON tables use terminal columns and explicit indexed paths. Required routing failures remain diagnostics; complete keyed Plain records serve width fallback. See [Usecase support](ascii/USECASE_SUPPORT.md). |
-| Block | Partial | Diagrammatic | Yes | Family-owned grid packing preserves declared columns, spans, spacers, row order and nested frames; shared occupancy routing preserves edge labels, strokes and independent markers. | Canonical and Strict only. Non-spatial numeric settings and unsupported shape variants have explicit diagnostics. Dense fixed-grid routing remains bounded; complete hierarchy and edge records serve Plain width fallback. See [Block support](ascii/BLOCK_SUPPORT.md). |
-| C4 | Partial | Diagrammatic | Yes | Context, Container, Component, Dynamic, and Deployment views use declaration-order rows, role-labelled rectangles, nested frames, shape-first alias lookup, boundary endpoints, and independent arrowheads. Short E keys and final-order Dynamic labels link to complete authored fields and metadata records. | Canonical and Strict only. Overview headings show roles/names and boundary keys/names; technology, environment type, descriptions, and browser styles remain records. Hidden global boundaries retain B records. Non-spatial or invalid detached models use honest StructuredText primaries; routing/resource/cancellation failures remain errors. Plain-only width fallback; suffix directions do not force cardinal ports. See [C4 support](ascii/C4_SUPPORT.md). |
-| Architecture | Partial | Diagrammatic | Yes | Family-owned services, junctions, nested groups, independent declared endpoint sides and arrowheads, service-anchored group contacts, ordered Row/Column constraints, and complete keyed records. Invalid or conflicting detached geometry uses StructuredText primaries. | Canonical and Strict only; both width profiles and standard primary encodings. Strict routing, resource, cancellation, and deadline failures remain errors. Plain-only width fallback; no universal dense-scene or spatial extent guarantee. See [Architecture support](ascii/ARCHITECTURE_SUPPORT.md). |
-| Class | Partial | Diagrammatic | Yes | Class structure, notes, namespaces, four directions, independent source/target relation markers, directed component ranks, private channels for bounded cycles and DAG diamonds, simple sibling-namespace / namespace-to-root / nested-sibling facade routing with length-framed leaf identity, and explicit relation summaries. | Bounded channel search does not guarantee arbitrary dense routing. Dense or colliding namespace-crossing scenes, port-incompatible lanes, and other collision-prone relationships can use lossless `relations:` output. |
+| Agentflow | Partial | Diagrammatic | Yes | Tasks, connectors and directed handoffs. | Rich metadata can require a reading document. |
+| Requirement | Partial | Diagrammatic | Yes | Requirements and elements with labelled relationships. | Unresolved references use text. |
+| Usecase | Partial | Diagrammatic | Yes | Actors, use cases and labelled links. | Dense routing is bounded. |
+| Block | Partial | Diagrammatic | Yes | Blocks, columns, spans and connectors. | Terminal cells approximate block sizes. |
+| C4 | Partial | Diagrammatic | Yes | People, systems, boundaries and labelled relationships. | Nested or ambiguous views may use text. |
+| Architecture | Partial | Diagrammatic | Yes | Services, groups and endpoint directions. | Dense routing is bounded. |
+| Class | Partial | Diagrammatic | Yes | Class structure, notes, namespaces, four directions, independent source/target relation markers, directed component ranks, private channels for bounded cycles and DAG diamonds, simple sibling-namespace / namespace-to-root / nested-sibling facade routing with member labels, and explicit relation summaries. | Bounded channel search does not guarantee arbitrary dense routing. Dense or colliding namespace-crossing scenes, port-incompatible lanes, and other collision-prone relationships can use lossless `relations:` output. |
 | ER | Partial | Diagrammatic | Yes | Entities, attributes, key tokens, attribute comments, four directions, relationship labels/cardinalities including the parent diamond, nested group frames and typed group endpoints, actual member identity on facade routes, directed component ranks, private channels for bounded cycles and DAG diamonds, and explicit relation summaries. | Ancestor/member edges use typed summaries alongside group geometry; unspecified group directions use TB. Duplicate groups, ambiguous ownership/route IDs, and hidden shadow-entity endpoints remain unsupported. Port-incompatible and dense/collision-prone topology can use lossless `relations:` output; bounded search is best effort. Accessibility, Mermaid diagram source comments, and styling metadata are intentionally omitted. |
-| Gantt | Partial | Diagrammatic | Yes | One shared elapsed-time axis uses global minimum start/maximum scheduled end, visible-end bars, scheduled-midpoint milestones, independent status badges, source-index T keys, and repeated section occurrences. Complete appended records retain exact UTC dates, raw endpoints, literal typed dependency rules, flags, classes, raw fields, and source metadata. | Canonical and Strict only. The 60–120-cell envelope has a natural width of 80 and a 26-cell key/status/label column; records reflow to the viewport. Non-spatial domains, including compact/unknown display modes, use StructuredText primaries. Plain width fallback retains the same keyed records. No second scheduler, excluded-day compression, current-clock today marker, dependency arrows, or SVG styling/tick parity. Identity/section errors and operation failures remain errors. See [Gantt support](ascii/GANTT_SUPPORT.md). |
-| Packet | Partial | Diagrammatic | Yes | Fixed two-cell bit positions and widths, gaps, physical row splitting, ascending/descending bit order, optional bit numbers, and complete authored labels plus raw numeric DB records after the plot. | Spatial admission requires integer `bitsPerRow` in `1..=64`. Labels never widen fields; narrow labels may use `*` with a legend and exact details. Non-spatial numeric values, overlaps, or out-of-order fields retain complete StructuredText records. Canonical-only; Plain width fallback uses bounded record reflow. |
-| Pie | Partial | Diagrammatic | Yes | Explicitly named Pie proportions view: independent 50-cell bars share a 0–100% scale, preserving canonical section order, all labels, exact values, `showData`, title, accessibility, and source metadata in complete keyed records. Tiny positive values retain a distinct marker and their denominator contribution. | Circular/donut geometry, legend placement, and browser interaction are not reproduced. Empty, zero-total, negative, and non-finite borrowed models have complete StructuredText primaries with an explicit reason. Canonical and Strict only; width fallback uses complete Plain records. See [Pie support](ascii/PIE_SUPPORT.md). |
-| XYChart | Partial | Diagrammatic | Yes | Model-owned x/y samples and point labels, band/linear axes, negative/reversed/degenerate ranges, grouped bars, jointly composed line topology, distinct line-series point markers, explicit shared sample cells, mixed series, titles, legends, display policy, injective record-oriented disclosure after the plot, empty-chart metadata reports, and horizontal/vertical variants. Parser-produced x coordinates derive from the typed axis/category domain and sample order. | Browser hover is replaced by terminal disclosure; coordinates are quantized, line markers repeat after six series, and dense bar/line overlap still needs exact records. Long individual fields and large geometry can exceed the viewport. Unknown direct-model orientations and band y-axes are rejected; accessibility title/description metadata is intentionally omitted. |
+| Gantt | Partial | Diagrammatic | Yes | Task bars, sections, dates and milestones. | Empty or unsuitable schedules use a task list. |
+| Packet | Partial | Diagrammatic | Yes | Bit positions, field labels and row boundaries. | See [Packet bit grid](#packet-bit-grid). |
+| Pie | Partial | Diagrammatic | Yes | Proportional bars and percentages, with exact values when `showData` is enabled. | Empty or zero totals use text. |
+| XYChart | Partial | Diagrammatic | Yes | Axes, category labels, bars, lines and legends. Data labels or point labels enable value display. | Coordinates resolve to terminal cells. Overlapping line samples use `X`. |
+| Journey | Partial | Diagrammatic | Yes | Sectioned task ratings, actors and section averages. | Ratings use discrete terminal cells. |
+| JSON / YAML | Partial | Diagrammatic | Yes | Foldable JSON and YAML trees with ordered keys and values. | Browser styles and color swatches are omitted. |
+| Kanban | Partial | Diagrammatic | Yes | Board columns with grouped cards and assignments. | Nested groups share the available column width. |
+| Mindmap | Partial | Diagrammatic | Yes | Branching node labels with ASCII and Unicode tree connectors. | Node shapes use terminal glyphs. |
+| Timeline | Partial | Diagrammatic | Yes | Ordered milestones and events in section tracks. | `TD` stays vertical. `LR` stacks when the track exceeds the viewport. |
+| TreeView | Partial | Diagrammatic | Yes | Directory and file trees with branch connectors. | Icons and styles depend on terminal glyphs. |
+| Cynefin | Partial | Diagrammatic | Yes | Five domain boxes with items and transitions. | Transitions appear below the domain grid. |
+| Event Modeling | Partial | Diagrammatic | Yes | Frame cards and dependencies across entity lanes. | Wide sequences can exceed the viewport. |
+| Ishikawa | Partial | Diagrammatic | Yes | Cause branches along a fishbone spine. | Branch spacing follows terminal cell widths. |
+| Quadrant | Partial | Diagrammatic | Yes | Quadrant grid with axes and plotted points. | Nearby coordinates can share a cell. |
+| Radar | Partial | Diagrammatic | Yes | Axis and series comparison bars. | Bars use a common scale in terminal cells. |
+| Railroad | Partial | Diagrammatic | Yes | Grammar tracks with choices and repetition bounds. | Nested alternatives can produce wide tracks. |
+| Sankey | Partial | Diagrammatic | Yes | Directed flows with labels and values. | Flow widths use discrete terminal cells. |
+| Treemap | Partial | Diagrammatic | Yes | Nested rectangles with labels and values. | Small regions have limited space for labels. |
+| Venn | Partial | Diagrammatic | Yes | Set membership and intersection size bars. | Bar lengths approximate relative sizes. |
+| Wardley | Partial | Diagrammatic | Yes | Value chain and evolution map with positioned components. | Coordinates are rounded to terminal cells. |
 
 ### Packet bit grid
 
-Packet's bounded spatial projection uses exactly two terminal cells per bit. Field geometry follows
-the inclusive `start..end` range, preserves gaps, and splits fields across physical rows. Label
-length never changes the scale. Descending bit order mirrors the fields and gaps within each row
-and swaps each field fragment's endpoint annotations, including when bit numbers are hidden.
-A label that cannot fit may use `*`; an explicit legend and complete
-byte-framed authored label records disambiguate it. Raw `start`, `end`, and DB `bits` values remain
-in the records after the plot: upstream row splitting can produce `bits` values different from
-`end - start + 1`, and the terminal renderer does not rewrite them.
+Packet uses two terminal cells per bit. The grid preserves gaps and splits inclusive
+`start..end` ranges across rows. Descending order mirrors fields, gaps and offsets in each row.
+
+The ruler shows absolute bit offsets with digits stacked vertically. For offsets of three or
+more digits, a compact `first..last` header replaces the ruler when the range fits.
+`packet.showBits: false` hides both forms of numbering while preserving field positions.
+A field too narrow for its label displays `*`. The legend gives its absolute range, bit count
+and label, even with numbering hidden. It also identifies inconsistent stored bit counts.
 
 Source rendering and source-backed reports honor `packet.bitsPerRow`, `packet.bitOrder`, and
 `packet.showBits`. Bare borrowed `render_model` has no source configuration and uses 32 bits per
@@ -181,83 +190,28 @@ from 1 through 64; the maximum is an explicit terminal presentation bound, not a
 Mermaid syntax. Coordinates must be nonnegative exact integers no greater than `2^53 - 1`, and
 DB `bits` must be finite nonnegative integers (zero and inconsistent split counts are preserved).
 Other numeric values, overlapping or out-of-order fields, and row widths outside the spatial domain
-retain complete structured records. Their actual output report says
+use a reading document. Their actual projection is
 `structured_text`, even though the family's primary capability is `diagrammatic`. Existing source
 validation, resource, and cancellation errors remain errors and are never converted into success.
 An admitted coordinate range can still exceed grid or work budgets; that returns the corresponding
 resource error rather than changing projections.
 
 Packet admits only Canonical, both Unicode/CJK width profiles, and the five primary encodings in
-the table above. Width fallback is Plain through the existing bounded record reflow; there is no
-new layout profile, output schema, or dependency. The [Packet admission note](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#packet-bounded-spatial-admission)
+the table above. On demand, Plain fallback wraps each field's range, bit count and label.
+The [Packet admission note](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#packet-bounded-spatial-admission)
 records the small/typical/dense 80/100/120-column comparison and the executable verification owner.
 
 ## Structured-Text Outputs
 
-These families intentionally produce a terminal-safe semantic report or outline rather than a
-diagram. The output is useful for logs, debugging, and narrow terminals, and can aid accessibility
-when the typed model retains the relevant metadata, but it is
-excluded from diagrammatic-family counts and from claims that Merman has an ASCII geometry
-implementation. These families emit structured text as their primary output. An additional bounded
-reflow is selected only by the explicit viewport `Fallback` policy; resource limits and cancellation
-remain hard errors and never trigger that fallback. A host may choose source display or truncation
-as its own product policy, but neither is the renderer's complete structured fallback contract.
-
-| Mermaid family | Semantic coverage | Primary projection | What the report preserves | Why it is not counted as an ASCII diagram |
-| --- | --- | --- | --- | --- |
-| Journey | Partial | Structured text | Sections, tasks, actors, and scores, with quoted byte-length framing for authored strings and list items. | Does not draw Mermaid journey geometry. |
-| Kanban | Partial | Structured text | Columns, stable authored group/card ids, independent repeated card occurrences, group parent ownership, assignments, metadata, and deterministic `Unassigned` grouping. Authored labels and metadata use quoted byte-length framing. | Drag/drop and nested board geometry are not represented; group parent ownership is disclosed as text; duplicate group ids and empty ids are rejected. |
-| Mindmap | Partial | Structured text | Label-first hierarchy with charset-aware connectors, cycles/disconnected components, and referenced details for distinct authored ids, nondefault shapes, icons, and custom sections. Ambiguous labels are quoted; detail fields retain quoted byte-length framing. | Standard branch-derived sections are omitted only when the entire graph follows that rule. Rich browser node geometry is not reproduced; duplicate internal/authored ids, missing authored ids, duplicate edges, and missing endpoints are rejected. |
-| Timeline | Partial | Structured text | Direction, sections, and events in ordered grouped text; authored task, event, section, title, and accessibility fields use quoted byte-length framing. | Does not draw Mermaid timeline geometry; parser bookkeeping score is omitted. |
-| TreeView | Partial | Structured text | Root and node identities, authored levels, hierarchy, file/directory types, charset-aware connectors, and icon/class/description disclosure. Authored fields use quoted byte-length framing. | It is an outline rather than two-dimensional diagram geometry; duplicate node ids and unknown node types are rejected, and browser icons/CSS classes are disclosed rather than styled. |
+Info prints the version with a `Mermaid` prefix when `showInfo` is set. It is the only
+family with a `structured_text` primary and the derived `summary` support level. Other families can also emit a reading document
+for a particular input. Check `projection` and `outcome` on the render report to distinguish
+a structured primary from viewport fallback.
 
 ## Unsupported Families
 
-These families may parse or render to SVG elsewhere in `merman`, but they are not currently exposed
-as ASCII/Unicode render targets. Railroad, Ishikawa, and Quadrant have completed the
-R34 evaluation rather than merely waiting in an unclassified backlog; the tracked
-[Phase 0-3 and admission report](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md) records their representative tasks,
-fixtures, spatial facts, StructuredText comparison, and 80/100/120-column rejection matrices.
-Requirement has since reopened admission with shared-endpoint geometry and complete records;
-the [new evidence](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#requirement-spatial-admission) supersedes its
-historical tree-expansion rejection.
-
-| Mermaid family | ASCII status | Notes |
-| --- | --- | --- |
-| Cynefin | Unsupported | No terminal projection has been admitted. |
-| Event Modeling | Unsupported | No terminal projection has been admitted. |
-| Info | Unsupported | Not useful as terminal diagram output today. |
-| Ishikawa | Unsupported | [R34 evaluation rejected the current depth-limited prototype](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#ishikawa-r34); its typical case adds spatial value, but dense recursive ownership is incomplete. |
-| Quadrant | Unsupported | [R34 evaluation rejected the current collision prototype](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#quadrant-r34); small/typical cases add spatial value, but dense relative order collapses at all required widths. |
-| Radar | Unsupported | No terminal radar approximation yet. |
-| Railroad | Unsupported | [R34 evaluation rejected the current route-expansion prototype](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#railroad-r34); choice paths are visible, but repetition loops and dense shared prefixes are not. |
-| Sankey | Unsupported | Flow widths are SVG-specific. |
-| Treemap | Unsupported | Rectangle packing is SVG-specific. |
-| Venn | Unsupported | No terminal set-overlap projection has been admitted. |
-| Wardley | Unsupported | No terminal map projection has been admitted. |
-
-### Further projection candidates
-
-The current dispositions above remain authoritative. These candidates have useful spatial facts
-in their typed models, but require a complete terminal slice before their capability changes:
-
-| Candidate | Useful first spatial slice | Required evidence |
-| --- | --- | --- |
-| Radar | Independently owned curve tracks on one original-unit scale, grouped by axis. | Compare small/typical/dense models at 80/100/120 cells against complete records. Recover sample ownership, genuine ties, zero values, and within-axis order without per-series normalization. Nonrectangular or invalid domains must retain complete facts and an honest classification. |
-| Agentflow | Family-owned spatial roles and complete reading records. | Expand spatial metadata or collapsed visible topology only with source-backed ownership and complete-information evidence. |
-
-Compare small, typical, and dense cases against the existing complete text representation at
-80, 100, and 120 columns. More spatial output must help recover relationships or quantities while
-preserving identity, labels, and the existing width, encoding, cancellation, and resource contracts.
-For Railroad, Ishikawa, and Quadrant, reopening the earlier decision additionally
-requires resolving the concrete ownership or quantization failure recorded in the linked admission
-report. A new outline or table remains StructuredText.
-
-GitGraph's fixed branch tracks are already admitted; its current boundary is documented in
-[GitGraph support](ascii/GITGRAPH_SUPPORT.md). Radar remains a proposed admission experiment,
-not an available terminal target. Wardley requires a fixed-position collision/ownership strategy;
-Sankey must preserve repeated links and cannot reconstruct numeric distinctions already merged
-by canonical ingestion.
+A feature-sliced build can omit adapters. Query the runtime capability catalog to determine
+which families and encodings the current build admits.
 
 ## Playground Filtering
 
@@ -269,7 +223,7 @@ not a separate claim that every semantic detail in that example is preserved. Ba
 output is supported, including nested namespace containers. The preview and export UI show
 diagrammatic coverage or the Structured Text projection plus a concise limit for the active diagram
 type. Simple sibling-namespace, namespace-to-root, and nested-sibling relationships route through
-the nearest namespace facades with length-framed leaf identity; dense or colliding namespace scenes
+the nearest namespace facades with member labels; dense or colliding namespace scenes
 remain partial and use the lossless `relations:` fallback. Class and ER share directed component
 ranks and bounded private channels for rings, DAG diamonds, and other admitted scenes. This does
 not guarantee routing for arbitrary dense topology.

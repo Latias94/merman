@@ -16,7 +16,7 @@ use crate::{
     steep_sweep_run_limit,
 };
 pub(super) use compact::compact_ranks;
-use corridors::{bands, collect_pieces, place_bands, sweep_clearance};
+use corridors::{TrackScratch, bands, collect_pieces, place_bands, sweep_clearance};
 use emit::emit_routes;
 use fanout::{EndRoom, ParallelFan, seat_ports};
 
@@ -194,12 +194,19 @@ pub(super) struct RoutingScratch {
     ends: Vec<[EndRoom; 2]>,
     delta: Vec<[i64; 2]>,
     rooms: Vec<Option<(f64, f64)>>,
-    ids: Vec<usize>,
+    grading: Vec<GapScratch>,
     pieces: Vec<Piece>,
     pub(super) needs_final_clearance: bool,
 }
 
+#[derive(Debug, Default)]
+struct GapScratch {
+    ids: Vec<usize>,
+    tracks: TrackScratch,
+}
+
 crate::scratch::retention_weights! {
+    GapScratch => 240,
     Band => 64,
     EndRoom => 64,
     Piece => 128,
@@ -212,7 +219,10 @@ impl RoutingScratch {
             + capacity_bytes(&self.ends)
             + capacity_bytes(&self.delta)
             + capacity_bytes(&self.rooms)
-            + capacity_bytes(&self.ids)
+            + capacity_bytes(&self.grading)
+            + self.grading.first().map_or(0, |gap| {
+                capacity_bytes(&gap.ids) + gap.tracks.retained_bytes()
+            })
             + capacity_bytes(&self.pieces)
     }
 }
@@ -309,7 +319,7 @@ fn route_ranked(
         &mut scratch.bands,
         (&mut gaps, &mut scratch.pieces),
         options,
-        &mut scratch.ids,
+        &mut scratch.grading,
         work,
     )?;
     let ranked_curves = options.routing == RoutingStyle::Curved && !g.direct.contains(&true);

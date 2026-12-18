@@ -2,6 +2,23 @@
 
 All notable changes to the `@mermanjs/node` package group will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Render JSON and YAML trees and `c4-beta` blocks under Mermaid 13. Compact SVG and DrawList v1 cover all 35 families.
+- Select Shoal for Mindmap and EventModeling. Calibrated Arimo metrics improve label sizing.
+- In Mermaid source configuration or `site_config.theme`, `auto` and `classic` select `default`, and `classic-dark` selects `dark`.
+
+### Changed
+
+- Node N-API and Node-WASM prefer Shoal for 11 families. Competing labels use less vertical space and captions follow curved edges more closely.
+- Omitting `svg.profile` keeps Mermaid 12.4.1 Parity. Try Auto with `engine.renderSvg(source, { options: { svg: { profile: "auto" } } })`.
+- Auto selects Compact for plain diagrams and Parity for explicit HTML labels, Sankey gradients and hand-drawn looks. Compact draws sharper Class borders.
+- Set `options.compatibility` to `"mermaid-12"` for legacy input and layout defaults. Use `options.layout.prefer_shoal = false` to disable implicit Shoal alone.
+- With `compatibility: "mermaid-12"`, `svg.profile: "auto"` resolves to Parity and explicit `"compact"` is rejected.
+- Mermaid 13 rejects YAML anchors, aliases and unavailable explicit layouts by default. Interactive `maxEdges` rises to 5,000, while Constrained and `mermaid-12` retain 500.
+
 ## [0.12.5] - 2026-12-16
 
 ### Changed and fixed

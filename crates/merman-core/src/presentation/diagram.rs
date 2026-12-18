@@ -41,7 +41,8 @@ pub(crate) enum BuiltInDiagramSemanticParser {
         feature = "diagram-swimlane",
         feature = "diagram-git-graph",
         feature = "diagram-block",
-        feature = "diagram-agentflow"
+        feature = "diagram-agentflow",
+        feature = "diagram-json"
     ))]
     Typed(
         fn(
@@ -70,7 +71,8 @@ impl BuiltInDiagramSemanticParser {
                 feature = "diagram-swimlane",
                 feature = "diagram-git-graph",
                 feature = "diagram-block",
-                feature = "diagram-agentflow"
+                feature = "diagram-agentflow",
+                feature = "diagram-json"
             ))]
             Self::Typed(parser) => parser(code, meta, control)?,
         };
@@ -600,6 +602,8 @@ pub(crate) fn sanitize_common_db_fields(model: &mut RenderSemanticModel, config:
         RenderSemanticModel::TreeView(v) => {
             crate::diagrams::tree_view::sanitize_common_db_fields(v, config)
         }
+        #[cfg(feature = "diagram-json")]
+        RenderSemanticModel::Json(v) => crate::diagrams::json::sanitize_common_db_fields(v, config),
         #[cfg(feature = "diagram-ishikawa")]
         RenderSemanticModel::Ishikawa(v) => {
             crate::diagrams::ishikawa::sanitize_common_db_fields(v, config)

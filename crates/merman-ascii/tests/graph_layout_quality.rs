@@ -71,16 +71,24 @@ fn frame_for_label(rendered: &str, label: &str) -> Frame {
         .map(|line| line.chars().collect())
         .collect();
     let (x, y) = label_position(rendered, label);
+    let title_in_border =
+        rows[y][..x].ends_with(&['-', ' ']) || rows[y][..x].ends_with(&['─', ' ']);
     let left = rows[y][..x]
         .iter()
-        .rposition(|ch| matches!(ch, '|' | '│' | '├' | '┤' | '┼' | '┝' | '┥' | '┿' | '╂'))
+        .rposition(|ch| {
+            matches!(ch, '|' | '│' | '├' | '┤' | '┼' | '┝' | '┥' | '┿' | '╂')
+                || (title_in_border && matches!(ch, '+' | '┌' | '╭'))
+        })
         .unwrap_or_else(|| panic!("missing left frame for {label:?}:\n{rendered}"));
     let right = rows[y][x + label.len()..]
         .iter()
-        .position(|ch| matches!(ch, '|' | '│' | '├' | '┤' | '┼' | '┝' | '┥' | '┿' | '╂'))
+        .position(|ch| {
+            matches!(ch, '|' | '│' | '├' | '┤' | '┼' | '┝' | '┥' | '┿' | '╂')
+                || (title_in_border && matches!(ch, '+' | '┐' | '╮'))
+        })
         .map(|offset| x + label.len() + offset)
         .unwrap_or_else(|| panic!("missing right frame for {label:?}:\n{rendered}"));
-    let top = (0..y)
+    let top = (0..y + usize::from(title_in_border))
         .rev()
         .find(|&row| {
             matches!(rows[row][left], '+' | '┌' | '/' | '╭')
@@ -529,7 +537,16 @@ fn swimlane_handoff_preserves_lane_membership_and_member_endpoints() {
             "{rendered}"
         );
         assert!(client.is_disjoint(operator), "{rendered}");
-        assert!(has_left_entry(&rendered, inspect), "{rendered}");
+        let enters_below = rendered.lines().nth(inspect.bottom + 1).is_some_and(|row| {
+            row.chars()
+                .take(inspect.right)
+                .skip(inspect.left + 1)
+                .any(|glyph| matches!(glyph, '^' | '▲'))
+        });
+        assert!(
+            enters_below || has_left_entry(&rendered, inspect),
+            "{rendered}"
+        );
         assert!(has_left_entry(&rendered, resolve), "{rendered}");
         assert!(!has_left_entry(&rendered, operator), "{rendered}");
         assert_progresses(

@@ -13,6 +13,19 @@ use std::sync::Arc;
 pub struct FlowchartRenderLabelSources {
     sources: Option<Arc<LabelSources>>,
     svg_text: Option<Arc<LabelSources>>,
+    node_pins: Option<Arc<FxHashMap<String, (f64, f64)>>>,
+}
+
+impl FlowchartModel {
+    /// Returns authored manual (x, y) coordinates retained outside compatibility JSON.
+    /// Automatic layout does not use this metadata; Grid owns its placements separately.
+    pub fn node_pin(&self, node_id: &str) -> Option<(f64, f64)> {
+        self.label_sources
+            .node_pins
+            .as_deref()?
+            .get(node_id)
+            .copied()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -91,6 +104,13 @@ impl Serialize for FlowchartRenderLabelSources {
 }
 
 impl FlowchartRenderLabelSources {
+    #[doc(hidden)]
+    pub fn insert_node_pin(&mut self, id: String, pin: (f64, f64)) {
+        if pin.0.is_finite() && pin.1.is_finite() {
+            Arc::make_mut(self.node_pins.get_or_insert_with(Default::default)).insert(id, pin);
+        }
+    }
+
     /// Returns whether the serialized markup table is empty. An empty string is still a fact.
     pub fn is_empty(&self) -> bool {
         self.sources.as_deref().is_none_or(|sources| {
@@ -274,13 +294,28 @@ impl FlowchartRenderLabelSources {
         [&self.sources, &self.svg_text]
             .into_iter()
             .flatten()
-            .fold(0usize, |total, sources| {
+            .fold(self.retained_pin_bytes(), |total, sources| {
                 total.saturating_add(sources.retained_bytes())
+            })
+    }
+
+    fn retained_pin_bytes(&self) -> usize {
+        self.node_pins
+            .iter()
+            .flat_map(|pins| pins.keys())
+            .fold(0usize, |total, id| {
+                total
+                    .saturating_add(id.len())
+                    .saturating_add(std::mem::size_of::<(f64, f64)>())
             })
     }
 
     #[cfg(feature = "presentation-data")]
     pub(super) fn unshared_retained_bytes(&self, other: &Self) -> usize {
+        let pin_bytes = match (&self.node_pins, &other.node_pins) {
+            (Some(pins), Some(other)) if Arc::ptr_eq(pins, other) => 0,
+            _ => self.retained_pin_bytes(),
+        };
         [
             (&self.sources, &other.sources),
             (&self.svg_text, &other.svg_text),
@@ -288,7 +323,7 @@ impl FlowchartRenderLabelSources {
         .into_iter()
         .filter(|(left, right)| !Self::tables_share_storage(left, right))
         .filter_map(|(left, _)| left.as_deref())
-        .fold(0usize, |total, sources| {
+        .fold(pin_bytes, |total, sources| {
             total.saturating_add(sources.retained_bytes())
         })
     }

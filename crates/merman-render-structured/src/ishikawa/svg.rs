@@ -3,16 +3,20 @@ use merman_render_core::{
     Result,
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
-    rough_svg::{controlled, ops_to_svg_path_d, parse_hex_color_to_srgba},
     svg_output::SvgOutput,
     xml::{escape_attr_display, escape_attr_into, escape_xml_into},
 };
 
+#[cfg(feature = "rough-svg")]
+use super::IshikawaLabelBoxLayout;
 use super::{
-    IshikawaBranchLayout, IshikawaCauseLabelGroupLayout, IshikawaDiagramLayout,
-    IshikawaLabelBoxLayout, IshikawaLineLayout, IshikawaSubGroupLayout, IshikawaTextLayout,
+    IshikawaBranchLayout, IshikawaCauseLabelGroupLayout, IshikawaDiagramLayout, IshikawaLineLayout,
+    IshikawaSubGroupLayout, IshikawaTextLayout,
 };
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::{controlled, ops_to_svg_path_d, parse_hex_color_to_srgba};
 
+#[cfg(feature = "rough-svg")]
 pub struct IshikawaRoughPaint<'a> {
     pub line_color: &'a str,
     pub sub_branch_stroke: &'a str,
@@ -23,12 +27,14 @@ pub struct IshikawaRoughPaint<'a> {
     pub solid_head: bool,
 }
 
+#[cfg(feature = "rough-svg")]
 struct RoughContext<'a> {
     randomness: roughr::core::RoughRandomness,
     paint: IshikawaRoughPaint<'a>,
     work_meter: &'a OperationWorkMeter,
 }
 
+#[cfg(feature = "rough-svg")]
 #[derive(Clone, Copy)]
 struct RoughPaint<'a> {
     fill_color: &'a str,
@@ -79,6 +85,7 @@ pub fn write_classic_svg_body(
     Ok(())
 }
 
+#[cfg(feature = "rough-svg")]
 pub fn write_hand_drawn_svg_body(
     out: &mut impl SvgOutput,
     layout: &IshikawaDiagramLayout,
@@ -163,6 +170,7 @@ fn push_sub_group(
     out.checkpoint()
 }
 
+#[cfg(feature = "rough-svg")]
 fn push_hand_drawn_branch(
     out: &mut impl SvgOutput,
     branch: &IshikawaBranchLayout,
@@ -177,6 +185,7 @@ fn push_hand_drawn_branch(
     Ok(())
 }
 
+#[cfg(feature = "rough-svg")]
 fn push_hand_drawn_cause_label_group(
     out: &mut impl SvgOutput,
     group: &IshikawaCauseLabelGroupLayout,
@@ -190,6 +199,7 @@ fn push_hand_drawn_cause_label_group(
     out.checkpoint()
 }
 
+#[cfg(feature = "rough-svg")]
 fn push_hand_drawn_sub_group(
     out: &mut impl SvgOutput,
     group: &IshikawaSubGroupLayout,
@@ -224,6 +234,7 @@ fn push_line(out: &mut impl SvgOutput, line: &IshikawaLineLayout, marker_id: &st
     out.checkpoint()
 }
 
+#[cfg(feature = "rough-svg")]
 fn push_rough_line(
     out: &mut impl SvgOutput,
     line: &IshikawaLineLayout,
@@ -268,6 +279,7 @@ fn push_rough_line(
     )
 }
 
+#[cfg(feature = "rough-svg")]
 fn push_rough_head(out: &mut impl SvgOutput, path_d: &str, rough: &RoughContext) -> Result<()> {
     let fill = rough.paint.head_fill;
     let fill_style = if rough.paint.solid_head {
@@ -299,6 +311,7 @@ fn push_rough_head(out: &mut impl SvgOutput, path_d: &str, rough: &RoughContext)
     )
 }
 
+#[cfg(feature = "rough-svg")]
 fn push_rough_hachure_rect(
     out: &mut impl SvgOutput,
     class_name: &str,
@@ -337,6 +350,7 @@ fn push_rough_hachure_rect(
     )
 }
 
+#[cfg(feature = "rough-svg")]
 fn push_rough_arrow_marker(
     out: &mut impl SvgOutput,
     line: &IshikawaLineLayout,
@@ -400,6 +414,7 @@ fn push_rough_arrow_marker(
     )
 }
 
+#[cfg(feature = "rough-svg")]
 fn rough_shape_options(
     rough: &RoughContext,
     fill_color: &str,
@@ -418,10 +433,12 @@ fn rough_shape_options(
         .expect("static Ishikawa rough hachure options must be valid")
 }
 
+#[cfg(feature = "rough-svg")]
 fn rough_color(css: &str) -> roughr::Srgba {
     parse_hex_color_to_srgba(css).unwrap_or_else(|| roughr::Srgba::new(0.0, 0.0, 0.0, 1.0))
 }
 
+#[cfg(feature = "rough-svg")]
 fn push_rough_group(
     out: &mut impl SvgOutput,
     class_name: Option<&str>,

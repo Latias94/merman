@@ -304,9 +304,10 @@ See [host text measurement](HOST_TEXT_MEASUREMENT.md#flutter--dart-ffi) for cach
 
 Flutter uses owner-specific C ABI recipes. `flutter-android-native`, `flutter-ios-native`, and
 `flutter-desktop-native` package `merman-ffi` directly under the `native-distribution` Cargo
-profile. They include math, `DrawList v1` JSON (`draw-list`), Dagre, ELK, and Cytoscape for ordinary SVG rendering. Shoal, PNG,
-JPEG, PDF, and native runtime adapters are absent. For a custom artifact, select `layout-shoal`
-in the C ABI crate to add Shoal without changing the ABI. The Kotlin AAR and Python wheels
+profile. The 0.13.0 recipes include math, `DrawList v1` JSON, Shoal, Dagre, ELK and Cytoscape.
+They include both `parity-svg` and `rough-svg`. Omitted `svg.profile` selects Parity. Use
+`"auto"` for Compact with Parity fallback. PNG, JPEG, PDF and native runtime adapters require
+custom builds. The Kotlin AAR and Python wheels
 use independent JNI and UniFFI transports.
 
 `hook/build.dart` maps the requested OS, architecture, and iOS SDK to one target, acquires its
@@ -347,7 +348,7 @@ hook; use `native_assets` to override acquisition and bundling. During migration
 without a manifest still accepts explicitly built self-contained `native/` files.
 
 ```sh
-cargo build -p merman-ffi --profile native-distribution --no-default-features --features 'all-diagrams,svg,analysis,ascii,layout-cytoscape,layout-dagre,layout-elk,math'
+cargo build -p merman-ffi --profile native-distribution --no-default-features --features 'all-diagrams,analysis,ascii,draw-list,fixes,layout-cytoscape,layout-dagre,layout-elk,layout-shoal,math,parity-svg,rough-svg,svg'
 ```
 
 The bundled artifacts are deterministic and contain no system adapters. Custom source builds may

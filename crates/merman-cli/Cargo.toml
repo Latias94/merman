@@ -44,9 +44,11 @@ features = [
     "network-icons",
     "outlined-svg",
     "parallel-markdown",
+    "parity-svg",
     "pdf",
     "platform-system-font-default",
     "png",
+    "rough-svg",
     "rustdoc",
     "shell-completions",
     "svg",
@@ -88,6 +90,7 @@ all-diagrams = [
     "diagram-info",
     "diagram-ishikawa",
     "diagram-journey",
+    "diagram-json",
     "diagram-kanban",
     "diagram-mindmap",
     "diagram-packet",
@@ -168,6 +171,10 @@ diagram-ishikawa = [
 diagram-journey = [
     "merman/diagram-journey",
     "merman-analysis?/diagram-journey",
+]
+diagram-json = [
+    "merman/diagram-json",
+    "merman-analysis?/diagram-json",
 ]
 diagram-kanban = [
     "merman/diagram-kanban",
@@ -267,6 +274,8 @@ default = [
     "rustdoc",
     "shell-completions",
     "svg",
+    "parity-svg",
+    "rough-svg",
     "system-clock",
     "system-fonts",
     "system-random",
@@ -277,6 +286,8 @@ default = [
 # Public leaves describe observable CLI capabilities. Keep them additive: exact
 # absence claims belong to a `default-features = false` artifact profile.
 analysis = ["dep:merman-analysis"]
+parity-svg = ["svg", "merman/parity-svg"]
+rough-svg = ["svg", "merman/rough-svg"]
 svg = [
     "dep:ctrlc",
     "dep:merman-fs-tx",
@@ -287,12 +298,9 @@ draw-list = ["svg", "merman/draw-list"]
 native-fonts = ["svg", "merman/native-fonts"]
 bundled-fonts = ["native-fonts", "merman/bundled-fonts"]
 system-fonts = ["native-fonts", "merman/system-fonts"]
-platform-system-font-query = ["system-fonts", "merman/experimental-system-font-query"]
+platform-system-font-query = ["system-fonts", "merman/platform-font-query"]
 # Standard source and archive builds use the platform provider for native exports.
 platform-system-font-default = ["platform-system-font-query"]
-experimental-system-font-query = ["platform-system-font-default"]
-# Keep the Windows-only opt-in available to existing source builds.
-windows-platform-font-default = ["platform-system-font-query"]
 ascii = ["dep:ctrlc", "dep:merman-fs-tx", "merman-fs-tx/atomic", "merman/ascii"]
 # Native CLI codecs retain host font discovery; library codecs do not select it.
 png = ["svg", "merman/png", "system-fonts"]
@@ -324,6 +332,7 @@ markdown = [
 network-icons = ["icons", "dep:merman-icon-fetch"]
 parallel-markdown = ["markdown"]
 rustdoc = [
+    "parity-svg",
     "dep:merman-doc",
     "markdown",
     "layout-cytoscape",

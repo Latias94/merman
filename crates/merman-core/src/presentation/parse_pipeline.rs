@@ -1006,9 +1006,10 @@ impl<'a> ParsePipeline<'a> {
         };
         let pre = match preprocess_diagram_with_known_type_and_directive_recovery_controlled(
             self.text,
-            &self.engine.registry,
+            &self.engine.operation_detector_registry(),
             known_type,
             directive_recovery,
+            self.engine.initialization.site_config.as_config(),
             control,
         )? {
             Ok(pre) => pre,
@@ -1038,9 +1039,10 @@ impl<'a> ParsePipeline<'a> {
         let mut captured =
             preprocess_diagram_with_known_type_and_directive_recovery_evidence_controlled(
                 self.text,
-                &self.engine.registry,
+                &self.engine.operation_detector_registry(),
                 known_type,
                 directive_recovery,
+                self.engine.initialization.site_config.as_config(),
                 control,
             )?;
         let outcome = match captured.outcome {
@@ -1098,7 +1100,7 @@ impl<'a> ParsePipeline<'a> {
             None => {
                 match self
                     .engine
-                    .registry
+                    .operation_detector_registry()
                     .detect_type_precleaned_with_config_controlled(
                         pre.code(),
                         &mut config,
@@ -1115,6 +1117,7 @@ impl<'a> ParsePipeline<'a> {
             &diagram_type,
             pre.config,
             pre.title.as_deref(),
+            self.engine.compatibility_policy(),
         )
         .resolve_operation_config(
             ConfigResolutionMode::Presentation {

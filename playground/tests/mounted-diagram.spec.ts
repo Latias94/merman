@@ -85,7 +85,7 @@ test("failed render requests retain the last good DOM and preserve typed errors"
     const deterministic = mount.result!.svg === f.api.renderSvg("flowchart LR\nA[Good]-->B", { svg: { diagram_id: target.querySelector("svg")!.id } });
     mount.update("flowchart LR\nA -->"); errors.push(snapshotError(mount.error));
     const parseRetained = target.firstChild === good;
-    mount.update("flowchart LR\nA[Good]-->B", { outputOptions: { layout: { adaptation: "fit-width" } } }); errors.push(snapshotError(mount.error));
+    mount.update("flowchart LR\nA[Good]-->B", { outputOptions: { layout: { prefer_shoal: false, adaptation: "fit-width" } } }); errors.push(snapshotError(mount.error));
     const layoutRetained = target.firstChild === good;
     mount.update("flowchart LR\nA[Good]-->B", { outputOptions: { resources: { limits: { max_svg_bytes: 1 } } } }); errors.push(snapshotError(mount.error));
     const resourceRetained = target.firstChild === good;

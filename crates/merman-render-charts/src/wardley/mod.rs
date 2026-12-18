@@ -7,6 +7,8 @@ use merman_render_core::{
 };
 use merman_theme_contract::v2::FamilyTheme;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod font_size;
 mod geometry;
 mod layout;
@@ -17,6 +19,8 @@ mod theme;
 #[cfg(test)]
 mod layout_tests;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_wardley_compact_scene;
 pub use layout::{
     WardleyAnnotationMeasurement, WardleyLayoutFontSizes, WardleyLayoutOverrides,
     layout_wardley_diagram_typed,

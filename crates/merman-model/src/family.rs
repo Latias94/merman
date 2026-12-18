@@ -386,6 +386,12 @@ const AGENTFLOW_HEADERS: &[HeaderDefinition] = &[
     header(46, "agentflow", "agentflow diagram header"),
     header(47, "agentflow-beta", "agentflow beta alias"),
 ];
+const JSON_HEADERS: &[HeaderDefinition] = &[
+    header(48, "json", "json diagram header"),
+    header(49, "json-beta", "json beta alias"),
+    header(50, "yaml", "yaml diagram header alias"),
+    header(51, "yaml-beta", "yaml beta alias"),
+];
 
 define_family_catalog! {
     ERROR => "error" {
@@ -1033,6 +1039,23 @@ define_family_catalog! {
             },
         ],
     },
+    JSON => "json" {
+        selector: Some("diagram-json"),
+        model_available: cfg!(feature = "diagram-json"),
+        config: Some(FamilyConfigDefinition {
+            namespace: "json",
+            frontmatter_order: 37,
+        }),
+        variants: [
+            Json => "json" {
+                catalog_order: 44,
+                render_kind: Some("json"),
+                metadata: Some(metadata("json", Some(37))),
+                headers: JSON_HEADERS,
+                config_alias_order: None,
+            },
+        ],
+    },
 }
 
 #[cfg(test)]
@@ -1070,9 +1093,9 @@ mod tests {
                 .copied()
                 .collect::<BTreeSet<_>>()
         );
-        assert_eq!(families.len(), 35);
-        assert_eq!(keys.len(), 43);
-        assert_eq!(diagram_family_selectors().len(), 34);
+        assert_eq!(families.len(), 36);
+        assert_eq!(keys.len(), 44);
+        assert_eq!(diagram_family_selectors().len(), 35);
         assert_eq!(DiagramFamilyId::from_id("future-family"), None);
         assert_eq!(DiagramTypeId::from_id("---"), None);
     }

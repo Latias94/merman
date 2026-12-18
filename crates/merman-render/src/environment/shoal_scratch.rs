@@ -52,6 +52,7 @@ mod tests {
 
     #[cfg(feature = "diagram-flowchart")]
     #[test]
+    #[cfg(feature = "parity-svg")]
     fn compound_fit_width_reuses_rows_and_reports_the_same_adaptation() {
         use crate::environment::RenderEnvironment;
         use crate::{LayoutAdaptation, LayoutOptions, family};

@@ -195,7 +195,7 @@ mod tests {
                 AsciiExecution::new(&control, &resources),
                 |options, _| {
                     if options.layout_profile == AsciiLayoutProfile::Canonical {
-                        Ok(RenderedPrimary::records(
+                        Ok(RenderedPrimary::deferred(
                             "0123456789".into(),
                             AsciiProjection::StructuredText,
                         ))
@@ -217,7 +217,7 @@ mod tests {
             } else {
                 assert_eq!(output.text(), "0123456789");
                 assert_eq!(facts.projection, AsciiProjection::StructuredText);
-                assert_eq!(facts.document, PrimaryDocument::CompleteRecords);
+                assert_eq!(facts.document, PrimaryDocument::Deferred);
             }
         }
     }

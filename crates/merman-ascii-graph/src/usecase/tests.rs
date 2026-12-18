@@ -227,7 +227,7 @@ fn aggregate_raw_label_bytes_are_admitted_before_whitespace_is_cloned() {
     const COUNT: usize = 4;
     let label = format!("{}x", " ".repeat(16 * 1024));
     let model = labels(COUNT, &label);
-    let source_per_node = label.len() + 1 + "[use case]".len();
+    let source_per_node = label.len();
     let total = COUNT * (source_per_node + "n0".len());
     for max in [total, total - 1] {
         let policy = AsciiResourcePolicy::unbounded()
@@ -258,7 +258,7 @@ fn aggregate_raw_label_bytes_are_admitted_before_whitespace_is_cloned() {
 fn aggregate_node_cells_are_checked_before_deferred_sources_materialize() {
     const COUNT: usize = 8;
     let model = labels(COUNT, "客户");
-    let total = COUNT * (4 + "[use case]".len());
+    let total = COUNT * 4;
     for max in [total, total - 1] {
         let policy = AsciiResourcePolicy::unbounded()
             .with_limit(AsciiResourceLimitId::MaxDocumentCells, max)

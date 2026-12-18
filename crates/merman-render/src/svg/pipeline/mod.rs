@@ -1,9 +1,26 @@
+fn missing_parity(diagram_type: Option<&str>) -> Error {
+    Error::MissingCapability {
+        capability: crate::RenderCapability::ParitySvg,
+        diagram_type: diagram_type.unwrap_or("svg").to_owned(),
+    }
+}
+
+#[cfg(feature = "parity-svg")]
+fn require_parity(session: &RenderSession, diagram_type: Option<&str>) -> Result<()> {
+    if !session.supports_capability(crate::RenderCapability::ParitySvg) {
+        return Err(missing_parity(diagram_type));
+    }
+    Ok(())
+}
+
 mod builtin;
 mod context;
+#[cfg(feature = "parity-svg")]
 mod embedding;
 mod policy;
 mod preset;
 mod standalone;
+#[cfg(feature = "parity-svg")]
 mod step_animation;
 
 pub use builtin::{
@@ -15,10 +32,14 @@ pub(crate) use builtin::{GitGraphBranchLabelBaselinePostprocessor, RebaseSvgIdsP
 pub(crate) use context::SvgPostprocessExecution;
 pub use context::{SvgPostprocessContext, SvgPostprocessMetadata};
 pub use merman_render_core::math::NativeMathFallbackPolicy;
+use merman_render_core::svg_report::{InlineRasterSources, SvgFontSeal};
+pub use merman_render_core::svg_report::{SvgReferencePlan, SvgResourceClosure};
+#[cfg(feature = "parity-svg")]
+use merman_render_core::svg_validation::TerminalSvgValidation;
 #[cfg(test)]
+#[cfg(feature = "parity-svg")]
 use merman_render_core::svg_validation::test_support;
-use merman_render_core::svg_validation::{InlineRasterSources, SvgFontSeal, TerminalSvgValidation};
-pub use merman_render_core::svg_validation::{SvgReferencePlan, SvgResourceClosure};
+#[cfg(feature = "parity-svg")]
 pub(crate) use merman_render_core::svg_xml::SvgStructureMetrics;
 pub use policy::SvgOutputPolicy;
 pub use preset::SvgPipelinePreset;
@@ -44,17 +65,35 @@ pub fn rebase_svg_ids(
 /// changes how fragment-only references resolve.
 #[doc(hidden)]
 pub fn validate_static_inline_svg(svg: &str, session: &RenderSession) -> Result<()> {
-    SvgPostprocessExecution::new(session)
-        .validation()
-        .validate_static_inline(svg)
+    #[cfg(not(feature = "parity-svg"))]
+    {
+        let _ = (svg, session);
+        Err(missing_parity(None))
+    }
+    #[cfg(feature = "parity-svg")]
+    {
+        require_parity(session, None)?;
+        SvgPostprocessExecution::new(session)
+            .validation()
+            .validate_static_inline(svg)
+    }
 }
 
 /// Validates renderer output before static-inline fallback and compatibility transformations.
 #[doc(hidden)]
 pub fn validate_static_inline_svg_admission(svg: &str, session: &RenderSession) -> Result<()> {
-    SvgPostprocessExecution::new(session)
-        .validation()
-        .validate_static_inline_admission(svg)
+    #[cfg(not(feature = "parity-svg"))]
+    {
+        let _ = (svg, session);
+        Err(missing_parity(None))
+    }
+    #[cfg(feature = "parity-svg")]
+    {
+        require_parity(session, None)?;
+        SvgPostprocessExecution::new(session)
+            .validation()
+            .validate_static_inline_admission(svg)
+    }
 }
 
 use crate::environment::RenderSession;
@@ -70,11 +109,13 @@ use std::sync::Arc;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PipelineTerminalValidation {
     Immediate,
+    #[cfg(feature = "parity-svg")]
     Deferred,
 }
 
 struct PipelineRunResult<'a> {
     svg: Cow<'a, str>,
+    #[cfg(feature = "parity-svg")]
     terminal: Option<TerminalSvgValidation>,
     native_math_fallback_count: usize,
 }
@@ -185,6 +226,7 @@ impl SvgFinalizationReport {
         &self.font_seal
     }
 
+    #[cfg(feature = "parity-svg")]
     fn from_pipeline(
         pipeline: &SvgPipeline,
         family: Option<crate::DiagramFamilyId>,
@@ -211,6 +253,7 @@ impl ResvgCompatibleSvg {
         clippy::too_many_arguments,
         reason = "Terminal sealing binds the exact artifact, family scope, math evidence, and session."
     )]
+    #[cfg(feature = "parity-svg")]
     fn seal(
         svg: String,
         terminal: Option<TerminalSvgValidation>,
@@ -385,6 +428,7 @@ enum InlineContract {
 }
 
 #[derive(Clone)]
+#[cfg_attr(not(feature = "parity-svg"), allow(dead_code))]
 struct SvgPostprocessorEntry {
     processor: Arc<dyn SvgPostprocessor>,
     families: Option<Box<[crate::DiagramFamilyId]>>,
@@ -549,6 +593,7 @@ impl SvgPipeline {
         has_prepared_math && self.inline_contract.is_some()
     }
 
+    #[cfg(feature = "parity-svg")]
     fn executed_postprocessor_names(
         &self,
         family: Option<crate::DiagramFamilyId>,
@@ -930,224 +975,230 @@ impl SvgPipeline {
         prepared_math_evidence: Option<&PreparedMathEvidenceLease>,
         terminal_validation: PipelineTerminalValidation,
     ) -> Result<PipelineRunResult<'a>> {
-        let execution = SvgPostprocessExecution::new(session);
-        execution.checkpoint()?;
-        execution.preflight_svg_byte_count(svg.len())?;
-        let mut current =
-            crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints(svg, || {
-                execution.checkpoint()
-            })?;
-        execution.preflight_svg_byte_count(current.len())?;
-        if self.is_identity_for(metadata) {
-            // Raw SVG enters through admission once; generated identity output bypasses run.
-            execution
-                .validation()
-                .check_resource_budget(current.as_ref())?;
-            execution.checkpoint()?;
-            return Ok(PipelineRunResult {
-                svg: current,
-                terminal: None,
-                native_math_fallback_count: 0,
-            });
+        #[cfg(not(feature = "parity-svg"))]
+        {
+            let _ = (svg, session, prepared_math_evidence, terminal_validation);
+            Err(missing_parity(metadata.diagram_type()))
         }
+        #[cfg(feature = "parity-svg")]
+        {
+            require_parity(session, metadata.diagram_type())?;
+            let execution = SvgPostprocessExecution::new(session);
+            execution.checkpoint()?;
+            execution.preflight_svg_byte_count(svg.len())?;
+            let mut current =
+                crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints(svg, || {
+                    execution.checkpoint()
+                })?;
+            execution.preflight_svg_byte_count(current.len())?;
+            if self.is_identity_for(metadata) {
+                // Raw SVG enters through admission once; generated identity output bypasses run.
+                execution
+                    .validation()
+                    .check_resource_budget(current.as_ref())?;
+                execution.checkpoint()?;
+                return Ok(PipelineRunResult {
+                    svg: current,
+                    terminal: None,
+                    native_math_fallback_count: 0,
+                });
+            }
 
-        let mut structure = match execution.validation().validate_xml(current.as_ref()) {
-            Ok(structure) => structure,
-            Err(initial_error)
-                if self.preset == SvgPipelinePreset::ResvgSafe
-                    && self.inline_contract.is_none() =>
-            {
-                // Browser-facing SVG may contain HTML named entities in serialized attribute
-                // values (for example `&colon;`). They are not XML entities, so run the same
-                // resource-aware attribute sanitizer once before retrying structural validation.
-                // Text/entity errors remain rejected because this pass never rewrites text nodes.
-                let sanitized =
+            let mut structure = match execution.validation().validate_xml(current.as_ref()) {
+                Ok(structure) => structure,
+                Err(initial_error)
+                    if self.preset == SvgPipelinePreset::ResvgSafe
+                        && self.inline_contract.is_none() =>
+                {
+                    // Browser-facing SVG may contain HTML named entities in serialized attribute
+                    // values (for example `&colon;`). They are not XML entities, so run the same
+                    // resource-aware attribute sanitizer once before retrying structural validation.
+                    // Text/entity errors remain rejected because this pass never rewrites text nodes.
+                    let sanitized =
                     merman_render_core::svg_safety::sanitize_element_attributes_cow_with_checkpoints(
                         current.clone(),
                         &mut || execution.checkpoint(),
                     )?;
-                execution.preflight_svg_byte_count(sanitized.len())?;
-                if sanitized.as_ref() == current.as_ref() {
-                    return Err(initial_error);
+                    execution.preflight_svg_byte_count(sanitized.len())?;
+                    if sanitized.as_ref() == current.as_ref() {
+                        return Err(initial_error);
+                    }
+                    current = sanitized;
+                    execution.validation().validate_xml(current.as_ref())?
                 }
-                current = sanitized;
-                execution.validation().validate_xml(current.as_ref())?
-            }
-            Err(error) => return Err(error),
-        };
-        let has_prepared_math = prepared_math_evidence.is_some_and(|evidence| !evidence.is_empty());
-        let inline = self.inline_contract.is_some();
-        let prepare_for_postprocessors = |mut svg: Cow<'a, str>, structure| {
-            for stage in preset::builtin_stages_before_postprocessors(self.preset) {
-                execution.checkpoint()?;
-                let (output, _) =
-                    stage.apply(svg, metadata, execution, structure, prepared_math_evidence)?;
-                svg = output;
-                execution.checkpoint()?;
-                execution.preflight_svg_byte_count(svg.len())?;
-            }
-            if self.isolate_ids {
-                svg = embedding::normalize_renderer_ids(svg, metadata, execution)?;
-            }
-            Ok::<_, Error>(svg)
-        };
-        if has_prepared_math || inline {
-            current = prepare_for_postprocessors(current, structure)?;
-        }
-        if self.inline_contract == Some(InlineContract::Static) {
-            current = step_animation::project_static(current, execution)?;
-        }
-        if inline {
-            // Admit the input before host passes or any lossy compatibility projection.
-            execution
-                .validation()
-                .validate_static_inline_admission(&current)?;
-        }
-
-        let mut next_pass_index = 0usize;
-        if has_prepared_math {
-            let (output, host_output) = self.run_postprocessors(
-                current,
-                metadata,
-                session,
-                Some(false),
-                true,
-                &mut next_pass_index,
-            )?;
-            current = output;
-            if host_output && (self.preset != SvgPipelinePreset::Parity || inline) {
-                current = crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints(
-                    current,
-                    || execution.checkpoint(),
-                )?;
-                structure = execution.validation().validate_xml(&current)?;
-                if inline {
-                    execution
-                        .validation()
-                        .validate_static_inline_admission(&current)?;
+                Err(error) => return Err(error),
+            };
+            let has_prepared_math =
+                prepared_math_evidence.is_some_and(|evidence| !evidence.is_empty());
+            let inline = self.inline_contract.is_some();
+            let prepare_for_postprocessors = |mut svg: Cow<'a, str>, structure| {
+                for stage in preset::builtin_stages_before_postprocessors(self.preset) {
+                    execution.checkpoint()?;
+                    let (output, _) =
+                        stage.apply(svg, metadata, execution, structure, prepared_math_evidence)?;
+                    svg = output;
+                    execution.checkpoint()?;
+                    execution.preflight_svg_byte_count(svg.len())?;
                 }
+                if self.isolate_ids {
+                    svg = embedding::normalize_renderer_ids(svg, metadata, execution)?;
+                }
+                Ok::<_, Error>(svg)
+            };
+            if has_prepared_math || inline {
+                current = prepare_for_postprocessors(current, structure)?;
             }
-        }
-
-        let (output, native_math_fallback_count) =
-            self.apply_native_math_fallback(current, prepared_math_evidence, execution)?;
-        current = output;
-        let fallback_changed = native_math_fallback_count != 0;
-        let native_only = prepared_math_evidence
-            .filter(|_| fallback_changed)
-            .map(PreparedMathEvidenceLease::without_unavailable);
-        let effective_evidence = native_only.as_ref().or(prepared_math_evidence);
-        if fallback_changed {
-            structure = execution.validation().validate_xml(&current)?;
-        }
-
-        if inline {
-            // Browser XHTML supplies placement. Native geometry comes from the evidence lease.
-            execution.checkpoint()?;
-            let (projected, math_changed) = preset::BuiltinSvgStage::PreparedMathProjection.apply(
-                current,
-                metadata,
-                execution,
-                structure,
-                effective_evidence,
-            )?;
-            current = projected;
-            execution.checkpoint()?;
-            execution.preflight_svg_byte_count(current.len())?;
-            if math_changed {
-                structure = execution.validation().validate_xml(&current)?;
+            if self.inline_contract == Some(InlineContract::Static) {
+                current = step_animation::project_static(current, execution)?;
             }
-            if fallback_changed || math_changed {
+            if inline {
+                // Admit the input before host passes or any lossy compatibility projection.
                 execution
                     .validation()
                     .validate_static_inline_admission(&current)?;
             }
-        } else if !has_prepared_math {
-            current = prepare_for_postprocessors(current, structure)?;
-        }
 
-        if !has_prepared_math || inline {
-            let (output, opaque_output) = self.run_postprocessors(
-                current,
-                metadata,
-                session,
-                has_prepared_math.then_some(true),
-                false,
-                &mut next_pass_index,
-            )?;
-            current = output;
-            if opaque_output && (self.preset != SvgPipelinePreset::Parity || inline) {
-                current = crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints(
+            let mut next_pass_index = 0usize;
+            if has_prepared_math {
+                let (output, host_output) = self.run_postprocessors(
                     current,
-                    || execution.checkpoint(),
+                    metadata,
+                    session,
+                    Some(false),
+                    true,
+                    &mut next_pass_index,
                 )?;
+                current = output;
+                if host_output && (self.preset != SvgPipelinePreset::Parity || inline) {
+                    current = crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints(
+                        current,
+                        || execution.checkpoint(),
+                    )?;
+                    structure = execution.validation().validate_xml(&current)?;
+                    if inline {
+                        execution
+                            .validation()
+                            .validate_static_inline_admission(&current)?;
+                    }
+                }
+            }
+
+            let (output, native_math_fallback_count) =
+                self.apply_native_math_fallback(current, prepared_math_evidence, execution)?;
+            current = output;
+            let fallback_changed = native_math_fallback_count != 0;
+            let native_only = prepared_math_evidence
+                .filter(|_| fallback_changed)
+                .map(PreparedMathEvidenceLease::without_unavailable);
+            let effective_evidence = native_only.as_ref().or(prepared_math_evidence);
+            if fallback_changed {
                 structure = execution.validation().validate_xml(&current)?;
             }
-        }
-        execution.checkpoint()?;
-        let (finalized, _) = preset::apply_preset_cow(
-            self.preset,
-            current,
-            metadata,
-            execution,
-            structure,
-            self.drop_native_duplicate_fallbacks,
-            effective_evidence,
-        )?;
-        let finalized =
-            crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints(finalized, || {
-                execution.checkpoint()
-            })?;
-        execution.preflight_svg_byte_count(finalized.len())?;
-        match self.inline_contract {
-            Some(InlineContract::Static) => {
-                execution
-                    .validation()
-                    .validate_static_inline(finalized.as_ref())?;
+
+            if inline {
+                // Browser XHTML supplies placement. Native geometry comes from the evidence lease.
+                execution.checkpoint()?;
+                let (projected, math_changed) = preset::BuiltinSvgStage::PreparedMathProjection
+                    .apply(current, metadata, execution, structure, effective_evidence)?;
+                current = projected;
+                execution.checkpoint()?;
+                execution.preflight_svg_byte_count(current.len())?;
+                if math_changed {
+                    structure = execution.validation().validate_xml(&current)?;
+                }
+                if fallback_changed || math_changed {
+                    execution
+                        .validation()
+                        .validate_static_inline_admission(&current)?;
+                }
+            } else if !has_prepared_math {
+                current = prepare_for_postprocessors(current, structure)?;
             }
-            Some(InlineContract::Browser) => {
-                execution
-                    .validation()
-                    .validate_static_inline_admission(finalized.as_ref())?;
+
+            if !has_prepared_math || inline {
+                let (output, opaque_output) = self.run_postprocessors(
+                    current,
+                    metadata,
+                    session,
+                    has_prepared_math.then_some(true),
+                    false,
+                    &mut next_pass_index,
+                )?;
+                current = output;
+                if opaque_output && (self.preset != SvgPipelinePreset::Parity || inline) {
+                    current = crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints(
+                        current,
+                        || execution.checkpoint(),
+                    )?;
+                    structure = execution.validation().validate_xml(&current)?;
+                }
             }
-            None => {}
-        }
-        if terminal_validation == PipelineTerminalValidation::Immediate
-            && (self.preset == SvgPipelinePreset::ResvgSafe || self.inline_contract.is_some())
-            && let Some(evidence) = effective_evidence.filter(|evidence| !evidence.is_empty())
-        {
-            PreparedMathTerminalReceipt::from_terminal_svg_with_checkpoints(
-                finalized.as_ref(),
-                evidence,
-                &mut || execution.checkpoint(),
-            )?;
-        }
-        let terminal = if self.preset == SvgPipelinePreset::ResvgSafe
-            && terminal_validation == PipelineTerminalValidation::Immediate
-        {
-            Some(execution.validation().validate_native(finalized.as_ref())?)
-        } else {
-            if self.preset != SvgPipelinePreset::ResvgSafe && self.inline_contract.is_none() {
-                execution
-                    .validation()
-                    .check_resource_budget(finalized.as_ref())?;
-            }
-            None
-        };
-        // The deferred Resvg path transfers both terminal validation and its trailing checkpoint
-        // to `seal`, keeping math-receipt failures ahead of terminal validation failures.
-        if self.preset != SvgPipelinePreset::ResvgSafe
-            || terminal_validation == PipelineTerminalValidation::Immediate
-        {
             execution.checkpoint()?;
+            let (finalized, _) = preset::apply_preset_cow(
+                self.preset,
+                current,
+                metadata,
+                execution,
+                structure,
+                self.drop_native_duplicate_fallbacks,
+                effective_evidence,
+            )?;
+            let finalized =
+                crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints(finalized, || {
+                    execution.checkpoint()
+                })?;
+            execution.preflight_svg_byte_count(finalized.len())?;
+            match self.inline_contract {
+                Some(InlineContract::Static) => {
+                    execution
+                        .validation()
+                        .validate_static_inline(finalized.as_ref())?;
+                }
+                Some(InlineContract::Browser) => {
+                    execution
+                        .validation()
+                        .validate_static_inline_admission(finalized.as_ref())?;
+                }
+                None => {}
+            }
+            if terminal_validation == PipelineTerminalValidation::Immediate
+                && (self.preset == SvgPipelinePreset::ResvgSafe || self.inline_contract.is_some())
+                && let Some(evidence) = effective_evidence.filter(|evidence| !evidence.is_empty())
+            {
+                PreparedMathTerminalReceipt::from_terminal_svg_with_checkpoints(
+                    finalized.as_ref(),
+                    evidence,
+                    &mut || execution.checkpoint(),
+                )?;
+            }
+            let terminal = if self.preset == SvgPipelinePreset::ResvgSafe
+                && terminal_validation == PipelineTerminalValidation::Immediate
+            {
+                Some(execution.validation().validate_native(finalized.as_ref())?)
+            } else {
+                if self.preset != SvgPipelinePreset::ResvgSafe && self.inline_contract.is_none() {
+                    execution
+                        .validation()
+                        .check_resource_budget(finalized.as_ref())?;
+                }
+                None
+            };
+            // The deferred Resvg path transfers both terminal validation and its trailing checkpoint
+            // to `seal`, keeping math-receipt failures ahead of terminal validation failures.
+            if self.preset != SvgPipelinePreset::ResvgSafe
+                || terminal_validation == PipelineTerminalValidation::Immediate
+            {
+                execution.checkpoint()?;
+            }
+            Ok(PipelineRunResult {
+                svg: finalized,
+                terminal,
+                native_math_fallback_count,
+            })
         }
-        Ok(PipelineRunResult {
-            svg: finalized,
-            terminal,
-            native_math_fallback_count,
-        })
     }
 
+    #[cfg(feature = "parity-svg")]
     fn apply_native_math_fallback<'a>(
         &self,
         svg: Cow<'a, str>,
@@ -1168,6 +1219,38 @@ impl SvgPipeline {
         Ok((svg, 0))
     }
 
+    #[cfg(feature = "svg-inline-contract")]
+    pub(crate) fn supports_compact_inline(&self, metadata: &SvgPostprocessMetadata) -> bool {
+        self.preset == SvgPipelinePreset::Parity
+            && self.isolate_ids
+            && self.inline_contract != Some(InlineContract::Static)
+            && self
+                .postprocessors
+                .iter()
+                .filter(|entry| entry.applies_to(metadata.family_id()))
+                .all(|entry| entry.supports_compact)
+    }
+
+    #[cfg(feature = "svg-inline-contract")]
+    pub(crate) fn process_compact_inline(
+        &self,
+        svg: String,
+        metadata: &SvgPostprocessMetadata,
+        session: &RenderSession,
+    ) -> Result<String> {
+        let validation = SvgPostprocessExecution::new(session).validation();
+        if self.inline_contract.is_some() {
+            validation.validate_static_inline_admission(&svg)?;
+        }
+        let (output, _) =
+            self.run_postprocessors(Cow::Owned(svg), metadata, session, None, false, &mut 0)?;
+        if self.inline_contract.is_some() {
+            validation.validate_static_inline_admission(&output)?;
+        }
+        Ok(output.into_owned())
+    }
+
+    #[cfg(feature = "svg-inline-contract")]
     fn run_postprocessors<'a>(
         &self,
         mut current: Cow<'a, str>,
@@ -1356,24 +1439,33 @@ impl SvgPipeline {
         metadata: &SvgPostprocessMetadata,
         session: &RenderSession,
     ) -> Result<ResvgCompatibleSvg> {
-        self.ensure_resvg_safe_contract()?;
-        let result = self.run(
-            Cow::Borrowed(svg),
-            metadata,
-            session,
-            None,
-            PipelineTerminalValidation::Immediate,
-        )?;
-        ResvgCompatibleSvg::seal(
-            result.svg.into_owned(),
-            result.terminal,
-            metadata.family_id(),
-            PreparedMathEvidenceLease::default(),
-            true,
-            result.native_math_fallback_count,
-            self,
-            session,
-        )
+        #[cfg(not(feature = "parity-svg"))]
+        {
+            let _ = (svg, session);
+            Err(missing_parity(metadata.diagram_type()))
+        }
+        #[cfg(feature = "parity-svg")]
+        {
+            require_parity(session, metadata.diagram_type())?;
+            self.ensure_resvg_safe_contract()?;
+            let result = self.run(
+                Cow::Borrowed(svg),
+                metadata,
+                session,
+                None,
+                PipelineTerminalValidation::Immediate,
+            )?;
+            ResvgCompatibleSvg::seal(
+                result.svg.into_owned(),
+                result.terminal,
+                metadata.family_id(),
+                PreparedMathEvidenceLease::default(),
+                true,
+                result.native_math_fallback_count,
+                self,
+                session,
+            )
+        }
     }
 
     pub fn process_owned_resvg_compatible_with_metadata(
@@ -1382,24 +1474,33 @@ impl SvgPipeline {
         metadata: &SvgPostprocessMetadata,
         session: &RenderSession,
     ) -> Result<ResvgCompatibleSvg> {
-        self.ensure_resvg_safe_contract()?;
-        let result = self.run(
-            Cow::Owned(svg),
-            metadata,
-            session,
-            None,
-            PipelineTerminalValidation::Immediate,
-        )?;
-        ResvgCompatibleSvg::seal(
-            result.svg.into_owned(),
-            result.terminal,
-            metadata.family_id(),
-            PreparedMathEvidenceLease::default(),
-            true,
-            result.native_math_fallback_count,
-            self,
-            session,
-        )
+        #[cfg(not(feature = "parity-svg"))]
+        {
+            let _ = (svg, session);
+            Err(missing_parity(metadata.diagram_type()))
+        }
+        #[cfg(feature = "parity-svg")]
+        {
+            require_parity(session, metadata.diagram_type())?;
+            self.ensure_resvg_safe_contract()?;
+            let result = self.run(
+                Cow::Owned(svg),
+                metadata,
+                session,
+                None,
+                PipelineTerminalValidation::Immediate,
+            )?;
+            ResvgCompatibleSvg::seal(
+                result.svg.into_owned(),
+                result.terminal,
+                metadata.family_id(),
+                PreparedMathEvidenceLease::default(),
+                true,
+                result.native_math_fallback_count,
+                self,
+                session,
+            )
+        }
     }
 
     pub(crate) fn process_owned_resvg_compatible_with_metadata_and_evidence(
@@ -1411,27 +1512,42 @@ impl SvgPipeline {
         prepared_math_evidence: PreparedMathEvidenceLease,
         inherited_math_fallback_count: usize,
     ) -> Result<ResvgCompatibleSvg> {
-        self.ensure_resvg_safe_contract()?;
-        let result = self.run(
-            Cow::Owned(svg),
-            metadata,
-            session,
-            Some(&prepared_math_evidence),
-            // The seal preserves math-receipt errors before terminal-resource errors.
-            PipelineTerminalValidation::Deferred,
-        )?;
-        ResvgCompatibleSvg::seal(
-            result.svg.into_owned(),
-            result.terminal,
-            metadata.family_id(),
-            prepared_math_evidence,
-            true,
-            inherited_math_fallback_count + result.native_math_fallback_count,
-            self,
-            session,
-        )
+        #[cfg(not(feature = "parity-svg"))]
+        {
+            let _ = (
+                svg,
+                session,
+                prepared_math_evidence,
+                inherited_math_fallback_count,
+            );
+            Err(missing_parity(metadata.diagram_type()))
+        }
+        #[cfg(feature = "parity-svg")]
+        {
+            require_parity(session, metadata.diagram_type())?;
+            self.ensure_resvg_safe_contract()?;
+            let result = self.run(
+                Cow::Owned(svg),
+                metadata,
+                session,
+                Some(&prepared_math_evidence),
+                // The seal preserves math-receipt errors before terminal-resource errors.
+                PipelineTerminalValidation::Deferred,
+            )?;
+            ResvgCompatibleSvg::seal(
+                result.svg.into_owned(),
+                result.terminal,
+                metadata.family_id(),
+                prepared_math_evidence,
+                true,
+                inherited_math_fallback_count + result.native_math_fallback_count,
+                self,
+                session,
+            )
+        }
     }
 
+    #[cfg(feature = "parity-svg")]
     fn ensure_resvg_safe_contract(&self) -> Result<()> {
         if self.preset != SvgPipelinePreset::ResvgSafe {
             return Err(Error::svg_postprocess(
@@ -1444,6 +1560,7 @@ impl SvgPipeline {
 }
 
 #[cfg(all(feature = "native-compact", debug_assertions))]
+#[cfg(feature = "parity-svg")]
 pub(crate) fn validate_native_compact_svg(svg: &str, session: &RenderSession) -> Result<()> {
     SvgPostprocessExecution::new(session)
         .validation()
@@ -1456,5 +1573,32 @@ pub fn finalize_resvg_svg(svg: &str, session: &RenderSession) -> Result<ResvgCom
     SvgPipeline::resvg_safe().process_resvg_compatible(svg, session)
 }
 
+#[cfg(all(test, feature = "svg-inline-contract"))]
+#[test]
+fn compact_browser_contract_rejects_external_resources_before_rebasing() {
+    let session = crate::environment::RenderEnvironment::deterministic()
+        .with_capability_policy(
+            crate::RenderCapabilityPolicy::unrestricted()
+                .with_denied(crate::RenderCapability::ParitySvg),
+        )
+        .begin_session()
+        .unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" id="chart"><image href="https://example.invalid/image.png"/></svg>"#;
+    let metadata = SvgPostprocessMetadata::new();
+    let strict = SvgPipeline::parity().with_browser_inline_contract("page");
+    let off = SvgPipeline::parity().with_rebased_ids("page");
+    assert!(
+        strict
+            .process_compact_inline(svg.into(), &metadata, &session)
+            .is_err()
+    );
+    let output = off
+        .process_compact_inline(svg.into(), &metadata, &session)
+        .unwrap();
+    assert!(output.contains(r#"id="page-chart""#));
+    assert!(output.contains("https://example.invalid/image.png"));
+}
+
 #[cfg(test)]
+#[cfg(feature = "parity-svg")]
 mod tests;

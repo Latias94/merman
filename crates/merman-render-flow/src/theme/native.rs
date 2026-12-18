@@ -144,7 +144,7 @@ pub fn default_curve(
     default_curve_with_explicit(
         edge_style,
         model,
-        config.explicit_config_owns_path("flowchart.curve"),
+        merman_render_core::config::flowchart_curve_is_explicit(config),
     )
 }
 

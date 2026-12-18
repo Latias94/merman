@@ -949,6 +949,7 @@ fn engine_render_svg_matches_the_uniffi_feature_surface() {
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn generic_operation_uses_the_descriptor_owned_semantic_path() {
     let result = engine()
         .execute(MermanOperationRequestV4 {
@@ -1099,7 +1100,7 @@ fn ambient_render_dependencies_do_not_widen_the_uniffi_owner_contract() {
     for (capability_id, source) in [
         (
             "layout-cytoscape",
-            "architecture-beta\n  service api(server)[API]",
+            "---\nconfig:\n  layout: cose-bilkent\n---\narchitecture-beta\n  service api(server)[API]",
         ),
         (
             "layout-dagre",
@@ -2032,6 +2033,7 @@ fn engine_validates_source() {
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn engine_exposes_metadata() {
     let engine = engine();
     let runtime_catalog_value: serde_json::Value =
@@ -2314,6 +2316,7 @@ fn engine_exposes_metadata() {
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn typed_resource_options_builder_uses_the_shared_descriptor() {
     let json = resource_options_json(
         Some(MermanResourceProfile::Constrained),
@@ -2617,6 +2620,7 @@ A@{ icon: "test:rocket", label: "A" }"#
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn empty_icon_registry_is_normalized_to_no_service() {
     let registry = MermanIconRegistry::from_packs(Vec::new()).unwrap();
     assert_eq!(registry.len(), 0);

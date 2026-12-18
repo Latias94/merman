@@ -1,26 +1,30 @@
 //! Balanced container shells for Flowchart, Agentflow, and Swimlane.
 
-use std::fmt::{self, Write as _};
+#[cfg(feature = "rough-svg")]
+use std::fmt;
+#[cfg(feature = "rough-svg")]
+use std::fmt::Write as _;
 
 use kurbo::{Point, Rect, Size, Vec2};
-use merman_render_core::{
-    Result,
-    mermaid_style::{ParsedStyleDeclaration, visit_parsed_style_declarations},
-    number_format::canonical_number as number,
-    resources::OperationWorkMeter,
-    rough_svg::{
-        ops_to_compact_svg_path_d, ops_to_svg_path_d,
-        paths::{
-            RoughGeometryTarget, RoughPathPair, compact_rough_path_bounds,
-            roughjs_prepare_hachure_paths_for_rect, roughjs_prepare_hachure_paths_for_svg_path,
-            roughjs_prepare_hand_drawn_stroke_path_for_svg_path,
-        },
+use merman_render_core::rough_svg::RoughRandomness;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::{
+    ops_to_compact_svg_path_d, ops_to_svg_path_d,
+    paths::{
+        RoughGeometryTarget, RoughPathPair, compact_rough_path_bounds,
+        roughjs_prepare_hachure_paths_for_rect, roughjs_prepare_hachure_paths_for_svg_path,
+        roughjs_prepare_hand_drawn_stroke_path_for_svg_path,
     },
-    svg_bounds::SvgPathBounds,
-    svg_output::SvgOutput,
-    xml::escape_attr_display,
 };
-use roughr::core::RoughRandomness;
+use merman_render_core::{
+    Result, number_format::canonical_number as number, resources::OperationWorkMeter,
+    svg_output::SvgOutput, xml::escape_attr_display,
+};
+#[cfg(feature = "rough-svg")]
+use merman_render_core::{
+    mermaid_style::{ParsedStyleDeclaration, visit_parsed_style_declarations},
+    svg_bounds::SvgPathBounds,
+};
 
 mod flowchart;
 mod geometry;
@@ -42,8 +46,11 @@ pub fn uses_solved_classic_group_size(
     !agentflow && !native && !look.is_hand_drawn()
 }
 
+#[cfg(feature = "rough-svg")]
 const ROUGHNESS: f32 = 0.7;
+#[cfg(feature = "rough-svg")]
 const FILL_WEIGHT: f32 = 3.0;
+#[cfg(feature = "rough-svg")]
 const HACHURE_GAP: f32 = 1.5;
 
 pub(crate) const ROUGH_CLUSTER_CLASS: &str = "merman-rough-cluster";
@@ -79,32 +86,38 @@ pub struct ClusterHandDrawn<'a> {
     pub stroke_width: Option<&'a str>,
     pub stroke_dasharray: Option<&'a str>,
     pub solid_backing: bool,
+    #[cfg(feature = "rough-svg")]
     paletted: bool,
     pub work_meter: &'a OperationWorkMeter,
     pub randomness: &'a RoughRandomness,
 }
 
 impl ClusterHandDrawn<'_> {
+    #[cfg(feature = "rough-svg")]
     fn stroke_width(&self) -> f32 {
         Self::resolve_stroke_width(self.stroke_width)
     }
 
+    #[cfg(any(feature = "rough-svg", feature = "layout-shoal-flat"))]
     fn resolve_stroke_width(stroke_width: Option<&str>) -> f32 {
         stroke_width
             .and_then(|raw| raw.trim_end_matches("px").trim().parse::<f32>().ok())
             .unwrap_or(1.3)
     }
 
+    #[cfg(feature = "rough-svg")]
     fn dash(&self) -> &str {
         self.stroke_dasharray.unwrap_or("0 0")
     }
 
+    #[cfg(feature = "rough-svg")]
     fn write_palette_class(&self, out: &mut impl SvgOutput, role: &str) {
         if self.paletted {
             let _ = write!(out, r#" class="{role}""#);
         }
     }
 
+    #[cfg(feature = "rough-svg")]
     fn outline_path(&self, path: &str) -> Result<Option<SketchedShell>> {
         let Some(ops) = roughjs_prepare_hand_drawn_stroke_path_for_svg_path(
             RoughGeometryTarget::Svg,
@@ -131,6 +144,7 @@ impl ClusterHandDrawn<'_> {
         }))
     }
 
+    #[cfg(feature = "rough-svg")]
     fn shell_paths(&self, paths: Option<RoughPathPair>) -> Result<Option<SketchedShell>> {
         let Some(paths) = paths else { return Ok(None) };
         if self.solid_backing {
@@ -149,6 +163,7 @@ impl ClusterHandDrawn<'_> {
         }
     }
 
+    #[cfg(feature = "rough-svg")]
     /// Advance the ordinary container's Rough state for a geometry-only query.
     /// The caller owns eligibility, frame resolution, and its surrounding Layout checkpoints.
     pub fn advance_cluster(&self, frame: PaintedClusterFrame, agentflow: bool) {
@@ -179,12 +194,14 @@ impl ClusterHandDrawn<'_> {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 struct SketchedShell {
     hatch: String,
     d: String,
     bounds: Option<SvgPathBounds>,
 }
 
+#[cfg(feature = "rough-svg")]
 fn stroked_bounds(bounds: SvgPathBounds, stroke_width: f64) -> Rect {
     let outset = stroke_width / 2.0;
     Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y).inflate(outset, outset)
@@ -205,6 +222,7 @@ fn write_cluster_shell(
             radius,
             stroke_width,
         } => {
+            #[cfg(feature = "rough-svg")]
             let outline = rough
                 .map(|rough| rough.outline_path(&rounded_rect_path_d(origin, size, radius)))
                 .transpose()?
@@ -224,11 +242,13 @@ fn write_cluster_shell(
             if !paint.style.is_empty() {
                 let _ = write!(out, ";{}", escape_attr_display(paint.style));
             }
+            #[cfg(feature = "rough-svg")]
             if outline.is_some() {
                 // Keep the fill frame used by clipping and contrast sampling.
                 out.push_str(";stroke:none !important");
             }
             out.push_str(r#""/>"#);
+            #[cfg(feature = "rough-svg")]
             if let Some(SketchedShell { d, bounds, .. }) = outline {
                 let border_style = rough_style_from_node_style(paint.style, |declaration| {
                     let property = declaration.property();
@@ -271,11 +291,14 @@ fn write_agentflow_shell(
     out: &mut impl SvgOutput,
     origin: Point,
     size: Size,
-    paint: ClusterShellPaint<'_>,
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_variables))] paint: ClusterShellPaint<'_>,
     stroke: &str,
     canonical_fill: Option<(&str, f64)>,
-    rough: Option<ClusterHandDrawn<'_>>,
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_variables))] rough: Option<
+        ClusterHandDrawn<'_>,
+    >,
 ) -> Result<Option<Rect>> {
+    #[cfg(feature = "rough-svg")]
     if let Some(rough) = rough {
         let path = rounded_rect_path_d(origin, size, 10.0);
         if let Some(SketchedShell { d, bounds, .. }) = rough.outline_path(&path)? {
@@ -338,8 +361,11 @@ fn write_flowchart_shell(
     size: Size,
     paint: ClusterShellPaint<'_>,
     inline_fill: bool,
-    rough: Option<ClusterHandDrawn<'_>>,
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_variables))] rough: Option<
+        ClusterHandDrawn<'_>,
+    >,
 ) -> Result<Option<Rect>> {
+    #[cfg(feature = "rough-svg")]
     if let Some(rough) = rough {
         let stroke_width = rough.stroke_width();
         let stroke_dasharray = rough.dash().trim();
@@ -450,9 +476,12 @@ fn write_swimlane_rect(
     class_name: &str,
     paint: ClusterShellPaint<'_>,
     filled: bool,
-    rough: Option<ClusterHandDrawn<'_>>,
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_variables))] rough: Option<
+        ClusterHandDrawn<'_>,
+    >,
 ) -> Result<Option<Rect>> {
     let fill = filled.then_some(paint.fill);
+    #[cfg(feature = "rough-svg")]
     if let Some(rough) = rough {
         let stroke_width = rough.stroke_width();
         let stroke_dasharray = rough.dash().trim();
@@ -530,6 +559,7 @@ fn write_swimlane_rect(
     Ok(None)
 }
 
+#[cfg(feature = "rough-svg")]
 fn write_backing_style(out: &mut impl SvgOutput, style: &str) {
     let style = style.trim_matches(|ch: char| ch == ';' || ch.is_ascii_whitespace());
     if !style.is_empty() {
@@ -538,6 +568,7 @@ fn write_backing_style(out: &mut impl SvgOutput, style: &str) {
     out.push_str(r#"stroke:none !important"/>"#);
 }
 
+#[cfg(feature = "rough-svg")]
 fn rounded_rect_path_d(
     Point { x, y }: Point,
     Size {
@@ -576,12 +607,14 @@ fn rounded_rect_path_d(
     out
 }
 
+#[cfg(feature = "rough-svg")]
 fn rough_background_style(style: &str) -> String {
     rough_style_from_node_style(style, |declaration| {
         (declaration.property() == "fill").then_some("stroke")
     })
 }
 
+#[cfg(feature = "rough-svg")]
 fn rough_border_style(style: &str) -> String {
     rough_style_from_node_style(style, |declaration| {
         declaration
@@ -591,6 +624,7 @@ fn rough_border_style(style: &str) -> String {
     })
 }
 
+#[cfg(feature = "rough-svg")]
 fn rough_style_from_node_style<'a>(
     style: &'a str,
     mut property: impl FnMut(&ParsedStyleDeclaration<'a>) -> Option<&'a str>,
@@ -610,6 +644,7 @@ fn rough_style_from_node_style<'a>(
     out
 }
 
+#[cfg(feature = "rough-svg")]
 fn rough_style_attr(style: &str) -> impl fmt::Display + '_ {
     fmt::from_fn(move |f| {
         let style = style.trim();
@@ -622,8 +657,10 @@ fn rough_style_attr(style: &str) -> impl fmt::Display + '_ {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "rough-svg")]
     use super::rough_background_style;
 
+    #[cfg(feature = "rough-svg")]
     #[test]
     fn rough_title_style_rewrites_only_the_property_and_keeps_quoted_css_intact() {
         let style = r#"fill:"R&amp;D;fill" !important;stroke:#123456"#;

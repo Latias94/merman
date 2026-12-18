@@ -194,7 +194,15 @@ impl GanttDb {
         let link_str = if self.security_level == "loose" {
             link_str.to_owned()
         } else {
-            merman_markup::url::sanitize_url_with_checkpoints(link_str, || control.checkpoint())?
+            let sanitized = merman_markup::url::sanitize_url_with_checkpoints(link_str, || {
+                control.checkpoint()
+            })?;
+            if self.security_level == "stricter"
+                && !merman_markup::url::is_relative_navigation_url(&sanitized)
+            {
+                return Ok(());
+            }
+            sanitized
         };
         for id in ids.split(',') {
             if self.find_task_by_id(id).is_some() {

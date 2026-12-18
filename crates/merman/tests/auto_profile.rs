@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(all(
     feature = "svg",
     feature = "diagram-flowchart",
@@ -10,11 +11,12 @@ use merman::{OperationControl, Renderer};
 const FLOWCHART: &str = "flowchart LR\nA[Plan] --> B[Ship]";
 
 #[test]
-fn fast_is_opt_in_and_explicit_requests_can_override_it() {
+fn fast_matches_auto_and_explicit_requests_can_override_it() {
     let renderer = Renderer::fast();
     let default = Renderer::new().render_svg(FLOWCHART).unwrap();
-    assert_eq!(default.output_profile(), MermaidV12Parity);
+
     let fast = renderer.render_svg(FLOWCHART).unwrap();
+    assert_eq!(default.svg(), fast.svg());
     assert_eq!(
         fast.output_profile(),
         if cfg!(feature = "native-compact") {
@@ -208,19 +210,25 @@ mod compact {
         );
     }
 
-    #[cfg(all(feature = "diagram-sankey", feature = "diagram-mindmap"))]
+    #[cfg(all(feature = "diagram-sankey", feature = "diagram-ishikawa"))]
     #[test]
-    fn unsupported_families_use_parity_without_compatible_default_projection() {
+    fn sankey_and_ishikawa_use_compact_and_fall_back_for_unsupported_constructs() {
         let renderer = Renderer::new();
         for source in [
-            "sankey-beta\nA,B,10\nB,C,6\n",
-            "mindmap\n root((Plan))\n  Ship",
+            "---\nconfig:\n  sankey:\n    linkColor: source\n---\nsankey-beta\nA,B,10\nB,C,6\n",
+            "ishikawa-beta\n  Problem\n    Cause\n      Detail\n",
         ] {
             let automatic = render(&renderer, source, auto());
-            let parity = render(&renderer, source, SvgRequest::default());
+            assert_eq!(automatic.output_profile(), NativeCompact);
+        }
+        for fallback in [
+            "---\nconfig:\n  sankey:\n    linkColor: gradient\n---\nsankey-beta\nA,B,10\n",
+            "---\nconfig:\n  look: handDrawn\n---\nishikawa-beta\n  Problem\n    Cause\n",
+        ] {
+            let automatic = render(&renderer, fallback, auto());
+            let parity = render(&renderer, fallback, SvgRequest::default());
             assert_eq!(automatic.output_profile(), MermaidV12Parity);
             assert_eq!(automatic.svg(), parity.svg());
-            assert_eq!(automatic.evidence(), parity.evidence());
         }
     }
 
@@ -237,7 +245,11 @@ mod compact {
             .unwrap();
         let environment = merman::SvgEnvironment::deterministic().with_trusted_theme_css(true);
         let request = SvgRequest::default().with_environment(environment.clone());
-        let parity = render(&renderer, &source, request.clone());
+        let parity = render(
+            &renderer,
+            &source,
+            request.clone().with_output_profile(MermaidV12Parity),
+        );
         let automatic = render(
             &renderer,
             &source,
@@ -262,7 +274,11 @@ mod compact {
         let request = request.with_environment(environment.with_resource_policy(policy));
         assert!(
             renderer
-                .render_svg_with(&source, request.clone(), OperationControl::new())
+                .render_svg_with(
+                    &source,
+                    request.clone().with_output_profile(MermaidV12Parity),
+                    OperationControl::new()
+                )
                 .is_ok()
         );
         let control = OperationControl::new();
@@ -370,7 +386,9 @@ mod compact {
     #[cfg(feature = "diagram-mindmap")]
     #[test]
     fn auto_and_certified_output_preserve_mindmap_family_for_static_inline_contract() {
-        let source = "%%{init: {'layout':'tidy-tree'}}%%\nmindmap\n  root((Central))\n    Branch A\n      Leaf 1\n    Branch B\n";
+        // Use `theme: 'forest'` so Mindmap stays on Parity under Auto (v0.13 admits default
+        // Mindmap directly to NativeCompact) and exercises certified duplicate-ID handling.
+        let source = "%%{init: {'layout':'tidy-tree','theme':'forest'}}%%\nmindmap\n  root((Central))\n    Branch A\n      Leaf 1\n    Branch B\n";
         let renderer = Renderer::new();
         let session = merman::svg::RenderEnvironment::deterministic()
             .begin_session()
@@ -426,7 +444,11 @@ mod compact {
     line [5000, 6000, 7500, 8200, 9500, 10500, 11000, 10200, 9200, 8500, 7000, 6000]
 "#;
         let renderer = Renderer::new();
-        let parity = render(&renderer, source, SvgRequest::default());
+        let parity = render(
+            &renderer,
+            source,
+            SvgRequest::default().with_output_profile(MermaidV12Parity),
+        );
         let compact = render(&renderer, source, auto());
         assert_eq!(compact.output_profile(), NativeCompact);
         let clip_count = compact.svg().matches("<clipPath").count();
@@ -646,5 +668,31 @@ mod compact {
                 policy == NativeMathFallbackPolicy::FallbackToSourceText
             );
         }
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    #[test]
+    fn mermaid_13_root_curve_overlay_survives_auto_and_theme_defaults() {
+        let diagram = "flowchart TB\n  A --> B\n  A --> C\n  B --> D\n  C --> D\n";
+        let scoped = format!("---\nconfig:\n  flowchart:\n    curve: step\n---\n{diagram}");
+        let root = format!("---\nconfig:\n  curve: step\n---\n{diagram}");
+
+        let renderer = Renderer::new();
+        let scoped_svg = renderer.render_svg(&scoped).expect("scoped step curve");
+        let root_svg = renderer.render_svg(&root).expect("root step curve");
+        assert_eq!(
+            root_svg.output_profile(),
+            scoped_svg.output_profile(),
+            "top-level `curve: step` must not be rewritten to Auto's linear default"
+        );
+        assert_eq!(root_svg.svg(), scoped_svg.svg());
+
+        let themed = Renderer::builder()
+            .with_theme_preset(merman::theme::BuiltinPreset::Studio, None)
+            .build()
+            .unwrap();
+        let themed_scoped = themed.render_svg(&scoped).expect("themed scoped step");
+        let themed_root = themed.render_svg(&root).expect("themed root step");
+        assert_eq!(themed_root.svg(), themed_scoped.svg());
     }
 }

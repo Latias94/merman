@@ -2,11 +2,9 @@
 
 use crate::error::AsciiError;
 use crate::resource::ResourceContext;
-use crate::safe_text::{
-    BudgetedTextDocument, charge_text_layout, terminal_single_line_text_requires_normalization,
-};
-use crate::text::display_width_with_profile;
+use crate::safe_text::{SafeTextLine, charge_text_layout};
 use crate::{AsciiCharset, AsciiRenderOptions, Result};
+use merman_ascii_core::{AsciiColorRole as Role, canvas::Canvas, primitives::Glyphs};
 use merman_model::families::git_graph::GitGraphDiagramModel;
 use std::collections::HashMap;
 
@@ -61,7 +59,7 @@ struct Cell {
     directions: u8,
     horizontal: Owners,
     vertical: Owners,
-    label: Option<char>,
+
     node: usize,
     arrow: u8,
 }
@@ -71,7 +69,7 @@ impl Cell {
         directions: 0,
         horizontal: Owners([NONE; 2]),
         vertical: Owners([NONE; 2]),
-        label: None,
+
         node: NONE,
         arrow: 0,
     };
@@ -83,9 +81,6 @@ impl Cell {
     }
 
     fn glyph(self, charset: AsciiCharset) -> char {
-        if let Some(label) = self.label {
-            return label;
-        }
         if self.arrow != 0 {
             return match self.arrow {
                 LEFT => '<',
@@ -112,10 +107,10 @@ impl Cell {
             0 => ' ',
             1..=3 => '─',
             4 | 8 | 12 => '│',
-            5 => '┘',
-            6 => '└',
-            9 => '┐',
-            10 => '┌',
+            5 => '╯',
+            6 => '╰',
+            9 => '╮',
+            10 => '╭',
             7 => '┴',
             11 => '┬',
             13 => '┤',
@@ -129,6 +124,11 @@ pub(super) struct Tracks {
     cells: Vec<Cell>,
     width: usize,
     height: usize,
+    pitch: usize,
+    lanes: Vec<usize>,
+    labels: Vec<String>,
+    branches: Vec<String>,
+    margin: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -140,7 +140,7 @@ enum Direction {
 
 struct Coordinates {
     direction: Direction,
-    time_pitch: usize,
+    times: Vec<usize>,
     branch_pitch: usize,
     end: usize,
 }
@@ -155,13 +155,14 @@ impl Coordinates {
     }
 
     fn commit(&self, index: usize, lane: usize) -> (usize, usize) {
-        self.point(1 + index * self.time_pitch, lane * self.branch_pitch)
+        self.point(self.times[index], lane * self.branch_pitch)
     }
 }
 
 pub(super) fn plan(
     model: &GitGraphDiagramModel,
     config: &merman_model::MermaidConfig,
+    options: &AsciiRenderOptions,
     resources: &ResourceContext,
 ) -> Result<Admission> {
     // Preflight input-sized indexing before any allocation or hash work.
@@ -188,9 +189,7 @@ pub(super) fn plan(
         }
     }
     if model.commits.is_empty() {
-        return Ok(Admission::Records(
-            "no commits; complete branch records follow.",
-        ));
+        return Ok(Admission::Records("No commits"));
     }
     let direction = match model.direction.as_str() {
         "LR" => Direction::Lr,
@@ -290,39 +289,68 @@ pub(super) fn plan(
         latest[lane] = Some(child);
     }
 
-    let key_width = model.commits.len().to_string().len() + 1;
-    let branch_key_width = model.branches.len().to_string().len() + 1;
+    let mut times = Vec::new();
+    let mut time = 1;
+    let mut key_width = 1;
+    let mut branch_key_width = 1;
+    let mut labels = Vec::new();
+    let mut branches = Vec::new();
+    for branch in &model.branches {
+        let name =
+            SafeTextLine::try_from_raw(&branch.name, options.terminal_width_profile, resources)?;
+        branch_key_width = branch_key_width.max(name.width());
+        branches.push(name.as_str().to_owned());
+    }
+    for commit in &model.commits {
+        charge_text_layout(resources, &commit.id)?;
+        let mut text = commit.id.clone();
+        if !commit.message.is_empty()
+            && commit.message != commit.id
+            && !(commit.commit_type == 3 && commit.message.starts_with("merged branch "))
+        {
+            charge_text_layout(resources, &commit.message)?;
+            text.push_str("  ");
+            text.push_str(&commit.message);
+        }
+        for tag in &commit.tags {
+            charge_text_layout(resources, tag)?;
+            text.push_str(" [");
+            text.push_str(tag);
+            text.push(']');
+        }
+        if commit.commit_type == 4
+            && let Some(source) = commit.parents.get(1)
+        {
+            text.push_str(" from ");
+            text.push_str(source);
+        }
+        let name = SafeTextLine::try_from_raw(&text, options.terminal_width_profile, resources)?;
+        times.push(time);
+        time = resources.checked_grid_add(
+            time,
+            if matches!(direction, Direction::Lr) {
+                name.width() + 4
+            } else {
+                4
+            },
+        )?;
+        key_width = key_width.max(name.width());
+        labels.push(name.as_str().to_owned());
+    }
     let coords = Coordinates {
         direction,
-        time_pitch: if matches!(direction, Direction::Lr) {
-            key_width + 4
-        } else {
-            4
-        },
         branch_pitch: if matches!(direction, Direction::Lr) {
             3
         } else {
             key_width.max(branch_key_width) + 4
         },
-        end: resources.checked_grid_add(
-            1,
-            resources.checked_grid_mul(
-                model.commits.len() - 1,
-                if matches!(direction, Direction::Lr) {
-                    key_width + 4
-                } else {
-                    4
-                },
-            )?,
-        )?,
+        end: times[model.commits.len() - 1],
+        times,
     };
     let branch_end =
         resources.checked_grid_mul(model.branches.len().saturating_sub(1), coords.branch_pitch)?;
     let (width, height) = match direction {
-        Direction::Lr => (
-            resources.checked_grid_add(coords.end, key_width + 2)?,
-            resources.checked_grid_add(branch_end, 2)?,
-        ),
+        Direction::Lr => (time - 2, resources.checked_grid_add(branch_end, 2)?),
         _ => (
             resources.checked_grid_add(branch_end, key_width.max(branch_key_width) + 2)?,
             resources.checked_grid_add(coords.end, 5)?,
@@ -334,6 +362,15 @@ pub(super) fn plan(
     cells.resize(extent.cells(), Cell::EMPTY);
     let mut tracks = Tracks {
         cells,
+        pitch: coords.branch_pitch,
+        lanes: Vec::new(),
+        labels,
+        branches,
+        margin: if matches!(direction, Direction::Lr) {
+            branch_key_width + 2
+        } else {
+            0
+        },
         width,
         height,
     };
@@ -343,14 +380,14 @@ pub(super) fn plan(
         tracks.cells[y * width + x].node = index;
     }
     for (parent, child, fork) in edges {
-        let start_time = 1 + parent * coords.time_pitch;
-        let end_time = 1 + child * coords.time_pitch;
+        let start_time = coords.times[parent];
+        let end_time = coords.times[child];
         let source_lane = lanes[parent] * coords.branch_pitch;
         let target_lane = lanes[child] * coords.branch_pitch;
         let channel = if fork {
             start_time
                 + if matches!(direction, Direction::Lr) {
-                    key_width + 1
+                    coords.times[parent + 1] - start_time - 3
                 } else {
                     1
                 }
@@ -429,37 +466,8 @@ pub(super) fn plan(
                 "unknown custom commit appearance; numeric override is preserved.",
             ));
         }
-        node.label = Some(match commit.custom_type.unwrap_or(commit.commit_type) {
-            1 => 'X',
-            2 => '*',
-            3 => 'M',
-            4 => 'c',
-            _ => 'o',
-        });
-        let (label_x, label_y) = match direction {
-            Direction::Lr => (x + 1, y + 1),
-            _ => (x + 1, y + 2),
-        };
-        if !tracks.label(label_x, label_y, &format!("C{}", index + 1), resources)? {
-            return Ok(Admission::Records(
-                "commit labels would cover routes; complete records follow.",
-            ));
-        }
     }
-    if !matches!(direction, Direction::Lr) {
-        for lane in 0..model.branches.len() {
-            if !tracks.label(
-                lane * coords.branch_pitch,
-                0,
-                &format!("B{}", lane + 1),
-                resources,
-            )? {
-                return Ok(Admission::Records(
-                    "branch labels would cover routes; complete records follow.",
-                ));
-            }
-        }
-    }
+    tracks.lanes = lanes;
     Ok(Admission::Spatial(tracks))
 }
 
@@ -511,130 +519,72 @@ impl Tracks {
         Ok(true)
     }
 
-    fn label(
-        &mut self,
-        x: usize,
-        y: usize,
-        label: &str,
-        resources: &ResourceContext,
-    ) -> Result<bool> {
-        if y >= self.height || resources.checked_grid_add(x, label.len())? > self.width {
-            return Ok(false);
-        }
-        for (offset, ch) in label.chars().enumerate() {
-            resources.charge_layout_work(1)?;
-            let cell = &mut self.cells[y * self.width + x + offset];
-            if cell.directions != 0 || cell.label.is_some() || cell.node != NONE {
-                return Ok(false);
-            }
-            cell.label = Some(ch);
-        }
-        Ok(true)
-    }
-
-    pub(super) fn write(
+    pub(super) fn draw(
         &self,
         model: &GitGraphDiagramModel,
         options: &AsciiRenderOptions,
-        record_width: usize,
-        document: &mut BudgetedTextDocument,
-    ) -> Result<()> {
-        let vertical = model.direction != "LR";
-        document.push_wrapped_prefixed_line_with("", "  ", record_width, |line| {
-            line.write_fmt(format_args!(
-                "Git branch tracks ({}; {})",
-                model.direction,
-                match model.direction.as_str() {
-                    "BT" => "newest at top",
-                    "TB" => "oldest at top",
-                    _ => "oldest at left",
-                }
-            ))
-        })?;
+        resources: &ResourceContext,
+        execution: crate::operation::AsciiExecution<'_>,
+    ) -> Result<String> {
         let charset = options.structural_charset();
-        let branch_digits = model.branches.len().to_string().len();
-        let name_limit = record_width
-            .saturating_sub(self.width.saturating_add(branch_digits + 4))
-            .min(16);
-        let mut name_width = 0;
-        if !vertical {
-            for branch in &model.branches {
-                if let Some(width) =
-                    branch_label_width(&branch.name, name_limit, options, document.resources_mut())?
-                {
-                    name_width = name_width.max(width);
-                }
-            }
+        let glyphs = Glyphs::new(options);
+        let profile = options.terminal_width_profile;
+        let title = model
+            .title
+            .as_deref()
+            .map(|title| SafeTextLine::try_from_raw(title, profile, resources))
+            .transpose()?;
+        let top = usize::from(title.is_some());
+        let width = resources
+            .checked_grid_add(self.width, self.margin)?
+            .max(title.as_ref().map_or(0, SafeTextLine::width));
+        let height = self.height + top;
+        execution.admit_primary_extent(width, height, profile)?;
+        let mut canvas = Canvas::try_with_controlled_resources(width, height, profile, resources)?;
+        if let Some(title) = title {
+            canvas.write_text_role(0, 0, title.as_str(), Role::Title)?;
         }
-        for y in 0..self.height {
-            let row = &self.cells[y * self.width..(y + 1) * self.width];
-            let end = row
-                .iter()
-                .rposition(|cell| cell.directions != 0 || cell.label.is_some())
-                .map_or(0, |index| index + 1);
-            let name = if !vertical && y % 3 == 0 {
-                let name = model.branches[y / 3].name.as_str();
-                branch_label_width(name, name_limit, options, document.resources_mut())?
-                    .map(|width| (name, width))
+        for (index, name) in self.branches.iter().enumerate() {
+            let (x, y) = if self.margin > 0 {
+                (0, index * self.pitch)
             } else {
-                None
+                (index * self.pitch, 0)
             };
-            document.push_line_with(|line| {
-                if !vertical {
-                    if y % 3 == 0 {
-                        line.write_fmt(format_args!(
-                            "B{:<width$} ",
-                            y / 3 + 1,
-                            width = branch_digits
-                        ))?;
-                        if name_width > 0 {
-                            if let Some((name, _)) = name {
-                                line.push_str(name)?;
-                            }
-                            for _ in name.map_or(0, |(_, width)| width)..name_width {
-                                line.push_str(" ")?;
-                            }
-                            line.push_str(" ")?;
-                        }
-                    } else {
-                        for _ in
-                            0..branch_digits + 2 + if name_width > 0 { name_width + 1 } else { 0 }
-                        {
-                            line.push_str(" ")?;
+            canvas.write_text_role(x, top + y, name, Role::ChartSeries(index))?;
+        }
+        for (position, cell) in self.cells.iter().enumerate() {
+            let x = self.margin + position % self.width;
+            let y = top + position / self.width;
+            if cell.node != NONE {
+                let commit = &model.commits[cell.node];
+                let role = Role::ChartSeries(self.lanes[cell.node]);
+                let marker = match commit.custom_type.unwrap_or(commit.commit_type) {
+                    1 => {
+                        if charset == AsciiCharset::Ascii {
+                            'X'
+                        } else {
+                            '╳'
                         }
                     }
-                }
-                for cell in &row[..end] {
-                    line.write_fmt(format_args!("{}", cell.glyph(charset)))?;
-                }
-                Ok(())
-            })?;
+                    2 => glyphs.markers[4],
+                    3 => glyphs.markers[1],
+                    4 => glyphs.markers[2],
+                    _ => glyphs.markers[0],
+                };
+                canvas.try_set_role(x, y, marker, role)?;
+                let (dx, dy) = if self.margin > 0 { (1, 1) } else { (1, 2) };
+                canvas.write_text_role(x + dx, y + dy, &self.labels[cell.node], role)?;
+            } else if cell.directions != 0 {
+                let owner = cell.horizontal.0[0].min(cell.vertical.0[0]);
+                let role = self
+                    .lanes
+                    .get(owner)
+                    .map_or(Role::EdgeLine, |lane| Role::ChartSeries(*lane));
+                canvas.try_set_role(x, y, cell.glyph(charset), role)?;
+            }
         }
-        for text in [
-            "o normal; X reverse; * highlight; M merge; c cherry-pick.",
-            "Arrows point to the child commit; follow them backwards to its parents.",
-            "x / crossed diagonals = crossing, no join. Other junctions share ancestry.",
-            "C keys identify commits; B keys identify branches. Cherry-pick sources stay in records.",
-        ] {
-            document.push_wrapped_prefixed_line_with("", "  ", record_width, |line| {
-                line.push_str(text)
-            })?;
-        }
-        Ok(())
+        canvas.finish_with_options_with_execution(options, execution.with_trimmed_canvas())
     }
-}
-
-fn branch_label_width(
-    name: &str,
-    max: usize,
-    options: &AsciiRenderOptions,
-    resources: &ResourceContext,
-) -> Result<Option<usize>> {
-    if max == 0 || terminal_single_line_text_requires_normalization(name, resources)? {
-        return Ok(None);
-    }
-    let width = display_width_with_profile(name, options.terminal_width_profile);
-    Ok((width <= max).then_some(width))
 }
 
 fn reserved<T>(capacity: usize) -> Result<Vec<T>> {

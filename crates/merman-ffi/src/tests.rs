@@ -1379,6 +1379,7 @@ fn service_constructor_is_strict_while_basic_construction_remains_service_free()
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn empty_service_constructor_uses_the_same_engine_contract() {
     let api = api_table();
     let config = native_services_config(native_config(), &[]);
@@ -2742,6 +2743,7 @@ fn specialized_statuses_always_use_their_matching_error_kind() {
 }
 
 #[test]
+#[cfg(feature = "diagram-flowchart")]
 fn semantic_operation_uses_tokenized_engine_and_owned_results() {
     let api = api_table();
     let mut config_result = native_result();
@@ -3093,6 +3095,7 @@ fn native_svg_operation_rejects_the_geometry_only_resource_override() {
 
 #[cfg(all(
     feature = "svg",
+    feature = "parity-svg",
     not(feature = "layout-cytoscape"),
     not(feature = "layout-dagre"),
     not(feature = "layout-elk"),
@@ -3122,16 +3125,10 @@ fn ambient_render_dependencies_do_not_widen_the_native_c_owner_contract() {
     );
     unsafe { api.result_free.unwrap()(&mut config_result) };
 
-    let default_layout =
-        if !merman::svg::layout_elk_available() && merman::svg::layout_dagre_available() {
-            "layout-dagre"
-        } else {
-            "layout-elk"
-        };
     for (required_capabilities, source, rejected_capability) in [
         (
             &["layout-cytoscape"][..],
-            b"architecture-beta\n  service api(server)[API]".as_slice(),
+            b"---\nconfig:\n  layout: cose-bilkent\n---\narchitecture-beta\n  service api(server)[API]".as_slice(),
             "layout-cytoscape",
         ),
         (
@@ -3140,14 +3137,14 @@ fn ambient_render_dependencies_do_not_widen_the_native_c_owner_contract() {
             "layout-dagre",
         ),
         (
-            &[default_layout][..],
+            &["layout-elk"][..],
             b"---\nconfig:\n  layout: elk\n---\nflowchart TD\nA --> B".as_slice(),
-            default_layout,
+            "layout-elk",
         ),
         (
-            &[default_layout, "math"][..],
-            b"flowchart TD\nA[\"$$x^2$$\"] --> B".as_slice(),
-            default_layout,
+            &["layout-elk", "math"][..],
+            b"---\nconfig:\n  layout: elk\n---\nflowchart TD\nA[\"$$x^2$$\"] --> B".as_slice(),
+            "layout-elk",
         ),
     ] {
         for capability_id in required_capabilities {

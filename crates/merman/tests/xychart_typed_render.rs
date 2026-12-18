@@ -33,6 +33,7 @@ bar [1, 2]
 
 #[cfg(feature = "svg")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn xychart_renderer_renders_line_labels_and_axis_rotation() {
     let input = r#"%%{init: {"xyChart": {"xAxis": {"labelRotation": 45}}}}%%
 xychart
@@ -52,7 +53,8 @@ line [2 "low", 8 "high"]
                     ..Default::default()
                 },
                 ..Default::default()
-            },
+            }
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity),
         ))
         .expect("render svg");
     let merman::RenderOutput::Svg(Some(svg)) = output else {
@@ -97,6 +99,7 @@ fn native_xychart_bar_elevation_survives_export() {
                 environment,
                 ..Default::default()
             }
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
             .with_native_theme(ThemeSelection::compiled(theme)),
         ))
         .unwrap()

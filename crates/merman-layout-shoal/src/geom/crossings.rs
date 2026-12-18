@@ -209,6 +209,7 @@ pub(crate) struct CrossingSegment {
 }
 
 impl CrossingSegment {
+    #[cfg_attr(not(feature = "compound"), allow(dead_code))]
     pub(crate) fn endpoints(&self) -> [Point; 2] {
         [self.leg.start, self.leg.end]
     }

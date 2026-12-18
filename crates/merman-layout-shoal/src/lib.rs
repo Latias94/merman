@@ -1,5 +1,41 @@
 //! Standalone layout of measured directed graphs. Coordinates use the caller's drawing units.
 //!
+//! Merman 0.13 uses Shoal by default for 11 families including Flowchart, Agentflow, Class,
+//! State, ER, Requirement, Usecase, Swimlane, Architecture, C4 and Block. Set `layout: shoal`
+//! explicitly for layered Mindmaps or obstacle-aware EventModeling routes. Their defaults are
+//! `tidy-tree` and native routing, respectively.
+//!
+//! The `merman` features `layout-shoal` (full engine) and `layout-shoal-flat` (natural-width
+//! flat graphs) both work independently of SVG. Shoal now places competing labels together,
+//! anchors captions along curved edges and reduces crossings in crowded routes. See
+//! [ADR-0107](https://github.com/Latias94/merman/blob/main/docs/adr/0107-mermaid-13-alignment-and-shoal-default.md)
+//! and the [benchmarks](https://github.com/Latias94/merman/blob/main/docs/performance/2026-12-17-mermaid-v13-ga-and-shoal-default.md).
+//!
+//! The standalone low-level API in this crate remains experimental.
+//!
+//! # Lay out two measured nodes
+//!
+//! ```rust
+//! use merman_layout_shoal::{Direction, EdgeSpec, Graph, NodeId, NodeSpec, Options, Size, layout};
+//!
+//! let mut graph = Graph::default();
+//! graph.direction = Direction::Right;
+//! let size = Size { width: 96.0, height: 36.0 };
+//! graph.nodes.push(NodeSpec::new(size, 0));
+//! graph.nodes.push(NodeSpec::new(size, 1));
+//! let mut edge = EdgeSpec::new(NodeId(0).into(), NodeId(1).into());
+//! edge.end_marker.length = 8.0;
+//! graph.edges.push(edge);
+//!
+//! let result = layout(&graph, &Options::default()).unwrap();
+//! let drawing = &result.geometry;
+//! let source = drawing.nodes[0];
+//! assert_eq!(drawing.edges[0].points[0].x, source.x + source.width);
+//! assert_eq!(result.stats.components, 1);
+//! ```
+//!
+//! # Layout priorities
+//!
 //! Layout stages resolve aesthetic conflicts in priority order.
 //!
 //! | Priority | Owner | Rule |

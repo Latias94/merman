@@ -1112,11 +1112,11 @@ mod tests {
 
     #[cfg(all(feature = "all-diagrams", feature = "native-compact"))]
     #[test]
-    fn typed_compact_rejects_unsupported_families_without_falling_back() {
+    fn typed_compact_rejects_unsupported_gradients_without_falling_back() {
         use super::{DirectSvgRequest, OperationControl};
         use merman_bindings_core::SvgOutputProfileOption;
         let engine = wire::create_engine("{}").unwrap();
-        let source = "gantt\ndateFormat YYYY-MM-DD\nsection Work\nFirst :a, 2026-01-01, 1d";
+        let source = "---\nconfig:\n  sankey:\n    linkColor: gradient\n---\nsankey\nA,B,1";
         assert!(
             wire::execute_svg_typed(
                 &engine,

@@ -55,6 +55,16 @@ impl EventModelingStyle {
         self.native.as_ref()
     }
 
+    #[cfg(feature = "native-compact")]
+    pub(super) fn font_family_css(&self) -> &str {
+        &self.font_family_css
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub(super) fn font_size_css(&self) -> Option<&str> {
+        self.font_size_css.as_deref()
+    }
+
     pub(crate) fn write_stylesheet(
         &self,
         out: &mut impl std::fmt::Write,

@@ -176,7 +176,7 @@ fn small_and_typical_are_spatial_at_80_100_120_for_both_charsets_and_width_profi
     for (fixture, labels) in [
         (
             "small.mmd",
-            &["Customer", "Place order", "[actor]", "[use case]"][..],
+            &["Customer", "Place order", "/|\\", "/ \\"][..],
         ),
         (
             "typical.mmd",
@@ -186,7 +186,6 @@ fn small_and_typical_are_spatial_at_80_100_120_for_both_charsets_and_width_profi
                 "Check",
                 "Remember",
                 "Authentication",
-                "[package]",
                 "<<include>>",
                 "[business]",
                 "Human",
@@ -338,7 +337,7 @@ fn dense_strict_reports_a_valid_spatial_scene_or_an_accurate_routing_failure() {
                             );
                             assert_eq!(report.primary_overflowed, Some(true));
                             assert_eq!(report.lossiness, Lossiness::PresentationOnly);
-                            assert!(report.text.contains("E9:"), "{}", report.text);
+                            assert!(report.text.contains("Review"), "{}", report.text);
                         } else {
                             assert_eq!(report.outcome, AsciiOutputOutcome::Primary);
                             assert_eq!(report.projection, AsciiProjection::Diagrammatic);
@@ -430,11 +429,10 @@ fn node_metadata_notes_and_boundary_containment_survive_small_spatial_scenes() {
     )
     .unwrap();
     for label in [
-        "[actor: icon]",
+        "/|\\",
         "fa:user",
         "[stereotype]",
         "Human",
-        "[boundary]",
         "[note]",
         "Note text",
     ] {
@@ -496,20 +494,14 @@ fn empty_and_disconnected_boundaries_keep_their_own_frames() {
     )
     .unwrap();
     assert_eq!(report.outcome, AsciiOutputOutcome::Primary);
-    for label in [
-        "Empty scope",
-        "Full scope",
-        "Alpha",
-        "[boundary]",
-        "[package]",
-    ] {
+    for label in ["Empty scope", "Full scope", "Alpha"] {
         assert!(report.text.contains(label), "{label}:\n{}", report.text);
     }
     support::assert_rectangular_terminal_grid(&report.text);
 }
 
 #[test]
-fn width_fallback_is_complete_keyed_and_accurately_reported() {
+fn width_fallback_preserves_names_and_reports_its_extent() {
     let mut model = model(&support::local_semantic_input("usecase/typical.mmd"));
     model.nodes[0].label =
         "Customer with a deliberately long authored label that exceeds the fallback viewport"
@@ -552,31 +544,12 @@ fn width_fallback_is_complete_keyed_and_accurately_reported() {
             assert!(!report.emitted_overflowed);
             let collapsed = report.text.split_whitespace().collect::<String>();
             for expected in [
-                "N1[actor]id=\"User\"",
-                "N2parent:G1",
-                "G1members:[N2,N3]",
-                "E1:N1[open]--solidassociation--N2[point]",
-                "T1noteforN3",
-                "labelType:\"text\"",
-                "actorType:\"hollow\"",
-                "business:true",
-                "stereotype:\"Human\"",
-                "parentId:\"Auth\"",
-                "package:true",
-                "styles:[\"fill:red\"]",
-                "classes:[\"human\"]",
-                "explicitId:true",
-                "minlen:1",
-                "animate:true",
-                "animation:\"fast\"",
-                "labelType:\"markdown\"",
-                "title:\"Auth\\\"title\\\"\"",
-                "acc_title:\"Accessibletitle\"",
-                "acc_description:",
-                "class_defs:[{\"id\":\"human\",\"styles\":[\"color:blue\"]}]",
-                "sourceConfig:{}",
-                "json_nodes:[]",
-                "Request\\\"quoted\\\"\\nnext",
+                "User",
+                "Authentication",
+                "Login",
+                "Request",
+                "quoted",
+                "next",
             ] {
                 assert!(
                     collapsed.contains(expected),
@@ -1067,7 +1040,7 @@ json Data@{"rounded":9007199254740993,"negativeZero":-0,"large":1e20,"exponent":
 }
 
 #[test]
-fn json_table_width_fallback_appends_keys_and_preserves_raw_sidecars() {
+fn json_table_width_fallback_keeps_endpoints_and_labels() {
     let mut model = model(
         r#"usecase-beta
 json Data@{"z":"\ud800","payloadValue":1e400}
@@ -1082,7 +1055,7 @@ note for Action "Regular note"
     );
     model.json_nodes[0].classes.push("payload".into());
     model.json_nodes[0].styles.push("fill:red".into());
-    let serialized = serde_json::to_value(&model.json_nodes[0]).unwrap();
+
     for profile in [TerminalWidthProfile::Unicode, TerminalWidthProfile::Cjk] {
         let report = direct_report(
             &model,
@@ -1104,38 +1077,14 @@ note for Action "Regular note"
         assert!(report.primary_extent.unwrap().width > 24);
         assert!(!report.emitted_overflowed);
         let collapsed = report.text.split_whitespace().collect::<String>();
-        for expected in [
-            r#"N1[actor]id="User""#,
-            r#"N2[use-caseellipse]id="Action""#,
-            r#"N3[JSONtable]id="Data""#,
-            r#"N4[JSONtable]id="Empty""#,
-            "E1:N1[open]--solidassociation--N3[point]",
-            "E2:N3[open]--solidassociation--N2[point]",
-            "E3:N4[open]--solidassociation--N3[open]",
-            r#"label:"request""#,
-            "T1noteforN2",
-        ] {
+        for expected in ["User", "Action", "Data", "Empty", "request"] {
             assert!(
                 collapsed.contains(expected),
                 "missing {expected}:\n{}",
                 report.text
             );
         }
-        for field in [
-            "value",
-            "stringEncoding",
-            "propertyOrder",
-            "nonFiniteNumbers",
-            "classes",
-            "styles",
-        ] {
-            let expected = format!("{field}:{}", serialized[field]);
-            assert!(
-                collapsed.contains(&expected),
-                "missing {expected}:\n{}",
-                report.text
-            );
-        }
+        assert!(!collapsed.contains("sourceConfig"));
     }
 }
 

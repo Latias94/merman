@@ -317,6 +317,8 @@ fn renderer_from_config(
             cfg!(feature = "layout-dagre"),
         ),
         (RenderCapability::LayoutElk, cfg!(feature = "layout-elk")),
+        (RenderCapability::ParitySvg, cfg!(feature = "parity-svg")),
+        (RenderCapability::RoughSvg, cfg!(feature = "rough-svg")),
         (
             RenderCapability::LayoutGrid,
             crate::capabilities::layout_grid_available(),
@@ -360,18 +362,23 @@ fn renderer_from_config(
     if let Some(seed) = render.hand_drawn_seed {
         site_config.set_value("handDrawnSeed", serde_json::json!(seed));
     }
-    #[cfg(feature = "draw-list")]
     if let Some(backend) = &render.layout_backend {
         site_config.set_value("layout", serde_json::json!(backend));
     }
 
-    let renderer = merman::Renderer::new()
+    let legacy = render.compatibility_policy.is_mermaid_12();
+    let prefer_shoal = !legacy && render.layout_backend.is_none() && cfg!(feature = "layout-shoal");
+    let renderer = merman::Renderer::builder()
+        .with_prefer_shoal_layout(prefer_shoal)
+        .build()
+        .expect("default renderer configuration is valid")
         .with_presentation_engine(
             runtime.apply_engine(
                 MermaidEngine::new()
                     .with_site_config(SourcePresentationConfig::from_config(site_config)),
             ),
         )
+        .with_compatibility_policy(render.compatibility_policy)
         .with_parse_options(parse_options_for_resolved(parse))
         .with_resource_policy(*resources.input_policy());
     let svg_request = merman::SvgRequest {
@@ -389,17 +396,15 @@ fn renderer_from_config(
         output_profile: Default::default(),
     };
     let svg_request = match render.svg_profile {
-        crate::cli::SvgProfileKind::Parity => svg_request,
+        crate::cli::SvgProfileKind::Parity => {
+            svg_request.with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+        }
         crate::cli::SvgProfileKind::Compact => {
             svg_request.with_output_profile(merman::svg::SvgOutputProfile::NativeCompact)
         }
         crate::cli::SvgProfileKind::Auto => svg_request.with_auto_output_profile(),
     };
-    let svg_request = if render.fast {
-        svg_request.with_preferred_shoal_layout()
-    } else {
-        svg_request
-    };
+    let svg_request = svg_request.with_prefer_shoal_layout(prefer_shoal);
     ConfiguredRenderer {
         renderer,
         svg: svg_request,

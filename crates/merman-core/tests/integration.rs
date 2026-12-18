@@ -84,6 +84,9 @@ mod lean_input;
 #[path = "managed_semantic_json.rs"]
 mod managed_semantic_json;
 
+#[path = "mermaid_13_input.rs"]
+mod mermaid_13_input;
+
 #[path = "nesting_depth_limits.rs"]
 mod nesting_depth_limits;
 

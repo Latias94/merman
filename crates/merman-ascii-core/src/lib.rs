@@ -21,6 +21,10 @@ pub mod options;
 #[doc(hidden)]
 pub mod output;
 #[doc(hidden)]
+pub mod primitives;
+#[doc(hidden)]
+pub mod reading;
+#[doc(hidden)]
 pub mod resource;
 #[doc(hidden)]
 pub mod safe_text;

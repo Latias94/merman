@@ -42,7 +42,7 @@ fn role(value: &str) -> Option<&'static str> {
     Some(match value {
         "person" => "Person",
         "external_person" => "External person",
-        "system" => "System",
+        "system" => "Software System",
         "external_system" => "External system",
         "system_db" => "System DB",
         "external_system_db" => "External system DB",
@@ -74,8 +74,7 @@ pub fn render_c4_overview(
         let scene_resources = resources.scoped();
         let scene_execution = execution
             .with_render_ledger(&scene_resources)
-            .with_trimmed_canvas()
-            .with_viewport(AsciiViewportPolicy::unrestricted());
+            .with_trimmed_canvas();
         let mut layout = scene_execution.resource_context(&scene_resources, OperationPhase::Layout);
         Some(render_topology(
             model,
@@ -119,11 +118,11 @@ fn render_topology(
     resources.check(AsciiResourceLimitId::MaxOutputBytes, generated_bytes)?;
     resources.charge_layout_work(generated_bytes)?;
     reserve(&mut ids, count)?;
-    reserve(&mut headings, count)?;
+    reserve(&mut headings, model.shapes.len())?;
     for (index, shape) in model.shapes.iter().enumerate() {
         let id = format!("S{}", index + 1);
         headings.push(format!(
-            "{id} [{}]",
+            "[{}]",
             text(&shape.type_c4_shape)
                 .and_then(role)
                 .ok_or_else(invalid_projection)?
@@ -132,19 +131,54 @@ fn render_topology(
     }
     for index in 0..model.boundaries.len() {
         let id = format!("B{}", index + 1);
-        headings.push(id.clone());
         ids.push(id);
     }
-    let mut edge_labels = Vec::new();
-    reserve(&mut edge_labels, model.rels.len())?;
-    for index in 0..model.rels.len() {
-        // Complete captions, technologies and offsets are keyed below. Route keys keep dense
-        // row layouts readable without truncating, conflating, or dropping a relationship.
-        edge_labels.push(if model.c4_type == "C4Dynamic" {
-            format!("{}: E{}", index + 1, index + 1)
-        } else {
-            format!("E{}", index + 1)
-        });
+    let mut captions = crate::graph::positioned::EdgeCaptions::new(
+        options,
+        execution.max_width().unwrap_or(80),
+        resources,
+    )?;
+    let mut column_gap = pack::COLUMN_GAP;
+    for (index, relation) in model.rels.iter().enumerate() {
+        let caption = crate::safe_text::SafeTextLine::try_build(
+            options.terminal_width_profile,
+            resources,
+            |builder| {
+                if model.c4_type == "C4Dynamic" {
+                    builder.push_decimal(index + 1)?;
+                    builder.push_static(". ")?;
+                }
+                let mut separator = "";
+                for part in [
+                    text(&relation.label),
+                    relation.techn.as_ref().and_then(text),
+                    relation.descr.as_ref().and_then(text),
+                ]
+                .into_iter()
+                .flatten()
+                .filter(|part| !part.is_empty())
+                {
+                    builder.push_static(separator)?;
+                    builder.push_normalized(part)?;
+                    separator = " / ";
+                }
+                Ok(())
+            },
+        )?;
+        captions.push(caption.as_str(), 32, resources)?;
+        column_gap = column_gap.max(resources.checked_grid_add(
+            merman_ascii_core::primitives::width(captions.label(index), options),
+            5,
+        )?);
+    }
+    let mut counts = std::collections::HashMap::new();
+    counts
+        .try_reserve(model.shapes.len())
+        .map_err(|_| allocation_failed())?;
+    for shape in &model.shapes {
+        let label = text(&shape.label).ok_or_else(invalid_projection)?;
+        resources.charge_layout_work(label.len())?;
+        *counts.entry(label).or_insert(0usize) += 1;
     }
     let profile = options.terminal_width_profile;
     let mut plans = Vec::new();
@@ -157,21 +191,30 @@ fn render_topology(
         if hierarchy.hidden[index] {
             continue;
         }
-        let fragments = if index < model.shapes.len() {
-            let shape = &model.shapes[index];
+        let fragments = if let Some(shape) = model.shapes.get(index) {
+            let label = text(&shape.label).ok_or_else(invalid_projection)?;
             [
-                &headings[index][..],
-                text(&shape.label).ok_or_else(invalid_projection)?,
+                Some(label),
+                Some(headings[index].as_str()),
+                shape.techn.as_ref().and_then(text),
+                shape.descr.as_ref().and_then(text),
+                (counts[label] > 1).then_some(shape.alias.as_str()),
             ]
         } else {
             let boundary = &model.boundaries[index - model.shapes.len()];
             [
-                &headings[index][..],
-                text(&boundary.label).ok_or_else(invalid_projection)?,
+                text(&boundary.label),
+                boundary.descr.as_ref().and_then(text),
+                None,
+                None,
+                None,
             ]
         };
         let section = DeferredGraphLabelSectionPlan::try_joined_with_wrap(
-            fragments,
+            fragments
+                .into_iter()
+                .flatten()
+                .filter(|part| !part.is_empty()),
             None,
             Some(LABEL_WIDTH),
             FAMILY,
@@ -180,7 +223,7 @@ fn render_topology(
         )?
         .ok_or_else(invalid_projection)?;
         // PositionedGraph replays these prepared rows without a graph-wide wrapping policy.
-        let plan = DeferredGraphNodeLabelPlan::single(section, None, FAMILY, profile, resources)?;
+        let plan = DeferredGraphNodeLabelPlan::compact(section, FAMILY, profile, resources)?;
         admission.include_label(&plan, resources)?;
         admission.include_copy_work(resources.checked_work_mul(ids[index].len(), 2)?, resources)?;
         if index >= model.shapes.len() {
@@ -191,11 +234,12 @@ fn render_topology(
         }
         plans[index] = Some(plan);
     }
-    for (&(from, to), label) in hierarchy.endpoints.iter().zip(&edge_labels) {
+    for (index, &(from, to)) in hierarchy.endpoints.iter().enumerate() {
+        let label = captions.label(index);
         resources.charge_layout_work(1)?;
         admission.include_copy_work(ids[from].len(), resources)?;
         admission.include_copy_work(ids[to].len(), resources)?;
-        admission.include_copy_work(label.len(), resources)?;
+        admission.include_copy_work(key_width, resources)?;
         admission.include_edge_label(label, profile, resources)?;
     }
     admission.admit(resources)?;
@@ -241,10 +285,10 @@ fn render_topology(
         };
         graph.try_add_edge(
             PositionedEdge {
-                id: &edge_labels[index],
+                id: &format!("E{}", index + 1),
                 from: &ids[from],
                 to: &ids[to],
-                label: &edge_labels[index],
+                label: captions.label(index),
                 stroke: PositionedStroke::Normal,
                 start_marker,
                 end_marker,
@@ -252,9 +296,20 @@ fn render_topology(
             resources,
         )?;
     }
-    pack::pack(hierarchy, model.shapes.len(), &mut items, resources)?;
+    pack::pack(
+        hierarchy,
+        model.shapes.len(),
+        column_gap,
+        &mut items,
+        resources,
+    )?;
     pack::place(hierarchy, &mut items, &mut graph, resources)?;
-    graph.render(options, resources, execution)
+    let diagram = graph.render(
+        options,
+        resources,
+        execution.with_viewport(AsciiViewportPolicy::unrestricted()),
+    )?;
+    captions.finish(diagram, resources)
 }
 
 fn policy(options: &AsciiRenderOptions) -> GraphLayoutPolicy {

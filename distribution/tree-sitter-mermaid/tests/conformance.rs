@@ -149,7 +149,13 @@ fn representative_sources_cover_the_public_family_catalog() {
         actual.len(),
         "duplicate public family fixture"
     );
-    assert_eq!(actual, expected);
+    const NOT_YET_ADMITTED_PUBLIC_DIAGRAM_TYPES: &[&str] = &[];
+    let pending = NOT_YET_ADMITTED_PUBLIC_DIAGRAM_TYPES
+        .iter()
+        .copied()
+        .collect::<BTreeSet<_>>();
+    assert!(pending.is_subset(&expected));
+    assert_eq!(actual, expected.difference(&pending).copied().collect());
 
     let language: Language = LANGUAGE.into();
     let mut parser = Parser::new();

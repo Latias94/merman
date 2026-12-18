@@ -33,6 +33,8 @@ pub mod info;
 pub mod ishikawa;
 #[cfg(feature = "diagram-journey")]
 pub mod journey;
+#[cfg(feature = "diagram-json")]
+pub mod json;
 #[cfg(feature = "diagram-kanban")]
 pub mod kanban;
 #[cfg(feature = "diagram-mindmap")]

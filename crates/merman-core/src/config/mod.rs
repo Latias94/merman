@@ -12,6 +12,7 @@ use std::collections::HashSet;
 #[cfg(feature = "lean-presentation")]
 mod appearance;
 mod appearance_selection;
+pub(crate) mod compatibility;
 mod resolution;
 mod site_security;
 mod site_state;

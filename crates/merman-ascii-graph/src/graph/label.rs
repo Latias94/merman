@@ -837,7 +837,7 @@ impl<'a> DeferredGraphNodeLabelPlan<'a> {
     }
 
     /// Dense body rows share one text-block origin; the title remains centered above its divider.
-    #[cfg(feature = "diagram-usecase")]
+    #[cfg(any(feature = "diagram-usecase", feature = "diagram-requirement"))]
     pub(crate) fn table(
         primary: DeferredGraphLabelSectionPlan<'a>,
         secondary: DeferredGraphLabelSectionPlan<'a>,
@@ -852,6 +852,18 @@ impl<'a> DeferredGraphNodeLabelPlan<'a> {
         sections.push(secondary);
         let mut plan =
             Self::table_sections(primary, sections, diagram_type, width_profile, resources)?;
+        plan.left_align_header = false;
+        Ok(plan)
+    }
+
+    pub(crate) fn compact(
+        title: DeferredGraphLabelSectionPlan<'a>,
+        diagram_type: &'static str,
+        width_profile: TerminalWidthProfile,
+        resources: &ResourceContext,
+    ) -> crate::Result<Self> {
+        let mut plan =
+            Self::table_sections(title, Vec::new(), diagram_type, width_profile, resources)?;
         plan.left_align_header = false;
         Ok(plan)
     }

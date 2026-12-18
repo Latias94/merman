@@ -5,6 +5,8 @@ use merman_render_core::{Result, resources::OperationWorkMeter};
 use merman_theme_contract::v2::{Color, FamilyTheme};
 use std::sync::Arc;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod config;
 mod css;
 mod layout;
@@ -12,6 +14,8 @@ mod model;
 mod svg;
 mod theme;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_sankey_compact_scene;
 pub use model::{SankeyDiagramLayout, SankeyLinkLayout, SankeyNodeLayout};
 pub use svg::render_sankey_diagram_svg;
 pub use theme::SankeyStyle;

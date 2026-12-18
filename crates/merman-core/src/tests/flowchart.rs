@@ -3838,7 +3838,8 @@ fn parse_diagram_flowchart_subgraph_id_ignores_repeated_separator_whitespace() {
 
 #[test]
 fn parse_diagram_flowchart_nameless_subgraph_is_rejected_like_mermaid_12() {
-    let engine = MermaidEngine::new();
+    let engine =
+        MermaidEngine::new().with_compatibility_policy(crate::CompatibilityPolicy::Mermaid12);
     for text in [
         "graph TD;subgraph   \nA-->B\nend;",
         "flowchart LR\n  subgraph\n    A --> B\n  end\n",

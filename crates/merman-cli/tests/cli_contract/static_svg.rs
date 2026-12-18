@@ -11,7 +11,16 @@ const BLUE_PIXEL: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYPgPAAEDAQAIicLsAAAAAElFTkSuQmCC";
 
 fn render(format: &str, extra: &[&str], source: &str) -> Output {
-    let mut args = vec!["render", "-", "--format", format, "--output", "-"];
+    let mut args = vec![
+        "render",
+        "--svg-profile",
+        "parity",
+        "-",
+        "--format",
+        format,
+        "--output",
+        "-",
+    ];
     args.extend(extra);
     run_with_stdin(&args, source)
 }
@@ -31,7 +40,17 @@ fn static_svg_is_explicit_and_mmdc_retains_the_full_palette() {
     let optimized =
         String::from_utf8(success(render("svg", &["--svg-pipeline", "static"], FLAT))).unwrap();
     let mmdc = String::from_utf8(success(run_with_stdin(
-        &["mmdc", "-i", "-", "-e", "svg", "-o", "-"],
+        &[
+            "mmdc",
+            "--svg-profile",
+            "parity",
+            "-i",
+            "-",
+            "-e",
+            "svg",
+            "-o",
+            "-",
+        ],
         FLAT,
     )))
     .unwrap();
@@ -83,7 +102,17 @@ fn native_cli_encoders_default_to_static_generation() {
     {
         let full = run_with_stdin(
             &[
-                "mmdc", "-i", "-", "-e", "png", "-o", "-", limits[0], limits[1],
+                "mmdc",
+                "--svg-profile",
+                "parity",
+                "-i",
+                "-",
+                "-e",
+                "png",
+                "-o",
+                "-",
+                limits[0],
+                limits[1],
             ],
             FLAT,
         );

@@ -198,6 +198,8 @@ pub fn model_complexity_from_render_model(model: &RenderSemanticModel) -> ModelC
         RenderSemanticModel::GitGraph(model) => ModelComplexity::from_serializable(model),
         #[cfg(feature = "diagram-tree-view")]
         RenderSemanticModel::TreeView(model) => ModelComplexity::from_serializable(model),
+        #[cfg(feature = "diagram-json")]
+        RenderSemanticModel::Json(model) => model.model_complexity(),
         #[cfg(feature = "diagram-ishikawa")]
         RenderSemanticModel::Ishikawa(model) => {
             IshikawaComplexity::from_model(model).as_model_complexity()

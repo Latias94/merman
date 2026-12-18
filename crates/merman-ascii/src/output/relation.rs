@@ -5,15 +5,161 @@
 //! derived topology cache are omitted; custom vocabulary tables, nondefault properties, and
 //! authored source configuration remain disclosed.
 
+#[cfg(feature = "diagram-class")]
+pub(crate) mod class {
+    use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+    pub(crate) fn render_primary(
+        model: &merman_model::families::class::ClassTopologyView<'_>,
+        ctx: FamilyContext<'_>,
+    ) -> crate::Result<RenderedPrimary> {
+        let options = &ctx.policies.options;
+
+        merman_ascii_graph::render_class_diagram_with_execution(model, options, ctx.execution)
+            .map(RenderedPrimary::diagrammatic)
+    }
+
+    pub(crate) fn render_fallback(
+        model: &merman_model::families::class::ClassTopologyView<'_>,
+        ctx: FallbackContext<'_>,
+    ) -> crate::Result<String> {
+        let mut doc = ctx.reading()?;
+        let source = model.model();
+        for (id, class) in &source.classes {
+            doc.line(id)?;
+            if class.text != *id {
+                doc.indented(1, &class.text)?;
+            }
+            for member in class.members.iter().chain(&class.methods) {
+                doc.indented(
+                    1,
+                    if member.display_text.is_empty() {
+                        &member.id
+                    } else {
+                        &member.display_text
+                    },
+                )?;
+            }
+        }
+        for note in &source.notes {
+            doc.line(&note.text)?;
+        }
+        for edge in &source.relations {
+            let start = super::class_marker(edge.relation.type1, &source.constants);
+            let end = super::class_marker(edge.relation.type2, &source.constants);
+            let stroke = if edge.relation.line_type == source.constants.line_type.dotted_line {
+                ".."
+            } else {
+                "--"
+            };
+            let mut parts = vec![edge.id1.clone()];
+            if let Some(value) = edge
+                .relation_title_1
+                .as_deref()
+                .filter(|value| !value.is_empty())
+            {
+                parts.push(format!("{value:?}"));
+            }
+            if start != "none" {
+                parts.push(format!("[{start}]"));
+            }
+            parts.push(stroke.to_owned());
+            if end != "none" {
+                parts.push(format!("[{end}]"));
+            }
+            if let Some(value) = edge
+                .relation_title_2
+                .as_deref()
+                .filter(|value| !value.is_empty())
+            {
+                parts.push(format!("{value:?}"));
+            }
+            if edge.title.is_empty() {
+                parts.push(edge.id2.clone());
+            } else {
+                parts.push(format!("{}: {}", edge.id2, edge.title));
+            }
+            doc.line(&parts.join(" "))?;
+        }
+        doc.finish()
+    }
+}
+
+#[cfg(feature = "diagram-er")]
+pub(crate) mod er {
+    use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
+
+    pub(crate) fn render_primary(
+        model: &merman_model::families::er::ErDiagramModel,
+        ctx: FamilyContext<'_>,
+    ) -> crate::Result<RenderedPrimary> {
+        let options = &ctx.policies.options;
+
+        merman_ascii_graph::render_er_diagram_with_execution(model, options, ctx.execution)
+            .map(RenderedPrimary::diagrammatic)
+    }
+
+    pub(crate) fn render_fallback(
+        model: &merman_model::families::er::ErDiagramModel,
+        ctx: FallbackContext<'_>,
+    ) -> crate::Result<String> {
+        let mut doc = ctx.reading()?;
+        let mut names = std::collections::HashMap::new();
+        for (id, entity) in &model.entities {
+            names.insert(&entity.id, id);
+            doc.line(id)?;
+            if !entity.alias.is_empty() {
+                doc.indented(1, &entity.alias)?;
+            }
+            for attribute in &entity.attributes {
+                doc.indented(
+                    1,
+                    &format!(
+                        "{} {} {} {}",
+                        attribute.ty,
+                        attribute.name,
+                        attribute.keys.join(", "),
+                        attribute.comment
+                    ),
+                )?;
+            }
+        }
+        for edge in &model.relationships {
+            let from = names.get(&edge.entity_a).copied().unwrap_or(&edge.entity_a);
+            let to = names.get(&edge.entity_b).copied().unwrap_or(&edge.entity_b);
+            let left = super::er_cardinality(&edge.rel_spec.card_b).0;
+            let right = super::er_cardinality(&edge.rel_spec.card_a).0;
+            let stroke = if edge.rel_spec.rel_type == "NON_IDENTIFYING" {
+                ".."
+            } else {
+                "--"
+            };
+            doc.line(&format!(
+                "{from} {left}{stroke}{right} {to}: {}",
+                edge.role_a
+            ))?;
+        }
+        doc.finish()
+    }
+}
+
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(test)]
+use super::Result;
+#[cfg(test)]
 use super::record::{
     RecordPart, RecordWriter, SemanticRecordWriter, write_plain_record, write_record,
 };
-use super::{AsciiDiagram, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
+#[cfg(test)]
 use std::collections::BTreeMap;
 
+#[cfg(test)]
 type Identities<'a> = BTreeMap<&'a str, &'a str>;
 
+#[cfg(test)]
 pub(super) fn write_if_relation(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -30,6 +176,7 @@ pub(super) fn write_if_relation(
 }
 
 #[cfg(feature = "diagram-class")]
+#[cfg(test)]
 fn write_class(
     view: &merman_model::families::class::ClassTopologyView<'_>,
     source: AsciiSourceContext<'_>,
@@ -309,6 +456,7 @@ fn write_class(
 }
 
 #[cfg(feature = "diagram-class")]
+#[cfg(test)]
 fn default_class_constants() -> merman_model::families::class::ClassConstants {
     use merman_model::families::class::{
         ClassConstants, ClassLineTypeConstants, ClassRelationTypeConstants, LINE_DOTTED,
@@ -346,6 +494,7 @@ fn class_marker(marker: i32, constants: &merman_model::families::class::ClassCon
 }
 
 #[cfg(feature = "diagram-class")]
+#[cfg(test)]
 fn write_class_target(
     scope: &str,
     id: &str,
@@ -364,6 +513,7 @@ fn write_class_target(
 }
 
 #[cfg(feature = "diagram-class")]
+#[cfg(test)]
 fn class_reference(
     id: &str,
     identities: &Identities<'_>,
@@ -375,6 +525,7 @@ fn class_reference(
 }
 
 #[cfg(feature = "diagram-er")]
+#[cfg(test)]
 fn write_er(
     model: &merman_model::families::er::ErDiagramModel,
     source: AsciiSourceContext<'_>,
@@ -579,6 +730,7 @@ fn er_cardinality(value: &str) -> (&str, bool) {
     }
 }
 
+#[cfg(test)]
 fn quoted(scope: &str, text: &str, lines: &mut SemanticRecordWriter<'_>) -> Result<()> {
     write_record(
         &[
@@ -589,6 +741,7 @@ fn quoted(scope: &str, text: &str, lines: &mut SemanticRecordWriter<'_>) -> Resu
     )
 }
 
+#[cfg(test)]
 fn reference(
     id: &str,
     identities: &Identities<'_>,
@@ -602,6 +755,7 @@ fn reference(
 }
 
 #[cfg(feature = "diagram-class")]
+#[cfg(test)]
 fn write_reference_line(
     scope: &str,
     label: &str,
@@ -615,6 +769,7 @@ fn write_reference_line(
     record.finish()
 }
 
+#[cfg(test)]
 fn write_reference_list(
     scope: &str,
     label: &str,

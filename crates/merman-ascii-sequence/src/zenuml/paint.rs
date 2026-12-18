@@ -146,9 +146,15 @@ pub(super) fn render(
             &chars,
             resources,
         )?;
+        canvas.try_set_role(
+            participant.center,
+            bottom,
+            if chars.h == '-' { '+' } else { '┬' },
+            AsciiColorRole::SequenceLifeline,
+        )?;
         paint_label(
             &mut canvas,
-            left + 1,
+            participant.center - participant.label.width / 2,
             participant.top + 1,
             &participant.label,
             options,
@@ -318,7 +324,7 @@ fn arrow(
     resources: &ResourceContext,
 ) -> Result<()> {
     let stroke = if matches!(kind, ArrowKind::Return) {
-        '.'
+        if chars.h == '-' { '.' } else { '┈' }
     } else {
         chars.h
     };
@@ -343,7 +349,7 @@ fn arrow(
         (_, false) => chars.left,
     };
     strokes::arrowhead(to, tip, None, |column, glyph| {
-        canvas.try_set(column, tip_row, glyph)
+        canvas.try_set_role(column, tip_row, glyph, AsciiColorRole::EdgeArrow)
     })
 }
 
@@ -386,7 +392,7 @@ fn rectangle(
         left..=right,
         top..=bottom,
         [chars.tl, chars.tr, chars.bl, chars.br],
-        |column, row, glyph| canvas.try_set(column, row, glyph),
+        |column, row, glyph| canvas.try_set_role(column, row, glyph, AsciiColorRole::NodeBorder),
     )
 }
 
@@ -406,7 +412,7 @@ fn horizontal(
         if x % 64 == 0 {
             resources.checkpoint()?;
         }
-        canvas.try_set(x, y, glyph)
+        canvas.try_set_role(x, y, glyph, AsciiColorRole::EdgeLine)
     })
 }
 
@@ -426,6 +432,15 @@ fn vertical(
         if y % 64 == 0 {
             resources.checkpoint()?;
         }
-        canvas.try_set(x, y, glyph)
+        canvas.try_set_role(
+            x,
+            y,
+            glyph,
+            if matches!(glyph, '#' | '┃') {
+                AsciiColorRole::SequenceActivation
+            } else {
+                AsciiColorRole::SequenceLifeline
+            },
+        )
     })
 }

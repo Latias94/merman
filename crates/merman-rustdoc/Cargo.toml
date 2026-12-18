@@ -35,6 +35,7 @@ all-diagrams = [
     "diagram-info",
     "diagram-ishikawa",
     "diagram-journey",
+    "diagram-json",
     "diagram-kanban",
     "diagram-mindmap",
     "diagram-packet",
@@ -71,6 +72,7 @@ diagram-git-graph = ["merman?/diagram-git-graph"]
 diagram-info = ["merman?/diagram-info"]
 diagram-ishikawa = ["merman?/diagram-ishikawa"]
 diagram-journey = ["merman?/diagram-journey"]
+diagram-json = ["merman?/diagram-json"]
 diagram-kanban = ["merman?/diagram-kanban"]
 diagram-mindmap = ["merman?/diagram-mindmap"]
 diagram-packet = ["merman?/diagram-packet"]
@@ -90,7 +92,10 @@ diagram-venn = ["merman?/diagram-venn"]
 diagram-wardley = ["merman?/diagram-wardley"]
 diagram-xychart = ["merman?/diagram-xychart"]
 diagram-zenuml = ["merman?/diagram-zenuml"]
-default = ["all-diagrams", "svg", "layout-cytoscape", "layout-dagre", "layout-elk"]
+default = ["all-diagrams", "svg", "layout-shoal", "native-compact"]
+native-compact = ["svg", "merman/native-compact", "merman/svg-inline-contract"]
+parity-svg = ["svg", "merman/parity-svg"]
+rough-svg = ["svg", "merman/rough-svg"]
 svg = [
     "dep:merman",
     "dep:proc-macro2",
@@ -104,10 +109,8 @@ svg = [
 layout-cytoscape = ["svg", "merman/layout-cytoscape"]
 layout-dagre = ["svg", "merman/layout-dagre"]
 layout-elk = ["svg", "merman/layout-elk"]
+layout-shoal = ["svg", "merman/layout-shoal"]
 math = ["svg", "merman/math"]
-# Convenience output/layout bundles; mathematical labels require explicit `math`.
-complete-svg = ["svg", "layout-cytoscape", "layout-dagre"]
-complete-svg-elk = ["complete-svg", "layout-elk"]
 
 [dependencies]
 merman = { workspace = true, default-features = false, optional = true }
@@ -120,7 +123,7 @@ syn = { workspace = true, optional = true }
 
 [[test]]
 name = "attribute_macro"
-required-features = ["svg", "diagram-flowchart", "layout-dagre"]
+required-features = ["svg", "diagram-flowchart", "layout-dagre", "parity-svg"]
 
 [[test]]
 name = "complete_svg_e2e"

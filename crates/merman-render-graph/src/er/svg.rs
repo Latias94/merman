@@ -11,6 +11,7 @@ use merman_model::{
     families::er::{ErDiagramModel, ErEntity, ErRelationship, ErSubgraph},
     presentation::PresentationConfig,
 };
+use merman_render_core::rough_svg::RoughRandomness;
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::route_paint::CanonicalPaintScratch;
 use merman_render_core::svg_edge_parity::edge_path::PaintedShaft;
@@ -34,7 +35,6 @@ use merman_render_core::{
     xml::{escape_attr, escape_attr_display, escape_xml},
 };
 use merman_theme_contract::v2::{Color, EdgeStyle};
-use roughr::core::RoughRandomness;
 
 use super::labels::ErEntityMeasure;
 use super::{
@@ -52,7 +52,7 @@ use relationship_ink::{CASING_OUTSET, RelationshipInk};
 pub(super) mod compact;
 #[cfg(feature = "layout-grid")]
 mod grid;
-#[cfg(feature = "layout-shoal")]
+#[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
 mod hand_drawn;
 #[cfg(feature = "layout-layered")]
 mod layered;
@@ -219,7 +219,8 @@ struct ErSubgraphRenderContext<'a> {
     swimlane_html_labels: bool,
     synthetic_color_ordinal: usize,
     work_meter: &'a OperationWorkMeter,
-    rough_randomness: &'a roughr::core::RoughRandomness,
+    #[cfg(feature = "rough-svg")]
+    rough_randomness: &'a RoughRandomness,
 }
 
 fn cluster_rect(cluster: &LayoutCluster, context: ErSubgraphRenderContext<'_>) -> kurbo::Rect {
@@ -616,6 +617,7 @@ fn er_edge_dom_id(edge_id: &str, relationships: &[ErRelationship]) -> String {
 struct RoughRectBorderPath {
     path: String,
     fill_path: String,
+    #[cfg(feature = "rough-svg")]
     coordinates: [String; 4],
     ryu: ryu_js::Buffer,
 }
@@ -662,14 +664,14 @@ impl RoughRectBorderPath {
         &self.fill_path
     }
 
-    fn path_d(
-        &mut self,
-        randomness: &roughr::core::RoughRandomness,
-        x0: f64,
-        y0: f64,
-        x1: f64,
-        y1: f64,
-    ) -> &str {
+    #[cfg(not(feature = "rough-svg"))]
+    fn path_d(&mut self, _: &RoughRandomness, x0: f64, y0: f64, x1: f64, y1: f64) -> &str {
+        self.path = crate::rect_path(x0, y0, x1 - x0, y1 - y0);
+        &self.path
+    }
+
+    #[cfg(feature = "rough-svg")]
+    fn path_d(&mut self, randomness: &RoughRandomness, x0: f64, y0: f64, x1: f64, y1: f64) -> &str {
         let w = (x1 - x0).max(0.0);
         let h = (y1 - y0).max(0.0);
         let x2 = x0 + w;
@@ -840,6 +842,10 @@ fn paint_er(
     let native = binding.native.as_ref();
     let sketch = native.is_some_and(|style| style.edge_style == EdgeStyle::Sketch);
     let er_render_settings = &binding.render_settings;
+    crate::require_rough_svg(
+        diagram_type,
+        er_render_settings.diagram_look == "handDrawn" || sketch,
+    )?;
     #[cfg(feature = "layout-shoal")]
     let canonical_routes = match options.route {
         ErSvgRoute::Canonical(painter) => Some(painter),
@@ -1167,6 +1173,7 @@ fn paint_er(
         swimlane_html_labels,
         synthetic_color_ordinal: nodes.iter().filter(|node| !node.is_cluster).count(),
         work_meter: options.work_meter,
+        #[cfg(feature = "rough-svg")]
         rough_randomness: hand_drawn_seed,
     };
 
@@ -1425,13 +1432,14 @@ fn paint_er(
                 #[cfg(feature = "layout-grid")]
                 let fallback_path = || grid_path.unwrap_or_else(fallback_path);
                 #[cfg(feature = "layout-layered")]
-                let mut d = match layered_route {
+                let d = match layered_route {
                     Some((route, curve)) => layered::shaft(route, curve, options.work_meter)?,
                     None => fallback_path(),
                 };
                 #[cfg(not(feature = "layout-layered"))]
-                let mut d = fallback_path();
-                if let Some(native) = native.filter(|_| sketch && !d.is_empty()) {
+                let d = fallback_path();
+                #[cfg(feature = "rough-svg")]
+                let d = if let Some(native) = native.filter(|_| sketch && !d.is_empty()) {
                     let [start, end] =
                         [e.start_marker.as_deref(), e.end_marker.as_deref()].map(|marker| {
                             super::markers::er_compatibility_sketch_marker(
@@ -1440,7 +1448,7 @@ fn paint_er(
                                 native.connector_width,
                             )
                         });
-                    d = merman_render_core::rough_svg::constrained_rough_edge_path(
+                    let d = merman_render_core::rough_svg::constrained_rough_edge_path(
                         &d,
                         (start, end),
                         options.work_meter,
@@ -1454,7 +1462,10 @@ fn paint_er(
                         content_bounds.max_x = content_bounds.max_x.max(bounds.max_x + outset);
                         content_bounds.max_y = content_bounds.max_y.max(bounds.max_y + outset);
                     }
-                }
+                    d
+                } else {
+                    d
+                };
                 break 'path (d, points);
             };
             if svg_output {
@@ -1475,7 +1486,7 @@ fn paint_er(
             }
             let _ = shifted;
             let hopped_d = hop_paths.get(e.id.as_str()).map(String::as_str);
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
             let rough_centerline = paint_scratch
                 .route
                 .take_rough_centerline()
@@ -1763,7 +1774,7 @@ fn paint_er(
                 points_base64,
                 escape_attr(data_look)
             );
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
             let _ = write!(
                 &mut out,
                 "{}",
@@ -2175,7 +2186,7 @@ fn paint_er(
         let oy = -h / 2.0;
         let node_rect = kurbo::Rect::new(ox, oy, ox + w, oy + h);
         let radius = native.map_or(0.0, |style| style.radius);
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
         let randomness = hand_drawn.then(|| {
             merman_render_core::rough_svg::element_randomness(
                 hand_drawn_seed,
@@ -2183,19 +2194,19 @@ fn paint_er(
                 (ordinal as u64).to_le_bytes(),
             )
         });
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
         let drawing = randomness.as_ref().map(|randomness| hand_drawn::HandDrawn {
             work_meter: options.work_meter,
             randomness,
         });
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
         let outline = drawing
             .as_ref()
             .map(|draw| draw.outline(node_rect, radius))
             .transpose()?;
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
         let has_rough_outline = outline.is_some();
-        #[cfg(not(feature = "layout-shoal"))]
+        #[cfg(not(all(feature = "layout-shoal", feature = "rough-svg")))]
         let has_rough_outline = false;
         #[cfg(feature = "layout-shoal")]
         if has_rough_outline
@@ -2203,6 +2214,9 @@ fn paint_er(
         {
             let default_width = native.map_or(1.3, |style| style.border_width);
             let stroke_width = measure.stroke_width(default_width);
+            #[cfg(not(feature = "rough-svg"))]
+            let (rect, factor) = (node_rect, 0.5);
+            #[cfg(feature = "rough-svg")]
             let (rect, factor) = outline.as_ref().map_or((node_rect, 0.5), |outline| {
                 (outline.bounds, std::f64::consts::FRAC_1_SQRT_2)
             });
@@ -2272,7 +2286,7 @@ fn paint_er(
 
         if entity.attributes.is_empty() {
             let rect_style_attr = &visual.rect_style_attr;
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
             if let Some(outline) = &outline {
                 let _ = write!(
                     &mut out,
@@ -2397,7 +2411,7 @@ fn paint_er(
             let (left, top, width, height, radius) =
                 (fmt(ox), fmt(oy), fmt(w), fmt(h), fmt(radius));
             let fill_bounds = node_rect;
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
             let fill_bounds = outline
                 .as_ref()
                 .map_or(fill_bounds, |outline| fill_bounds.union(outline.bounds));
@@ -2442,7 +2456,7 @@ fn paint_er(
             out.push_str(">");
             // Keep the header and row fills disjoint for alpha compositing.
             let _ = write!(&mut out, r#"<defs><clipPath id="{clip_id}">"#);
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
             if let Some(outline) = &outline {
                 let _ = write!(&mut out, r#"<path d="{}"/>"#, escape_attr(&outline.d));
             }
@@ -2516,7 +2530,7 @@ fn paint_er(
                 escape_attr(dash),
                 opacity_css("stroke-opacity"),
             );
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
             if let (Some(draw), Some(outline)) = (&drawing, &outline) {
                 let outline_class = if native.is_some() {
                     "er-native-outline"
@@ -2760,7 +2774,7 @@ fn paint_er(
         fn write_divider_group(
             out: &mut impl SvgOutput,
             rough_border: &mut RoughRectBorderPath,
-            hand_drawn_seed: &roughr::core::RoughRandomness,
+            hand_drawn_seed: &RoughRandomness,
             x0: f64,
             y0: f64,
             x1: f64,

@@ -1,20 +1,24 @@
 //! Flowchart v2 datastore shape.
 
-use merman_render_core::{
-    number_format::canonical_number as fmt,
-    rough_svg::paths::{
-        RoughGeometryTarget, roughjs_hand_drawn_line_path, roughjs_paths_for_hand_drawn_rect,
-        roughjs_prepare_hand_drawn_line_path, roughjs_prepare_paths_for_hand_drawn_rect,
-    },
-    svg_output::SvgOutput,
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::{
+    RoughGeometryTarget, roughjs_hand_drawn_line_path, roughjs_paths_for_hand_drawn_rect,
+    roughjs_prepare_hand_drawn_line_path, roughjs_prepare_paths_for_hand_drawn_rect,
 };
+use merman_render_core::{number_format::canonical_number as fmt, svg_output::SvgOutput};
 
-use super::{NodeBodyGeometry, NodeBodySvg, escape_attr};
+#[cfg(feature = "rough-svg")]
+use super::NodeBodyGeometry;
+use super::{NodeBodySvg, escape_attr};
 
-pub fn write_datastore(out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>) {
+pub fn write_datastore(
+    out: &mut impl SvgOutput,
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_mut))] mut body: NodeBodySvg<'_>,
+) {
     let w = body.geometry.width.max(1.0);
     let h = body.geometry.height.max(1.0);
 
+    #[cfg(feature = "rough-svg")]
     if body.geometry.hand_drawn {
         let rough_paths = body.timed_rough(|geometry| {
             let (fill_d, _) = roughjs_paths_for_hand_drawn_rect(
@@ -83,6 +87,7 @@ pub fn write_datastore(out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>) {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 pub fn advance_datastore(geometry: NodeBodyGeometry<'_>) {
     if !geometry.hand_drawn {
         return;

@@ -152,7 +152,8 @@ fn mindmap_requires_math(model: &diagrams::mindmap::MindmapDiagramRenderModel) -
         .any(crate::math::contains_delimited_math)
 }
 
-pub(super) fn parsed_render_requires_math(parsed: &PresentationDiagram) -> bool {
+#[doc(hidden)]
+pub fn parsed_render_requires_math(parsed: &PresentationDiagram) -> bool {
     match parsed.model() {
         #[cfg(feature = "diagram-usecase")]
         RenderSemanticModel::Usecase(model) => {
@@ -280,6 +281,7 @@ pub fn supports_diagram_type(diagram_type: &str) -> bool {
         Some("block") => cfg!(feature = "diagram-block"),
         Some("eventmodeling") => cfg!(feature = "diagram-event-modeling"),
         Some("treeView") => cfg!(feature = "diagram-tree-view"),
+        Some("json") => cfg!(feature = "diagram-json"),
         Some("radar") => cfg!(feature = "diagram-radar"),
         Some("ishikawa") => cfg!(feature = "diagram-ishikawa"),
         Some("treemap") => cfg!(feature = "diagram-treemap"),
@@ -330,7 +332,12 @@ fn supported_layout_adaptations(
     shoal: bool,
 ) -> &'static [LayoutAdaptation] {
     if matches!(family, DiagramFamilyId::KANBAN | DiagramFamilyId::PACKET)
-        || (shoal && family != DiagramFamilyId::BLOCK)
+        || (shoal
+            && !matches!(
+                family,
+                DiagramFamilyId::BLOCK | DiagramFamilyId::EVENT_MODELING
+            )
+            && (cfg!(feature = "layout-shoal") || family != DiagramFamilyId::MINDMAP))
     {
         &[LayoutAdaptation::None, LayoutAdaptation::FitWidth]
     } else {

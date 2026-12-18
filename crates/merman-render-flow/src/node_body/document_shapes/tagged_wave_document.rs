@@ -1,12 +1,16 @@
 //! Flowchart v2 tagged wave-edged rectangle.
 
-use merman_render_core::{
-    number_format::canonical_number as fmt,
-    rough_svg::paths::{RoughGeometryTarget, roughjs_prepare_paths_for_hand_drawn_solid_svg_path},
-    svg_output::SvgOutput,
+#[cfg(feature = "rough-svg")]
+use crate::node_body::prepare_node_path;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::{
+    RoughGeometryTarget, roughjs_prepare_paths_for_hand_drawn_solid_svg_path,
 };
+use merman_render_core::{number_format::canonical_number as fmt, svg_output::SvgOutput};
 
-use super::super::{NodeBodyGeometry, NodeBodySvg, escape_attr, prepare_node_path};
+use super::super::NodeBodySvg;
+#[cfg(feature = "rough-svg")]
+use super::super::{NodeBodyGeometry, escape_attr};
 use super::{DocumentLabelOffset, SINE_WAVE_POINT_COUNT, full_sine_wave_points, path_from_points};
 
 type DocumentOutline = Vec<(f64, f64)>;
@@ -92,6 +96,7 @@ impl TaggedWaveDocumentBody {
 
     pub fn write(self, out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>) {
         let (wave, tag) = self.paths();
+        #[cfg(feature = "rough-svg")]
         if body.geometry.hand_drawn {
             let wave_paths = body.hand_drawn_path_pair(&wave);
             let tag_paths = body
@@ -169,6 +174,7 @@ impl TaggedWaveDocumentBody {
         out.push_str("</g>");
     }
 
+    #[cfg(feature = "rough-svg")]
     pub fn advance_rough_geometry(self, geometry: NodeBodyGeometry<'_>) {
         let (wave, tag) = self.paths();
         let target = RoughGeometryTarget::Query;

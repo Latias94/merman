@@ -1,4 +1,8 @@
-#![cfg(all(feature = "diagram-mindmap", feature = "layout-layered"))]
+#![cfg(all(
+    feature = "diagram-mindmap",
+    feature = "layout-layered",
+    feature = "parity-svg"
+))]
 
 use merman_core::{MermaidEngine, ParseOptions, presentation::SourcePresentationConfig};
 use merman_render::{LayoutOptions, RenderCapability, environment::RenderEnvironment, family};
@@ -7,37 +11,38 @@ use serde_json::json;
 #[test]
 fn mindmap_layered_honors_the_root_layout_key_and_preserves_axis_routes() {
     const BODY: &str = "mindmap\n  root((Release))\n    Plan\n    Build\n      Test\n";
-    let default_backend = if cfg!(feature = "layout-cytoscape") {
-        RenderCapability::LayoutCytoscape
-    } else {
-        RenderCapability::LayoutDagre
-    };
+
     for (site, frontmatter, backend) in [
-        (json!({}), "", default_backend),
+        (json!({}), "", &[][..]),
+        (
+            json!({"layout":"dagre"}),
+            "",
+            &[RenderCapability::LayoutDagre],
+        ),
         (
             json!({"mindmap":{"layout":"layered"}}),
             "",
-            RenderCapability::LayoutLayered,
+            &[RenderCapability::LayoutLayered],
         ),
         (
             json!({}),
             "---\nconfig:\n  mindmap:\n    layout: layered\n---\n",
-            RenderCapability::LayoutLayered,
+            &[RenderCapability::LayoutLayered],
         ),
         (
             json!({"layout":"layered"}),
             "",
-            RenderCapability::LayoutLayered,
+            &[RenderCapability::LayoutLayered],
         ),
         (
             json!({"layout":"dagre"}),
             "---\nconfig:\n  layout: layered\n---\n",
-            RenderCapability::LayoutLayered,
+            &[RenderCapability::LayoutLayered],
         ),
         (
             json!({}),
             "---\nconfig:\n  layout: dagre\n  mindmap:\n    layout: layered\n---\n",
-            RenderCapability::LayoutLayered,
+            &[RenderCapability::LayoutLayered],
         ),
     ] {
         let engine =
@@ -50,8 +55,8 @@ fn mindmap_layered_honors_the_root_layout_key_and_preserves_axis_routes() {
             .into_presentation();
         let session = RenderEnvironment::deterministic().begin_session().unwrap();
         let plan = family::plan_render(&parsed, &session).unwrap();
-        assert_eq!(plan.required_capabilities(), [backend]);
-        if backend != RenderCapability::LayoutLayered {
+        assert_eq!(plan.required_capabilities(), backend);
+        if backend != [RenderCapability::LayoutLayered] {
             continue;
         }
         let artifact = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();

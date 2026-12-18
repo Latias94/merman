@@ -63,9 +63,7 @@ impl<'a> KanbanPreparationSettings<'a> {
             .filter(|url| !url.is_empty())
             .map(|base_url| KanbanTicketSettings {
                 base_url,
-                security: MermaidNavigationSecurity::from_security_level_loose(
-                    root.is_security_level_loose(),
-                ),
+                security: root.navigation_security(),
             });
         Self {
             section_width,

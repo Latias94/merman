@@ -27,7 +27,7 @@ fn state_canonical_edge_painter<'a>(
     &crate::model::LayoutEdge,
     kurbo::Vec2,
     f64,
-    Option<&roughr::core::RoughRandomness>,
+    Option<&merman_render_core::rough_svg::RoughRandomness>,
     &'points mut crate::graph_layout::canonical::CanonicalPaintScratch,
 ) -> Result<merman_render_graph::state::StateCanonicalEdge<'points>>
 + 'a {
@@ -44,13 +44,21 @@ fn state_canonical_edge_painter<'a>(
             scratch,
         )?;
         let rough_d = if let Some(randomness) = randomness {
-            work_meter.charge(geometry.path.d.len().max(1))?;
-            Some(merman_render_core::rough_svg::constrained_rough_edge_path(
-                &geometry.path.d,
-                geometry.markers,
-                work_meter,
-                randomness,
-            )?)
+            #[cfg(not(feature = "rough-svg"))]
+            {
+                let _ = randomness;
+                return Err(crate::family::missing_rough_svg("state"));
+            }
+            #[cfg(feature = "rough-svg")]
+            {
+                work_meter.charge(geometry.path.d.len().max(1))?;
+                Some(merman_render_core::rough_svg::constrained_rough_edge_path(
+                    &geometry.path.d,
+                    geometry.markers,
+                    work_meter,
+                    randomness,
+                )?)
+            }
         } else {
             None
         };

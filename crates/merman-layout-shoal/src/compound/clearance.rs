@@ -33,8 +33,49 @@ enum Walls {
     Indexed(Bvh<Wall>),
 }
 
+const LINEAR_LIMIT: usize = 64;
+
+struct GroupWall {
+    frame: Bounds,
+    title: Option<Bounds>,
+}
+
+enum GroupWalls {
+    Small(Vec<GroupWall>),
+    Indexed(Bvh<GroupWall>),
+}
+
+impl GroupWalls {
+    fn limit(&self, proof: &mut Corridor, work: &mut Work<'_>) -> LayoutResult<()> {
+        let check = |proof: &mut Corridor, group: &GroupWall| {
+            let inside = proof.inside_room(group.frame);
+            if inside >= 0.0 {
+                proof.radius = proof.radius.min(inside);
+            } else {
+                proof.limit(group.frame);
+            }
+            if let Some(title) = group.title {
+                proof.limit(title);
+            }
+        };
+        match self {
+            Self::Small(groups) => {
+                for group in groups {
+                    work.visit(1)?;
+                    check(proof, group);
+                    if proof.radius() == 0.0 {
+                        break;
+                    }
+                }
+                Ok(())
+            }
+            Self::Indexed(tree) => proof.search(tree, check, work),
+        }
+    }
+}
+
 struct AssembledWalls {
-    groups: Vec<(Bounds, Option<Bounds>)>,
+    groups: GroupWalls,
     walls: Walls,
 }
 
@@ -66,7 +107,7 @@ fn assembled_walls(
             .map(|(center, size)| Bounds::centered(center, size))
             .filter(|b| b.has_area());
         if frame.has_area() {
-            groups.push((frame, title));
+            groups.push(GroupWall { frame, title });
         } else if let Some(title) = title {
             walls.push((title, Owner::Wall));
         }
@@ -110,7 +151,20 @@ fn assembled_walls(
         }
     }
     // A short scan avoids building an index for small drawings.
-    let walls = if walls.len() <= 64 {
+    let groups = if groups.len() <= LINEAR_LIMIT {
+        GroupWalls::Small(groups)
+    } else {
+        GroupWalls::Indexed(Bvh::build_with_work(
+            groups,
+            |group| {
+                group
+                    .title
+                    .map_or(group.frame, |title| group.frame.union(title))
+            },
+            work,
+        )?)
+    };
+    let walls = if walls.len() <= LINEAR_LIMIT {
         Walls::Small(walls)
     } else {
         Walls::Indexed(Bvh::build_with_work(walls, |wall| wall.0, work)?)
@@ -170,21 +224,7 @@ pub(super) fn certify_assembled(
             Some(walls) => walls,
             empty => empty.insert(assembled_walls(graph, drawing, work)?),
         };
-        for &(frame, title) in &walls.groups {
-            work.visit(1)?;
-            let inside = proof.inside_room(frame);
-            if inside >= 0.0 {
-                proof.radius = proof.radius.min(inside);
-            } else {
-                proof.limit(frame);
-            }
-            if let Some(title) = title {
-                proof.limit(title);
-            }
-            if proof.radius() == 0.0 {
-                break;
-            }
-        }
+        walls.groups.limit(&mut proof, work)?;
         if proof.radius() == 0.0 {
             continue;
         }
@@ -318,5 +358,126 @@ impl Corridor {
 
     pub(super) fn radius(&self) -> f64 {
         self.radius.max(0.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{GroupGeometry, GroupId, GroupSpec, NoopWorkControl, Point, Size};
+
+    #[test]
+    fn assembled_group_clearance_matches_a_linear_scan() {
+        for count in [64, 128] {
+            let mut graph = Graph::default();
+            let mut drawing = LayoutOutput::default();
+            let mut frames = Vec::new();
+            for index in 0..count {
+                let depth = index % 4;
+                let parent = (depth > 0).then(|| GroupId(index - 1));
+                let origin = f64::from(index / 4) * 200.0;
+                let inset = f64::from(depth) * 10.0;
+                let rect = Rect {
+                    x: origin + inset,
+                    y: inset,
+                    width: 100.0 - 2.0 * inset,
+                    height: 100.0 - 2.0 * inset,
+                };
+                let title = match depth {
+                    0 => Some((origin + 50.0, 5.0, 20.0)),
+                    1 => Some((origin + 50.0, 50.0, 0.0)),
+                    2 if index == 2 => Some((origin + 150.0, 50.0, 10.0)),
+                    _ => None,
+                };
+                let title_center = title.map(|(x, y, _)| Point { x, y });
+                let size = title.map(|(_, _, width)| Size { width, height: 4.0 });
+                graph.groups.push(GroupSpec {
+                    parent,
+                    title: size,
+                    ..Default::default()
+                });
+                drawing.groups.push(GroupGeometry {
+                    parent,
+                    rect,
+                    title_center,
+                    effective_padding: Default::default(),
+                    effective_direction: Direction::Down,
+                    title_struck: false,
+                });
+                frames.push((
+                    Bounds::of(rect),
+                    title_center
+                        .zip(size)
+                        .map(|(center, size)| Bounds::centered(center, size))
+                        .filter(|bounds| bounds.has_area()),
+                ));
+            }
+            let mut degenerate = drawing.groups[0].clone();
+            degenerate.rect.width = 0.0;
+            drawing.groups.push(degenerate);
+            graph.groups.push(graph.groups[0]);
+
+            let mut control = NoopWorkControl;
+            let mut work = Work::new(&mut control);
+            let walls = assembled_walls(&graph, &drawing, &mut work).unwrap();
+            assert!(matches!(walls.walls, Walls::Small(ref titles) if titles.len() == 1));
+            assert_eq!(matches!(walls.groups, GroupWalls::Indexed(_)), count > 64);
+            work.finish().unwrap();
+            let build = work.completed();
+            let mut linear = 0;
+            for cluster in 0..count / 4 {
+                let origin = f64::from(cluster) * 200.0;
+                for (left, right, top, bottom) in [
+                    (35.25, 55.0, 42.0, 58.0),
+                    (50.0, 50.0, 50.0, 50.0),
+                    (28.0, 32.0, 48.0, 52.0),
+                    (30.0, 32.0, 48.0, 52.0),
+                    (45.0, 55.0, 7.25, 9.0),
+                    (45.0, 55.0, 5.0, 8.0),
+                    (102.125, 115.0, 40.0, 60.0),
+                    (141.0, 144.0, 49.0, 51.0),
+                    (150.0, 150.0, 50.0, 50.0),
+                    (175.0, 197.0, 40.0, 60.0),
+                ] {
+                    let hull = Bounds {
+                        x: [origin + left, origin + right],
+                        y: [top, bottom],
+                    };
+                    for radius in [0.125, 3.0, 64.0] {
+                        let mut expected = Corridor { hull, radius };
+                        for &(frame, title) in &frames {
+                            linear += 1;
+                            let inside = expected.inside_room(frame);
+                            if inside >= 0.0 {
+                                expected.radius = expected.radius.min(inside);
+                            } else {
+                                expected.limit(frame);
+                            }
+                            if let Some(title) = title {
+                                expected.limit(title);
+                            }
+                            if expected.radius() == 0.0 {
+                                break;
+                            }
+                        }
+                        let mut actual = Corridor { hull, radius };
+                        walls.groups.limit(&mut actual, &mut work).unwrap();
+                        assert_eq!(
+                            actual.radius().to_bits(),
+                            expected.radius().to_bits(),
+                            "{hull:?}, radius {radius}"
+                        );
+                    }
+                }
+            }
+            work.finish().unwrap();
+            let visits = work.completed() - build;
+            if count == 128 {
+                eprintln!("linear={linear} indexed={visits} assembly={build}");
+                assert!(visits + build < linear);
+            } else {
+                assert_eq!(visits, linear);
+            }
+        }
     }
 }

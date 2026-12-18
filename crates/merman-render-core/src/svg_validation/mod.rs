@@ -16,13 +16,14 @@ use crate::resources::{
 use crate::{Error, Result};
 use merman_model::OperationPhase;
 
+pub use crate::svg_report::{
+    InlineRasterSources, SvgFontSeal, SvgReferencePlan, SvgResourceClosure,
+};
 pub use id_rebase::SvgIdRebase;
-pub use resource_closure::SvgResourceClosure;
 pub(crate) use resource_closure::{CssReferenceScope, SvgResourceClosureBuilder};
+pub use terminal::TerminalSvgValidation;
 #[cfg(feature = "prepared-math-svg")]
 pub(crate) use terminal::plan_svg_occurrences_for_receipt_with_checkpoints;
-pub use terminal::{InlineRasterSources, SvgReferencePlan, TerminalSvgValidation};
-pub use text_tracking::SvgFontSeal;
 
 /// Borrows the operation's existing budget and cancellation ledger for postprocess validation.
 #[derive(Clone, Copy)]

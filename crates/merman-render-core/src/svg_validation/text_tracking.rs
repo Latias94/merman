@@ -1,19 +1,3 @@
-/// An asset-free SVG is font-independent only when no authored text may use fonts.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SvgFontSeal {
-    text_element_count: usize,
-}
-
-impl SvgFontSeal {
-    pub(super) const fn from_text_count(text_element_count: usize) -> Self {
-        Self { text_element_count }
-    }
-
-    pub const fn is_complete(&self) -> bool {
-        self.text_element_count == 0
-    }
-}
-
 /// Counts each authored text element once, without determining its renderability.
 #[derive(Debug, Default)]
 pub(super) struct SvgTextContentTracker {

@@ -7,19 +7,14 @@
 | `resvg-safe` / `static` | Use `resvg-safe` for resvg/usvg and `static` for fixed Mermaid markup. | `resvg-safe` converts HTML labels and validates local resources. `static` trims unused generated palette rules and retains the label markup. |
 | Outlined SVG (`--svg-outlines`) | Image tags, wikis, and viewers without the source fonts | Converts glyphs to paths or embedded bitmap strikes. Fonts are needed at render time and labels are no longer selectable. |
 
-`merman` has distinct SVG output contracts:
+The table describes pipeline settings. The SVG profile chooses the producer. Rust and CLI
+default to Auto and use `NativeCompact` for bare diagrams in all 35 families. The default
+`parity` pipeline leaves that choice to the profile. To require Mermaid 12.4.1 markup, enable
+`parity-svg` and request `SvgOutputProfile::MermaidV12Parity` or `--svg-profile parity`.
 
-- A default typed `RenderTarget::Svg` request returns Mermaid-parity SVG.
-- `SvgPipeline` selects which generated styles the consumer needs and applies the output contract
-  for previews, native export, or host-specific cleanup.
-- `ResvgCompatibleSvg` is a sealed artifact produced only after the terminal resvg finalizer. It is
-  the only input accepted by the low-level raster encoders and cannot delegate non-navigation
-  rendering resources to a host file or network resolver.
-
-Default SVG output is not optimized or cleaned by default because parity output is the comparison
-surface for upstream Mermaid fixtures. Consumers that need renderer compatibility should opt in to
-a pipeline explicitly. Mermaid-parity SVG may contain `<foreignObject>` HTML labels; that is
-expected and should not be treated as the export-safe surface.
+Parity can preserve `foreignObject` labels and trusted CSS. Use a sealed `ResvgCompatibleSvg`
+for low-level SVG encoding. Auto can export admitted scenes directly with DirectPaint.
+[Choosing modes](../integrations/CHOOSING_MODES.md)
 
 ER, Class, State, and Usecase give HTML label viewports with positive width and height
 `overflow: visible` on every layout backend. Browsers can paint fallback glyphs past the
@@ -197,18 +192,17 @@ evidence, but they are not browser-visible evidence. Browser-visible claims requ
 
 Typical choices:
 
-- Use a default `SvgRequest` when the caller wants the closest Mermaid-compatible SVG string.
+- Use `Renderer::parity_v12()` with `parity-svg` and the required layouts for v12 replay.
 - Set `SvgRequest.pipeline = Some(SvgPipeline::readable())` only when the output deliberately needs
   both native `<foreignObject>` labels and SVG text fallbacks. A browser host must select or hide
   one representation or both may be visible.
 - Set `SvgRequest.pipeline = Some(SvgPipeline::resvg_safe())`, select a typed PNG/JPEG/PDF target,
   or use `SvgPipeline::process_resvg_compatible()` before calling low-level encoders.
 - Use `merman-cli render --svg-pipeline resvg-safe` when you want the CLI to write export-safe SVG
-  bytes instead of the default Mermaid-parity SVG contract.
+  bytes.
 - Use `RenderRequest::png`, `RenderRequest::jpeg`, or `RenderRequest::pdf` when the input is Mermaid
-  source and the caller wants the standard render-and-export path. These typed targets select the
-  sealed raster-safe path within the same operation.
-- Use `RenderRequest::document` when the same completed layout must project to several targets.
+  source and the caller wants the standard render-and-export path. Auto uses DirectPaint where admitted.
+- Enable `parity-svg` and use `RenderRequest::document` when the same completed layout must project to several targets.
   `RenderedDocument::export_png`, `export_jpeg`, and `export_pdf` reuse one sealed SVG and return
   target-owned admission receipts without re-entering parsing, layout, or SVG finalization. Their
   `prepare_*_export` counterparts expose the frozen export plan before encoding for schedulers and
@@ -401,7 +395,7 @@ let RenderOutput::Svg(Some(svg)) = output else {
 Runnable example:
 
 ```bash
-cargo run -p merman --features svg --example custom_svg_pipeline > out.svg
+cargo run -p merman --features parity-svg --example custom_svg_pipeline > out.svg
 merman-cli render fixtures/flowchart/basic.mmd --output out.svg --svg-pipeline resvg-safe
 ```
 

@@ -75,9 +75,7 @@ export const CAPABILITY_SPECS = [
   },
   {
     "id": "layout-shoal",
-    "implication_ids": [
-      "svg"
-    ]
+    "implication_ids": []
   },
   {
     "id": "markdown",
@@ -108,12 +106,24 @@ export const CAPABILITY_SPECS = [
     "implication_ids": []
   },
   {
+    "id": "parity-svg",
+    "implication_ids": [
+      "svg"
+    ]
+  },
+  {
     "id": "pdf",
     "implication_ids": []
   },
   {
     "id": "png",
     "implication_ids": []
+  },
+  {
+    "id": "rough-svg",
+    "implication_ids": [
+      "svg"
+    ]
   },
   {
     "id": "rustdoc",
@@ -200,6 +210,12 @@ export const BINDING_OPTION_GROUP_SPECS = [
     "always_available": false,
     "any_capability_ids": [],
     "requires_svg_pipeline": true
+  },
+  {
+    "id": "compatibility",
+    "always_available": true,
+    "any_capability_ids": [],
+    "requires_svg_pipeline": false
   },
   {
     "id": "draw_list",

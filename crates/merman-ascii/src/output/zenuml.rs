@@ -1,25 +1,155 @@
-//! Complete ZenUML reading records and iterative complexity accounting over borrowed models.
-//!
-//! `participants` and `groups` retain model order (P1/G1 onward). Statements are emitted in
-//! flat depth-first preorder (S1 onward) using an explicit heap stack so deeply nested diagrams
-//! never recurse on the call stack and observe cancellation, nesting, and work budgets at each
-//! frame and item.
+use merman_ascii_core::output::{FallbackContext, FamilyContext, RenderedPrimary};
 
+pub(crate) fn render_primary(
+    model: &merman_model::families::zenuml::ZenumlDiagramModel,
+    ctx: FamilyContext<'_>,
+) -> crate::Result<RenderedPrimary> {
+    let options = &ctx.policies.options;
+
+    let diagram = merman_ascii_sequence::render_zenuml_overview(model, options, ctx.execution)?;
+    if let Some(text) = diagram {
+        return Ok(RenderedPrimary::diagrammatic(text));
+    }
+    ctx.reading_primary(80, |width| reading(model, ctx, width))
+}
+
+pub(crate) fn render_fallback(
+    model: &merman_model::families::zenuml::ZenumlDiagramModel,
+    ctx: FallbackContext<'_>,
+) -> crate::Result<String> {
+    reading(model, ctx.family, ctx.max_width)?.finish()
+}
+
+fn reading<'a>(
+    model: &merman_model::families::zenuml::ZenumlDiagramModel,
+    ctx: FamilyContext<'a>,
+    width: usize,
+) -> crate::Result<merman_ascii_core::reading::ReadingDoc<'a>> {
+    let mut doc = ctx.reading(width)?;
+    if let Some(title) = ctx.source.title.or(model.title.as_deref()) {
+        doc.title(title)?;
+    }
+    let arrow = merman_ascii_core::primitives::Glyphs::new(&ctx.policies.options).solid_arrow;
+    let resources = ctx
+        .execution
+        .new_resource_context(merman_model::OperationPhase::Semantic);
+    for participant in &model.participants {
+        doc.line(participant.display_name())?;
+    }
+    let mut traversal = Traversal::new(&model.statements, &resources)?;
+    while let Some(statement) =
+        traversal.next_with_section(|depth, index, alternative, section| {
+            let label = section.label.as_deref().unwrap_or_default();
+            let header = if alternative {
+                if label == "else" {
+                    "else".to_owned()
+                } else {
+                    let keyword = if index == 0 { "if" } else { "else if" };
+                    if label.starts_with('(') {
+                        format!("{keyword} {label}")
+                    } else {
+                        format!("{keyword} ({label})")
+                    }
+                }
+            } else if label.is_empty() {
+                format!("Branch {}", index + 1)
+            } else {
+                label.to_owned()
+            };
+            doc.indented(depth.saturating_sub(1), &header)
+        })?
+    {
+        let line = match &statement.model.kind {
+            ZenumlStatementKind::Message {
+                resolved_from,
+                resolved_to,
+                label,
+                style,
+                assignment,
+                ..
+            } => {
+                let kind = if *style == ZenumlMessageStyle::Asynchronous {
+                    "async"
+                } else {
+                    "call"
+                };
+                let assignment = assignment
+                    .as_deref()
+                    .map(|name| format!("{name} = "))
+                    .unwrap_or_default();
+                format!(
+                    "{} {arrow} {} {kind}: {assignment}{label}",
+                    resolved_from.as_deref().unwrap_or_default(),
+                    resolved_to.as_deref().unwrap_or_default()
+                )
+            }
+            ZenumlStatementKind::Return {
+                resolved_from,
+                resolved_to,
+                label,
+                ..
+            } => format!(
+                "{} {arrow} {} return: {label}",
+                resolved_from.as_deref().unwrap_or_default(),
+                resolved_to.as_deref().unwrap_or_default()
+            ),
+            ZenumlStatementKind::Creation {
+                resolved_from,
+                resolved_to,
+                label,
+                ..
+            } => format!(
+                "{} {arrow} new {resolved_to}: {label}",
+                resolved_from.as_deref().unwrap_or_default()
+            ),
+            ZenumlStatementKind::Fragment {
+                fragment_kind: merman_model::families::zenuml::ZenumlFragmentKind::Alternative,
+                sections,
+                ..
+            } if !sections.is_empty() => continue,
+            ZenumlStatementKind::Fragment {
+                fragment_kind,
+                label,
+                ..
+            } => format!(
+                "{} {}",
+                fragment_kind.as_str(),
+                label.as_deref().unwrap_or_default()
+            ),
+            ZenumlStatementKind::Reference { label, .. }
+            | ZenumlStatementKind::Divider { label } => label.clone(),
+        };
+        doc.indented(statement.nesting, &line)?;
+    }
+    Ok(doc)
+}
+
+#[cfg(test)]
+use super::AsciiDiagram;
+#[cfg(test)]
 use super::record::{RecordWriter, SemanticRecordWriter, write_plain_record};
-use super::{AsciiDiagram, AsciiError, Result};
+use super::{AsciiError, Result};
+#[cfg(test)]
 use crate::AsciiSourceContext;
-use crate::resource::{AsciiResourceLimitId, ResourceContext};
+#[cfg(test)]
+use crate::resource::AsciiResourceLimitId;
+use crate::resource::ResourceContext;
 use merman_model::families::zenuml::{
     ZenumlDiagramModel, ZenumlFragmentSection, ZenumlMessageStyle, ZenumlStatement,
     ZenumlStatementKind,
 };
 use merman_model::resources::ModelComplexity;
+#[cfg(test)]
 use std::collections::HashMap;
 use std::slice;
 
 struct Statement<'a> {
+    nesting: usize,
+    #[cfg(test)]
     ordinal: usize,
+    #[cfg(test)]
     parent: Option<usize>,
+    #[cfg(test)]
     section: Option<usize>,
     model: &'a ZenumlStatement,
 }
@@ -32,6 +162,7 @@ enum Frame<'a> {
         nesting: usize,
     },
     Sections {
+        alternative: bool,
         remaining: std::iter::Enumerate<slice::Iter<'a, ZenumlFragmentSection>>,
         parent: usize,
         nesting: usize,
@@ -93,12 +224,18 @@ impl<'a, 'resources> Traversal<'a, 'resources> {
     }
 
     fn next(&mut self) -> Result<Option<Statement<'a>>> {
+        self.next_with_section(|_, _, _, _| Ok(()))
+    }
+    fn next_with_section(
+        &mut self,
+        mut header: impl FnMut(usize, usize, bool, &ZenumlFragmentSection) -> Result<()>,
+    ) -> Result<Option<Statement<'a>>> {
         loop {
             self.resources.charge_layout_work(1)?;
             let Some(frame) = self.frames.last_mut() else {
                 return Ok(None);
             };
-            let (model, parent, section, nesting) = match frame {
+            let (model, _parent, _section, nesting) = match frame {
                 Frame::Statements {
                     remaining,
                     parent,
@@ -112,6 +249,7 @@ impl<'a, 'resources> Traversal<'a, 'resources> {
                     (model, *parent, *section, *nesting)
                 }
                 Frame::Sections {
+                    alternative,
                     remaining,
                     parent,
                     nesting,
@@ -120,6 +258,7 @@ impl<'a, 'resources> Traversal<'a, 'resources> {
                         self.frames.pop();
                         continue;
                     };
+                    header(*nesting, index, *alternative, section)?;
                     let parent = *parent;
                     let nesting = *nesting;
                     if !section.statements.is_empty() {
@@ -135,9 +274,13 @@ impl<'a, 'resources> Traversal<'a, 'resources> {
             };
             self.ordinal = self.resources.checked_work_add(self.ordinal, 1)?;
             let statement = Statement {
+                nesting,
+                #[cfg(test)]
                 ordinal: self.ordinal,
-                parent,
-                section,
+                #[cfg(test)]
+                parent: _parent,
+                #[cfg(test)]
+                section: _section,
                 model,
             };
             match &model.kind {
@@ -154,9 +297,17 @@ impl<'a, 'resources> Traversal<'a, 'resources> {
                         })?;
                     }
                 }
-                ZenumlStatementKind::Fragment { sections, .. } if !sections.is_empty() => {
+                ZenumlStatementKind::Fragment {
+                    fragment_kind,
+                    sections,
+                    ..
+                } if !sections.is_empty() => {
                     let nesting = self.child_depth(nesting)?;
                     self.push(Frame::Sections {
+                        alternative: matches!(
+                            fragment_kind,
+                            merman_model::families::zenuml::ZenumlFragmentKind::Alternative
+                        ),
                         remaining: sections.iter().enumerate(),
                         parent: self.ordinal,
                         nesting,
@@ -341,6 +492,7 @@ pub(crate) fn complexity(
     Ok(ModelComplexity::new(items, text_bytes, nesting_depth))
 }
 
+#[cfg(test)]
 pub(super) fn write_if_zenuml(
     model: &AsciiDiagram<'_>,
     source: AsciiSourceContext<'_>,
@@ -459,6 +611,7 @@ pub(super) fn write_if_zenuml(
     Ok(true)
 }
 
+#[cfg(test)]
 fn write_statement(
     statement: &Statement<'_>,
     identities: &Identities<'_>,
@@ -632,6 +785,7 @@ fn write_statement(
     })
 }
 
+#[cfg(test)]
 fn kind_name(kind: &ZenumlStatementKind) -> &'static str {
     match kind {
         ZenumlStatementKind::Message { .. } => "message",
@@ -643,6 +797,7 @@ fn kind_name(kind: &ZenumlStatementKind) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn write_endpoints(
     from: Option<&str>,
     to: Option<&str>,
@@ -656,11 +811,13 @@ fn write_endpoints(
 }
 
 #[derive(Clone, Copy)]
+#[cfg(test)]
 enum IdentityKind {
     Participant,
     Group,
 }
 
+#[cfg(test)]
 impl IdentityKind {
     fn prefix(self) -> char {
         match self {
@@ -677,12 +834,14 @@ impl IdentityKind {
     }
 }
 
+#[cfg(test)]
 struct Identities<'a> {
     participants: HashMap<&'a str, Vec<usize>>,
     groups: HashMap<&'a str, Vec<usize>>,
     resources: ResourceContext,
 }
 
+#[cfg(test)]
 impl<'a> Identities<'a> {
     fn new(model: &'a ZenumlDiagramModel, lines: &SemanticRecordWriter<'_>) -> Result<Self> {
         let resources = lines.semantic_resources.clone();

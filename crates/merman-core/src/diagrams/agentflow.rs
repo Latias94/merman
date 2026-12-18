@@ -3,25 +3,23 @@
 #[cfg(feature = "editor-facts")]
 use crate::family::EditorFactsDemand;
 use crate::family::SemanticConstruction;
+use crate::{CompatibilityPolicy, Error, OperationControl, OperationControlResult, family};
 #[cfg(feature = "editor-facts")]
 use crate::{
     EditorExpectedSyntax, EditorExpectedSyntaxKind, EditorFamilySemantics, EditorRenamePolicy,
     EditorSemanticFacts, EditorSemanticKind, EditorSemanticSymbol,
 };
-use crate::{Error, OperationControl, OperationControlResult, family};
 #[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(feature = "editor-facts")]
 pub(crate) use merman_core_flow::agentflow::is_valid_editor_node_id;
-#[cfg(feature = "lean-presentation")]
-use merman_core_flow::agentflow::parse_agentflow_source_for_render_controlled;
 #[cfg(feature = "editor-facts")]
-use merman_core_flow::agentflow::{
-    AgentflowIdentifierKind, AgentflowObservation, parse_agentflow_source_with_observer_controlled,
-};
-use merman_core_flow::agentflow::{
-    AgentflowSyntaxIssue, ParsedAgentflow, parse_agentflow_source_controlled,
-};
+use merman_core_flow::agentflow::parse_agentflow_source_with_policy_and_observer_controlled;
+#[cfg(any(not(feature = "editor-facts"), feature = "lean-presentation"))]
+use merman_core_flow::agentflow::parse_agentflow_source_with_policy_controlled;
+#[cfg(feature = "editor-facts")]
+use merman_core_flow::agentflow::{AgentflowIdentifierKind, AgentflowObservation};
+use merman_core_flow::agentflow::{AgentflowSyntaxIssue, ParsedAgentflow};
 #[cfg(test)]
 use merman_core_flow::agentflow::{
     agentflow_syntax_construction_count, reset_agentflow_syntax_construction_count,
@@ -75,6 +73,7 @@ pub(crate) fn parse_agentflow_compatibility_model_controlled(
         &meta.diagram_type,
         meta.effective_config.as_config(),
         meta.title.as_deref(),
+        meta.effective_config.compatibility_policy(),
         #[cfg(feature = "editor-facts")]
         EditorFactsDemand::Omit,
         control,
@@ -88,6 +87,7 @@ pub(crate) fn parse_agentflow_compatibility_model_controlled(
 pub(crate) fn parse_agentflow_semantic_model_controlled(
     code: &str,
     meta: &crate::SemanticMetadata,
+    compatibility_policy: CompatibilityPolicy,
     #[cfg(feature = "editor-facts")] editor_demand: EditorFactsDemand,
     control: &OperationControl,
 ) -> OperationControlResult<SemanticConstruction<AgentflowDiagramModel>> {
@@ -96,6 +96,7 @@ pub(crate) fn parse_agentflow_semantic_model_controlled(
         &meta.diagram_type,
         &meta.semantic_config,
         meta.title.as_deref(),
+        compatibility_policy,
         #[cfg(feature = "editor-facts")]
         editor_demand,
         control,
@@ -134,10 +135,12 @@ pub(crate) fn parse_agentflow_model_for_render_controlled(
     control: &OperationControl,
 ) -> OperationControlResult<Result<AgentflowDiagramRenderModel>> {
     Ok(finish_construction(
-        parse_agentflow_source_for_render_controlled(
+        parse_agentflow_source_with_policy_controlled(
             code,
             meta.effective_config.as_config(),
             meta.title.as_deref(),
+            meta.effective_config.compatibility_policy(),
+            true,
             control,
         )?,
         &meta.diagram_type,
@@ -166,6 +169,7 @@ pub(crate) fn parse_agentflow_json_and_editor_facts(
         &meta.diagram_type,
         meta.effective_config.as_config(),
         meta.title.as_deref(),
+        meta.effective_config.compatibility_policy(),
         EditorFactsDemand::Capture,
         control,
     )?;
@@ -203,29 +207,37 @@ fn construct_source(
     diagram_type: &str,
     config: &crate::MermaidConfig,
     title: Option<&str>,
+    compatibility_policy: CompatibilityPolicy,
     #[cfg(feature = "editor-facts")] editor_demand: EditorFactsDemand,
     control: &OperationControl,
 ) -> OperationControlResult<std::result::Result<Construction, family::CombinedSemanticFailure>> {
     #[cfg(feature = "editor-facts")]
     let mut editor = None;
     #[cfg(feature = "editor-facts")]
-    let result = if editor_demand.captures_rich() {
-        parse_agentflow_source_with_observer_controlled(
-            code,
-            config,
-            title,
-            &mut |observation| {
-                editor
-                    .get_or_insert_with(AgentflowEditorFacts::new)
-                    .observe(observation);
-            },
-            control,
-        )
-    } else {
-        parse_agentflow_source_controlled(code, config, title, control)
-    }?;
+    let mut observe = |observation: AgentflowObservation<'_>| {
+        editor
+            .get_or_insert_with(AgentflowEditorFacts::new)
+            .observe(observation);
+    };
+    #[cfg(feature = "editor-facts")]
+    let result = parse_agentflow_source_with_policy_and_observer_controlled(
+        code,
+        config,
+        title,
+        compatibility_policy,
+        editor_demand.captures_rich().then_some(&mut observe),
+        false,
+        control,
+    )?;
     #[cfg(not(feature = "editor-facts"))]
-    let result = parse_agentflow_source_controlled(code, config, title, control)?;
+    let result = parse_agentflow_source_with_policy_controlled(
+        code,
+        config,
+        title,
+        compatibility_policy,
+        false,
+        control,
+    )?;
     finish_construction(
         result,
         diagram_type,
@@ -363,6 +375,7 @@ fn construct(
         &meta.diagram_type,
         meta.effective_config.as_config(),
         meta.title.as_deref(),
+        meta.effective_config.compatibility_policy(),
         #[cfg(feature = "editor-facts")]
         EditorFactsDemand::Capture,
         control,
@@ -514,6 +527,7 @@ mod semantic_tests {
             let parsed = parse_agentflow_semantic_model_controlled(
                 source,
                 &metadata,
+                CompatibilityPolicy::default(),
                 EditorFactsDemand::Capture,
                 &OperationControl::new(),
             )

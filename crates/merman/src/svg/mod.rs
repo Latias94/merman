@@ -28,6 +28,8 @@ pub use merman_render::resources::{
     ResourcePolicyRestrictionError, SVG_BACKEND_TREE_DEPTH_HARD_CAP_ID,
     WASM_RESVG_TREE_DEPTH_HARD_CAP, resource_limit_descriptors, resource_profile_descriptors,
 };
+#[cfg(feature = "parity-svg")]
+pub use merman_render::svg::foreign_object_label_fallback_svg_text;
 #[doc(hidden)]
 pub use merman_render::svg::validate_static_inline_svg;
 pub use merman_render::svg::{
@@ -39,8 +41,7 @@ pub use merman_render::svg::{
     SvgDebugOptions, SvgFinalizationReport, SvgGeneration, SvgOutputPolicy, SvgOutputProfile,
     SvgPipeline, SvgPipelinePreset, SvgPostprocessContext, SvgPostprocessMetadata,
     SvgPostprocessor, SvgRenderOptions, SvgResourceClosure, extract_svg_root_metadata,
-    finalize_resvg_svg, foreign_object_label_fallback_svg_text,
-    icon_registry_resource_limit_descriptors,
+    finalize_resvg_svg, icon_registry_resource_limit_descriptors,
 };
 pub use merman_render::text::{
     DeterministicTextMeasurer, FontCatalog, FontCatalogFingerprint, FontSource, FontSourcePolicy,

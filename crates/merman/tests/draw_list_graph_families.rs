@@ -237,6 +237,8 @@ fn assert_unsupported(diagram: &str, request: SvgRequest) {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 fn graph_families_reject_hand_drawn_and_gradient_canvases() {
     let gradient = ThemeCompiler::new()
         .compile_json(
@@ -278,9 +280,13 @@ fn class_rejects_unvectorized_math() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn graph_families_preserve_mermaid_parity_svg_structure() {
     for &(family, body, label) in FAMILIES {
-        let svg = Renderer::new()
+        let svg = Renderer::builder()
+            .with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
+            .build()
+            .unwrap()
             .render_svg(&source(BACKENDS[0], "classic", body))
             .unwrap();
         let document = roxmltree::Document::parse(svg.svg()).unwrap();
@@ -458,7 +464,7 @@ fn state_dagre_compact_arrow_follows_the_vertical_edge_in_resvg() {
             .collect();
         match cmd {
             'M' | 'L' => {
-                for pair in nums.chunks_exact(2) {
+                for pair in nums.as_chunks::<2>().0 {
                     cur_x = pair[0];
                     cur_y = pair[1];
                     points.push((cur_x, cur_y));
@@ -477,21 +483,21 @@ fn state_dagre_compact_arrow_follows_the_vertical_edge_in_resvg() {
                 }
             }
             'C' => {
-                for chunk in nums.chunks_exact(6) {
+                for chunk in nums.as_chunks::<6>().0 {
                     cur_x = chunk[4];
                     cur_y = chunk[5];
                     points.push((cur_x, cur_y));
                 }
             }
             'Q' => {
-                for chunk in nums.chunks_exact(4) {
+                for chunk in nums.as_chunks::<4>().0 {
                     cur_x = chunk[2];
                     cur_y = chunk[3];
                     points.push((cur_x, cur_y));
                 }
             }
             'A' => {
-                for chunk in nums.chunks_exact(7) {
+                for chunk in nums.as_chunks::<7>().0 {
                     cur_x = chunk[5];
                     cur_y = chunk[6];
                     points.push((cur_x, cur_y));

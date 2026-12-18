@@ -286,7 +286,7 @@ impl ChartChars {
                 bar: '█',
                 line_horizontal: '─',
                 line_vertical: '│',
-                line_point: '●',
+                line_point: '•',
                 line_top_left: '╭',
                 line_top_right: '╮',
                 line_bottom_left: '╰',
@@ -302,12 +302,19 @@ impl ChartChars {
 
     pub(super) fn series_symbol(self, series: &SeriesPlan<'_>) -> char {
         match series.plot_type {
+            XyChartPlotType::Bar if series.kind_index % 2 == 1 => {
+                if self.bar == '#' {
+                    '='
+                } else {
+                    '▓'
+                }
+            }
             XyChartPlotType::Bar => self.bar,
             XyChartPlotType::Line => {
                 let markers = if self.line_point == '*' {
                     ['*', 'o', 's', '^', 'd', 'v']
                 } else {
-                    ['●', '○', '□', '▲', '◆', '▼']
+                    ['•', '○', '□', '▲', '◆', '▼']
                 };
                 markers[series.kind_index % markers.len()]
             }
@@ -389,6 +396,27 @@ impl ValueRange {
         }
     }
 
+    pub(super) fn zero_cell(self, cells: usize) -> usize {
+        if cells < 3 {
+            return cells / 2;
+        }
+        bar_height(0.0, self, cells - 1).clamp(1, cells - 2)
+    }
+    fn signed_cell(self, value: f64, cells: usize) -> usize {
+        if cells < 3 {
+            return bar_height(value, self, cells.saturating_sub(1));
+        }
+        let zero = self.zero_cell(cells);
+        if value == 0.0 {
+            return zero;
+        }
+        if value.is_sign_positive() == self.max.is_sign_positive() {
+            let span = cells - 1 - zero;
+            zero + ((value / self.max).min(1.0) * span as f64).round() as usize
+        } else {
+            zero - ((value / self.min).min(1.0) * zero as f64).round() as usize
+        }
+    }
     pub(super) fn crosses_zero(self) -> bool {
         (self.min < 0.0 && self.max > 0.0) || (self.max < 0.0 && self.min > 0.0)
     }
@@ -632,7 +660,6 @@ impl<'a> HorizontalAxisLabelPlan<'a> {
 #[derive(Debug, Clone)]
 pub(super) struct TerminalChartPlan<'a> {
     pub(super) x_axis: AxisPlan,
-    pub(super) x_linear_domain: Option<LinearDomainPlan>,
     pub(super) y_range: ValueRange,
     pub(super) y_linear_domain: LinearDomainPlan,
     pub(super) series: Vec<SeriesPlan<'a>>,
@@ -693,7 +720,7 @@ impl TerminalChartCardinality {
     }
 
     pub(super) const fn is_empty(self) -> bool {
-        self.slot_count == 0
+        self.max_data_count == 0
     }
 
     pub(super) fn horizontal_row_count(self, resources: &ResourceContext) -> Result<usize> {
@@ -729,16 +756,7 @@ impl<'a> TerminalChartPlan<'a> {
             &model.plots,
             resources,
         )?;
-        let x_linear_domain = match (&model.x_axis, &x_axis) {
-            (XyChartAxisModel::Linear { min, max, .. }, AxisPlan::Linear { range }) => {
-                Some(LinearDomainPlan {
-                    authored_min: *min,
-                    authored_max: *max,
-                    resolved: *range,
-                })
-            }
-            _ => None,
-        };
+
         let slot_count = cardinality.slot_count;
         let authored_band_categories: &[String] = match &model.x_axis {
             XyChartAxisModel::Band { categories, .. } => categories,
@@ -836,7 +854,6 @@ impl<'a> TerminalChartPlan<'a> {
         };
         Ok(Self {
             x_axis,
-            x_linear_domain,
             y_range,
             y_linear_domain: LinearDomainPlan {
                 authored_min: *y_min,
@@ -2020,6 +2037,25 @@ pub(super) fn paint_plot(
     resources: &mut ResourceContext,
     checkpoints: &mut XyChartCheckpointCursor<'_>,
 ) -> Result<Option<CompactBarSlotValues>> {
+    if plan.y_range.crosses_zero() {
+        let extent = geometry.extent;
+        if geometry.horizontal {
+            let column = plan.y_range.zero_cell(extent.width());
+            for row in 0..extent.height() {
+                canvas.try_set_role(column, row, chars.vertical_axis, AsciiColorRole::ChartAxis)?;
+            }
+        } else {
+            let row = extent.height() - 1 - plan.y_range.zero_cell(extent.height());
+            for column in 0..extent.width() {
+                canvas.try_set_role(
+                    column,
+                    row,
+                    chars.horizontal_axis,
+                    AsciiColorRole::ChartAxis,
+                )?;
+            }
+        }
+    }
     let mut bar_values = if collect_bar_values {
         Some(CompactBarSlotValues::try_new(
             plan.slot_count,
@@ -2056,7 +2092,7 @@ pub(super) fn paint_plot(
                 }
                 for col in span {
                     checkpoints.tick(OperationPhase::Layout)?;
-                    canvas.try_set_role(col, row, chars.bar, role)?;
+                    canvas.try_set_role(col, row, chars.series_symbol(series), role)?;
                 }
             } else if let Some((low, high, _)) =
                 vertical_bar_levels(value, plan.y_range, geometry.area.vertical_height)
@@ -2077,7 +2113,7 @@ pub(super) fn paint_plot(
                     let row = checked_grid_sub(resources, geometry.area.vertical_height, level)?;
                     for col in start..end {
                         checkpoints.tick(OperationPhase::Layout)?;
-                        canvas.try_set_role(col, row, chars.bar, role)?;
+                        canvas.try_set_role(col, row, chars.series_symbol(series), role)?;
                     }
                 }
             }
@@ -2226,9 +2262,7 @@ pub(super) fn horizontal_bar_span(
     plot_area: XyChartPlotArea,
 ) -> std::ops::Range<usize> {
     if y_range.crosses_zero() {
-        let zero = bar_height(0.0, y_range, plot_area.horizontal_width);
-        let target = bar_height(value, y_range, plot_area.horizontal_width);
-        zero.min(target)..zero.max(target)
+        signed_span(value, y_range, plot_area.horizontal_width)
     } else {
         0..bar_height(value, y_range, plot_area.horizontal_width)
     }
@@ -2329,6 +2363,25 @@ pub(super) fn checked_grid_sub(
     })
 }
 
+fn signed_span(value: f64, range: ValueRange, cells: usize) -> std::ops::Range<usize> {
+    let zero = range.zero_cell(cells);
+    if value == 0.0 || !value.is_finite() {
+        return zero..zero;
+    }
+    if cells < 3 {
+        return if value.is_sign_positive() == (range.max > range.min) {
+            cells - 1..cells
+        } else {
+            0..1
+        };
+    }
+    let target = range.signed_cell(value, cells);
+    if value.is_sign_positive() == (range.max > range.min) {
+        zero + 1..target.max(zero + 1) + 1
+    } else {
+        target.min(zero - 1)..zero
+    }
+}
 fn bar_height(value: f64, range: ValueRange, height: usize) -> usize {
     (range.normalized(value) * height as f64).round() as usize
 }
@@ -2342,15 +2395,13 @@ fn vertical_bar_levels(
     height: usize,
 ) -> Option<(usize, usize, usize)> {
     if range.crosses_zero() {
-        let zero = bar_height(0.0, range, height);
-        let target = bar_height(value, range, height);
-        if target > zero {
-            Some((zero + 1, target, target))
-        } else if target < zero {
-            Some((target + 1, zero, target + 1))
+        let span = signed_span(value, range, height);
+        let label = if span.start < range.zero_cell(height) {
+            span.start + 1
         } else {
-            None
-        }
+            span.end
+        };
+        (!span.is_empty()).then_some((span.start + 1, span.end, label))
     } else {
         let level = bar_height(value, range, height);
         (level > 0).then_some((1, level, level))
@@ -2358,6 +2409,9 @@ fn vertical_bar_levels(
 }
 
 fn line_level(value: f64, range: ValueRange, height: usize) -> usize {
+    if range.crosses_zero() {
+        return range.signed_cell(value, height) + 1;
+    }
     bar_height(value, range, height).clamp(1, height)
 }
 
@@ -2893,7 +2947,6 @@ mod tests {
             x_axis: AxisPlan::Band {
                 authored_category_count: 1,
             },
-            x_linear_domain: None,
             y_range: ValueRange { min: 0.0, max: 1.0 },
             y_linear_domain: LinearDomainPlan {
                 authored_min: Some(0.0),
@@ -3125,13 +3178,13 @@ mod tests {
             max: 100.0,
         };
         assert_eq!(vertical_bar_levels(0.0, range, 10), None);
-        assert_eq!(vertical_bar_levels(60.0, range, 10), Some((6, 8, 8)));
+        assert_eq!(vertical_bar_levels(60.0, range, 10), Some((7, 8, 8)));
         assert_eq!(vertical_bar_levels(-60.0, range, 10), Some((3, 5, 3)));
 
         let options = AsciiRenderOptions::ascii().with_xychart_horizontal_plot_width(10);
         let area = XyChartPlotArea::from_options(&options);
         assert_eq!(horizontal_bar_span(0.0, range, area), 5..5);
-        assert_eq!(horizontal_bar_span(60.0, range, area), 5..8);
+        assert_eq!(horizontal_bar_span(60.0, range, area), 6..8);
         assert_eq!(horizontal_bar_span(-60.0, range, area), 2..5);
     }
 

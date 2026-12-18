@@ -3,11 +3,11 @@
 use super::super::SvgExecution;
 use crate::{DiagramFamilyId, Result};
 use merman_model::families::requirement::RequirementDiagramModel;
+#[cfg(all(feature = "layout-shoal-flat", feature = "rough-svg"))]
+use merman_render_core::rough_svg::{constrained_rough_edge_path, element_randomness};
 #[cfg(feature = "layout-shoal-flat")]
 use merman_render_core::{
     Bounds,
-    rough_svg::{constrained_rough_edge_path, element_randomness},
-    svg_bounds::svg_path_bounds_from_d,
     theme_svg::{marker::CanonicalMarkerSpec, viewport::ViewportSolver},
 };
 use merman_render_core::{root_svg, text::TextMeasurer};
@@ -19,7 +19,7 @@ fn paint_canonical_edge(
     edge: &crate::model::LayoutEdge,
     paint: RequirementRoutePaint,
     work_meter: &crate::resources::OperationWorkMeter,
-    sketch: Option<&roughr::core::RoughRandomness>,
+    sketch: Option<&merman_render_core::rough_svg::RoughRandomness>,
     centerline: &mut Option<String>,
 ) -> Result<(String, graph::RequirementCanonicalEdge)> {
     use crate::graph_layout::route_paint::RouteStyle;
@@ -30,34 +30,44 @@ fn paint_canonical_edge(
         .edge_style
         .map_or(RouteStyle::Curved, RouteStyle::from_theme);
     let geometry = routes.paint(edge, Vec2::ZERO, paint.stroke_outset, style, work_meter)?;
-    let (d, shaft) = if let Some(sketch) = sketch {
-        work_meter.charge_emit_work(edge.id.len())?;
-        let randomness = element_randomness(sketch, "requirement.edge", &edge.id);
-        let d = constrained_rough_edge_path(
-            &geometry.path.d,
-            geometry.markers,
-            work_meter,
-            &randomness,
-        )?;
-        work_meter.charge(d.len())?;
-        let bounds = svg_path_bounds_from_d(&d).ok_or_else(|| crate::Error::InvalidModel {
-            message: format!(
-                "Requirement edge `{}` has no hand-drawn paint bounds",
-                edge.id
-            ),
-        })?;
-        *centerline = Some(geometry.path.d);
-        (
-            d,
-            Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
-        )
-    } else {
-        let bounds = geometry.path.bounds;
-        (
-            geometry.path.d,
-            Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
-        )
-    };
+    let (d, shaft) =
+        if let Some(sketch) = sketch {
+            #[cfg(not(feature = "rough-svg"))]
+            {
+                let _ = (sketch, centerline);
+                return Err(crate::family::missing_rough_svg("requirement"));
+            }
+            #[cfg(feature = "rough-svg")]
+            {
+                work_meter.charge_emit_work(edge.id.len())?;
+                let randomness = element_randomness(sketch, "requirement.edge", &edge.id);
+                let d = constrained_rough_edge_path(
+                    &geometry.path.d,
+                    geometry.markers,
+                    work_meter,
+                    &randomness,
+                )?;
+                work_meter.charge(d.len())?;
+                let bounds = merman_render_core::svg_bounds::svg_path_bounds_from_d(&d)
+                    .ok_or_else(|| crate::Error::InvalidModel {
+                        message: format!(
+                            "Requirement edge `{}` has no hand-drawn paint bounds",
+                            edge.id
+                        ),
+                    })?;
+                *centerline = Some(geometry.path.d);
+                (
+                    d,
+                    Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
+                )
+            }
+        } else {
+            let bounds = geometry.path.bounds;
+            (
+                geometry.path.d,
+                Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
+            )
+        };
     let mut viewport = ViewportSolver::new(work_meter);
     viewport.include(
         Bounds {
@@ -115,6 +125,109 @@ struct RequirementRoutePaint {
     stroke_outset: f64,
     edge_style: Option<merman_theme_contract::v2::EdgeStyle>,
     markers: [Option<CanonicalMarkerSpec>; 2],
+}
+
+#[cfg(feature = "native-compact")]
+pub(crate) fn with_native_compact_scene<T>(
+    prepared: &crate::requirement::RequirementPreparedArtifact,
+    model: &RequirementDiagramModel,
+    paint_theme: &crate::requirement::RequirementPaintThemePlan,
+    metadata: &merman_model::presentation::PresentationMetadata,
+    options: &SvgExecution<'_>,
+    visit: impl FnOnce(
+        &merman_render_core::paint_scene::PaintScene<'_>,
+        merman_render_core::paint_scene::SceneEdgeLayers<'_>,
+        merman_render_core::svg_css::SvgId<'_>,
+    ) -> Result<T>,
+) -> Result<T> {
+    use merman_render_core::paint_scene::positioned::unsupported;
+    use merman_theme_contract::v2::{Paint, Texture};
+
+    let debug = options.debug;
+    if !debug.include_nodes
+        || !debug.include_edges
+        || !debug.include_clusters
+        || debug.include_cluster_debug_markers
+        || debug.include_edge_id_labels
+        || debug.include_timing_diagnostics
+        || debug.flowchart_edge_trace.is_some()
+    {
+        return Err(unsupported("requirement-diagnostics"));
+    }
+    let session = options.family.session();
+    let canvas = match (
+        session.canvas_background(),
+        options
+            .native_family_theme()
+            .map(|theme| &theme.roles.canvas),
+    ) {
+        (Some(color), _) => Some(color),
+        (None, Some(Paint::Solid(color))) => Some(*color),
+        (None, None) => None,
+        (None, Some(Paint::LinearGradient(_))) => {
+            return Err(unsupported("requirement-canvas-paint"));
+        }
+    };
+    if canvas.is_some_and(|color| color.channels()[3] != 0)
+        && session.native_theme().is_some_and(|theme| {
+            theme
+                .resolved()
+                .canvas()
+                .textures
+                .iter()
+                .any(|texture| !matches!(texture, Texture::None))
+        })
+    {
+        return Err(unsupported("requirement-canvas-texture"));
+    }
+
+    let diagram_id = options.diagram_id_or("requirement");
+    let config = &metadata.effective_config;
+    let meter = options.work_meter();
+    let seed = graph::RequirementConfigView::new(config).hand_drawn_seed();
+    let randomness = options.rough_randomness(seed, "render.requirement.roughjs");
+    #[cfg(feature = "layout-shoal-flat")]
+    let painter = prepared.canonical_routes().map(|routes| {
+        let markers = paint_theme.css().native_relation_markers();
+        move |edge: &merman_render_core::LayoutEdge, stroke_outset, edge_style| {
+            paint_canonical_edge(
+                routes,
+                edge,
+                RequirementRoutePaint {
+                    stroke_outset,
+                    edge_style,
+                    markers,
+                },
+                meter,
+                None,
+                &mut None,
+            )
+        }
+    });
+    let context = graph::RequirementSvgContext::new(
+        diagram_id,
+        options.root_viewport(DiagramFamilyId::REQUIREMENT, diagram_id),
+        meter,
+        &randomness,
+    );
+    #[cfg(feature = "layout-shoal-flat")]
+    let context = if let Some(painter) = &painter {
+        context.with_canonical_routes(painter)
+    } else {
+        context
+    };
+    graph::with_native_compact_scene(
+        &prepared.prepared,
+        model,
+        paint_theme,
+        config,
+        metadata.title.as_deref(),
+        options.text_measurer(),
+        &context,
+        canvas,
+        session.allows_trusted_theme_css(),
+        visit,
+    )
 }
 
 pub(crate) fn render_requirement_diagram_svg_model(

@@ -2,7 +2,9 @@ use super::super::ast::SHAPE_DATA_CHECKPOINT_INTERVAL;
 use super::{Cow, Node, StatementEvent, StatementReplay, Stmt, TitleKind};
 use merman_core_preprocess::grid_coordinate::InlineGridNonfinite;
 #[cfg(feature = "source-config")]
-use merman_core_preprocess::yaml::parse_mermaid_inline_yaml_with_root_fields_controlled;
+use merman_core_preprocess::yaml::{
+    YamlInlineBudget, parse_mermaid_inline_yaml_with_budget_controlled,
+};
 pub(super) use merman_model::config::inline_config_scalar_to_string as value_to_string;
 use merman_model::{
     OperationControl, OperationControlResult, families::flowchart::shapes::is_valid_pinned_shape,
@@ -192,9 +194,14 @@ pub(super) fn apply_shape_data_value_to_node(
 pub(super) fn prepare_flowchart_shape_data<Text: AsRef<str>>(
     ast: &impl StatementReplay<Text>,
     use_grid: bool,
+    reject_anchors: bool,
     control: &OperationControl,
 ) -> OperationControlResult<HashMap<String, std::result::Result<ShapeDataDocument, String>>> {
     let mut documents = HashMap::new();
+    #[cfg(feature = "source-config")]
+    let mut budget = YamlInlineBudget::default_shared(reject_anchors);
+    #[cfg(not(feature = "source-config"))]
+    let _ = reject_anchors;
     if let Some(checkpoints) = ast.shape_data_free_checkpoint_count() {
         // With no documents to prepare, the traversal's only effects are these polls.
         for _ in 0..checkpoints {
@@ -225,6 +232,8 @@ pub(super) fn prepare_flowchart_shape_data<Text: AsRef<str>>(
                         prepare_flowchart_shape_data_document(
                             &data.yaml,
                             use_grid,
+                            #[cfg(feature = "source-config")]
+                            &mut budget,
                             control,
                             &mut documents,
                         )?;
@@ -239,6 +248,8 @@ pub(super) fn prepare_flowchart_shape_data<Text: AsRef<str>>(
                     prepare_flowchart_shape_data_document(
                         &data.yaml,
                         use_grid,
+                        #[cfg(feature = "source-config")]
+                        &mut budget,
                         control,
                         &mut documents,
                     )?;
@@ -249,6 +260,8 @@ pub(super) fn prepare_flowchart_shape_data<Text: AsRef<str>>(
                 prepare_flowchart_shape_data_document(
                     &data.yaml,
                     use_grid,
+                    #[cfg(feature = "source-config")]
+                    &mut budget,
                     control,
                     &mut documents,
                 )?;
@@ -270,6 +283,7 @@ pub(super) fn prepare_flowchart_shape_data<Text: AsRef<str>>(
 fn prepare_flowchart_shape_data_document(
     source: &str,
     use_grid: bool,
+    budget: &mut YamlInlineBudget,
     control: &OperationControl,
     documents: &mut HashMap<String, std::result::Result<ShapeDataDocument, String>>,
 ) -> OperationControlResult<()> {
@@ -278,10 +292,11 @@ fn prepare_flowchart_shape_data_document(
     }
     let mut key_order = Vec::new();
     let mut grid_nonfinite = InlineGridNonfinite::default();
-    let document = match parse_mermaid_inline_yaml_with_root_fields_controlled(
+    let document = match parse_mermaid_inline_yaml_with_budget_controlled(
         source,
         Some(&mut key_order),
         use_grid.then_some(&mut grid_nonfinite),
+        budget,
         control,
     )? {
         Ok(mut value) => {

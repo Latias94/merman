@@ -1,20 +1,24 @@
 //! Process and rounded-rectangle bodies and their Rough queries.
 
 use kurbo::Rect;
-use merman_render_core::{
-    config::json_f64,
-    number_format::canonical_number as fmt,
-    rough_svg::paths::{RoughGeometryTarget, prepare_hachure_rect, prepare_hachure_svg_path},
-    svg_output::SvgOutput,
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::{
+    RoughGeometryTarget, prepare_hachure_rect, prepare_hachure_svg_path,
 };
+use merman_render_core::{number_format::canonical_number as fmt, svg_output::SvgOutput};
 use serde_json::Value;
 
 use crate::theme::FlowchartCompatibilityBinding;
 
-use super::{NodeBodyGeometry, NodeBodySvg, escape_attr, rectangle_backing};
+#[cfg(feature = "rough-svg")]
+use super::{NodeBodyGeometry, rectangle_backing};
+use super::{NodeBodySvg, escape_attr};
 
+#[cfg(feature = "rough-svg")]
 const HAND_DRAWN_ROUGHNESS: f32 = 0.7;
+#[cfg(feature = "rough-svg")]
 const HAND_DRAWN_FILL_WEIGHT: f32 = 1.5;
+#[cfg(feature = "rough-svg")]
 const HAND_DRAWN_HACHURE_GAP: f32 = 1.5;
 
 /// The two Mermaid rectangle paths share the same square fallback.
@@ -46,6 +50,7 @@ impl RectangleBody {
         }
     }
 
+    #[cfg(feature = "rough-svg")]
     pub fn advance_rough_geometry(
         self,
         geometry: NodeBodyGeometry<'_>,
@@ -96,12 +101,15 @@ impl RectangleBody {
 
 fn write_process(
     out: &mut impl SvgOutput,
-    mut body: NodeBodySvg<'_>,
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_mut))] mut body: NodeBodySvg<'_>,
     rect: Rect,
     style: RectangleStyle<'_>,
 ) {
+    #[cfg(feature = "rough-svg")]
     let width = rect.width();
+    #[cfg(feature = "rough-svg")]
     let height = rect.height();
+    #[cfg(feature = "rough-svg")]
     let rough_paths = if body.geometry.hand_drawn {
         body.timed_rough(|geometry| {
             prepare_hachure_rect(
@@ -123,6 +131,7 @@ fn write_process(
         None
     };
 
+    #[cfg(feature = "rough-svg")]
     if let Some((fill_d, stroke_d)) = rough_paths {
         let outline = rectangle_backing(&body, width, height);
         write_rough_rectangle(out, &body, &outline, &fill_d, &stroke_d);
@@ -138,12 +147,14 @@ fn write_process(
 
 fn write_rounded(
     out: &mut impl SvgOutput,
-    mut body: NodeBodySvg<'_>,
+    #[cfg_attr(not(feature = "rough-svg"), allow(unused_mut))] mut body: NodeBodySvg<'_>,
     rect: Rect,
     style: RectangleStyle<'_>,
     compatibility: &FlowchartCompatibilityBinding,
 ) {
+    #[cfg(feature = "rough-svg")]
     let w = rect.width();
+    #[cfg(feature = "rough-svg")]
     let h = rect.height();
     // drawRect applies truthy overrides. Numeric zero leaves rx/ry absent and "0" applies.
     let radius = compatibility
@@ -154,6 +165,7 @@ fn write_rounded(
         return write_process(out, body, rect, style);
     }
 
+    #[cfg(feature = "rough-svg")]
     let rough_paths = if body.geometry.hand_drawn {
         // Preserve the source SVG arcs, including radii larger than half the box.
         let path_data = rounded_rect_path_data(w, h, &compatibility.rounded_rect_radius);
@@ -178,26 +190,28 @@ fn write_rounded(
         None
     };
 
+    #[cfg(feature = "rough-svg")]
     if let Some((outline, fill_d, stroke_d)) = rough_paths {
         write_rough_rectangle(out, &body, &outline, &fill_d, &stroke_d);
-    } else {
-        let numeric_radius = style.rounded_radius(compatibility);
-        style.write_start(out, rect, body.style);
-        if style.native_radius.is_some() || style.source_radii.iter().any(Option::is_some) {
-            style.write_radii(out, numeric_radius);
-        } else if let Some(radius) = radius {
-            let radius = radius_text(radius);
-            let _ = write!(
-                out,
-                r#" rx="{}" ry="{}""#,
-                escape_attr(&radius),
-                escape_attr(&radius)
-            );
-        }
-        out.push_str("/>");
+        return;
     }
+    let numeric_radius = style.rounded_radius(compatibility);
+    style.write_start(out, rect, body.style);
+    if style.native_radius.is_some() || style.source_radii.iter().any(Option::is_some) {
+        style.write_radii(out, numeric_radius);
+    } else if let Some(radius) = radius {
+        let radius = radius_text(radius);
+        let _ = write!(
+            out,
+            r#" rx="{}" ry="{}""#,
+            escape_attr(&radius),
+            escape_attr(&radius)
+        );
+    }
+    out.push_str("/>");
 }
 
+#[cfg(feature = "rough-svg")]
 fn write_rough_rectangle(
     out: &mut impl SvgOutput,
     body: &NodeBodySvg<'_>,
@@ -284,13 +298,14 @@ fn radius_text(radius: &Value) -> String {
     }
 }
 
+#[cfg(any(feature = "rough-svg", feature = "canonical-edge-paint"))]
 pub(super) fn rounded_rect_path_data(width: f64, height: f64, radius: &Value) -> String {
     let x = -width / 2.0;
     let y = -height / 2.0;
     let numeric_radius = match radius {
         Value::Bool(value) => f64::from(u8::from(*value)),
         Value::String(value) if value.trim().is_empty() => 0.0,
-        _ => json_f64(radius).unwrap_or(f64::NAN),
+        _ => merman_render_core::config::json_f64(radius).unwrap_or(f64::NAN),
     };
     let add_radius = |coordinate: f64| match radius.as_str() {
         Some(text) => format!("{}{text}", fmt(coordinate)),

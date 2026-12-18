@@ -818,6 +818,7 @@ fn replay(name: &str, drawing: &Drawing) -> Result<Report, String> {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn labeled_cycle_and_self_loops_stay_clear() {
     let cycle = render(CYCLE_LOOPS, "cycle-loops").unwrap();
     assert_eq!((cycle.layout.nodes.len(), cycle.layout.edges.len()), (4, 6));
@@ -830,6 +831,7 @@ fn labeled_cycle_and_self_loops_stay_clear() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn fit_width_folds_fan_in_250_with_all_painted_contacts_and_markers() {
     let mut source = String::from("flowchart TD\n");
     for leaf in 1..250 {
@@ -859,6 +861,7 @@ fn fit_width_folds_fan_in_250_with_all_painted_contacts_and_markers() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn fit_width_turn_preserves_fork_and_join_contacts_on_the_painted_bars() {
     let source = "flowchart LR\nStart[Review queued change] --> F@{ shape: fork }\nF --> A[Verify upstream] & B[Check runtime]\nA --> J@{ shape: join }\nB --> J\nJ --> End[Publish verified change]";
     let options = LayoutOptions::default()
@@ -894,6 +897,7 @@ fn fit_width_turn_preserves_fork_and_join_contacts_on_the_painted_bars() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn duplicate_edge_ids_and_markers_at_both_ends() {
     // The authored id on X -> Y collides with the generated id on A -> B.
     let drawing = render("flowchart LR\nX((Circle)) L_A_B_0@-->|first| Y{Diamond}\nA -->|second| B\nA o--o X\nB <--> Y\nX x--x B", "marker-occurrences").unwrap();
@@ -903,6 +907,7 @@ fn duplicate_edge_ids_and_markers_at_both_ends() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn basic_decision_branches_leave_separate_points_on_the_painted_diamond() {
     let source = include_str!("../../../../../fixtures/flowchart/basic.mmd");
     let pitch = merman_layout_shoal::Spacing::default().port_pitch;
@@ -938,6 +943,7 @@ fn basic_decision_branches_leave_separate_points_on_the_painted_diamond() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn a_clear_labelled_bypass_leaves_with_its_sibling_branch() {
     for direction in ["TD", "BT", "LR", "RL"] {
         for reversed in [false, true] {
@@ -1005,6 +1011,7 @@ fn a_clear_labelled_bypass_leaves_with_its_sibling_branch() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn neo_rectangle_ports_respect_the_configured_painted_radius() {
     let source = "---\nconfig:\n  layout: shoal\n  look: neo\n  themeVariables:\n    radius: 45\n---\nflowchart TD\nA[Build] --> B & C & D & E";
     let drawing = render(source, "rounded-ports").unwrap();
@@ -1049,6 +1056,7 @@ fn has_painted_bend(scene: &Scene<'_>) -> bool {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn viewport_and_nested_svg_transforms_preserve_capture() {
     let drawing = render(RELEASE, "viewport").unwrap();
     let doc = Document::parse(&drawing.svg).unwrap();
@@ -1128,6 +1136,7 @@ fn wrap_in_transform(svg: &str, node: Node<'_, '_>, transform: &str) -> String {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn moving_only_the_svg_edge_label_reaches_the_hard_overlap_report() {
     let drawing = render("flowchart LR\nA[Build] -->|ready| B[Ship]", "label-control").unwrap();
     let doc = Document::parse(&drawing.svg).unwrap();
@@ -1174,6 +1183,7 @@ fn moving_only_the_svg_edge_label_reaches_the_hard_overlap_report() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn foreign_hits_follow_the_svg_curve_with_the_same_layout_json() {
     let drawing = render(RELEASE, "curve-control").unwrap();
     let doc = Document::parse(&drawing.svg).unwrap();
@@ -1352,6 +1362,7 @@ fn for_each_visual_fixture(mut check: impl FnMut(&str, &str, &str, &str, (usize,
 
 #[cfg(feature = "diagram-agentflow")]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn replay_aesthetic_witnesses() {
     for_each_visual_fixture(|name, id, source, direction, _| {
         if matches!(
@@ -1421,6 +1432,7 @@ fn replay_aesthetic_witnesses() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn cycle_keeps_its_backbone_and_paints_straight_exterior_lanes_in_four_directions() {
     let ids = ["n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7"];
     for direction in ["TD", "BT", "LR", "RL"] {
@@ -1598,6 +1610,7 @@ fn cycle_keeps_its_backbone_and_paints_straight_exterior_lanes_in_four_direction
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn a_dag_can_route_a_bypass_outside_while_keeping_an_independent_long_edge() {
     let drawing = render(
         "flowchart TD\nA --> B --> C --> D --> E\nB --> E\nA -----> F\n",
@@ -1626,6 +1639,7 @@ fn a_dag_can_route_a_bypass_outside_while_keeping_an_independent_long_edge() {
 }
 
 #[test]
+#[cfg(feature = "parity-svg")]
 fn replay_visual_corpus() {
     let archive = evidence_dir().map(|dir| {
         let facts = read_json(&dir.join("gallery-facts.json"));

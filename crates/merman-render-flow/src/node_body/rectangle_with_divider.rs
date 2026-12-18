@@ -1,18 +1,15 @@
 //! Child SVG for the Flowchart divided rectangle and shaded process.
 
-use merman_render_core::{
-    rough_svg::{
-        closed_path_d_from_points,
-        paths::{
-            RoughGeometryTarget, roughjs_paths_for_polygon, roughjs_prepare_paths_for_polygon,
-        },
-    },
-    svg_output::SvgOutput,
+use crate::node_body::closed_path_d_from_points;
+#[cfg(feature = "rough-svg")]
+use crate::node_body::prepare_node_path;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::paths::{
+    RoughGeometryTarget, roughjs_paths_for_polygon, roughjs_prepare_paths_for_polygon,
 };
+use merman_render_core::svg_output::SvgOutput;
 
-use super::{
-    NodeBodyGeometry, NodeBodySvg, escape_attr, prepare_node_path, write_raw_filled_stroked_path,
-};
+use super::{NodeBodyGeometry, NodeBodySvg, escape_attr, write_raw_filled_stroked_path};
 
 /// The divided rectangle and shaded process, both drawn from the layout bounds.
 #[derive(Clone, Copy)]
@@ -97,7 +94,7 @@ impl RectangleWithDivider {
         label_dx: &mut f64,
         label_dy: &mut f64,
     ) {
-        let (points, path) = self.prepare(&body.geometry, label_dx, label_dy);
+        let (_points, path) = self.prepare(&body.geometry, label_dx, label_dy);
         if let Some((fill_d, stroke_d)) = body.hand_drawn_path_pair(&path) {
             let _ = write!(
                 out,
@@ -127,16 +124,19 @@ impl RectangleWithDivider {
             return;
         }
 
+        #[cfg(feature = "rough-svg")]
         let (fill_d, stroke_d) = body
             .timed_rough(|geometry| {
                 roughjs_paths_for_polygon(
-                    &points,
+                    &_points,
                     geometry.stroke_width,
                     geometry.work_meter,
                     geometry.randomness,
                 )
             })
             .unwrap_or_else(|| (path.clone(), path));
+        #[cfg(not(feature = "rough-svg"))]
+        let (fill_d, stroke_d) = (path.clone(), path);
 
         let styles = body.path_layer_styles();
         if matches!(self, Self::Shaded) && body.rough_backing.is_none() {
@@ -153,6 +153,7 @@ impl RectangleWithDivider {
     }
 
     /// Advances the layout-phase Rough stream and updates the existing label's placement.
+    #[cfg(feature = "rough-svg")]
     pub fn advance_rough_geometry(
         self,
         geometry: NodeBodyGeometry<'_>,

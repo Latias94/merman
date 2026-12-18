@@ -4,7 +4,10 @@ use super::appearance_selection::{
     APPEARANCE_KEYS, AppearanceOrigin, appearance_value_matches, select_appearance_value,
 };
 use crate::json_value::clone_value_nonrecursive_with_control;
-use crate::{MermaidConfig, MermaidThemeId, OperationControl, OperationControlResult, family};
+use crate::{
+    CompatibilityPolicy, MermaidConfig, MermaidThemeId, OperationControl, OperationControlResult,
+    family,
+};
 use serde_json::Value;
 use std::borrow::Cow;
 
@@ -33,14 +36,23 @@ impl<'a> AppearanceDecision<'a> {
         initialize: &'a MermaidConfig,
         site_defaults: Option<&'a MermaidConfig>,
         defaults: &'a MermaidConfig,
+        policy: CompatibilityPolicy,
     ) -> Self {
         #[cfg(test)]
         super::record_config_work(|work| work.appearance_selections += 1);
         let section =
             family::config_namespace_for_diagram_type(diagram_type).unwrap_or(diagram_type);
         let winners = APPEARANCE_KEYS.map(|key| {
-            select_appearance_value(section, key, source, initialize, site_defaults, defaults)
-                .map(|(value, origin)| AppearanceWinner { value, origin })
+            select_appearance_value(
+                section,
+                key,
+                source,
+                initialize,
+                site_defaults,
+                defaults,
+                policy,
+            )
+            .map(|(value, origin)| AppearanceWinner { value, origin })
         });
         Self {
             section,
@@ -183,8 +195,15 @@ mod tests {
         let mut effective = SourcePresentationConfig::from_config(defaults.clone());
         effective.deep_merge(initialize.as_value());
         effective.deep_merge(source.as_value());
-        AppearanceDecision::resolve("flowchart-v2", &source, &initialize, None, &defaults)
-            .apply_to_presentation(&mut effective);
+        AppearanceDecision::resolve(
+            "flowchart-v2",
+            &source,
+            &initialize,
+            None,
+            &defaults,
+            CompatibilityPolicy::default(),
+        )
+        .apply_to_presentation(&mut effective);
         effective
     }
 
@@ -193,8 +212,14 @@ mod tests {
         let source = MermaidConfig::from_value(json!({"theme": "dark", "layout": null}));
         let empty = MermaidConfig::empty_object();
         let defaults = MermaidConfig::from_value(json!({"theme": "default", "layout": "dagre"}));
-        let decision =
-            AppearanceDecision::resolve("flowchart-v2", &source, &empty, None, &defaults);
+        let decision = AppearanceDecision::resolve(
+            "flowchart-v2",
+            &source,
+            &empty,
+            None,
+            &defaults,
+            CompatibilityPolicy::default(),
+        );
         let mut effective = SourcePresentationConfig::from_value(json!({"theme": "dark"}));
         decision.apply_to_presentation(&mut effective);
         assert!(effective.explicit_config_owns_path("theme"));
@@ -216,8 +241,14 @@ mod tests {
         }));
         let empty = MermaidConfig::empty_object();
         let defaults = MermaidConfig::from_value(json!({"theme": "default"}));
-        let decision =
-            AppearanceDecision::resolve("flowchart-v2", &source, &empty, None, &defaults);
+        let decision = AppearanceDecision::resolve(
+            "flowchart-v2",
+            &source,
+            &empty,
+            None,
+            &defaults,
+            CompatibilityPolicy::default(),
+        );
         let original = SourcePresentationConfig::from_value(json!({
             "theme": "dark", "look": "classic", "layout": "dagre",
             "flowchart": {"theme": "dark", "look": "classic", "layout": "dagre"},
@@ -276,16 +307,28 @@ mod tests {
             ),
         ] {
             let source = MermaidConfig::from_value(source);
-            let decision =
-                AppearanceDecision::resolve("flowchart-v2", &source, &empty, None, &defaults);
+            let decision = AppearanceDecision::resolve(
+                "flowchart-v2",
+                &source,
+                &empty,
+                None,
+                &defaults,
+                CompatibilityPolicy::default(),
+            );
             assert_eq!(
                 decision.materialization_plan(Some("dark"), Some("dark")),
                 expected
             );
         }
         let initialize = MermaidConfig::from_value(json!({"flowchart": {"theme": "forest"}}));
-        let decision =
-            AppearanceDecision::resolve("flowchart-v2", &empty, &initialize, None, &defaults);
+        let decision = AppearanceDecision::resolve(
+            "flowchart-v2",
+            &empty,
+            &initialize,
+            None,
+            &defaults,
+            CompatibilityPolicy::default(),
+        );
         assert_eq!(
             decision.materialization_plan(Some("dark"), Some("dark")),
             MaterializationPlan::Materialize {
@@ -384,9 +427,32 @@ mod tests {
             let source = MermaidConfig::from_value(source);
             effective.deep_merge(initialize.as_value());
             effective.deep_merge(source.as_value());
-            AppearanceDecision::resolve("mindmap", &source, &initialize, None, &defaults)
+            for policy in [
+                CompatibilityPolicy::Mermaid12,
+                CompatibilityPolicy::Mermaid13,
+            ] {
+                let mut effective = effective.clone();
+                AppearanceDecision::resolve(
+                    "mindmap",
+                    &source,
+                    &initialize,
+                    None,
+                    &defaults,
+                    policy,
+                )
                 .apply_to_presentation(&mut effective);
-            assert_eq!(effective.as_value()["layout"], expected);
+                let expected = if expected == "cose-bilkent" && policy.is_mermaid_13() {
+                    json!("tidy-tree")
+                } else {
+                    expected.clone()
+                };
+                assert_eq!(effective.as_value()["layout"], expected);
+                assert_eq!(
+                    effective.explicit_config_owns_path("layout"),
+                    !source.as_value().as_object().unwrap().is_empty()
+                        || !initialize.as_value().as_object().unwrap().is_empty()
+                );
+            }
         }
     }
 

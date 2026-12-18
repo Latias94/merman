@@ -397,7 +397,7 @@ if (hasCapability("svg") || hasCapability("ascii")) {
     assert.equal(preset.swatches.length, 6);
     for (const color of preset.swatches) assert.match(color, /^#[0-9a-f]{6}([0-9a-f]{2})?$/i);
   }
-  assert.equal(themeCatalog.families.length, 34);
+  assert.equal(themeCatalog.families.length, 35);
   assert.ok(themeCatalog.families.every(({ capabilities }) => Number.isSafeInteger(capabilities)));
 } else {
   assert.deepEqual(themeCatalog.presets, []);
@@ -1266,14 +1266,7 @@ if (hasCapability("svg")) {
 
 assert.deepEqual(api.supportedThemes(), [...api.SUPPORTED_THEMES]);
 
-const expectedSupportedDiagrams = packageDescriptor.artifact_profile.cargo.features.includes(
-  "ascii-diagrams"
-)
-  ? api.SUPPORTED_DIAGRAMS.filter((diagram) =>
-      api.SUPPORTED_ASCII_DIAGRAMS.includes(diagram)
-    )
-  : [...api.SUPPORTED_DIAGRAMS];
-assert.deepEqual(api.supportedDiagrams(), expectedSupportedDiagrams);
+assert.deepEqual(api.supportedDiagrams(), [...api.SUPPORTED_DIAGRAMS]);
 assert.equal(
   familyCapabilities.some((capability) => capability.diagram_type === "mindmap"),
   true
@@ -1446,6 +1439,7 @@ const repositoryFixturePaths = {
   cynefin: ["fixtures", "cynefin", "basic_domains_transitions.mmd"],
   eventmodeling: ["fixtures", "eventmodeling", "upstream_docs_eventmodeling_minimum.mmd"],
   ishikawa: ["fixtures", "ishikawa", "upstream_docs_ishikawa_basic.mmd"],
+  json: ["fixtures", "json", "basic.mmd"],
   railroad: ["fixtures", "railroad", "basic_ir.mmd"],
   railroadAbnf: ["fixtures", "railroadAbnf", "repetition_optional_numval.mmd"],
   railroadEbnf: ["fixtures", "railroadEbnf", "choice_optional_repetition.mmd"],

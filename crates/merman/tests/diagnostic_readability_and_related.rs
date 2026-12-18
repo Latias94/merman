@@ -88,12 +88,15 @@ fn detect_type_failure_suggests_only_enabled_diagram_headers() {
         (
             "flowchar TD\nA --> B\n",
             "flowchart TD",
-            cfg!(feature = "diagram-flowchart"),
+            cfg!(any(
+                feature = "diagram-flowchart",
+                feature = "lean-flowchart"
+            )),
         ),
         (
             "sequnceDiagram\nAlice->>Bob: hi\n",
             "sequenceDiagram",
-            cfg!(feature = "diagram-sequence"),
+            cfg!(any(feature = "diagram-sequence", feature = "lean-sequence")),
         ),
         (
             "architecure-beta\nservice api\n",

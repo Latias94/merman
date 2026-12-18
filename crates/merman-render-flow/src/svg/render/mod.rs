@@ -8,6 +8,7 @@ mod grid_label;
 pub(in crate::svg) mod node;
 mod root;
 
+#[cfg(feature = "rough-svg")]
 pub(in crate::svg) use cluster::advance_rough_geometry as advance_flowchart_cluster_rough_geometry;
 #[cfg(feature = "layout-shoal-flat")]
 pub(in crate::svg) use cluster::cluster_base_fill;

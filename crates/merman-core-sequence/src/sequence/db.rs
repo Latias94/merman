@@ -1,6 +1,8 @@
 use indexmap::IndexMap;
 #[cfg(feature = "source-config")]
-use merman_core_preprocess::yaml::parse_mermaid_inline_yaml_controlled;
+use merman_core_preprocess::yaml::{
+    YamlInlineBudget, parse_mermaid_inline_yaml_with_budget_controlled,
+};
 use merman_model::{
     OperationControl, OperationControlResult,
     config::inline_config_scalar_to_string,
@@ -77,7 +79,7 @@ struct SeqBox {
     actor_keys: Vec<String>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct SequenceDb {
     actors: FxHashMap<String, Actor>,
     actor_order: Vec<String>,
@@ -87,6 +89,8 @@ pub(super) struct SequenceDb {
     boxes: Vec<SeqBox>,
     current_box: Option<usize>,
     wrap_enabled: Option<bool>,
+    #[cfg(feature = "source-config")]
+    inline_yaml_budget: YamlInlineBudget,
 
     created_actors: FxHashMap<String, usize>,
     destroyed_actors: FxHashMap<String, usize>,
@@ -98,10 +102,46 @@ pub(super) struct SequenceDb {
     acc_descr: Option<String>,
 }
 
+impl Default for SequenceDb {
+    fn default() -> Self {
+        Self {
+            actors: FxHashMap::default(),
+            actor_order: Vec::new(),
+            messages: Vec::new(),
+            activation_depths: FxHashMap::default(),
+            notes: Vec::new(),
+            boxes: Vec::new(),
+            current_box: None,
+            wrap_enabled: None,
+            #[cfg(feature = "source-config")]
+            inline_yaml_budget: YamlInlineBudget::default_shared(false),
+            created_actors: FxHashMap::default(),
+            destroyed_actors: FxHashMap::default(),
+            last_created: None,
+            last_destroyed: None,
+            title: None,
+            acc_title: None,
+            acc_descr: None,
+        }
+    }
+}
+
 impl SequenceDb {
+    #[cfg(test)]
     pub(super) fn new(wrap_enabled: Option<bool>) -> Self {
+        Self::with_yaml_anchor_policy(wrap_enabled, false)
+    }
+
+    pub(super) fn with_yaml_anchor_policy(
+        wrap_enabled: Option<bool>,
+        reject_yaml_anchors: bool,
+    ) -> Self {
+        #[cfg(not(feature = "source-config"))]
+        let _ = reject_yaml_anchors;
         Self {
             wrap_enabled,
+            #[cfg(feature = "source-config")]
+            inline_yaml_budget: YamlInlineBudget::default_shared(reject_yaml_anchors),
             ..Default::default()
         }
     }
@@ -347,7 +387,12 @@ impl SequenceDb {
         control.checkpoint()?;
         let participant_meta = match &action {
             Action::AddParticipant { config, .. } => {
-                match parse_participant_meta_controlled(config.as_deref(), control)? {
+                match parse_participant_meta_controlled(
+                    config.as_deref(),
+                    #[cfg(feature = "source-config")]
+                    &mut self.inline_yaml_budget,
+                    control,
+                )? {
                     Ok(meta) => meta,
                     Err(error) => return Ok(Err(error)),
                 }
@@ -356,7 +401,12 @@ impl SequenceDb {
                 if self.actors.contains_key(id) {
                     return Ok(Err("It is not possible to have actors with the same id, even if one is destroyed before the next is created. Use 'AS' aliases to simulate the behavior".to_string()));
                 }
-                match parse_participant_meta_controlled(config.as_deref(), control)? {
+                match parse_participant_meta_controlled(
+                    config.as_deref(),
+                    #[cfg(feature = "source-config")]
+                    &mut self.inline_yaml_budget,
+                    control,
+                )? {
                     Ok(meta) => meta,
                     Err(error) => return Ok(Err(error)),
                 }
@@ -715,6 +765,7 @@ impl SequenceDb {
 
 fn parse_participant_meta_controlled(
     input: Option<&str>,
+    #[cfg(feature = "source-config")] budget: &mut YamlInlineBudget,
     control: &OperationControl,
 ) -> OperationControlResult<std::result::Result<Option<Value>, String>> {
     let Some(input) = input else {
@@ -722,7 +773,10 @@ fn parse_participant_meta_controlled(
     };
     #[cfg(feature = "source-config")]
     {
-        Ok(parse_mermaid_inline_yaml_controlled(input, control)?.map(Some))
+        Ok(
+            parse_mermaid_inline_yaml_with_budget_controlled(input, None, None, budget, control)?
+                .map(Some),
+        )
     }
     #[cfg(not(feature = "source-config"))]
     {
@@ -874,9 +928,9 @@ mod tests {
     #[test]
     #[cfg(feature = "source-config")]
     fn cancellation_after_inline_config_leaves_the_participant_unapplied() {
-        // This mapping uses eight YAML checkpoints plus the initial DB checkpoint.
+        // This mapping uses nine budgeted YAML checkpoints plus the initial DB checkpoint.
         // A successful replay needs one more checkpoint before mutating either DB record.
-        for successful_checkpoints in [9, 10] {
+        for successful_checkpoints in [10, 11] {
             let control = OperationControl::new();
             control.cancel_after_checkpoints(successful_checkpoints);
             let mut db = SequenceDb::new(None);
@@ -889,7 +943,7 @@ mod tests {
                 },
                 &control,
             );
-            if successful_checkpoints == 9 {
+            if successful_checkpoints == 10 {
                 let error = result.expect_err("the pre-mutation checkpoint preserves cancellation");
                 assert_eq!(error.reason, merman_model::CancelReason::Requested);
                 assert!(db.actors.is_empty());

@@ -9,7 +9,9 @@ use crate::svg::SvgOutput;
 use crate::svg::types::{FlowchartRenderCtx, FlowchartRenderDetails};
 
 use super::super::{FlowchartNodeGeometry, FlowchartNodeLabelState, FlowchartNodeRenderCommon};
-use super::{body_geometry, body_svg, shape_label_metrics};
+#[cfg(feature = "rough-svg")]
+use super::body_geometry;
+use super::{body_svg, shape_label_metrics};
 
 pub(in super::super) fn render_wave_document(
     out: &mut impl SvgOutput,
@@ -23,6 +25,7 @@ pub(in super::super) fn render_wave_document(
     place_label(label, offset);
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_wave_document_rough_geometry(
     ctx: &FlowchartRenderCtx<'_>,
     common: &FlowchartNodeGeometry<'_>,
@@ -56,6 +59,7 @@ pub(in super::super) fn render_lined_wave_document(
     document.write(out, body_svg(common, details));
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_lined_wave_document_rough_geometry(
     ctx: &FlowchartRenderCtx<'_>,
     common: &FlowchartNodeGeometry<'_>,
@@ -91,6 +95,7 @@ pub(in super::super) fn render_tagged_wave_document(
     document.write(out, body_svg(common, details));
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_tagged_wave_document_rough_geometry(
     ctx: &FlowchartRenderCtx<'_>,
     common: &FlowchartNodeGeometry<'_>,
@@ -122,6 +127,7 @@ pub(in super::super) fn render_stacked_document(
     document.write(out, body_svg(common, details));
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn advance_stacked_document_rough_geometry(
     ctx: &FlowchartRenderCtx<'_>,
     common: &FlowchartNodeGeometry<'_>,
