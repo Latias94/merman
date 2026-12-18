@@ -143,7 +143,7 @@ _merman__cli() {
                     return 0
                     ;;
                 --layout)
-                    COMPREPLY=($(compgen -W "dagre elk shoal cose-bilkent tidy-tree grid layered" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "dagre elk shoal cose-bilkent tidy-tree" -- "${cur}"))
                     return 0
                     ;;
                 --compat)
@@ -1409,7 +1409,7 @@ _merman__cli() {
                     return 0
                     ;;
                 --layout)
-                    COMPREPLY=($(compgen -W "dagre elk shoal cose-bilkent tidy-tree grid layered" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "dagre elk shoal cose-bilkent tidy-tree" -- "${cur}"))
                     return 0
                     ;;
                 --compat)

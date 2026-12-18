@@ -1522,7 +1522,7 @@
         {
           "type": "pinned-file",
           "path": "distribution/tree-sitter-mermaid/test/fixtures/family-roots.json",
-          "sha256": "e2ac0473b295417510f40f29cc4fabcf817ee98ae1b768e26481f4c5ba7074df"
+          "sha256": "f01908fa91e368a074cba098296b595e283bb39df946c50038748606d656333d"
         }
       ],
       "notice": "The language package retains the exact Mermaid 11.16.1 syntax baseline for its original 35 diagram families and their representative fixtures. Agentflow and Usecase additions are attributed separately to Mermaid 12.0.0; this component intentionally does not move with the repository baseline."
@@ -1573,7 +1573,7 @@
         {
           "type": "pinned-file",
           "path": "distribution/tree-sitter-mermaid/test/fixtures/family-roots.json",
-          "sha256": "e2ac0473b295417510f40f29cc4fabcf817ee98ae1b768e26481f4c5ba7074df"
+          "sha256": "f01908fa91e368a074cba098296b595e283bb39df946c50038748606d656333d"
         }
       ],
       "notice": "The language package translates Agentflow and Usecase syntax from the pinned Mermaid 12.0.0 source and carries source-backed editor corpus cases. Existing diagram-family derivations retain their separately recorded Mermaid 11.16.1 source identity."
@@ -1614,7 +1614,7 @@
         {
           "type": "pinned-file",
           "path": "distribution/tree-sitter-mermaid/test/fixtures/family-roots.json",
-          "sha256": "e2ac0473b295417510f40f29cc4fabcf817ee98ae1b768e26481f4c5ba7074df"
+          "sha256": "f01908fa91e368a074cba098296b595e283bb39df946c50038748606d656333d"
         }
       ],
       "notice": "The language package follows the exact ZenUML Core 3.50.1 companion baseline and carries its representative wrapper fixture; this component intentionally does not move with the repository baseline."

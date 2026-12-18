@@ -214,7 +214,7 @@ _arguments "${_arguments_options[@]}" : \
 '--input-kind=[Interpret the input as Mermaid source or an existing SVG document for PNG, JPEG, or PDF output]:INPUT_KIND:(mermaid svg)' \
 '-f+[Output format. Defaults to the first compiled output format]:FORMAT:(svg ascii unicode png jpg pdf draw-list-json)' \
 '--format=[Output format. Defaults to the first compiled output format]:FORMAT:(svg ascii unicode png jpg pdf draw-list-json)' \
-'--layout=[Set the default layout backend for graphical output]:BACKEND:(dagre elk shoal cose-bilkent tidy-tree grid layered)' \
+'--layout=[Set the default layout backend for graphical output]:BACKEND:(dagre elk shoal cose-bilkent tidy-tree)' \
 '--compat=[Input compatibility policy. Mermaid 12 also selects parity SVG and disables Shoal preference]:POLICY:_default' \
 '--svg-pipeline=[SVG consumer\: parity (default), static for fixed markup, or resvg-safe for resvg/usvg]:SVG_PIPELINE:((parity\:"Default for browsers and Webviews; preserves Mermaid HTML labels and styles"
 static\:"Generates SVG for fixed markup, emitting only the container palette slots it uses"
@@ -334,7 +334,7 @@ _arguments "${_arguments_options[@]}" : \
 '--jobs=[Maximum number of Markdown charts rendered concurrently]:JOBS:_default' \
 '-f+[Output format. Defaults to SVG]:FORMAT:(svg png jpg pdf)' \
 '--format=[Output format. Defaults to SVG]:FORMAT:(svg png jpg pdf)' \
-'--layout=[Set the default layout backend for graphical output]:BACKEND:(dagre elk shoal cose-bilkent tidy-tree grid layered)' \
+'--layout=[Set the default layout backend for graphical output]:BACKEND:(dagre elk shoal cose-bilkent tidy-tree)' \
 '--compat=[Input compatibility policy. Mermaid 12 also selects parity SVG and disables Shoal preference]:POLICY:_default' \
 '--svg-pipeline=[SVG consumer\: parity (default), static for fixed markup, or resvg-safe for resvg/usvg]:SVG_PIPELINE:((parity\:"Default for browsers and Webviews; preserves Mermaid HTML labels and styles"
 static\:"Generates SVG for fixed markup, emitting only the container palette slots it uses"
