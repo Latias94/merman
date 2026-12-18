@@ -1,11 +1,26 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
-//! Terminal-friendly ASCII and Unicode rendering for Mermaid typed models.
+//! ASCII and Unicode output for 35 Mermaid families. With `all-diagrams`, 34 families render
+//! diagrams and `Info` produces structured text. Narrow viewports can request a readable
+//! fallback on demand in `Plain` mode. See the [ASCII support matrix](https://github.com/Latias94/merman/blob/main/docs/rendering/ASCII_SUPPORT_MATRIX.md).
 //!
-//! `merman-ascii` consumes canonical or full data from `merman-model`. Callers can construct that
-//! data directly or use a source parser. Rendering requires the caller's operation control, runtime
-//! context, and resource
-//! policy so this backend cannot create a second source-to-output operation.
+//! Pass canonical or full data from `merman-model` together with the caller's operation
+//! control, runtime context and resource policy. A single operation covers the primary
+//! layout and any requested fallback.
+//!
+//! Inspect the compiled adapters before presenting terminal output options to a user.
+//!
+//! ```rust
+//! # #[cfg(feature = "all-diagrams")]
+//! # {
+//! use merman_ascii::{ascii_diagrammatic_diagram_types, ascii_supported_diagram_types};
+//!
+//! let supported = ascii_supported_diagram_types();
+//! let diagrams = ascii_diagrammatic_diagram_types();
+//! assert_eq!((supported.len(), diagrams.len()), (35, 34));
+//! assert!(supported.contains(&"info") && !diagrams.contains(&"info"));
+//! # }
+//! ```
 
 #[cfg(test)]
 extern crate self as merman_ascii;
@@ -55,9 +70,7 @@ use merman_ascii_core::output::PrimaryDocument;
     feature = "diagram-agentflow",
     feature = "diagram-architecture",
     feature = "diagram-c4",
-    feature = "diagram-requirement",
-    feature = "diagram-zenuml",
-    feature = "diagram-git-graph"
+    feature = "diagram-requirement"
 ))]
 use merman_ascii_core::safe_text;
 use merman_ascii_core::{color, layout_selection, operation, options, resource};
@@ -185,6 +198,7 @@ impl AsciiRenderer {
             resources,
         );
         let execution = operation::AsciiExecution::new(control, &resources)
+            .with_unix_millis(context.unix_millis())
             .with_viewport(viewport)
             .with_render_ledger(&render_ledger)
             .with_graph_planning(&graph_planning);

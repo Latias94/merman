@@ -39,7 +39,7 @@ revision so runtime catalogs match the compiled feature set.
 | Default SVG output profile | `MermaidV12Parity` | Auto in Rust and CLI | Bare inputs use Compact across all 35 families. Bindings follow the v4 rule below. |
 | Explicit unavailable layout (L2) | Legacy fallback to registered backend | Fail closed with typed error under `Mermaid13` | Requesting `elk`, `elk.*`, `flowchart-elk`, `dagre`, `cose-bilkent`, `grid`, `layered`, or `tala` without the compiled backend errors instead of silently degrading. |
 | Native/WASI/Rust SVG profiles (19) | Legacy layouts per tier | Adds full `layout-shoal`; keeps existing legacy layouts per tier | `sdk-native-{standard,math}` and `sdk-wasi-{standard,math}` remain EPL-2.0-free. `rust-svg-basic` includes Parity alone. |
-| Diagram families | 34 (`20/34` Compact/DrawList, `23/34` ASCII) | 35 (`35/35` Compact/DrawList, `35/35` ASCII) | Adds single logical `json` family (`json`, `json-beta`, `yaml`, `yaml-beta`) and `c4-beta` under `Mermaid13`, plus complete `35/35` Compact/DrawList and ASCII coverage. |
+| Diagram families | 34 (`20/34` Compact/DrawList, `23/34` ASCII) | 35 (`35/35` Compact/DrawList, `35/35` ASCII) | Adds single logical `json` family (`json`, `json-beta`, `yaml`, `yaml-beta`) and `c4-beta` under `Mermaid13`, with Compact SVG and DrawList for all 35 families. Terminal output covers 34 diagrammatic families and `Info` as structured text. |
 | Theme v2 override limit | `MAX_FAMILIES_PER_OVERRIDE = 34` | `35` (adds `"json"` to `theme_family_id`) | Backward-compatible additive extension to Theme v2 schema `2`. |
 | `maxEdges` default ceiling | `500` | `5000` (`Interactive`), `500` (`Constrained` / `Mermaid12`) | Matches Mermaid 13's expanded edge budget while keeping `Constrained` bounded against dense DoS inputs. |
 
@@ -112,7 +112,8 @@ merman-cli render diagram.mmd --layout dagre -o diagram.svg
 
 # Roll back to Mermaid 12.4.1 compatibility (Parity SVG, no implicit Shoal)
 merman-cli render diagram.mmd --compat mermaid12 -o diagram.svg
-merman-cli batch docs/ --compat mermaid12 --out-dir out/
+# Process one Markdown document per invocation.
+merman-cli batch docs/guide.md --compat mermaid12 --output-dir out/
 ```
 
 Default and distribution builds include both `parity-svg` and `rough-svg`. The CLI `rustdoc` feature selects Parity for static publishing.

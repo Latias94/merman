@@ -48,7 +48,7 @@ host runtime policy, and pass that context together with the caller-owned `Opera
 `AsciiResourcePolicy` to `AsciiRenderer::render_model`. Deterministic and sandboxed applications
 should provide explicit operation values instead of enabling system adapters.
 
-This guide covers `merman-ascii 0.12.5`. When upgrading from `0.9.x`, migrate core model imports to `merman-model` using the [model/source guide](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md). See the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
+This guide and the versioned dependency below target the upcoming `0.13.0` release. Use the local path example until publication. When upgrading from `0.9.x`, migrate core model imports to `merman-model` using the [model/source guide](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md). See the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
 
 ## Quick Start
 
@@ -56,7 +56,7 @@ Most applications should use the `merman` facade so parsing and text rendering s
 
 ```toml
 [dependencies]
-merman = { version = "0.12.5", default-features = false, features = ["all-diagrams", "ascii"] }
+merman = { version = "0.13.0", default-features = false, features = ["all-diagrams", "ascii"] }
 ```
 
 For a current-source checkout beside the application, select the required families explicitly:
@@ -82,7 +82,7 @@ or reflowed. See [Graph Presentation Boundary](#graph-presentation-boundary).
 ## Supported Families
 
 With `all-diagrams`, all **35/35** built-in families have terminal output. **34** default to
-diagrams. **Info** reports its flag as structured text. Query `ascii_diagrammatic_diagram_types()`
+diagrams. **Info** prints the version, prefixed with `Mermaid` when `showInfo` is set. Query `ascii_diagrammatic_diagram_types()`
 for the diagram picker and `ascii_supported_diagram_types()` for every available output.
 
 | Layout | Families |
@@ -100,9 +100,9 @@ For example, render a Timeline with the CLI.
 
 ~~~text
 Basic
-  2024
-──┬───────
-  └─ Event
+2024
+┬───────
+└─ Event
 ~~~
 
 A fitting diagram ends with the diagram itself. For a narrow terminal, request Plain output with
@@ -122,7 +122,7 @@ canonical layout only. All supported families admit Plain, ANSI16, ANSI256, True
 primary output with Strict graph presentation, while structured viewport fallback is Plain-only.
 `AsciiGraphPresentation::Strict` is the default. Adaptive is Plain-only and admitted only for
 Agentflow, Flowchart, Requirement, Swimlane, and State; other supported families expose Strict only. Styled Adaptive requests
-are rejected before routing, even if the input would fit. Other Mermaid families return
+are rejected before routing, even if the input would fit. Unknown models and families omitted from the build return
 `AsciiError::UnsupportedDiagram` through the typed model path. The tracked [ASCII/Unicode support matrix](https://github.com/Latias94/merman/blob/main/docs/rendering/ASCII_SUPPORT_MATRIX.md) is the user-facing source of truth for exact limits. The [ASCII documentation index](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/README.md) links family support notes, design comparisons, and maintained evidence.
 
 Packet uses two cells per bit for integer `packet.bitsPerRow` in `1..=64`. Source rendering honors
@@ -273,7 +273,7 @@ also checks State/Swimlane selection, logical identity, complete fields and meas
 | State width request | Use Canonical and the same overflow policies; Compact and Auto are not admitted. |
 | Required planning ends with `RoutingSearchExhausted` | Strict returns the error. Adaptive may emit a complete graph document with reason `routing_search_exhausted`; the miss does not prove that no layout exists. |
 | Required planning ends with `PortCapacityExceeded` | Strict returns the error. Adaptive may emit a complete graph document with reason `port_capacity_exceeded`; the certificate applies only to the current fixed-terminal presentation. |
-| Adaptive recovery document exceeds an explicit width | Allow emits the the natural reading with `emitted_overflowed: true`; Error returns `WidthOverflow`; Fallback reflows the reading or returns `FallbackUnavailable` if they cannot fit. Successful recovery retains its planning reason and `outcome: fallback`. |
+| Adaptive recovery document exceeds an explicit width | Allow emits the natural reading with `emitted_overflowed: true`. Error returns `WidthOverflow`. Fallback reflows the text or returns `FallbackUnavailable` if it cannot fit. Successful recovery retains its planning reason and `outcome: fallback`. |
 | Parse/model error, unsupported semantics, resource/allocation failure, cancellation, or deadline | Return the corresponding error without partial output. Adaptive never catches arbitrary `UnsupportedFeature` errors. |
 
 Graph presentation and width overflow are independent policies. Adaptive requires neither a width
@@ -456,7 +456,7 @@ checks, scene compaction, and drawing. Measured endpoint text filters unusable c
 path search, including wide multiline values beside horizontal chains. Unsafe endpoint text
 uses the existing complete summary.
 
-Class and ER diagrams fall back to readable `relations:` summary sections when bounded planning cannot produce a complete terminal grid, contacts do not fit, or route/overlay checks would damage another object. Simple relationships between sibling namespaces, a namespace and a root class, or nested sibling namespaces route through the nearest namespace facades; byte-length-framed fields disclose the authored member identity. Dense or colliding namespace scenes retain the complete summary. Default output hides the planning reason. Enable `AsciiRenderOptions::with_relation_summary_diagnostics(true)` to add `reason: route_collision` or `reason: overlay_collision` under `relations:`; contact and exhausted-channel failures use `route_collision`. Resource limits return `AsciiError::ResourceLimitExceeded` instead of selecting a summary.
+Class and ER diagrams fall back to readable `relations:` summary sections when bounded planning cannot produce a complete terminal grid, contacts do not fit, or route/overlay checks would damage another object. Simple relationships between sibling namespaces, a namespace and a root class, or nested sibling namespaces route through the nearest namespace facades. Quoted member labels identify the original endpoints. Dense or colliding namespace scenes retain the complete summary. Default output hides the planning reason. Enable `AsciiRenderOptions::with_relation_summary_diagnostics(true)` to add `reason: route_collision` or `reason: overlay_collision` under `relations:`; contact and exhausted-channel failures use `route_collision`. Resource limits return `AsciiError::ResourceLimitExceeded` instead of selecting a summary.
 
 For narrow Plain output, Class and ER provide a reading of the types, members or attributes,
 and relationships. The viewport report identifies the selected projection and its measured width.

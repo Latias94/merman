@@ -8,18 +8,19 @@ The format is based on Keep a Changelog, and this package follows the merman wor
 
 ### Added
 
-- Render JSON and YAML trees and `c4-beta` blocks under Mermaid 13. Compact SVG, DrawList v1, ASCII and Unicode cover all 35 families.
-- Select Shoal for Mindmap and EventModeling. Calibrated Arimo metrics improve label sizing, and `theme: auto` selects the default palette.
+- Render JSON and YAML trees and `c4-beta` blocks under Mermaid 13. Compact SVG and DrawList v1 cover all 35 families.
+- Select Shoal for Mindmap and EventModeling. Calibrated Arimo metrics improve label sizing.
+- In Mermaid source configuration or `site_config.theme`, `auto` and `classic` select `default`, and `classic-dark` selects `dark`.
 
 ### Changed
 
-- ASCII and Unicode now draw 34 families without trailing record dumps and generate readable fallback text on demand.
-
+- ASCII and Unicode support 35 terminal families (34 diagrammatic and `Info` as structured text) without trailing record dumps. Narrow viewports can request readable fallback text on demand in `Plain` mode only.
 - Swift XCFramework builds prefer Shoal for 11 families. Competing labels use less vertical space and captions follow curved edges more closely.
 - Omitting `svg.profile` keeps Mermaid 12.4.1 Parity. Try Auto with `try client.renderSvg(source: source, optionsJson: #"{"svg":{"profile":"auto"}}"#)`.
 - Auto selects Compact for plain diagrams and Parity for explicit HTML labels, Sankey gradients and hand-drawn looks. Compact draws sharper Class borders.
 - Use `"compatibility":"mermaid-12"` for legacy input and layouts or `"layout":{"prefer_shoal":false}` to disable implicit Shoal alone. Options JSON v4 and UniFFI 8 carry forward.
-- Mermaid 13 rejects YAML anchors and unavailable explicit layouts. The `stricter` security level limits links to relative targets.
+- With `compatibility: "mermaid-12"`, `svg.profile: "auto"` resolves to Parity and explicit `"compact"` is rejected.
+- Mermaid 13 rejects YAML anchors, aliases and unavailable explicit layouts by default. Interactive `maxEdges` rises to 5,000, while Constrained and `mermaid-12` retain 500.
 
 ## [0.12.5] - 2026-12-16
 

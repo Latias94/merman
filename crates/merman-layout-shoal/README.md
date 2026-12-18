@@ -2,7 +2,18 @@
 
 [![Crates.io](https://img.shields.io/crates/v/merman-layout-shoal.svg)](https://crates.io/crates/merman-layout-shoal) [![Documentation](https://docs.rs/merman-layout-shoal/badge.svg)](https://docs.rs/merman-layout-shoal) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
 
-`merman-layout-shoal` is an experimental Rust layout engine for measured directed multigraphs. It accepts nested groups, cycles, self-loops, parallel edges, disconnected components, port hints, and middle or terminal labels. It returns rectangles, edge paths, label anchors and the drawing extent in any of four directions. The crate uses the Rust standard library.
+Merman 0.13 uses Shoal by default for 11 families including Flowchart, Agentflow, Class,
+State, ER, Requirement, Usecase, Swimlane, Architecture, C4 and Block. Set `layout: shoal`
+explicitly for layered Mindmaps or obstacle-aware EventModeling routes. Their defaults are
+`tidy-tree` and native routing, respectively.
+
+The `merman` features `layout-shoal` (full engine) and `layout-shoal-flat` (natural-width
+flat graphs) both work independently of SVG. Shoal now places competing labels together,
+anchors captions along curved edges and reduces crossings in crowded routes. See
+[ADR-0107](https://github.com/Latias94/merman/blob/main/docs/adr/0107-mermaid-13-alignment-and-shoal-default.md)
+and the [benchmarks](https://github.com/Latias94/merman/blob/main/docs/performance/2026-12-17-mermaid-v13-ga-and-shoal-default.md).
+
+The standalone low-level Rust API for measured directed multigraphs remains experimental. It accepts nested groups, cycles, self-loops, parallel edges, disconnected components, port hints, and middle or terminal labels. It returns rectangles, edge paths, label anchors and the drawing extent in any of four directions. The crate uses the Rust standard library.
 
 ```rust
 use merman_layout_shoal::{Direction, EdgeSpec, Graph, NodeId, NodeSpec, Options, Size, layout};

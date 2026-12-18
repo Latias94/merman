@@ -12,8 +12,7 @@ Merman 0.13.0 adopts Mermaid 13.0.0 input semantics and keeps Mermaid 12.4.1 as 
 
 ### Changed
 
-- ASCII and Unicode now draw 34 diagram families without trailing record dumps. Narrow terminals can request a readable fallback generated on demand.
-
+- ASCII and Unicode support [35 terminal families](docs/rendering/ASCII_SUPPORT_MATRIX.md) (34 diagrammatic and `Info` as structured text) without trailing record dumps. Narrow viewports can request readable fallback text on demand in `Plain` mode only.
 - **Rust and CLI default to Auto.** `Renderer::new()`, `SvgRequest::default()` and `merman-cli render` produce `NativeCompact` for bare diagrams in all 35 families.
 - **Smaller Rust defaults.** `merman` enables `all-diagrams`, `svg`, `layout-shoal` and `native-compact`. Its 125 normal packages on Windows x64 omit EPL-2.0 ELK, `roughr-merman` and the Parity emitter.
 - Auto uses SVG text and solid Sankey links for inherited settings. Explicit HTML labels, trusted `themeCSS` and `sankey.linkColor: gradient` require `parity-svg` or return `MissingCapability`.
@@ -30,7 +29,7 @@ Merman 0.13.0 adopts Mermaid 13.0.0 input semantics and keeps Mermaid 12.4.1 as 
 
 - **JSON and YAML** share one diagram family with collapsible trees, exact numeric text and terminal outlines. The language server and Tree-sitter recognize all four headers.
 - **`c4-beta`** supports five views, nested boundaries, relationships, tags and styling. Legacy C4 headers match at word boundaries.
-- Compact SVG, DrawList v1, DirectPaint and ASCII/Unicode now cover 35/35 families. DirectPaint exports admitted scenes without Parity, while `SealedSvg` fallback requires `parity-svg`.
+- Compact SVG, DrawList v1 and DirectPaint now cover all 35 families. DirectPaint exports admitted scenes without Parity, while `SealedSvg` fallback requires `parity-svg`.
 - Select `layout: shoal` for obstacle-aware EventModeling routing or layered Mindmaps with width adaptation. Class diagrams gain sharper Compact borders and dividers.
 - Calibrated Arimo metrics improve deterministic text sizing. Theme aliases `auto` and `classic` select `default`, and `classic-dark` selects `dark`.
 - Frontmatter accepts leading comments, empty blocks and closing fences at EOF. Malformed directives drop individually, and root configuration accepts `curve`, `lineHops` and `markdownAlwaysOn`.
@@ -51,13 +50,10 @@ Merman 0.13.0 adopts Mermaid 13.0.0 input semantics and keeps Mermaid 12.4.1 as 
 
 Windows x64 release measurements on an Intel Core i9-13900KF. [Renderer benchmarks](docs/performance/2026-12-17-mermaid-v13-ga-and-shoal-default.md)
 
-- Shoal's clearance index cut query work 86.85% across 128 compound groups (104,361 to 13,728 units), or 85.62% including construction. Clearance stayed bit-for-bit identical.
-- Reusing track storage cut median allocation time 36.61% on a dense 200-piece bipartite gap, from 735.47 µs to 466.23 µs.
-- Curved labels reuse arc-length samples per leg. Detached compound captions reuse segment buffers within the layout work budget.
-- Shoal places up to four competing labels jointly per gap, reducing extra ranks and edge-order sensitivity. Bounded sifting cut crossings 11.1% on the plateau fixture while preserving editor stability.
-- Only overloaded clusters lose curved shelves beyond 400 pieces. Curve-aware anchors cut caption drift 99.99% on the curved compound fixture.
+- Shoal fits up to four competing labels together per gap, reducing extra ranks. Crossings fell 11.1% on the plateau fixture and caption drift fell 99.99% on the curved compound fixture.
 - Shoal Parity ran 1.09–1.30× faster than ELK Parity across six graph workloads. Compact reduced SVG bytes by 57.2–96.4% against Parity.
-- Node N-API initialized in 12.4–13.6 ms (Parity) and used 73.1–78.3 MiB Compact (89.7 MiB Parity) peak RSS on the 500-node Flowchart workload.
+- Node N-API initialized Parity in 12.4–13.6 ms on `plan-v13`.
+- On `compare-flowchart-500`, Node N-API peak RSS was 73.1 MiB for a Compact string and 78.3 MiB for a Compact Buffer, compared with 89.7 MiB for Parity.
 
 ## [0.12.5] - 2026-12-16
 

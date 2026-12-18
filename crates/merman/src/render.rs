@@ -896,8 +896,9 @@ pub struct SvgRequest {
     pub pipeline: Option<SvgPipeline>,
     /// Selects the standalone SVG producer or the preferred terminal export projection.
     ///
-    /// Auto is the default. Direct assignment selects strict compact only. Use [`Self::with_output_profile`] to
-    /// select parity explicitly. Directly assigning `MermaidV12Parity` leaves Auto enabled.
+    /// Direct assignment of `NativeCompact` selects Compact. Assigning `MermaidV12Parity`
+    /// preserves Auto only if the request already uses Auto. Use [`Self::with_output_profile`]
+    /// for explicit Parity or [`Self::with_auto_output_profile`] to restore Auto.
     pub output_profile: SvgOutputProfile,
 }
 
@@ -961,9 +962,8 @@ impl SvgRequest {
 
     /// Selects the graphical output profile. Layout-only targets ignore this setting.
     ///
-    /// Standalone SVG requires the selected producer to support the diagram. Terminal PNG, JPEG,
-    /// PDF and outlined SVG requests prefer direct compact paint when the scene can be represented
-    /// by the native exporter, and use the parity SVG pipeline otherwise. This clears Auto.
+    /// This clears Auto. Explicit `MermaidV12Parity` requires `parity-svg`. Keep Auto for
+    /// ordinary PNG, JPEG and PDF exports so eligible scenes can use `DirectPaint`.
     pub fn with_output_profile(mut self, profile: SvgOutputProfile) -> Self {
         self.output_profile = profile;
         self.environment.output_profile_selection = profile.into();
@@ -1511,7 +1511,9 @@ impl Default for Renderer {
 }
 
 impl Renderer {
-    /// Creates a new [`Renderer`] with deterministic default parser, runtime, and resource policies.
+    /// Creates a deterministic renderer with Mermaid 13 input semantics and bounded resources.
+    /// With default features, eligible families prefer Shoal and Auto selects `NativeCompact`
+    /// SVG for plain diagrams.
     pub fn new() -> Self {
         Self::default()
     }
@@ -1721,8 +1723,8 @@ impl Renderer {
         render_svg_data_target(semantic, request).map(Some)
     }
 
-    /// Renders an owned DrawList for an admitted Flowchart, Sequence, Class, State, ER, Kanban,
-    /// Packet, QuadrantChart, or XYChart diagram.
+    /// Renders an owned DrawList v1. With `native-compact`, all 35 diagram families are
+    /// supported for admitted inputs. Lean builds support only the selected families.
     ///
     /// # Errors
     ///

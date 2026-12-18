@@ -706,9 +706,9 @@ impl Renderer {
             .expect("fast defaults are bounded")
     }
 
-    /// Creates a Mermaid 12.4.1-compatible parity SVG renderer without the default Shoal
-    /// preference (`CompatibilityPolicy::Mermaid12`, `prefer_shoal = false`, `MermaidV12Parity`).
-    /// Enable the corresponding legacy Cargo features to render with those backends.
+    /// Restores Mermaid 12 input semantics, disables the Shoal preference, and requests
+    /// `MermaidV12Parity` SVG. Enable `parity-svg` and `layout-mermaid-legacy` for full
+    /// Mermaid 12.4.1 replay.
     #[cfg(feature = "svg")]
     pub fn parity_v12() -> Self {
         Self::builder()
@@ -849,7 +849,9 @@ impl Renderer {
 
     /// Copies the SVG target used by [`Self::render_svg`], including the configured environment,
     /// pipeline, and output profile. Override individual settings before calling
-    /// [`Self::render_svg_with`]. For raster or PDF requests, use [`SvgOutputProfile::MermaidV12Parity`].
+    /// [`Self::render_svg_with`]. Keep Auto for PNG, JPEG and PDF so admitted scenes use
+    /// `DirectPaint` without `parity-svg`. Explicit `MermaidV12Parity` requires `parity-svg`.
+    /// Add `layout-mermaid-legacy` for full Mermaid 12 replay.
     #[cfg(feature = "svg")]
     pub fn default_svg_request(&self) -> SvgRequest {
         self.default_graphical_request()

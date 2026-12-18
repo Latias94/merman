@@ -121,7 +121,7 @@ work ledger and cancellation control. Only the selected document commits its cel
 | Flowchart, Swimlane | `canonical`, `compact`, `auto` | `strict`, `adaptive` | `unicode`, `cjk` | `plain`, `ansi16`, `ansi256`, `truecolor`, `html` | `plain` |
 | Sequence | `canonical`, `compact`, `auto` | `strict` | `unicode`, `cjk` | `plain`, `ansi16`, `ansi256`, `truecolor`, `html` | `plain` |
 | Agentflow, Requirement, State | `canonical` | `strict`, `adaptive` | `unicode`, `cjk` | `plain`, `ansi16`, `ansi256`, `truecolor`, `html` | `plain` |
-| Class, ER, Gantt, Packet, Pie, XYChart, Usecase, Block, C4, Architecture, ZenUML, structured-text families | `canonical` | `strict` | `unicode`, `cjk` | `plain`, `ansi16`, `ansi256`, `truecolor`, `html` | `plain` |
+| Remaining supported families | `canonical` | `strict` | `unicode`, `cjk` | `plain`, `ansi16`, `ansi256`, `truecolor`, `html` | `plain` |
 | Unsupported families | none | none | none | none | none |
 
 The primary encoding list applies to Strict requests. Adaptive is Plain-only even with Allow or
@@ -149,17 +149,17 @@ fields are both retained and readable at ordinary terminal widths.
 | Block | Partial | Diagrammatic | Yes | Blocks, columns, spans and connectors. | Terminal cells approximate block sizes. |
 | C4 | Partial | Diagrammatic | Yes | People, systems, boundaries and labelled relationships. | Nested or ambiguous views may use text. |
 | Architecture | Partial | Diagrammatic | Yes | Services, groups and endpoint directions. | Dense routing is bounded. |
-| Class | Partial | Diagrammatic | Yes | Class structure, notes, namespaces, four directions, independent source/target relation markers, directed component ranks, private channels for bounded cycles and DAG diamonds, simple sibling-namespace / namespace-to-root / nested-sibling facade routing with length-framed leaf identity, and explicit relation summaries. | Bounded channel search does not guarantee arbitrary dense routing. Dense or colliding namespace-crossing scenes, port-incompatible lanes, and other collision-prone relationships can use lossless `relations:` output. |
+| Class | Partial | Diagrammatic | Yes | Class structure, notes, namespaces, four directions, independent source/target relation markers, directed component ranks, private channels for bounded cycles and DAG diamonds, simple sibling-namespace / namespace-to-root / nested-sibling facade routing with member labels, and explicit relation summaries. | Bounded channel search does not guarantee arbitrary dense routing. Dense or colliding namespace-crossing scenes, port-incompatible lanes, and other collision-prone relationships can use lossless `relations:` output. |
 | ER | Partial | Diagrammatic | Yes | Entities, attributes, key tokens, attribute comments, four directions, relationship labels/cardinalities including the parent diamond, nested group frames and typed group endpoints, actual member identity on facade routes, directed component ranks, private channels for bounded cycles and DAG diamonds, and explicit relation summaries. | Ancestor/member edges use typed summaries alongside group geometry; unspecified group directions use TB. Duplicate groups, ambiguous ownership/route IDs, and hidden shadow-entity endpoints remain unsupported. Port-incompatible and dense/collision-prone topology can use lossless `relations:` output; bounded search is best effort. Accessibility, Mermaid diagram source comments, and styling metadata are intentionally omitted. |
 | Gantt | Partial | Diagrammatic | Yes | Task bars, sections, dates and milestones. | Empty or unsuitable schedules use a task list. |
 | Packet | Partial | Diagrammatic | Yes | Bit positions, field labels and row boundaries. | See [Packet bit grid](#packet-bit-grid). |
-| Pie | Partial | Diagrammatic | Yes | Proportional bars, percentages and optional exact values. | Empty or zero totals use text. |
-| XYChart | Partial | Diagrammatic | Yes | Axes, category labels, bars, lines and legends. | Coordinates resolve to terminal cells. |
+| Pie | Partial | Diagrammatic | Yes | Proportional bars and percentages, with exact values when `showData` is enabled. | Empty or zero totals use text. |
+| XYChart | Partial | Diagrammatic | Yes | Axes, category labels, bars, lines and legends. Data labels or point labels enable value display. | Coordinates resolve to terminal cells. Overlapping line samples use `X`. |
 | Journey | Partial | Diagrammatic | Yes | Sectioned task ratings, actors and section averages. | Ratings use discrete terminal cells. |
 | JSON / YAML | Partial | Diagrammatic | Yes | Foldable JSON and YAML trees with ordered keys and values. | Browser styles and color swatches are omitted. |
 | Kanban | Partial | Diagrammatic | Yes | Board columns with grouped cards and assignments. | Nested groups share the available column width. |
 | Mindmap | Partial | Diagrammatic | Yes | Branching node labels with ASCII and Unicode tree connectors. | Node shapes use terminal glyphs. |
-| Timeline | Partial | Diagrammatic | Yes | Section tracks with ordered milestones and events. | Milestone spacing follows label widths. |
+| Timeline | Partial | Diagrammatic | Yes | Ordered milestones and events in section tracks. | `TD` stays vertical. `LR` stacks when the track exceeds the viewport. |
 | TreeView | Partial | Diagrammatic | Yes | Directory and file trees with branch connectors. | Icons and styles depend on terminal glyphs. |
 | Cynefin | Partial | Diagrammatic | Yes | Five domain boxes with items and transitions. | Transitions appear below the domain grid. |
 | Event Modeling | Partial | Diagrammatic | Yes | Frame cards and dependencies across entity lanes. | Wide sequences can exceed the viewport. |
@@ -174,11 +174,14 @@ fields are both retained and readable at ordinary terminal widths.
 
 ### Packet bit grid
 
-Packet's bounded spatial projection uses exactly two terminal cells per bit. Field geometry follows
-the inclusive `start..end` range, preserves gaps, and splits fields across physical rows. Label
-length never changes the scale. Descending bit order mirrors the fields and gaps within each row
-and swaps each field fragment's endpoint annotations, including when bit numbers are hidden.
-The bit ruler identifies each column. Field labels share the space allocated to their bits.
+Packet uses two terminal cells per bit. The grid preserves gaps and splits inclusive
+`start..end` ranges across rows. Descending order mirrors fields, gaps and offsets in each row.
+
+The ruler shows absolute bit offsets with digits stacked vertically. For offsets of three or
+more digits, a compact `first..last` header replaces the ruler when the range fits.
+`packet.showBits: false` hides both forms of numbering while preserving field positions.
+A field too narrow for its label displays `*`. The legend gives its absolute range, bit count
+and label, even with numbering hidden. It also identifies inconsistent stored bit counts.
 
 Source rendering and source-backed reports honor `packet.bitsPerRow`, `packet.bitOrder`, and
 `packet.showBits`. Bare borrowed `render_model` has no source configuration and uses 32 bits per
@@ -194,14 +197,14 @@ An admitted coordinate range can still exceed grid or work budgets; that returns
 resource error rather than changing projections.
 
 Packet admits only Canonical, both Unicode/CJK width profiles, and the five primary encodings in
-the table above. Width fallback is Plain through the existing bounded record reflow; there is no
-new layout profile, output schema, or dependency. The [Packet admission note](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#packet-bounded-spatial-admission)
+the table above. On demand, Plain fallback wraps each field's range, bit count and label.
+The [Packet admission note](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#packet-bounded-spatial-admission)
 records the small/typical/dense 80/100/120-column comparison and the executable verification owner.
 
 ## Structured-Text Outputs
 
-Info reports the `showInfo` flag. It is the only family with a `structured_text` primary
-and the derived `summary` support level. Other families can also emit a reading document
+Info prints the version with a `Mermaid` prefix when `showInfo` is set. It is the only
+family with a `structured_text` primary and the derived `summary` support level. Other families can also emit a reading document
 for a particular input. Check `projection` and `outcome` on the render report to distinguish
 a structured primary from viewport fallback.
 
@@ -220,7 +223,7 @@ not a separate claim that every semantic detail in that example is preserved. Ba
 output is supported, including nested namespace containers. The preview and export UI show
 diagrammatic coverage or the Structured Text projection plus a concise limit for the active diagram
 type. Simple sibling-namespace, namespace-to-root, and nested-sibling relationships route through
-the nearest namespace facades with length-framed leaf identity; dense or colliding namespace scenes
+the nearest namespace facades with member labels; dense or colliding namespace scenes
 remain partial and use the lossless `relations:` fallback. Class and ER share directed component
 ranks and bounded private channels for rings, DAG diamonds, and other admitted scenes. This does
 not guarantee routing for arbitrary dense topology.

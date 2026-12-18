@@ -24,6 +24,7 @@ Mermaid **12.4.1** Parity when your application depends on its SVG classes or HT
 | HTML labels or `themeCSS` | Add `parity-svg` | Auto can fall back to Parity |
 | Mermaid 12.4.1 markup and layouts | Add `parity-svg` and `layout-mermaid-legacy` (includes EPL-2.0 ELK) | `Renderer::parity_v12()` |
 | Hand-drawn paths | Add `rough-svg` and `parity-svg` | `look: handDrawn` or `look: sketch` |
+| Terminal ASCII/Unicode diagrams (35 families) | Defaults off, `all-diagrams`, `ascii` | `Renderer::new().render_ascii(source)?` |
 | Headless export | Add `png`, `pdf` and `bundled-fonts` | Supply a font context and call `render_png` or `render_pdf` |
 | Inline Rust documentation | `merman-rustdoc` defaults (132 packages) | `#[merman_rustdoc::merman]` |
 
@@ -73,6 +74,7 @@ add `parity-svg`. If the build lacks a requested capability, the renderer return
 ```sh
 cargo install merman-cli --version 0.13.0 --locked
 merman-cli render diagram.mmd -o diagram.svg
+merman-cli render diagram.mmd --format unicode --ascii-color ansi16 -o -
 merman-cli render diagram.mmd --theme studio -o studio.svg
 merman-cli render diagram.mmd --svg-profile parity -o parity.svg
 merman-cli render diagram.mmd --compat mermaid12 -o legacy.svg
@@ -97,9 +99,10 @@ available operations; the [host guide] records release availability across chann
 | Documentation systems | [Rustdoc](https://github.com/Latias94/merman/blob/main/crates/merman-rustdoc/README.md) · [Typst](https://github.com/Latias94/merman/blob/main/distribution/typst/merman/README.md) |
 
 Beyond SVG, Merman offers typed diagram models, diagnostics, editor APIs, [Shoal layout],
-[Outlined SVG], [DrawList v1], PNG/JPEG/PDF export, and terminal output. Start with the
-[capability guide] for feature selection or the [package surface guide] for the complete product
-map.
+[Outlined SVG], [DrawList v1] and PNG/JPEG/PDF export. Terminal output covers 35 families,
+with 34 diagrammatic renderers and structured text for `Info`. Narrow terminals can request
+readable fallback text on demand in `Plain` mode. See the [ASCII support matrix](docs/rendering/ASCII_SUPPORT_MATRIX.md),
+[capability guide] and [package surface guide].
 
 ## Optional themes
 
@@ -110,6 +113,7 @@ automatically cut edge shafts around labels for clear vector artwork. Use
 with `merman-cli theme export studio -o studio.theme.json`. [Theme guide][theme guide]
 
 ```sh
+merman-cli render diagram.mmd --format unicode --ascii-color ansi16 -o -
 merman-cli render diagram.mmd --theme studio --appearance dark -o diagram.svg
 ```
 
