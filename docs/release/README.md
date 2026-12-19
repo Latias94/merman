@@ -2,22 +2,15 @@
 
 Use this index to choose an upgrade path by the version you have installed. Stable `0.9.3` retains Mermaid `12.1.0`, the Presentation API, and Options JSON schema `2`. Published prerelease `0.10.0-alpha.1` retains Mermaid `12.2.0` and Options JSON schema `3`. Use the [host installation guide](PREBUILT_PRODUCTS.md) for independently delivered package versions and channels. Typst, Tree-sitter, Roughr, Fonttide, and the VS Code extension use independent version numbers.
 
-## Merman 0.13.0 (unreleased)
+## Merman 0.13.0
 
-Merman 0.13.0 adopts Mermaid 13 input semantics and preserves the 0.12.x wire, schema and ABI
-versions. Rust and CLI use Auto for SVG. Plain diagrams in all 35 families use Compact, with
-Shoal as the default layout for 11 families. The Rust library and Rustdoc macro omit ELK,
-Parity and Rough by default. [Choose a setup](../integrations/CHOOSING_MODES.md)
+The [0.13.0 changelog](../../CHANGELOG.md#0130---2026-12-18) adopts Mermaid `13.0.0` input semantics and preserves the `0.12.x` wire, schema, and ABI versions. Rust and CLI use Auto for SVG: plain diagrams in all 35 families use Compact, with Shoal as the default layout for 11 families. The Rust library and Rustdoc macro omit ELK, Parity, and Rough by default. [Choose a setup](../integrations/CHOOSING_MODES.md)
 
-JSON and YAML share one new family. The release adds `c4-beta`, calibrated Arimo metrics and
-theme aliases. DrawList v1, DirectPaint and terminal output cover all 35 families.
+JSON and YAML share one new family. The release adds `c4-beta`, calibrated Arimo metrics, and theme aliases. DrawList v1, DirectPaint, and terminal output cover all 35 families.
 
-- [0.12.x to 0.13.0 upgrade guide](V012X_TO_V0130_UPGRADE_GUIDE.md): Rust, CLI, and binding rollback
-  recipes, feature changes, and security defaults.
-- [Mermaid 13.0 alignment migration](../migrations/mermaid-13-0.md): adopted semantics, `json`/`yaml`
-  details, and deferred items.
-- [Unreleased contract version audit](UNRELEASED_CONTRACT_VERSIONS.md#unreleased-v0130-changes) and
-  [changelog](../../CHANGELOG.md#unreleased).
+- [0.12.x to 0.13.0 upgrade guide](V012X_TO_V0130_UPGRADE_GUIDE.md): Rust, CLI, and binding rollback recipes, feature changes, and security defaults.
+- [Mermaid 13.0 alignment migration](../migrations/mermaid-13-0.md): adopted semantics, `json`/`yaml` details, and deferred items.
+- Check the [host installation guide](PREBUILT_PRODUCTS.md#published-versions) and [Publish Order](PUBLISH_ORDER.md) for verified channel availability and independent prerequisites (`merman-krilla 0.8.4`, `tree-sitter-mermaid 0.3.7`, `fonttide 0.3.3`, `merman-usvg 0.50.4`, `merman-resvg 0.50.1`, `merman-krilla-svg 0.8.1`, and `roughr-merman 0.12.8`).
 
 ## Merman 0.12.5
 
