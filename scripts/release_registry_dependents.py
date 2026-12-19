@@ -80,16 +80,40 @@ def validate_candidate(candidate_path: Path, dependency: PackageSpec) -> Path:
     return candidate_path
 
 
+def _semver_core(version: str) -> tuple[int, int, int]:
+    core, _, _build = version.partition("+")
+    base, _, _pre = core.partition("-")
+    major, minor, patch = (int(part) for part in base.split("."))
+    return (major, minor, patch)
+
+
+def _dependent_features(
+    dependency: PackageSpec,
+    dependent: PackageSpec,
+) -> tuple[str, ...]:
+    # roughr became opt-in behind rough-svg in merman-render 0.13.0; older
+    # versions enable roughr via default features and do not define rough-svg.
+    if (
+        dependency.name == "roughr-merman"
+        and dependent.name == "merman-render"
+        and _semver_core(dependent.version) >= (0, 13, 0)
+    ):
+        return ("rough-svg",)
+    return ()
+
+
 def render_manifest(
     dependency: PackageSpec,
     dependent: PackageSpec,
     *,
     candidate_path: Path | None,
 ) -> str:
-    # roughr is optional in merman-render. Exercise its consumer in both lanes.
-    features = ', features = ["rough-svg"]' if (
-        dependency.name == "roughr-merman" and dependent.name == "merman-render"
-    ) else ""
+    dep_features = _dependent_features(dependency, dependent)
+    features = (
+        f', features = [{", ".join(toml_string(name) for name in dep_features)}]'
+        if dep_features
+        else ""
+    )
     lines = [
         "[package]",
         f'name = "{PACKAGE_NAME}"',
@@ -131,9 +155,7 @@ def run_cargo_check(command: list[str], *, cwd: Path, env: dict[str, str]) -> su
 
 def semver_compat_line(version: str) -> tuple[int, ...]:
     """Return Cargo's caret compatibility line for a canonical SemVer version."""
-    core, _, _build = version.partition("+")
-    base, _, _pre = core.partition("-")
-    major, minor, patch = (int(part) for part in base.split("."))
+    major, minor, patch = _semver_core(version)
     if major > 0:
         return (major,)
     if minor > 0:
