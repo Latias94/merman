@@ -40,6 +40,8 @@ use crate::svg_options::{SvgOutputProfileSelection, ValidatedSvgOverrides};
 #[derive(Clone)]
 pub(super) struct RenderRequestPlan {
     renderer: Renderer,
+    site_layout: Option<LayoutBackendOption>,
+    background: Option<merman::theme::Color>,
     layout_backend: Option<LayoutBackendOption>,
     shoal_preference: ShoalPreference,
     layout_renderers: [OnceLock<Box<Renderer>>; LayoutBackendOption::ALL.len()],
@@ -125,6 +127,7 @@ pub(super) struct RenderOperationConfig {
     prefer_shoal_layout: bool,
     shoal_preference: ShoalPreference,
     pipeline: SvgPipeline,
+    can_override_background: bool,
     #[cfg(feature = "draw-list")]
     expand_draw_list_markers: bool,
     outlines: bool,
@@ -236,7 +239,40 @@ impl RenderRequestPlan {
             RenderInput::Source(_) => self.renderer_for(self.layout_backend),
             RenderInput::Prepared(_) => &self.renderer,
         };
-        self.render_input_with(renderer, input, target, control)
+        self.render_input_with(renderer, input, target, control, self.layout_backend)
+    }
+
+    fn classify_failure(
+        &self,
+        error: merman::RenderError,
+        input: RenderInput<'_>,
+        backend: Option<LayoutBackendOption>,
+        svg: bool,
+    ) -> BindingError {
+        // A document can replace site defaults. Only attribute a matching backend
+        // when there is no possible front matter or directive override.
+        let field = match (&error, input) {
+            (
+                merman::RenderError::Svg(merman::svg::RenderError::UnsupportedLayoutBackend {
+                    backend: actual,
+                    ..
+                }),
+                RenderInput::Source(source),
+            ) if !source.contains("---")
+                && !source.contains("%%")
+                && backend
+                    .or(self.site_layout)
+                    .is_some_and(|value| value.config_value() == *actual) =>
+            {
+                Some(if backend.is_some() {
+                    "layout.backend"
+                } else {
+                    "site_config.layout"
+                })
+            }
+            _ => None,
+        };
+        classify_render_error_for_target(error, self.resource_profile, svg, field)
     }
 
     fn render_input_with(
@@ -245,6 +281,7 @@ impl RenderRequestPlan {
         input: RenderInput<'_>,
         target: merman::RenderTarget,
         control: OperationControl,
+        backend: Option<LayoutBackendOption>,
     ) -> Result<RenderOutput, BindingError> {
         let is_svg_target = matches!(target, merman::RenderTarget::Svg(_));
         match input {
@@ -256,9 +293,7 @@ impl RenderRequestPlan {
                 self.input_resources,
             ),
         }
-        .map_err(|error| {
-            classify_render_error_for_target(error, self.resource_profile, is_svg_target)
-        })
+        .map_err(|error| self.classify_failure(error, input, backend, is_svg_target))
     }
 
     pub(super) fn render_svg_output(
@@ -268,15 +303,24 @@ impl RenderRequestPlan {
         include_metadata: bool,
         overlay: Option<ValidatedSvgOverrides>,
     ) -> Result<crate::operation::BindingOperationOutput, BindingError> {
-        let mut request = self.svg_request()?;
+        let mut request = self.svg_request_with_background(
+            overlay
+                .as_ref()
+                .and_then(|o| o.background)
+                .unwrap_or(self.background),
+        )?;
         let mut backend = self.layout_backend;
         if let Some(overlay) = overlay {
             if let Some(id) = overlay.diagram_id {
                 request.options.diagram_id = id;
             }
-            if let Some(layout) = overlay.layout {
-                backend = layout;
-                request = request.with_prefer_shoal_layout(self.shoal_preference.resolve(backend)?);
+            if overlay.layout.is_some() || overlay.prefer_shoal.is_some() {
+                backend = overlay.layout.unwrap_or(backend);
+                let mut preference = self.shoal_preference;
+                if let Some(requested) = overlay.prefer_shoal {
+                    preference.requested = requested;
+                }
+                request = request.with_prefer_shoal_layout(preference.resolve(backend)?);
             }
             if let Some(profile) = overlay.output_profile {
                 request = profile.apply(request);
@@ -305,6 +349,7 @@ impl RenderRequestPlan {
             }
             return self.render_outlined_svg_output(
                 renderer,
+                backend,
                 input,
                 request,
                 control,
@@ -319,20 +364,21 @@ impl RenderRequestPlan {
                         merman::RenderTarget::Svg(request),
                         control,
                     ))
-                    .map_err(|error| {
-                        classify_render_error_for_target(error, self.resource_profile, true)
-                    })?
+                    .map_err(|error| self.classify_failure(error, input, backend, true))?
                     .ok_or_else(no_diagram_error)?,
                 RenderInput::Prepared(prepared) => renderer
                     .render_prepared_svg_data(prepared, request, control)
-                    .map_err(|error| {
-                        classify_render_error_for_target(error, self.resource_profile, true)
-                    })?,
+                    .map_err(|error| self.classify_failure(error, input, backend, true))?,
             };
             return Ok(crate::operation::BindingOperationOutput::svg(svg, None));
         }
-        let RenderOutput::Svg(svg) =
-            self.render_input_with(renderer, input, merman::RenderTarget::Svg(request), control)?
+        let RenderOutput::Svg(svg) = self.render_input_with(
+            renderer,
+            input,
+            merman::RenderTarget::Svg(request),
+            control,
+            backend,
+        )?
         else {
             return Err(unexpected_render_output("svg"));
         };
@@ -363,6 +409,7 @@ impl RenderRequestPlan {
     fn render_outlined_svg_output(
         &self,
         renderer: &Renderer,
+        backend: Option<LayoutBackendOption>,
         input: RenderInput<'_>,
         #[allow(unused_mut)] mut svg: SvgRequest,
         control: OperationControl,
@@ -439,6 +486,7 @@ impl RenderRequestPlan {
                 options: self.outline_options.clone(),
             }),
             control,
+            backend,
         )?
         else {
             return Err(unexpected_render_output("outlined-svg"));
@@ -535,7 +583,14 @@ impl RenderRequestPlan {
                 merman::RenderTarget::SvgPlan(self.svg_request()?),
                 control,
             ))
-            .map_err(|error| classify_render_error(error, self.resource_profile))?;
+            .map_err(|error| {
+                self.classify_failure(
+                    error,
+                    RenderInput::Source(source),
+                    self.layout_backend,
+                    false,
+                )
+            })?;
         let RenderOutput::SvgPlan(plan) = output else {
             return Err(unexpected_render_output("svg-plan"));
         };
@@ -673,11 +728,20 @@ impl RenderRequestPlan {
     }
 
     fn svg_request(&self) -> Result<SvgRequest, BindingError> {
-        let svg = self.svg.clone();
+        self.svg_request_with_background(self.background)
+    }
+
+    fn svg_request_with_background(
+        &self,
+        background: Option<merman::theme::Color>,
+    ) -> Result<SvgRequest, BindingError> {
+        let mut svg = self.svg.clone();
+        if let Some(color) = background {
+            svg = svg.with_background(color);
+        }
         #[cfg(feature = "native-fonts")]
         if let Some(context) = &self.native_font_context {
             // Select reusable assets here; facade target admission owns the operation-local fork.
-            let mut svg = svg;
             svg.environment = svg
                 .environment
                 .with_native_font_context(context.clone())
@@ -724,6 +788,10 @@ fn compile_for_test(
 }
 
 impl RenderOperationConfig {
+    pub(super) fn can_override_background(&self) -> bool {
+        self.can_override_background
+    }
+
     pub(super) const fn outlines(&self) -> bool {
         self.outlines
     }
@@ -1010,6 +1078,15 @@ impl RenderOperationConfig {
             output_profile,
             prefer_shoal_layout,
             shoal_preference,
+            // A solid background suppresses the root color pass at compile time.
+            // Clearing it must also restore any previously hidden pass or matte.
+            can_override_background: !outlines
+                && options.svg.as_ref().is_none_or(|svg| {
+                    svg.root_background_color.is_none()
+                        && svg.pipeline.is_none()
+                        && svg.drop_native_duplicate_fallbacks.is_none()
+                        && svg.native_math_fallback.is_none()
+                }),
             pipeline,
             #[cfg(feature = "draw-list")]
             expand_draw_list_markers: options.expand_draw_list_markers(),
@@ -1059,6 +1136,12 @@ impl RenderOperationConfig {
         let mut engine = merman::MermaidEngine::new()
             .with_compatibility_policy(self.compatibility_policy)
             .with_runtime_policy(runtime_policy.clone());
+        let site_layout = self
+            .site_config
+            .as_ref()
+            .and_then(|config| config.get("layout"))
+            .and_then(|value| value.as_str())
+            .and_then(|id| LayoutBackendOption::from_id(id).ok());
         if let Some(site_config) = self.site_config {
             engine = engine.with_site_config(SourcePresentationConfig::from_config(site_config));
         }
@@ -1077,10 +1160,9 @@ impl RenderOperationConfig {
         if let Some(theme) = self.theme {
             svg = svg.with_native_theme(theme);
         }
-        if let Some(background) = self.background {
-            svg = svg.with_background(background);
-        }
         RenderRequestPlan {
+            site_layout,
+            background: self.background,
             runtime_policy,
             renderer: Renderer::builder()
                 .with_compatibility_policy(self.compatibility_policy)

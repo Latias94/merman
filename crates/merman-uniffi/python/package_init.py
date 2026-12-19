@@ -83,6 +83,8 @@ def svg_options_json(
     layout_backend: _Optional[_Literal[
         "dagre", "elk", "cose-bilkent", "cytoscape", "shoal", "grid", "layered"
     ]] = None,
+    prefer_shoal: _Optional[bool] = None,
+    compatibility: _Optional[str] = None,
     base_options_json: _Optional[str] = None,
 ) -> str:
     """Build an Options JSON v4 request while retaining other base options."""
@@ -98,7 +100,19 @@ def svg_options_json(
         "dagre", "elk", "cose-bilkent", "cytoscape", "shoal", "grid", "layered"
     ):
         raise ValueError("unknown layout backend")
-    for group, key, value in (("svg", "profile", profile), ("layout", "backend", layout_backend)):
+    if prefer_shoal is not None and not isinstance(prefer_shoal, bool):
+        raise ValueError("prefer_shoal must be a boolean")
+    if compatibility is not None:
+        if not isinstance(compatibility, str) or compatibility.strip().lower() not in (
+            "mermaid-12", "mermaid12", "v12", "12", "mermaid-13", "mermaid13", "v13", "13"
+        ):
+            raise ValueError("unknown compatibility policy")
+        options["compatibility"] = compatibility
+    for group, key, value in (
+        ("svg", "profile", profile),
+        ("layout", "backend", layout_backend),
+        ("layout", "prefer_shoal", prefer_shoal),
+    ):
         if value is None:
             continue
         if options.get(group) is None:

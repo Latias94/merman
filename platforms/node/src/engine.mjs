@@ -1,3 +1,4 @@
+import { types } from "node:util";
 import { BoundedExecutor } from "./bounded-executor.mjs";
 import { isCandidateEngineTransport } from "./candidates/wrap-engine.mjs";
 import {
@@ -20,6 +21,8 @@ import {
   decodeWireInvocationError,
   decodeWireResponse,
   encodeTransportJson,
+  encodeOperationOptions,
+  encodedOptionsText,
   jsonStringFieldBytes,
   nestedJsonStringFieldBytes,
   normalizeOperationSignal,
@@ -414,12 +417,13 @@ export class MermanEngine {
   }
 
   async renderSvg(source, options = {}) {
-    const requestOptions = readSvgRequestOptions(options);
-    const { signal: callerSignal, timeoutMs } = options;
-    if (requestOptions.typed && this.#candidateTransport?.executeSvgTyped) {
+    const requestOptions = readSvgRequestOptions(options, this.#candidateTransport?.executeSvgTyped, true);
+    const { signal: callerSignal, timeoutMs } = requestOptions;
+    const typed = tryPrepareTypedSvgOptions(requestOptions, source);
+    if (typed) {
       this.#executor.assertOpen();
       const signal = normalizeOperationSignal(callerSignal);
-      const args = prepareTypedSvg(source, requestOptions, timeoutMs, signal);
+      const args = prepareTypedSvg(source, typed, timeoutMs, signal);
       return this.#submitOperation(
         (forwarded) => this.#transport.executeSvgTyped(...args, forwarded),
         SVG_EXPECTATION,
@@ -445,11 +449,12 @@ export class MermanEngine {
 
   #renderSvgSync(source, options, buffer, method) {
     this.#executor.assertSyncAvailable(method);
-    const requestOptions = readSvgRequestOptions(options);
-    const { timeoutMs } = options;
     const typedMethod = buffer ? "executeSvgBufferTypedSync" : "executeSvgTypedSync";
-    if (requestOptions.typed && this.#candidateTransport?.[typedMethod]) {
-      const args = prepareTypedSvg(source, requestOptions, timeoutMs);
+    const requestOptions = readSvgRequestOptions(options, this.#candidateTransport?.[typedMethod]);
+    const { timeoutMs } = requestOptions;
+    const typed = tryPrepareTypedSvgOptions(requestOptions, source);
+    if (typed) {
+      const args = prepareTypedSvg(source, typed, timeoutMs);
       this.#executor.assertSyncAvailable(method);
       return this.#invokeDirectSvg(() => this.#transport[typedMethod](...args), timeoutMs, buffer);
     }
@@ -502,9 +507,19 @@ export class MermanEngine {
     }
     const render = (options, buffer) => {
       if (!handle) throw new MermanDisposedError();
-      const timeoutMs = options.timeoutMs;
+      const method = buffer ? "renderSvgBufferTypedSync" : "renderSvgTypedSync";
+      const requestOptions = readSvgRequestOptions(options, handle[method]);
+      const { timeoutMs } = requestOptions;
       validateOperationTimeout(timeoutMs);
-      const { optionsJson, diagramId } = encodeSvgRequestOptions(readSvgRequestOptions(options));
+      if (!handle) throw new MermanDisposedError();
+      const typed = tryPrepareTypedSvgOptions(requestOptions, "");
+      if (typed && typed.backend === undefined) {
+        prepareTypedSvg("", typed, timeoutMs);
+        return this.#invokeDirectSvg(
+          () => handle[method](typed.diagramId, timeoutMs, typed.profile), timeoutMs, buffer,
+        );
+      }
+      const { optionsJson, diagramId } = encodeSvgRequestOptions(requestOptions);
       const prepared = { request: { operation_id: "svg" }, value: { optionsJson }, sourceByteBound: 0 };
       if (diagramId !== undefined) prepareSvgDiagramId(prepared, diagramId, timeoutMs, false);
       const payload = prepareDirectOperationOptions(prepared, timeoutMs, SVG_REQUEST_FRAME_BYTES);
@@ -849,43 +864,101 @@ export class MermanEngine {
   }
 }
 
-function readSvgRequestOptions(value) {
+const SVG_FIELDS = { profile: SVG_PROFILES };
+const LAYOUT_FIELDS = { backend: SVG_LAYOUT_BACKENDS, prefer_shoal: new Set([true, false]) };
+const EMPTY_FIELDS = Object.freeze(Object.create(null));
+
+function readSvgRequestOptions(value, typedMethod, asyncRequest = false) {
+  let typed = typeof typedMethod === "function" && isPlainObject(value);
+  if (typed) {
+    const snapshot = Object.create(null);
+    for (const key of Reflect.ownKeys(value)) {
+      if (!SVG_TYPED_REQUEST_FIELDS.has(key)) {
+        typed = false;
+        continue;
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(value, key);
+      if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value")) {
+        throw new TypeError(key + " must be an enumerable data property.");
+      }
+      snapshot[key] = descriptor.value;
+    }
+    value = snapshot;
+  }
   const { options, optionsJson, diagramId, svg, layout } = value;
-  const profile = readSvgShorthand(svg, "svg", "profile", SVG_PROFILES);
-  const selectedBackend = readSvgShorthand(layout, "layout", "backend", SVG_LAYOUT_BACKENDS);
+  const { profile } = readSvgShorthand(svg, "svg", SVG_FIELDS);
+  const { backend: selectedBackend, prefer_shoal } = readSvgShorthand(layout, "layout", LAYOUT_FIELDS);
   const backend = selectedBackend === "cytoscape" ? "cose-bilkent" : selectedBackend;
-  if ((profile !== undefined || backend !== undefined) &&
+  if ((profile !== undefined || backend !== undefined || prefer_shoal !== undefined) &&
       (options !== undefined || optionsJson !== undefined)) {
     throw new TypeError("SVG shorthand cannot be used together with options or optionsJson.");
   }
   return {
-    options, optionsJson, diagramId, profile, backend,
-    typed: options === undefined && optionsJson === undefined &&
-      Object.keys(value).every((key) => SVG_TYPED_REQUEST_FIELDS.has(key)),
+    options, optionsJson, diagramId, profile, backend, prefer_shoal,
+    signal: asyncRequest ? value.signal : undefined,
+    timeoutMs: value.timeoutMs,
+    typed: typed && optionsJson === undefined && prefer_shoal === undefined,
   };
 }
 
-function readSvgShorthand(value, group, field, allowed) {
-  if (value === undefined) return undefined;
-  if (!isPlainObject(value) || Reflect.ownKeys(value).some((key) => key !== field)) {
-    throw new TypeError(`${group} must be a plain object accepting only ${field}.`);
+function readSvgShorthand(value, group, fields) {
+  if (value === undefined) return EMPTY_FIELDS;
+  const result = Object.create(null);
+  if (!isPlainObject(value)) throw new TypeError(group + " must be a plain object.");
+  for (const key of Reflect.ownKeys(value)) {
+    if (!Object.hasOwn(fields, key)) {
+      throw new TypeError(group + " must be a plain object accepting only " + Object.keys(fields).join(", ") + ".");
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value")) {
+      throw new TypeError(group + "." + key + " must be an enumerable data property.");
+    }
+    if (descriptor.value === undefined) continue;
+    if (!fields[key].has(descriptor.value)) {
+      throw new TypeError("Invalid " + group + "." + key + ". Expected " + [...fields[key]].join(", ") + ".");
+    }
+    result[key] = descriptor.value;
   }
-  const descriptor = Object.getOwnPropertyDescriptor(value, field);
-  if (descriptor === undefined) return undefined;
-  if (!Object.hasOwn(descriptor, "value") || !descriptor.enumerable) {
-    throw new TypeError(`${group}.${field} must be an enumerable data property.`);
+  return result;
+}
+
+// Inspect only ordinary own data properties. Proxies go straight to the wire
+// snapshot so that a failed fast path cannot observe their traps twice.
+function typedFields(value, allowed) {
+  if (types.isProxy(value) || !isPlainObject(value)) return null;
+  const fields = Object.create(null);
+  for (const key of Reflect.ownKeys(value)) {
+    if (!allowed.includes(key)) return null;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value") || descriptor.value == null) return null;
+    fields[key] = descriptor.value;
   }
-  const selected = descriptor.value;
-  if (selected === undefined) return undefined;
-  if (!allowed.has(selected)) {
-    throw new TypeError(`Invalid ${group}.${field}. Expected ${[...allowed].join(", ")}.`);
-  }
-  return selected;
+  return fields;
+}
+
+function tryPrepareTypedSvgOptions(request, source) {
+  if (!request.typed) return null;
+  if (request.options === undefined) return request;
+  if (request.diagramId !== undefined || typeof source !== "string" || source.length > DIRECT_SVG_SOURCE_UNIT_BOUND) return null;
+  const options = typedFields(request.options, ["version", "svg", "layout"]);
+  if (!options || (options.version !== undefined && options.version !== 4)) return null;
+  const svg = options.svg === undefined ? EMPTY_FIELDS : typedFields(options.svg, ["profile", "diagram_id"]);
+  const layout = options.layout === undefined ? EMPTY_FIELDS : typedFields(options.layout, ["backend"]);
+  if (!svg || !layout) return null;
+  const { profile, diagram_id: diagramId } = svg;
+  const { backend } = layout;
+  if ((profile !== undefined && !SVG_PROFILES.has(profile)) ||
+      (backend !== undefined && !SVG_LAYOUT_BACKENDS.has(backend))) return null;
+  // Preserve the original keys (including version and backend aliases) for exact
+  // byte accounting and Unicode error precedence near either wire budget.
+  if (diagramId !== undefined && (typeof diagramId !== "string" || !diagramId.isWellFormed() ||
+      128 + diagramId.length * 6 > NODE_TRANSPORT_FIELD_LIMITS.options_json_utf8_bytes)) return null;
+  return { diagramId, profile, backend: backend === "cytoscape" ? "cose-bilkent" : backend };
 }
 
 function encodeSvgRequestOptions(request) {
-  const { diagramId, profile, backend } = request;
-  if (profile === undefined && backend === undefined) {
+  const { diagramId, profile, backend, prefer_shoal } = request;
+  if (profile === undefined && backend === undefined && prefer_shoal === undefined) {
     return { optionsJson: encodeRequestOptions(request), diagramId };
   }
   if (diagramId !== undefined && typeof diagramId !== "string") {
@@ -900,8 +973,10 @@ function encodeSvgRequestOptions(request) {
     if (diagramId !== undefined) options.svg.diagram_id = diagramId;
     if (profile !== undefined) options.svg.profile = profile;
   }
-  if (backend !== undefined) {
-    options.layout = Object.assign(Object.create(null), { backend });
+  if (backend !== undefined || prefer_shoal !== undefined) {
+    options.layout = Object.create(null);
+    if (backend !== undefined) options.layout.backend = backend;
+    if (prefer_shoal !== undefined) options.layout.prefer_shoal = prefer_shoal;
   }
   return { optionsJson: encodeRequestOptions({ options }) };
 }
@@ -980,8 +1055,9 @@ function prepareSvgBatch(requests) {
       if (!isPlainObject(item)) throw new TypeError(`SVG batch request ${index} must be a plain object.`);
       const { source, options = {} } = item;
       if (options.signal != null) throw new TypeError("Pass the AbortSignal to renderBatch(), not to a request.");
-      timeoutMs = options.timeoutMs;
-      const { optionsJson, diagramId } = encodeSvgRequestOptions(readSvgRequestOptions(options));
+      const requestOptions = readSvgRequestOptions(options);
+      timeoutMs = requestOptions.timeoutMs;
+      const { optionsJson, diagramId } = encodeSvgRequestOptions(requestOptions);
       const request = { operationId: "svg", source, optionsJson };
       const prepared = prepareOperationRequest(request, { timeoutMs, directSvg: false });
       if (diagramId !== undefined) prepareSvgDiagramId(prepared, diagramId, timeoutMs, false);
@@ -1005,8 +1081,11 @@ function encodeRequestOptions({ options, optionsJson, diagramId }) {
   if (diagramId !== undefined) {
     throw new TypeError("Use options.svg.diagram_id when supplying options with an SVG ID.");
   }
-  if (!isPlainObject(options)) throw new TypeError("options must be a plain object.");
-  return encodeTransportJson(options, "operation request options", NODE_TRANSPORT_LIMITS.binding_options);
+  // The encoder checks a Proxy's prototype during its single snapshot.
+  if (Array.isArray(options) || (!types.isProxy(options) && !isPlainObject(options))) {
+    throw new TypeError("options must be a plain object.");
+  }
+  return encodeOperationOptions(options);
 }
 
 function invocationCancellationReasons(signal, timeoutMs) {
@@ -1088,10 +1167,10 @@ function prepareOperationRequest(value, { timeoutMs, directSvg }) {
   return { expectation, request, value, sourceByteBound, diagramIdOptionsJson: undefined };
 }
 
-function operationOptionsJsonBytes(optionsJson, fromDiagramId, countJsonEscapes = false) {
-  if (!fromDiagramId) return validateOperationOptionsJson(optionsJson, countJsonEscapes);
+function operationOptionsJsonBytes(optionsJson, alreadyEncoded, countJsonEscapes = false) {
+  if (!alreadyEncoded) return validateOperationOptionsJson(optionsJson, countJsonEscapes);
 
-  // The diagram ID fallback already encoded and checked the binding options document.
+  // The SDK already encoded and checked the binding options document.
   const measureField = countJsonEscapes ? jsonStringFieldBytes : assertUtf8Field;
   return measureField(
     optionsJson,
@@ -1102,9 +1181,11 @@ function operationOptionsJsonBytes(optionsJson, fromDiagramId, countJsonEscapes 
 
 function operationRequestJson({ request, value, diagramIdOptionsJson }, includeMetadata) {
   if (!includeMetadata) request.include_metadata = false;
-  const optionsJson = diagramIdOptionsJson ?? encodeRequestOptions(value);
+  const input = diagramIdOptionsJson ?? encodeRequestOptions(value);
+  const encoded = encodedOptionsText(input);
+  const optionsJson = encoded ?? input;
   if (optionsJson !== undefined) {
-    operationOptionsJsonBytes(optionsJson, diagramIdOptionsJson !== undefined);
+    operationOptionsJsonBytes(optionsJson, encoded !== undefined || diagramIdOptionsJson !== undefined);
     request.options_json = optionsJson;
   }
   return encodeTransportJson(request, "operation request", NODE_TRANSPORT_LIMITS.request);
@@ -1117,9 +1198,11 @@ function prepareDirectOperationOptions(
 ) {
   // Match the former fixed request's byte budget without building or scanning the document.
   let requestByteBound = directOperationFrameBytes(baseFrameBytes, sourceByteBound, timeoutMs);
-  const optionsJson = diagramIdOptionsJson ?? value.optionsJson;
+  const input = diagramIdOptionsJson ?? value.optionsJson;
+  const encoded = encodedOptionsText(input);
+  const optionsJson = encoded ?? input;
   if (optionsJson !== undefined) {
-    const optionsBytes = operationOptionsJsonBytes(optionsJson, diagramIdOptionsJson !== undefined, true);
+    const optionsBytes = operationOptionsJsonBytes(optionsJson, encoded !== undefined || diagramIdOptionsJson !== undefined, true);
     requestByteBound += SVG_OPTIONS_FRAME_BYTES + optionsBytes;
   }
   const max = NODE_TRANSPORT_LIMITS.request.max_utf8_bytes;

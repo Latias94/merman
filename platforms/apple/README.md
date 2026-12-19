@@ -232,12 +232,17 @@ Use `MermanSvgOptions` to set the SVG profile and default layout in the same Opt
 ```swift
 import Merman
 
-let options = MermanSvgOptions(profile: .auto, layoutBackend: .dagre)
+let options = MermanSvgOptions.mixedFamily()
 let svg = try Merman().renderSvg(
     source: "flowchart LR\nA --> B",
     optionsJson: options.optionsJson()
 )
 ```
+
+Use `mixedFamily()` for varied diagrams. It selects automatic SVG production and leaves
+layout selection to each family. Both `mixedFamily` and `configured` accept `preferShoal`
+and `compatibility` (for example, `"mermaid-12"`). Use `configured` with an explicit
+`layoutBackend` only when the diagram family supports it.
 
 The profile choices are `.parity`, `.compact`, and `.auto`. The standard XCFramework uses Parity
 with `.auto`. Compact and Shoal require builds with `native-compact` and `layout-shoal`, respectively.

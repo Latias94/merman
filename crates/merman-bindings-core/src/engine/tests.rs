@@ -561,6 +561,27 @@ fn delayed_render_engine_preserves_constructor_services_and_prepared_ownership()
         expected,
     );
     assert_eq!(full_engine_materializations(), (before.0, before.1 + 2));
+    let other = CountingHostTextMeasurer::new();
+    let alternate = BindingEngineServices::new().with_host_text_measurer(other.clone());
+    let calls = counter.calls();
+    prepared
+        .render_svg(b"", OperationControl::new(), &alternate)
+        .unwrap();
+    assert!(other.calls() > 0);
+    assert_eq!(counter.calls(), calls);
+    let bound = prepared.bind_services(services).unwrap();
+    let warmed = full_engine_materializations();
+    for _ in 0..2 {
+        assert_eq!(
+            bound
+                .render_svg_typed(None, None, OperationControl::new())
+                .unwrap()
+                .as_bytes(),
+            expected
+        );
+    }
+    assert!(counter.calls() > calls);
+    assert_eq!(full_engine_materializations(), warmed);
 }
 
 #[cfg(feature = "compat-json")]
@@ -1584,4 +1605,171 @@ fn session_render_defaults_materialize_the_renderer_only_once() {
         )
         .unwrap();
     assert_eq!(counter.with(std::cell::Cell::get), warmed);
+}
+
+#[cfg(all(
+    feature = "svg-slim",
+    feature = "layout-shoal",
+    feature = "diagram-sequence"
+))]
+#[test]
+fn unsupported_sequence_layout_reports_only_known_origins() {
+    let sequence = b"sequenceDiagram\nA->>B: hello";
+    let authored = b"---\nconfig:\n  layout: shoal\n---\nsequenceDiagram\nA->>B: hello";
+    for (source, options, field) in [
+        (
+            sequence.as_slice(),
+            br#"{"layout":{"backend":"shoal"}}"#.as_slice(),
+            Some("layout.backend"),
+        ),
+        (
+            sequence,
+            br#"{"site_config":{"layout":"shoal"}}"#,
+            Some("site_config.layout"),
+        ),
+        (authored, b"{}", None),
+        (authored, br#"{"layout":{"backend":"shoal"}}"#, None),
+    ] {
+        let error = crate::render_svg(source, options).unwrap_err();
+        assert_eq!(
+            error.status(),
+            crate::BindingStatus::UnsupportedOperation,
+            "{error:?}"
+        );
+        let details = error.diagnostic_details().unwrap();
+        assert_eq!(details.code, "merman.render.unsupported_layout_backend");
+        assert_eq!(details.diagram_type.as_deref(), Some("sequence"));
+        assert_eq!(details.field.as_deref(), field);
+    }
+}
+
+#[cfg(all(
+    feature = "svg-slim",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre",
+    feature = "parity-svg"
+))]
+#[test]
+fn lightweight_overrides_match_full_projection_and_reuse_bound_renderer() {
+    use crate::BindingOperationRequest;
+    let source = b"flowchart LR\nA --> B & C\nB & C --> D";
+    let engine =
+        BindingEngine::new(br##"{"background":"#abcdef","layout":{"prefer_shoal":false}}"##)
+            .unwrap();
+    engine.warmup().unwrap();
+    let services = BindingEngineServices::new();
+    let prepare = || {
+        engine
+            .prepare_source(source, OperationControl::new())
+            .unwrap()
+    };
+    let reference = prepare();
+    let bound = prepare().bind_services(services.clone()).unwrap();
+    let counts = || {
+        (
+            full_engine_materializations(),
+            crate::render::RENDER_CONFIG_COMPILATIONS.with(std::cell::Cell::get),
+        )
+    };
+    for json in [
+        r#"{}"#,
+        r#"{"svg":{"diagram_id":"probe","profile":"auto"}}"#,
+        r#"{"layout":{"prefer_shoal":null}}"#,
+        r#"{"layout":{"prefer_shoal":false}}"#,
+        r#"{"layout":{"prefer_shoal":true}}"#,
+        r#"{"background":null}"#,
+        r##"{"background":"#123456"}"##,
+        r#"{"layout":{"backend":"dagre","prefer_shoal":true}}"#,
+    ] {
+        let options = json.as_bytes();
+        let expected = reference.render_svg(options, OperationControl::new(), &services);
+        let mut full: serde_json::Value = serde_json::from_str(json).unwrap();
+        full["environment"] = serde_json::json!({});
+        let render = |options| {
+            engine.execute_data(
+                BindingOperationRequest::new("svg", source).with_options_json(options),
+            )
+        };
+        let full = serde_json::to_vec(&full).unwrap();
+        let projected = render(&full);
+        if json == r#"{"layout":{"prefer_shoal":true}}"# && !cfg!(feature = "layout-shoal") {
+            assert_eq!(
+                projected.as_ref().unwrap_err().capability_id(),
+                Some("layout-shoal")
+            );
+        } else {
+            assert!(projected.is_ok(), "{json}: {projected:?}");
+        }
+        let before = counts();
+        for _ in 0..2 {
+            assert_eq!(render(options), projected, "{json}");
+            assert_eq!(
+                bound
+                    .render_svg_text(options, OperationControl::new())
+                    .map(String::into_bytes),
+                expected,
+                "{json}"
+            );
+            if json.contains("probe") {
+                assert_eq!(
+                    bound
+                        .render_svg_typed(Some("probe"), Some("auto"), OperationControl::new())
+                        .map(String::into_bytes),
+                    expected
+                );
+            }
+        }
+        assert_eq!(counts(), before);
+    }
+    for options in [
+        r#"{"site_config":{}}"#,
+        r#"{"compatibility":"mermaid-12"}"#,
+        r#"{"layout":{"backend":null}}"#,
+    ] {
+        assert!(
+            bound
+                .render_svg_text(options.as_bytes(), OperationControl::new())
+                .is_err()
+        );
+    }
+    let root =
+        BindingEngine::new(br##"{"background":"red","svg":{"root_background_color":"#abcdef"}}"##)
+            .unwrap();
+    let cleared = root
+        .execute_data(
+            BindingOperationRequest::new("svg", source)
+                .with_options_json(br#"{"background":null}"#),
+        )
+        .unwrap();
+    assert_eq!(
+        cleared,
+        crate::render_svg(source, br##"{"svg":{"root_background_color":"#abcdef"}}"##).unwrap()
+    );
+}
+
+#[cfg(all(
+    feature = "parity-svg",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre",
+    feature = "layout-shoal"
+))]
+#[test]
+fn mermaid_12_suppresses_preference_during_execution() {
+    let source = b"flowchart LR\nA --> B & C\nB & C --> D";
+    let legacy = crate::render_svg(source, br#"{"compatibility":"mermaid-12"}"#).unwrap();
+    let preferred = crate::render_svg(
+        source,
+        br#"{"compatibility":"mermaid-12","layout":{"prefer_shoal":true}}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy, preferred);
+    let legacy_engine = BindingEngine::new(br#"{"compatibility":"mermaid-12"}"#).unwrap();
+    let result = legacy_engine
+        .execute(
+            crate::BindingOperationRequest::new("svg", source)
+                .with_options_json(br#"{"layout":{"prefer_shoal":true},"svg":{"profile":"auto"}}"#),
+        )
+        .unwrap();
+    assert_eq!(result.metadata().svg_profile(), Some("parity"));
+    assert_eq!(result.data(), legacy);
 }

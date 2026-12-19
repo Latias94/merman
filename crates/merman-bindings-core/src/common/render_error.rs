@@ -14,13 +14,14 @@ pub(crate) fn classify_render_error(
     err: merman::RenderError,
     profile: merman::model::resources::ResourceProfile,
 ) -> BindingError {
-    classify_render_error_for_target(err, profile, false)
+    classify_render_error_for_target(err, profile, false, None)
 }
 
 pub(crate) fn classify_render_error_for_target(
     err: merman::RenderError,
     profile: merman::model::resources::ResourceProfile,
     is_svg_target: bool,
+    layout_field: Option<&str>,
 ) -> BindingError {
     match err {
         #[cfg(feature = "native-fonts")]
@@ -71,13 +72,30 @@ pub(crate) fn classify_render_error_for_target(
             BindingError::missing_capability(capability.id(), err.to_string())
         }
         merman::RenderError::Svg(
-            err @ (SceneRenderError::UnsupportedLayoutBackend { .. }
-            | SceneRenderError::UnsupportedLayoutConstruct { .. }),
-        ) => BindingError::unsupported_operation(err.to_string()),
-        merman::RenderError::Svg(err @ SceneRenderError::UnsupportedSvgOutputProfile { .. })
-            if is_svg_target =>
-        {
-            unsupported_svg_output_profile(err)
+            ref err @ SceneRenderError::UnsupportedLayoutBackend {
+                ref diagram_type, ..
+            },
+        ) => {
+            let mut diagnostic =
+                BindingDiagnosticErrorDetails::new("merman.render.unsupported_layout_backend")
+                    .with_diagram_type(diagram_type);
+            if let Some(field) = layout_field {
+                diagnostic = diagnostic.with_field(field);
+            }
+            BindingError::unsupported_operation(err.to_string()).with_diagnostic_details(diagnostic)
+        }
+        merman::RenderError::Svg(err @ SceneRenderError::UnsupportedLayoutConstruct { .. }) => {
+            BindingError::unsupported_operation(err.to_string()).with_diagnostic_details(
+                BindingDiagnosticErrorDetails::new("merman.render.unsupported_layout_construct"),
+            )
+        }
+        merman::RenderError::Svg(err @ SceneRenderError::UnsupportedSvgOutputProfile { .. }) => {
+            if is_svg_target {
+                unsupported_svg_output_profile(err)
+            } else {
+                BindingError::new(BindingStatus::RenderError, err.to_string())
+                    .with_diagnostic_details(profile_diagnostic())
+            }
         }
         merman::RenderError::Svg(err @ SceneRenderError::InvalidIconOutput { .. }) => {
             BindingError::new(BindingStatus::InvalidArgument, err.to_string())
@@ -156,13 +174,47 @@ pub(crate) fn classify_compact_render_error(
             | SceneRenderError::UnsupportedDiagram { .. }
             | SceneRenderError::UnsupportedNativeThemeFeature { .. }),
         ) => BindingError::unsupported_operation(err.to_string()),
-        err => classify_render_error_for_target(err, profile, true),
+        err => classify_render_error_for_target(err, profile, true, None),
     }
 }
 
 pub(crate) fn unsupported_svg_output_profile(error: SceneRenderError) -> BindingError {
-    BindingError::unsupported_operation(error.to_string()).with_diagnostic_details(
-        BindingDiagnosticErrorDetails::new("merman.render.unsupported_svg_output_profile")
-            .with_field("svg.profile"),
-    )
+    BindingError::unsupported_operation(error.to_string())
+        .with_diagnostic_details(profile_diagnostic())
+}
+
+fn profile_diagnostic() -> BindingDiagnosticErrorDetails {
+    BindingDiagnosticErrorDetails::new("merman.render.unsupported_svg_output_profile")
+        .with_field("svg.profile")
+}
+
+#[cfg(all(test, feature = "svg-slim"))]
+#[test]
+fn non_svg_diagnostics_preserve_status() {
+    let classify = |err: SceneRenderError| {
+        classify_render_error(
+            err.into(),
+            merman::model::resources::ResourceProfile::Interactive,
+        )
+    };
+    let error = classify(SceneRenderError::UnsupportedLayoutConstruct {
+        backend: "shoal",
+        construct: "test",
+    });
+    assert_eq!(error.status(), BindingStatus::UnsupportedOperation);
+    assert_eq!(
+        error.diagnostic_details().unwrap().code,
+        "merman.render.unsupported_layout_construct"
+    );
+    let error = classify(SceneRenderError::UnsupportedSvgOutputProfile {
+        profile: Default::default(),
+        reason: "test",
+    });
+    assert_eq!(error.status(), BindingStatus::RenderError);
+    let diagnostic = error.diagnostic_details().unwrap();
+    assert_eq!(
+        diagnostic.code,
+        "merman.render.unsupported_svg_output_profile"
+    );
+    assert_eq!(diagnostic.field.as_deref(), Some("svg.profile"));
 }

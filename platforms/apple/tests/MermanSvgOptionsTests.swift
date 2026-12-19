@@ -35,6 +35,14 @@ enum MermanSvgOptionsTests {
     static func main() throws {
         try testProfileOptions()
         try testLayoutOptions()
+        try expect(.mixedFamily(), ["version": 4, "svg": ["profile": "auto"]])
+        try expect(.mixedFamily(preferShoal: false, compatibility: "mermaid-12"), [
+            "version": 4, "svg": ["profile": "auto"], "layout": ["prefer_shoal": false],
+            "compatibility": "mermaid-12",
+        ])
+        try expect(.configured(layoutBackend: .dagre, preferShoal: true), [
+            "version": 4, "layout": ["backend": "dagre", "prefer_shoal": true] as [String: Any],
+        ])
         print("Swift SVG options tests passed")
     }
 }

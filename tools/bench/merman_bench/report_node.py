@@ -10,9 +10,9 @@ from statistics import median
 from sys import float_info
 
 from .coverage import _schema_v1, _source_digest, summarize_coverage
-from .node import PEAK_RSS_BEFORE_VALIDATION, _comparison_file, _process_order
+from .node import PEAK_RSS_BEFORE_VALIDATION, _comparison_file, _process_order, equivalent_peers
 from .reference import (MERMAN_APIS, NODE_PRODUCTS, SITE_LAYOUTS, locked_versions, matching_protocol, same_svg_contract, _product as reference_product,
-                        _scenario as compare_scenario,
+                        _scenario as compare_scenario, realized_svg, validate_engine_options,
                         node_expected_layout_capabilities, node_worker_failures, product_label, valid_node_variant_label)
 
 
@@ -323,7 +323,7 @@ def _measured_worker(row, index, requests, raw):
                     for batch in [row.get("cold_batch"), *warm]))
 
 
-def _replay_pair(workers, compared, planned, drawings):
+def _replay_pair(workers, compared, planned, drawings, *, declared_equivalent=False):
     """Bind a published eligible pair to its two raw scenario rows and their warm batches."""
     if any(worker is None for worker in workers) or not _matches_requests(compared.get("requests"), planned):
         return "evidence-mismatch"
@@ -335,18 +335,8 @@ def _replay_pair(workers, compared, planned, drawings):
                    for result in batch["results"]):
                 return "evidence-mismatch"
             if raw["engine"] == "merman":
-                realized, plans = row.get("realized"), row.get("layout_plans")
-                if not realized or not plans or len(realized) != len(planned) or len(plans) != len(planned):
+                if any(not realized_svg(row, index) for index in range(len(planned))):
                     return "evidence-mismatch"
-                for fact, plan in zip(realized, plans):
-                    if not isinstance(fact, dict) or not isinstance(plan, dict) or fact.get("status") != "recorded":
-                        return "evidence-mismatch"
-                    profiles = {"compact": "native-compact", "parity": "mermaid-v12-parity"}
-                    layouts = [cap[7:] for cap in plan.get("required_capability_ids", []) if cap.startswith("layout-")]
-                    fixed = "tidy-tree" if plan.get("diagram_type") == "mindmap" else "fixed"
-                    if (fact.get("layout") != (layouts or [fixed])[0] or fact.get("svg_profile") not in profiles
-                            or profiles[fact["svg_profile"]] != fact.get("output_profile")):
-                        return "evidence-mismatch"
         if raw["engine"] != "merman" or variant is None:
             continue
         if variant["options_json"] is None and not variant.get("direct_id") and not variant.get("api"):
@@ -373,7 +363,7 @@ def _replay_pair(workers, compared, planned, drawings):
                 and products[0].get("mermaid_output_mode") != products[1].get("mermaid_output_mode")):
             return "evidence-mismatch"
         replayed = compare_scenario(left_row, right_row, True, False, left["samples"], True, drawings,
-                                    identical_svg=same_svg_contract(*products))
+                                    identical_svg=same_svg_contract(*products), declared_equivalent=declared_equivalent)
     except (KeyError, TypeError, ValueError):
         return "evidence-mismatch"
     return None if replayed == compared else "evidence-mismatch"
@@ -536,8 +526,7 @@ def _variant_engines(directory, rounds, digest):
                 raise ValueError("invalid Node variant layout")
             expected["site_layout"] = row["site_layout"]
         if "engine_options_json" in row:
-            if engine != "merman" or not isinstance(row["engine_options_json"], str) or not row["engine_options_json"].strip():
-                raise ValueError("invalid Node variant engine Options JSON")
+            validate_engine_options(engine, row)
             expected["engine_options_json"] = row["engine_options_json"]
         if label in identities:
             identity = identities[label]
@@ -549,6 +538,9 @@ def _variant_engines(directory, rounds, digest):
             or identities.keys() - variants.keys()
             or rounds.get("comparisons", {}).keys() - (variants.keys() - {recipe["left"]})):
         raise ValueError("inconsistent Node variant roster")
+    pairs = recipe.get("equivalent_pairs", [])
+    if not isinstance(pairs, list) or pairs != rounds.get("equivalent_pairs", []):
+        raise ValueError("inconsistent Node equivalence declarations")
     return variants
 
 
@@ -564,6 +556,7 @@ def _load(directory, *, independent):
     except FileNotFoundError:
         raise ValueError("missing finalized Node process rounds") from None
     variants = _variant_engines(directory, rounds, digest) if "variants" in rounds else {}
+    equivalent = equivalent_peers(rounds.get("equivalent_pairs", []), variants) if variants else set()
     named = bool(variants)
     left = rounds.get("left") if independent else "merman"
     count = rounds.get("process_rounds") if independent else 1
@@ -656,7 +649,8 @@ def _load(directory, *, independent):
                 for i, result in enumerate(row["cold_batch"]["results"]):
                     if result["status"] != "ok":
                         continue
-                    signature = (result.get("output_sha256"), result.get("output_bytes"), result.get("output_class", "draw"))
+                    signature = (result.get("output_sha256"), result.get("output_bytes"), result.get("output_class", "draw"),
+                                 realized_svg(row, i) if "realized" in row else None)
                     if signatures.setdefault((key, i), signature) != signature:
                         drift.add(key)
         cases = {}
@@ -693,7 +687,8 @@ def _load(directory, *, independent):
                         if s.get("with_drawing_facts") and not all(drawings.values()):
                             case["reason"] = "drawing-unchecked"
                         else:
-                            case["reason"] = _replay_pair(workers, comparison, plan[name], drawings)
+                            case["reason"] = _replay_pair(workers, comparison, plan[name], drawings,
+                                                          declared_equivalent=peer in equivalent)
                     checks = {"left": "passed", "right": "passed"}
                     case["visual_passed"] = (
                         case["reason"] != "evidence-mismatch"

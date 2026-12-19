@@ -14,9 +14,40 @@ from bench import main as bench_main
 from merman_bench.workloads import STAGE_PHASES, main, write
 from merman_bench.report import FORMAT, add_report_parser, code_span, generate_report, render
 from merman_bench.report_surfaces import load_stages
+from merman_bench.report_node import _variant_engines
+from merman_bench.reference import _product, same_svg_contract
+from test_nodes import node_report
 
 
 REPORTS = Path(__file__).resolve().parents[2] / "docs/performance/reports"
+
+
+class ConstructorOptionsTests(unittest.TestCase):
+    def test_raw_and_frozen_engine_options_require_the_same_json_object(self):
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            rounds = dict(variants="variants.json", left="a", process_rounds=2, warm_batches_per_worker=1)
+            for engine, bad in [("pele", "{}"), *(("merman", value) for value in
+                                  (None, {}, 42, "", "   ", "false", "null", "[]", "{", '{"x":Infinity}'))]:
+                variant = dict(label="a", options_json=None, engine_options_json=bad)
+                raw = node_report("node", engine)
+                raw["variant"] = variant
+                recipe = dict(plan_sha256="test", left="a", process_rounds=2, samples=1,
+                              variants=[dict(variant, engine=engine), dict(label="b", engine="merman", options_json=None)])
+                (directory / "variants.json").write_text(json.dumps(recipe), encoding="utf-8")
+                with self.subTest(engine=engine, value=bad), self.assertRaises(ValueError):
+                    _variant_engines(directory, rounds, "test")
+                with self.assertRaises(ValueError):
+                    _product(raw, True)
+
+    def test_matching_contract_never_guesses_a_constructor_merge(self):
+        base = dict(package="merman", version="1", backend="napi")
+        text = '{"layout":{"prefer_shoal":true}}'
+        constructor = dict(base, variant=dict(options_json="{}", engine_options_json=text))
+        self.assertFalse(same_svg_contract(constructor, dict(base, variant=dict(options_json=text))))
+        self.assertFalse(same_svg_contract(constructor, dict(base, variant=dict(
+            options_json="{}", engine_options_json=text.replace("true", "1")))))
+        self.assertTrue(same_svg_contract(constructor, deepcopy(constructor)))
 
 
 def example_receipt():

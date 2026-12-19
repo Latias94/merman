@@ -21,7 +21,23 @@ enum MermanLayoutBackend {
 
 /// Request-local SVG and layout options for `renderSvg` and related methods.
 class MermanSvgOptions {
-  const MermanSvgOptions({this.profile, this.layoutBackend});
+  const MermanSvgOptions({this.profile, this.layoutBackend})
+    : preferShoal = null,
+      compatibility = null;
+
+  const MermanSvgOptions.mixedFamily({this.preferShoal, this.compatibility})
+    : profile = MermanSvgProfile.auto,
+      layoutBackend = null;
+
+  const MermanSvgOptions.configured({
+    this.profile,
+    this.layoutBackend,
+    this.preferShoal,
+    this.compatibility,
+  });
+
+  final bool? preferShoal;
+  final String? compatibility;
 
   final MermanSvgProfile? profile;
   final MermanLayoutBackend? layoutBackend;
@@ -30,6 +46,11 @@ class MermanSvgOptions {
   String toOptionsJson() => jsonEncode({
     'version': mermanBindingOptionsSchemaVersion,
     if (profile case final profile?) 'svg': {'profile': profile.name},
-    if (layoutBackend case final backend?) 'layout': {'backend': backend.id},
+    if (layoutBackend != null || preferShoal != null)
+      'layout': {
+        if (layoutBackend case final backend?) 'backend': backend.id,
+        if (preferShoal != null) 'prefer_shoal': preferShoal,
+      },
+    if (compatibility != null) 'compatibility': compatibility,
   });
 }

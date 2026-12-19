@@ -251,13 +251,15 @@ default in Options JSON v4.
 import 'package:merman/merman.dart';
 
 String preview(Merman client) {
-  const options = MermanSvgOptions(
-    profile: MermanSvgProfile.auto,
-    layoutBackend: MermanLayoutBackend.dagre,
-  );
+  const options = MermanSvgOptions.mixedFamily();
   return client.renderSvg('flowchart LR\nA --> B', optionsJson: options.toOptionsJson());
 }
 ```
+
+Use `mixedFamily()` for varied diagrams. It selects automatic SVG production and leaves
+layout selection to each family. Both `mixedFamily` and `configured` accept `preferShoal`
+and `compatibility` (for example, `"mermaid-12"`). Use `configured` with an explicit
+`layoutBackend` only when the diagram family supports it.
 
 The profile choices are `parity`, `compact`, and `auto`. The standard Flutter binaries use Parity
 with `auto`. Compact and Shoal require builds with `native-compact` and `layout-shoal`, respectively.

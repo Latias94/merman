@@ -438,7 +438,7 @@ export interface RenderSvgOptions {
   /** SVG producer override. Use `options.svg.profile` instead when passing v4 options. */
   svg?: { profile?: MermanSvgProfile };
   /** Site layout default override. Use `options.layout.backend` instead when passing v4 options. */
-  layout?: { backend?: MermanLayoutBackend };
+  layout?: { backend?: MermanLayoutBackend; prefer_shoal?: boolean };
   /** Per-request options merged over the engine baseline. Supply either `options` or `optionsJson`. */
   options?: MermanBindingOptions;
   /** Raw per-request Options JSON. Supply either `optionsJson` or `options`. */
@@ -452,11 +452,24 @@ export type MermanSvgBuffer = typeof globalThis extends {
   Buffer: { from(value: string): infer NodeBuffer };
 } ? NodeBuffer : Uint8Array & { toString(encoding?: string, start?: number, end?: number): string };
 
+/** Layout settings that can change after parsing. */
+export type PreparedLayoutOptions = Omit<NonNullable<MermanBindingOptions["layout"]>, "backend"> & { backend?: never };
+export type PreparedOutputOptions = Pick<MermanBindingOptions,
+  "version" | "theme" | "environment" | "resources" | "background" | "svg" | "draw_list"
+> & { layout?: PreparedLayoutOptions };
+
+type PreparedSvgRequest = Omit<RenderSvgOptions, "signal" | "options" | "layout"> & {
+  options?: PreparedOutputOptions;
+  layout?: Pick<PreparedLayoutOptions, "prefer_shoal">;
+};
+
 /**
  * Retains a parsed diagram and its output defaults independently of its parent engine.
  * Source and parse-time settings, including `layout.backend`, are fixed at preparation.
  */
 export interface MermanPreparedSource {
+  renderSvgSync(options?: PreparedSvgRequest): string;
+  renderSvgBufferSync(options?: PreparedSvgRequest): MermanSvgBuffer;
   renderSvgSync(options?: Omit<RenderSvgOptions, "signal" | "layout">): string;
   renderSvgBufferSync(options?: Omit<RenderSvgOptions, "signal" | "layout">): MermanSvgBuffer;
   dispose(): void;

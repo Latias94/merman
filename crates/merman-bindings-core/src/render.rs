@@ -3,11 +3,12 @@ mod request;
 #[cfg(test)]
 use crate::common::parse_options;
 use crate::common::{BindingError, BindingOptions, source_text};
-use crate::svg_options::ValidatedSvgOverrides;
+use crate::svg_options::{SvgOutputProfileSelection, SvgOverrides, ValidatedSvgOverrides};
 use request::RenderRequestPlan;
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static RENDER_CONFIG_COMPILATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static RENDER_ENGINE_MATERIALIZATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -55,6 +56,22 @@ impl CachedRenderEngine {
 
     pub(crate) fn runtime_policy(&self) -> merman::model::runtime::RuntimePolicy {
         self.plan.runtime_policy()
+    }
+
+    pub(crate) fn render_prepared_svg(
+        &self,
+        source: &merman::PreparedSource,
+        control: merman::OperationControl,
+        changes: Option<ValidatedSvgOverrides>,
+    ) -> Result<String, BindingError> {
+        self.plan
+            .render_svg_output(
+                request::RenderInput::Prepared(source),
+                control,
+                false,
+                changes,
+            )?
+            .into_svg_text()
     }
 
     pub(crate) fn render_prepared_output(
@@ -196,8 +213,29 @@ impl RenderOperationConfig {
         self.plan.outlines()
     }
 
-    pub(crate) fn is_mermaid_12(&self) -> bool {
-        self.plan.is_mermaid_12()
+    pub(crate) fn can_override_background(&self) -> bool {
+        self.plan.can_override_background()
+    }
+
+    pub(crate) fn validate_overrides(
+        &self,
+        mut changes: SvgOverrides,
+        artifact: &crate::ValidatedArtifactContract,
+    ) -> Result<ValidatedSvgOverrides, BindingError> {
+        if self.plan.is_mermaid_12() {
+            match changes.profile {
+                Some(SvgOutputProfileSelection::Compact) => {
+                    return Err(BindingError::invalid_options_json(
+                        "compatibility `mermaid-12` cannot be combined with svg.profile `compact`",
+                    ));
+                }
+                Some(SvgOutputProfileSelection::Auto) => {
+                    changes.profile = Some(SvgOutputProfileSelection::Parity)
+                }
+                _ => {}
+            }
+        }
+        changes.validate(artifact)
     }
 
     pub(crate) fn validate_svg_outlines(
@@ -228,6 +266,8 @@ impl RenderOperationConfig {
         artifact: &crate::ValidatedArtifactContract,
         theme: Option<merman::theme::ThemeSelection>,
     ) -> Result<Self, BindingError> {
+        #[cfg(test)]
+        RENDER_CONFIG_COMPILATIONS.with(|count| count.set(count.get() + 1));
         Ok(Self {
             plan: request::RenderOperationConfig::compile(
                 options,
