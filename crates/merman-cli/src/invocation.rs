@@ -499,7 +499,7 @@ pub(crate) struct ResolvedRuntimeOptions {
 #[cfg(feature = "svg")]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ResolvedRenderOptions {
-    pub(crate) svg_profile: crate::cli::SvgProfileKind,
+    pub(crate) requested_svg_profile: crate::cli::SvgProfileKind,
     pub(crate) explicit_svg_pipeline: bool,
     pub(crate) native_math_fallback: merman::svg::NativeMathFallbackPolicy,
     pub(crate) layout_backend: Option<String>,

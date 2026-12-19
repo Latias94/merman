@@ -1,8 +1,10 @@
 //! Opt-in diagnostics based on the admitted configuration and renderer evidence.
+#[cfg(feature = "svg")]
+use crate::cli::SvgProfileKind;
 use crate::diagnostics::DiagnosticSink;
 use crate::runtime::SharedWriter;
 #[cfg(feature = "svg")]
-use merman::svg::{RenderCapability, RenderError, SvgProfilePreference};
+use merman::svg::{RenderCapability, RenderError};
 #[cfg(feature = "svg")]
 use merman::{DiagramFamilyId, PresentationArtifact};
 
@@ -11,6 +13,8 @@ pub(crate) struct Explanation<'a> {
     pub(super) family: &'a str,
     pub(super) compat: &'static str,
     pub(super) source: &'static str,
+    #[cfg(feature = "svg")]
+    pub(super) requested_layout: Option<String>,
     pub(super) requested_profile: &'static str,
 }
 
@@ -31,7 +35,7 @@ impl<'a> Explanation<'a> {
         parsed: &PresentationArtifact,
         source: &str,
         cli_layout: Option<&str>,
-        profile: Option<SvgProfilePreference>,
+        profile: Option<SvgProfileKind>,
         control: &merman::OperationControl,
     ) -> Self {
         let metadata = parsed.metadata();
@@ -42,18 +46,21 @@ impl<'a> Explanation<'a> {
                 .map_or("unknown", DiagramFamilyId::as_str),
             compat: metadata.effective_config.compatibility_policy().as_str(),
             source: layout_source(metadata, source, cli_layout, control),
+            requested_layout: metadata
+                .effective_config
+                .get_str("layout")
+                .map(str::to_owned),
             requested_profile: match profile {
-                Some(SvgProfilePreference::Auto) => "auto",
-                Some(SvgProfilePreference::Parity) => "parity",
-                Some(SvgProfilePreference::Compact) => "compact",
-                Some(_) => "unknown",
+                Some(SvgProfileKind::Auto) => "auto",
+                Some(SvgProfileKind::Parity) => "parity",
+                Some(SvgProfileKind::Compact) => "compact",
                 None => "n/a",
             },
         }
     }
 
     pub(super) fn rendered(
-        &self,
+        self,
         stderr: &SharedWriter,
         capabilities: &[RenderCapability],
         profile: &str,
@@ -62,36 +69,95 @@ impl<'a> Explanation<'a> {
         let backend = capabilities
             .iter()
             .find_map(|capability| layout_backend(*capability))
-            .unwrap_or(match self.family {
-                "mindmap" => "tidy-tree",
-                "swimlane" => "swimlane",
+            .unwrap_or(match (self.family, self.requested_layout.as_deref()) {
+                ("er" | "mindmap", Some("swimlane")) | ("swimlane", _) => "swimlane",
+                ("mindmap", _) => "tidy-tree",
                 _ => "native",
             });
-        let source = match (self.source, backend) {
-            ("family-default", "shoal") => "prefer-shoal",
-            // Fixed native layouts ignore site layout requests in legacy mode.
-            (_, "native") => "family-default",
-            _ => self.source,
-        };
-        Self { source, ..*self }.emit(stderr, backend, profile);
+        self.emit_backend(stderr, backend, profile);
     }
 
-    pub(super) fn failed(&self, stderr: &SharedWriter, error: &crate::error::CliError) {
-        if let crate::error::CliError::Render(error) = error
-            && let merman::RenderError::Svg(error) = error.as_ref()
-        {
-            match error {
-                RenderError::UnsupportedLayoutBackend { backend, .. } => {
-                    self.emit(stderr, backend, "n/a")
-                }
-                RenderError::MissingCapability { capability, .. } => {
-                    if let Some(backend) = layout_backend(*capability) {
-                        self.emit(stderr, backend, "n/a");
-                    }
-                }
-                _ => {}
+    fn emit_backend(self, stderr: &SharedWriter, backend: &str, profile: &str) {
+        let source = match (self.source, backend) {
+            ("family-default", "shoal") => "prefer-shoal",
+            (_, "native") => "family-default",
+            _ if backend != "n/a"
+                && self.compat == "mermaid-12"
+                && self
+                    .requested_layout
+                    .as_deref()
+                    .is_some_and(|layout| canonical_backend(layout) != backend) =>
+            {
+                "family-default"
             }
+            _ => self.source,
+        };
+        Self { source, ..self }.emit(stderr, backend, profile);
+    }
+
+    pub(super) fn failed(
+        self,
+        stderr: &SharedWriter,
+        error: &crate::error::CliError,
+        renderer: &crate::config::ConfiguredRenderer,
+        source: &str,
+        control: &merman::OperationControl,
+    ) {
+        if let crate::error::CliError::Render(error) = error
+            && let Some(backend) = error_backend(error)
+        {
+            self.emit_backend(stderr, backend, "n/a");
+            return;
         }
+        // Rendering consumed the artifact. Only failed, explicitly explained renders
+        // need a fresh capability plan, which bypasses SVG producer admission.
+        self.emit_plan(
+            stderr,
+            renderer.renderer.render(merman::RenderRequest::svg_plan(
+                source,
+                control.clone(),
+                renderer.svg.clone(),
+            )),
+        );
+    }
+
+    fn emit_plan(
+        self,
+        stderr: &SharedWriter,
+        plan: Result<merman::RenderOutput, merman::RenderError>,
+    ) {
+        match plan {
+            Ok(merman::RenderOutput::SvgPlan(Some(plan))) => {
+                self.rendered(stderr, plan.required_capabilities(), "n/a");
+            }
+            Err(error) => self.emit_backend(stderr, error_backend(&error).unwrap_or("n/a"), "n/a"),
+            _ => self.emit(stderr, "n/a", "n/a"),
+        }
+    }
+}
+
+#[cfg(feature = "svg")]
+fn canonical_backend(layout: &str) -> &str {
+    match layout {
+        "cytoscape" => "cose-bilkent",
+        "tree" => "tidy-tree",
+        "flowchart-elk" => "elk",
+        value if value.starts_with("elk.") => "elk",
+        other => other,
+    }
+}
+
+#[cfg(feature = "svg")]
+fn error_backend(error: &merman::RenderError) -> Option<&'static str> {
+    let merman::RenderError::Svg(error) = error else {
+        return None;
+    };
+    match error {
+        RenderError::UnsupportedLayoutBackend { backend, .. }
+        | RenderError::UnsupportedLayoutConstruct { backend, .. }
+        | RenderError::LayoutAllocationFailed { backend } => Some(*backend),
+        RenderError::MissingCapability { capability, .. } => layout_backend(*capability),
+        _ => None,
     }
 }
 
@@ -221,13 +287,10 @@ pub(crate) fn report_plan(
         return;
     };
     let explanation = Explanation::graphical(label, &parsed, source, cli_layout, None, control);
-    match parsed.render(merman::RenderTarget::SvgPlan(renderer.svg.clone())) {
-        Ok(merman::RenderOutput::SvgPlan(Some(plan))) => {
-            explanation.rendered(stderr, plan.required_capabilities(), "n/a");
-        }
-        Err(error) => explanation.failed(stderr, &error.into()),
-        _ => {}
-    }
+    explanation.emit_plan(
+        stderr,
+        parsed.render(merman::RenderTarget::SvgPlan(renderer.svg.clone())),
+    );
 }
 
 #[cfg(test)]
@@ -239,6 +302,25 @@ mod tests {
         let input = ResolvedInput::File("private/subdir/a]\n\u{1b}b.mmd".into());
         assert_eq!(input.explain_label(), r"a\]\n\u{1b}b.mmd");
         assert_eq!(ResolvedInput::Stdin.explain_label(), "<stdin>");
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn layout_construct_errors_keep_the_selected_backend() {
+        let error =
+            merman::RenderError::Svg(merman::svg::RenderError::UnsupportedLayoutConstruct {
+                backend: "shoal",
+                construct: "test construct",
+            });
+        assert_eq!(super::error_backend(&error), Some("shoal"));
+    }
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn aliases_match_the_capability_backend() {
+        assert_eq!(super::canonical_backend("tree"), "tidy-tree");
+        assert_eq!(super::canonical_backend("cytoscape"), "cose-bilkent");
+        assert_eq!(super::canonical_backend("elk.stress"), "elk");
     }
 
     #[cfg(all(feature = "svg", feature = "diagram-flowchart"))]

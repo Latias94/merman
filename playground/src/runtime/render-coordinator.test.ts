@@ -1774,6 +1774,8 @@ test("standalone Shoal edits reuse only the last successful frame for that docum
         validity: operation.source === "broken" ? "recoverable-invalid" : "valid",
       };
     },
+    svgPlan: ({ source }) => source === "dagre"
+      ? { ...shoalSvgPlan(), required_capability_ids: ["layout-dagre"] } : shoalSvgPlan(),
     render(operation) {
       requests.push(operation.bindingOptions.layout);
       if (operation.source === "broken") throw new Error("source is invalid");
@@ -1932,6 +1934,37 @@ test("Shoal FitWidth supersedes pending widths and keeps the project operation a
   assert.equal(requests[5].previous_shoal_frame, undefined);
 });
 
+test("Mermaid 12 with Shoal On uses a single SVG plan per edit even when analysis reports ELK", async (t) => {
+  const base = facade();
+  const requests: LayoutOptions[] = [];
+  let plans = 0;
+  const domain = shoalFacade({
+    detectDiagram: () => ({ status: "available", diagramType: "class", syntaxId: "classDiagram", effectiveLayoutId: "elk", validity: "valid" }),
+    svgPlan(operation) {
+      plans++;
+      assert.equal(operation.compatibility, "mermaid-12");
+      assert.equal(operation.bindingOptions.layout?.prefer_shoal, true);
+      return shoalSvgPlan();
+    },
+    render(operation) {
+      requests.push(operation.bindingOptions.layout!);
+      const result = base.render(operation);
+      assert.equal(result.status, "success");
+      return { ...result, metadata: { ...renderMetadata(operation.source), shoal_layout_frame: { revision: requests.length } } };
+    },
+  });
+  const coordinator = createRenderCoordinator({ compare: fakeCompare([]), debounceMs: 0 });
+  t.after(() => coordinator.dispose());
+  for (const source of ["first", "edit"]) {
+    coordinator.setInput({ ...input(source, domain, { compatibility: "mermaid-12", preferShoal: "on" }), shoalPreviewWidth: 440 });
+    await waitFor(() => coordinator.store.getState().status === "success");
+  }
+  assert.equal(plans, 2);
+  assert.equal(requests[0].adaptation, "fit-width");
+  assert.equal(requests[0].capture_shoal_frame, true);
+  assert.deepEqual(requests[1].previous_shoal_frame, { revision: 1 });
+});
+
 test("Shoal preview FitWidth requires effective Shoal and advertised adaptation support", async (t) => {
   const base = facade();
   let planReads = 0;
@@ -1944,6 +1977,7 @@ test("Shoal preview FitWidth requires effective Shoal and advertised adaptation 
       planReads += 1;
       return {
         ...shoalSvgPlan(),
+        required_capability_ids: source === "kanban" ? [] : ["layout-shoal"],
         supported_layout_adaptation_ids: source === "old-shoal" ? ["none"] : ["none", "fit-width"],
       };
     },
@@ -1958,7 +1992,8 @@ test("Shoal preview FitWidth requires effective Shoal and advertised adaptation 
     coordinator.setInput({ ...input(source, domain), shoalPreviewWidth: 440 });
     await waitFor(() => requests.length === index + 1 && coordinator.store.getState().status === "success");
   }
-  assert.equal(planReads, 2);
+  assert.equal(planReads, 3);
+  assert.equal(requests[0].capture_shoal_frame, undefined);
   assert.equal(requests[0].adaptation, undefined);
   assert.equal(requests[1].adaptation, undefined);
   assert.equal(requests[2].adaptation, "fit-width");
@@ -2425,6 +2460,7 @@ function shoalFacade(overrides: Partial<MermanDomainFacade>): MermanDomainFacade
         profiles: [{ id: "interactive", limits: { max_options_json_bytes: OPTIONS_JSON_LIMIT_BYTES } }],
       },
     }) as unknown as ReturnType<MermanDomainFacade["runtimeCatalog"]>,
+    svgPlan: shoalSvgPlan,
     detectDiagram(operation) {
       const facts = base.detectDiagram(operation);
       assert.equal(facts.status, "available");

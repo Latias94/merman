@@ -27,33 +27,34 @@ pub(crate) fn execute_render(
                         .admission
                         .acquire_initial_controlled(single.source.len(), &single.control)?;
                     let bytes = {
-                        let output = text
+                        let map_error =
+                            |error| map_ascii_render_error(error, text.request.resources);
+                        let parsed = text
                             .renderer
-                            .render(merman::RenderRequest::new(
-                                &single.source,
-                                merman::RenderTarget::Ascii(text.request.clone()),
-                                single.control.clone(),
-                            ))
-                            .map_err(|error| {
-                                map_ascii_render_error(error, text.request.resources)
-                            })?;
-                        let merman::RenderOutput::Ascii(Some(rendered)) = output else {
-                            return Err(CliError::NoDiagram);
-                        };
+                            .parse_semantic(&single.source, single.control.clone())
+                            .map_err(map_error)?
+                            .ok_or(CliError::NoDiagram)?;
                         if let Some(label) = &text.explain_label {
+                            let family = parsed
+                                .family_id()
+                                .map_or_else(|| parsed.diagram_type(), |id| id.as_str());
                             Explanation {
-                                label,
-                                family: merman::model::family::diagram_type_family_id(
-                                    &rendered.family,
-                                )
-                                .map(merman::DiagramFamilyId::as_str)
-                                .unwrap_or(&rendered.family),
+                                label: label.as_str(),
+                                family,
                                 compat: text.renderer.compatibility_policy().as_str(),
                                 source: "family-default",
+                                #[cfg(feature = "svg")]
+                                requested_layout: None,
                                 requested_profile: "n/a",
                             }
                             .emit(&context.stderr, "ascii", "n/a");
                         }
+                        let output = parsed
+                            .render(merman::RenderTarget::Ascii(text.request.clone()))
+                            .map_err(map_error)?;
+                        let merman::RenderOutput::Ascii(Some(rendered)) = output else {
+                            return Err(CliError::NoDiagram);
+                        };
                         if text.report {
                             ascii_report_json(&rendered)?
                         } else {
@@ -232,26 +233,31 @@ fn execute_graphical_with_pipeline(
             else {
                 return Err(CliError::NoDiagram);
             };
+            let mut explanation = label.as_deref().map(|label| {
+                Explanation::graphical(
+                    label,
+                    &parsed,
+                    source,
+                    prepared.cli_layout.as_deref(),
+                    Some(renderer.requested_svg_profile),
+                    control,
+                )
+            });
             let layout_weight = prepared
                 .admission
-                .layout_phase_dynamic_weight(source.len(), parsed.model_complexity())?;
-            permit.reserve_phase(layout_weight, control)?;
+                .layout_phase_dynamic_weight(source.len(), parsed.model_complexity())
+                .and_then(|weight| permit.reserve_phase(weight, control).map(|()| weight))
+                .inspect_err(|_| {
+                    if let Some(explanation) = &explanation {
+                        explanation.emit(stderr, "n/a", "n/a");
+                    }
+                })?;
             let svg = renderer.svg.clone();
             let svg = if prepared.implicit_pipeline {
                 svg.with_export_fallback_pipeline(pipeline.clone())
             } else {
                 svg.with_pipeline(pipeline.clone())
             };
-            let explanation = label.as_deref().map(|label| {
-                Explanation::graphical(
-                    label,
-                    &parsed,
-                    source,
-                    prepared.cli_layout.as_deref(),
-                    Some(svg.profile_preference()),
-                    control,
-                )
-            });
             let target = prepared.output.target(svg);
             #[cfg(any(
                 feature = "png",
@@ -265,7 +271,7 @@ fn execute_graphical_with_pipeline(
                         prepared,
                         pipeline,
                         layout_weight,
-                        explanation,
+                        explanation: &mut explanation,
                         control,
                         stderr,
                         chart,
@@ -275,25 +281,32 @@ fn execute_graphical_with_pipeline(
                     parsed,
                     target,
                     &mut permit,
-                )?;
+                )
+                .inspect_err(|error| {
+                    if let Some(explanation) = explanation.take() {
+                        explanation.failed(stderr, error, renderer, source, control);
+                    }
+                })?;
                 return finish_graphical_output(output, permit);
             }
             let output = parsed
                 .render(target)
                 .map_err(CliError::from)
                 .inspect_err(|error| {
-                    if let Some(explanation) = &explanation {
-                        explanation.failed(stderr, error);
+                    if let Some(explanation) = explanation.take() {
+                        explanation.failed(stderr, error, renderer, source, control);
                     }
                 })?;
-            if let Some(explanation) = &explanation
-                && let merman::RenderOutput::Svg(Some(svg)) = &output
-            {
-                let profile = match svg.output_profile() {
-                    merman::svg::SvgOutputProfile::NativeCompact => "compact",
-                    merman::svg::SvgOutputProfile::MermaidV12Parity => "parity",
-                };
-                explanation.rendered(stderr, svg.evidence().required_capabilities(), profile);
+            if let Some(explanation) = explanation {
+                if let merman::RenderOutput::Svg(Some(svg)) = &output {
+                    let profile = match svg.output_profile() {
+                        merman::svg::SvgOutputProfile::NativeCompact => "compact",
+                        merman::svg::SvgOutputProfile::MermaidV12Parity => "parity",
+                    };
+                    explanation.rendered(stderr, svg.evidence().required_capabilities(), profile);
+                } else {
+                    explanation.emit(stderr, "n/a", "n/a");
+                }
             }
             #[cfg(feature = "native-fonts")]
             if let merman::RenderOutput::Svg(Some(svg)) = &output {
@@ -373,6 +386,7 @@ fn execute_graphical_with_pipeline(
                     family: "n/a",
                     compat: "n/a",
                     source: "n/a",
+                    requested_layout: None,
                     requested_profile: "n/a",
                 }
                 .emit(stderr, "n/a", "n/a");
@@ -472,8 +486,8 @@ enum EncodedInputWeight {
     feature = "pdf",
     feature = "outlined-svg"
 ))]
-struct EncodedMermaidExecution<'a> {
-    explanation: Option<Explanation<'a>>,
+struct EncodedMermaidExecution<'a, 'label> {
+    explanation: &'a mut Option<Explanation<'label>>,
     prepared: &'a PreparedGraphicalRender,
     pipeline: &'a merman::svg::SvgPipeline,
     layout_weight: u64,
@@ -491,7 +505,7 @@ struct EncodedMermaidExecution<'a> {
     feature = "outlined-svg"
 ))]
 fn execute_encoded_mermaid(
-    context: EncodedMermaidExecution<'_>,
+    context: EncodedMermaidExecution<'_, '_>,
     parsed: merman::PresentationArtifact,
     target: merman::RenderTarget,
     permit: &mut super::admission::BackendPermit,
@@ -578,12 +592,7 @@ fn execute_encoded_mermaid(
             }
             Ok(())
         },
-    );
-    let output = output.inspect_err(|error| {
-        if let Some(explanation) = &explanation {
-            explanation.failed(stderr, error);
-        }
-    })?;
+    )?;
     let (payload, evidence, theme_outcome, tree_source) = match &output {
         #[cfg(feature = "png")]
         merman::RenderOutput::Png(Some(output)) => (
@@ -623,7 +632,7 @@ fn execute_encoded_mermaid(
     if tree_source == merman::svg::export::ExportTreeSource::DirectPaint {
         report_mermaid_fonts(prepared, evidence, control, stderr)?;
     }
-    if let Some(explanation) = explanation {
+    if let Some(explanation) = explanation.take() {
         use merman::svg::export::ExportTreeSource;
         let profile = match tree_source {
             ExportTreeSource::DirectPaint => "compact",

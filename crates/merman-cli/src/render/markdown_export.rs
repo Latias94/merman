@@ -248,6 +248,7 @@ mod tests {
         let configured = crate::config::ConfiguredRenderer {
             renderer: merman::Renderer::new().with_resource_policy(*policy.input_policy()),
             svg,
+            requested_svg_profile: Default::default(),
         };
         let renderer = PreparedGraphicalRender {
             implicit_pipeline: true,

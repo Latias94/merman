@@ -29,6 +29,7 @@ use merman::theme::ThemePrecedence;
 pub(crate) struct ConfiguredRenderer {
     pub(crate) renderer: merman::Renderer,
     pub(crate) svg: merman::SvgRequest,
+    pub(crate) requested_svg_profile: crate::cli::SvgProfileKind,
 }
 
 #[cfg(all(feature = "svg", any(feature = "icons", feature = "native-fonts")))]
@@ -397,7 +398,7 @@ fn renderer_from_config(
         pipeline: None,
         output_profile: Default::default(),
     };
-    let svg_request = match render.svg_profile {
+    let svg_request = match render.svg_profile() {
         crate::cli::SvgProfileKind::Parity => {
             svg_request.with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
         }
@@ -410,6 +411,7 @@ fn renderer_from_config(
     ConfiguredRenderer {
         renderer,
         svg: svg_request,
+        requested_svg_profile: render.requested_svg_profile,
     }
 }
 

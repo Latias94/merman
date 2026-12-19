@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   DEFAULT_WORKSPACE_SNAPSHOT,
+  selectComparePresets,
   selectWorkspaceSnapshot,
   useAppStore,
   type WorkspaceSnapshot,
@@ -34,6 +35,21 @@ test("legacy snapshots reset version and Shoal overrides instead of inheriting l
   });
   store.applyWorkspaceSnapshot(legacy);
   assert.deepEqual(selectWorkspaceSnapshot(useAppStore.getState()), DEFAULT_WORKSPACE_SNAPSHOT);
+});
+
+test("Compare offers both presets for custom settings and only the other preset for a full match", () => {
+  const both = ["mermaid-12", "mermaid-13"];
+  for (const [compatibility, preferShoal, svgProfile, expected] of [
+    ["mermaid-13", "off", "auto", both],
+    ["mermaid-12", "on", "parity", both],
+    ["mermaid-13", "auto", "parity", both],
+    ["mermaid-12", "auto", "auto", both],
+    ["mermaid-13", "auto", "auto", ["mermaid-12"]],
+    ["mermaid-12", "auto", "parity", ["mermaid-13"]],
+  ] as const) {
+    const presets = selectComparePresets({ compatibility, preferShoal, svgProfile });
+    assert.deepEqual(presets.map((preset) => preset.compatibility), expected);
+  }
 });
 
 test("Compare applies each preset in one transition and preserves other workspace settings", () => {

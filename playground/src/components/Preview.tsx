@@ -35,7 +35,7 @@ import {
   asciiSupportLabelKey,
   type AsciiCapability,
 } from "@/src/lib/ascii-support";
-import { useAppStore, type PreviewBacking } from "@/src/store";
+import { selectComparePresets, useAppStore, type PreviewBacking } from "@/src/store";
 import { currentWorkspaceRender } from "@/src/runtime/render-coordinator";
 import { ThemeRenderStatus } from "./ThemeRenderStatus";
 import { MERMAID_JS_VERSION } from "@/src/runtime/mermaid-requirements";
@@ -124,6 +124,7 @@ function CompareSettings({ styled }: { styled: boolean }) {
   const { t } = useTranslation();
   const compatibility = useAppStore((state) => state.compatibility);
   const preferShoal = useAppStore((state) => state.preferShoal);
+  const presets = useAppStore(useShallow(selectComparePresets));
   const applyComparePreset = useAppStore((state) => state.applyComparePreset);
   const isMermaid13 = compatibility === "mermaid-13";
   const shoalLabel = preferShoal === "auto" ? compatibility : preferShoal;
@@ -137,10 +138,12 @@ function CompareSettings({ styled }: { styled: boolean }) {
             version: MERMAID_JS_VERSION,
           })}
         </span>
-        <Button type="button" size="sm" variant="link" className="h-auto min-h-6 px-0 py-0.5 text-xs"
-          onClick={() => applyComparePreset(isMermaid13 ? "mermaid-12" : "mermaid-13")}>
-          {t(isMermaid13 ? "preview.useParity" : "preview.restoreDefaults")}
-        </Button>
+        {presets.map((preset) => (
+          <Button key={preset.compatibility} type="button" size="sm" variant="link" className="h-auto min-h-6 px-0 py-0.5 text-xs"
+            onClick={() => applyComparePreset(preset.compatibility)}>
+            {t(preset.compatibility === "mermaid-12" ? "preview.useParity" : "preview.restoreDefaults")}
+          </Button>
+        ))}
       </div>
       <p data-testid="compare-input-description">
         {t(styled ? "workbench.tools.compareStyled" : "workbench.tools.compareInput")}

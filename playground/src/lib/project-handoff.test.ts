@@ -65,7 +65,7 @@ test("diagram handoff preserves source bytes, site settings, runtime clock and t
   assert.match(rust.code, /ThemeCompiler::new\(\)\.compile_json\(include_str!\("\.\.\/theme\.json"\)\.as_bytes\(\), Some\(Appearance::Dark\)\)/);
   assert.match(rust.code, /\.with_native_theme\(theme\)/);
   assert.match(rust.code, /\.with_fixed_unix_millis\(1794633825678\)/);
-  assert.match(rust.files["Cargo.toml"], /features = \["math"\]/);
+  assert.match(rust.files["Cargo.toml"], /features = \["math", "parity-svg", "layout-mermaid-legacy"\]/);
   const cli = generateProjectHandoff(snapshot, { scope: "diagram", target: "cli" });
   assert.match(cli.code, /--theme theme\.json --appearance dark/);
   assert.match(cli.code, /--fixed-unix-millis 1794633825678 --fixed-local-offset-minutes 345/);
@@ -140,6 +140,33 @@ test("diagram handoff requires the current render and freezes its capture agains
       (error) => error instanceof ProjectHandoffError && error.code === "render-not-current");
   }
   assert.deepEqual(generateProjectHandoff(snapshot, { scope: "diagram", target: "web" }), original);
+});
+
+test("CLI and Rust handoffs replay the compatibility, Shoal and SVG preferences", () => {
+  for (const [compatibility, preferShoal, svgProfile] of [
+    ["mermaid-12", "auto", "parity"],
+    ["mermaid-13", "off", "auto"],
+    ["mermaid-12", "on", "auto"],
+    ["mermaid-13", "auto", "auto"],
+    ["mermaid-13", "auto", "parity"],
+  ] as const) {
+    const snapshot = capture({ ...workspace, compatibility, preferShoal, svgProfile });
+    const cli = generateProjectHandoff(snapshot, { scope: "diagram", target: "cli" });
+    const rust = generateProjectHandoff(snapshot, { scope: "diagram", target: "rust" });
+    const legacy = compatibility === "mermaid-12";
+    assert.equal(cli.code.includes("--compat mermaid12"), legacy);
+    assert.equal(cli.code.includes("--prefer-shoal"), preferShoal === "on");
+    assert.equal(cli.code.includes("--no-prefer-shoal"), preferShoal === "off");
+    assert.ok(cli.code.includes(`--svg-profile ${svgProfile}`));
+    assert.equal(rust.code.includes("CompatibilityPolicy::Mermaid12"), legacy);
+    assert.equal(rust.code.includes("with_prefer_shoal_layout(true)"), preferShoal === "on");
+    assert.equal(rust.code.includes("with_prefer_shoal_layout(false)"), preferShoal === "off");
+    assert.equal(rust.code.includes("with_auto_output_profile()"), svgProfile === "auto");
+    assert.equal(rust.code.includes("SvgOutputProfile::MermaidV12Parity"), svgProfile === "parity");
+    const manifest = rust.files["Cargo.toml"];
+    assert.equal(manifest.includes('"parity-svg"'), legacy || svgProfile === "parity");
+    assert.equal(manifest.includes('"layout-mermaid-legacy"'), legacy || svgProfile === "parity" || preferShoal === "off");
+  }
 });
 
 test("diagram handoff reproduces the requested SVG profile in every consumer", () => {

@@ -974,6 +974,17 @@ fn resolve_mmdc_pdf_fit_width(args: &MmdcArgs) -> Result<Option<f32>, CliError> 
 }
 
 #[cfg(feature = "svg")]
+impl ResolvedRenderOptions {
+    pub(crate) fn svg_profile(&self) -> crate::cli::SvgProfileKind {
+        if self.compatibility_policy.is_mermaid_12() {
+            crate::cli::SvgProfileKind::Parity
+        } else {
+            self.requested_svg_profile
+        }
+    }
+}
+
+#[cfg(feature = "svg")]
 fn resolve_layout_selection(
     selection: crate::cli::LayoutSelectionArgs,
     profile: crate::cli::SvgProfileKind,
@@ -982,16 +993,12 @@ fn resolve_layout_selection(
     use crate::cli::SvgProfileKind;
 
     render.compatibility_policy = selection.compat.unwrap_or_default();
-    render.svg_profile = if render.compatibility_policy.is_mermaid_12() {
-        if profile == SvgProfileKind::Compact {
-            return Err(CliError::InvalidInput(
-                "--compat mermaid12 cannot be combined with --svg-profile compact".to_owned(),
-            ));
-        }
-        SvgProfileKind::Parity
-    } else {
-        profile
-    };
+    if render.compatibility_policy.is_mermaid_12() && profile == SvgProfileKind::Compact {
+        return Err(CliError::InvalidInput(
+            "--compat mermaid12 cannot be combined with --svg-profile compact".to_owned(),
+        ));
+    }
+    render.requested_svg_profile = profile;
     render.layout_backend = selection.layout;
     render.prefer_shoal =
         (selection.prefer_shoal || selection.no_prefer_shoal).then_some(selection.prefer_shoal);
@@ -1108,7 +1115,7 @@ pub(super) fn resolve_render_options(
     #[cfg(feature = "native-fonts")] font_context: ResolvedFontContext,
 ) -> ResolvedRenderOptions {
     ResolvedRenderOptions {
-        svg_profile: Default::default(),
+        requested_svg_profile: Default::default(),
         explicit_svg_pipeline: false,
         native_math_fallback: merman::svg::NativeMathFallbackPolicy::Strict,
         layout_backend: None,

@@ -679,7 +679,7 @@ pub(crate) fn prepare_graphical_output(
     let may_use_direct_paint = !raw_svg
         && implicit_pipeline
         && cfg!(feature = "draw-list")
-        && common.render.svg_profile != crate::cli::SvgProfileKind::Parity;
+        && common.render.svg_profile() != crate::cli::SvgProfileKind::Parity;
     let admission = match &output {
         PreparedGraphicalOutput::Svg => BackendAdmission::for_svg(&common.resources)?,
         #[cfg(feature = "draw-list")]
@@ -865,7 +865,7 @@ fn prepare_rustdoc_renderer(
         },
     };
     let render = crate::invocation::ResolvedRenderOptions {
-        svg_profile: crate::cli::SvgProfileKind::Parity,
+        requested_svg_profile: crate::cli::SvgProfileKind::Parity,
         explicit_svg_pipeline: false,
         native_math_fallback: merman::svg::NativeMathFallbackPolicy::Strict,
         layout_backend: None,

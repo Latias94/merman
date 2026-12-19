@@ -191,6 +191,17 @@ function applyResolvedTheme(resolvedTheme: ResolvedUITheme): void {
 const initialUITheme = getInitialUITheme();
 const initialResolvedTheme = resolveUITheme(initialUITheme);
 
+const COMPARE_PRESETS = {
+  "mermaid-12": { compatibility: "mermaid-12", preferShoal: "auto", svgProfile: "parity" },
+  "mermaid-13": { compatibility: "mermaid-13", preferShoal: "auto", svgProfile: "auto" },
+} as const;
+
+export function selectComparePresets(state: Pick<AppState, "compatibility" | "preferShoal" | "svgProfile">) {
+  return Object.values(COMPARE_PRESETS).filter((preset) =>
+    preset.compatibility !== state.compatibility || preset.preferShoal !== state.preferShoal || preset.svgProfile !== state.svgProfile,
+  );
+}
+
 export const useAppStore = create<AppState>((set, get) => {
   function changeAppearance(fields: Partial<DiagramAppearance>): void {
     const state = get();
@@ -240,11 +251,7 @@ export const useAppStore = create<AppState>((set, get) => {
     ...DEFAULT_RENDER_PREFERENCES,
     setCompatibility: (compatibility) => set({ compatibility }),
     setPreferShoal: (preferShoal) => set({ preferShoal }),
-    applyComparePreset: (compatibility) => set({
-      compatibility,
-      preferShoal: "auto",
-      svgProfile: compatibility === "mermaid-12" ? "parity" : "auto",
-    }),
+    applyComparePreset: (compatibility) => set(COMPARE_PRESETS[compatibility]),
     svgPipeline: DEFAULT_WORKSPACE_SNAPSHOT.svgPipeline,
     setSvgPipeline: (svgPipeline) => set({ svgPipeline }),
     svgProfile: DEFAULT_WORKSPACE_SNAPSHOT.svgProfile,

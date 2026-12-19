@@ -163,13 +163,118 @@ mod graphical {
                 )),
                 "{stderr}"
             );
-            if compat == "mermaid-12" {
+        }
+    }
+
+    #[test]
+    fn legacy_reports_the_original_profile_before_forcing_parity() {
+        for (flags, expected) in [
+            (&["--svg-profile", "auto"][..], "auto"),
+            (&["--svg-profile", "parity"][..], "parity"),
+            (&[][..], "auto"),
+        ] {
+            let mut args = vec!["render", "-", "--compat", "mermaid12"];
+            args.extend_from_slice(flags);
+            let stderr = compare_stdout(&args, FLOW);
+            assert!(
+                stderr.contains(&format!("profile=parity requested_profile={expected}")),
+                "{stderr}"
+            );
+        }
+    }
+
+    #[cfg(all(feature = "diagram-er", feature = "diagram-mindmap"))]
+    #[test]
+    fn swimlane_requires_no_optional_capability_and_keeps_its_origin() {
+        for (family, diagram) in [
+            ("er", "erDiagram\nCUSTOMER ||--o{ ORDER : places\n"),
+            ("mindmap", "mindmap\n  root\n    child\n"),
+        ] {
+            for (header, origin) in [
+                ("---\nconfig:\n  layout: swimlane\n---\n", "frontmatter"),
+                ("%%{init: {layout: 'swimlane'}}%%\n", "directive"),
+            ] {
+                let stderr = compare_stdout(&["render", "-"], &format!("{header}{diagram}"));
                 assert!(
-                    stderr.contains("profile=parity requested_profile=parity"),
+                    stderr.contains(&format!(
+                        "family={family} compat=mermaid-13 backend=swimlane source={origin} "
+                    )),
                     "{stderr}"
                 );
             }
         }
+    }
+
+    #[cfg(all(feature = "diagram-architecture", feature = "layout-cytoscape"))]
+    #[test]
+    fn legacy_architecture_does_not_credit_ignored_layouts() {
+        let source = "architecture-beta\n  service db(database)[Database]\n";
+        let mut args = vec!["render", "-", "--compat", "mermaid12"];
+        let default = compare_stdout(&args, source);
+        assert!(
+            default.contains("backend=cose-bilkent source=family-default "),
+            "{default}"
+        );
+        args.extend(["--layout", "dagre"]);
+        assert_eq!(compare_stdout(&args, source), default);
+        let authored = format!("---\nconfig:\n  layout: dagre\n---\n{source}");
+        assert_eq!(compare_stdout(&args, &authored), default);
+        let alias = format!("---\nconfig:\n  layout: cytoscape\n---\n{source}");
+        assert!(compare_stdout(&args, &alias).contains("backend=cose-bilkent source=frontmatter "));
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    fn assert_compact_rejection(args: &[&str], source: &str, label: &str) {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |flags: &[&str]| support::run_with_stdin_in_dir(flags, source, Some(dir.path()));
+        let plain = run(args);
+        let mut flags = args.to_vec();
+        flags.push("--explain-layout");
+        let output = run(&flags);
+        assert!(!plain.status.success());
+        assert_eq!(output.status.code(), plain.status.code());
+        assert!(plain.stdout.is_empty() && output.stdout.is_empty());
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        let expected = format!(
+            "layout explain [{label}]: family=flowchart compat=mermaid-13 backend=shoal source=prefer-shoal profile=n/a requested_profile=compact"
+        );
+        assert_eq!(stderr.matches("layout explain [").count(), 1, "{stderr}");
+        let line = stderr
+            .split_inclusive('\n')
+            .find(|line| line.trim_end() == expected)
+            .unwrap_or_else(|| panic!("{stderr}"));
+        assert_eq!(stderr.replacen(line, "", 1).as_bytes(), plain.stderr);
+        assert!(stderr.contains("unsupported"), "{stderr}");
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    #[test]
+    fn compact_rejection_reports_the_planned_backend_once() {
+        assert_compact_rejection(
+            &["render", "-", "--svg-profile", "compact"],
+            FLOW,
+            "<stdin>",
+        );
+    }
+
+    #[cfg(all(feature = "layout-shoal", feature = "markdown"))]
+    #[test]
+    fn compact_rejection_identifies_the_failed_markdown_block_once() {
+        assert_compact_rejection(
+            &[
+                "batch",
+                "-",
+                "--stdin-file-name",
+                "guide.md",
+                "-o",
+                "out",
+                "--quiet",
+                "--svg-profile",
+                "compact",
+            ],
+            &format!("~~~mermaid\n{FLOW}~~~\n"),
+            "<stdin>#block-1",
+        );
     }
 
     #[test]

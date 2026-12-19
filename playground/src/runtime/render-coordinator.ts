@@ -400,7 +400,7 @@ export function createRenderCoordinator({
       });
       activeRequest = activeRequestForExecution;
       const execution = execute(activeRequestForExecution)
-        .then(({ completed, frame }) => {
+        .then(({ completed, frame, plannedShoal }) => {
           if (
             !disposed &&
             enabled &&
@@ -410,7 +410,7 @@ export function createRenderCoordinator({
           ) {
             const detection = completed.detection;
             if (detection.status === "available" && detection.validity === "valid") {
-              if (detection.effectiveLayoutId !== "shoal" || shoalPreview?.diagramType !== detection.diagramType) {
+              if (plannedShoal === false || shoalPreview?.diagramType !== detection.diagramType) {
                 shoalPreview = null;
               }
               if (frame !== undefined) {
@@ -438,7 +438,7 @@ export function createRenderCoordinator({
 
   const execute = async (
     request: ActiveRequest,
-  ): Promise<{ completed: CompletedRenderBatch; frame?: ShoalLayoutFrame }> => {
+  ): Promise<{ completed: CompletedRenderBatch; frame?: ShoalLayoutFrame; plannedShoal?: boolean }> => {
     const { facade, shoalPreviewWidth, snapshot } = request;
     const operation = snapshot.operation;
     const detection = detectDiagram(facade, operation);
@@ -448,17 +448,17 @@ export function createRenderCoordinator({
       operation,
       externalRequirements,
     );
-    const shoalSvg = !operation.compareEnabled &&
-      !operation.diagnosticsEnabled && detection.status === "available" &&
-      detection.validity === "valid" && detection.effectiveLayoutId === "shoal";
-    const optionsByteLimit = shoalSvg ? shoalOptionsByteLimit(facade) : undefined;
-    const supportsFitWidth = optionsByteLimit !== undefined && supportsShoalFitWidth(facade, operation);
+    const standalone = !operation.compareEnabled && !operation.diagnosticsEnabled && !operation.asciiEnabled &&
+      detection.status === "available" && detection.validity === "valid";
+    const limit = standalone ? shoalOptionsByteLimit(facade) : undefined;
+    const plan = limit === undefined ? undefined : shoalPreviewPlan(facade, operation);
+    const supportsFitWidth = plan?.supported_layout_adaptation_ids?.includes("fit-width") ?? false;
     const svgOperation = supportsFitWidth && shoalPreviewWidth !== null
       ? previewRenderWithShoalFitWidth(operation, shoalPreviewWidth)
       : operation;
     const previous = shoalPreview?.diagramType === detection.diagramType ? shoalPreview.frame : undefined;
-    const preview = optionsByteLimit !== undefined && !operation.asciiEnabled
-      ? previewRenderWithShoalFrame(svgOperation, previous, optionsByteLimit)
+    const preview = plan && limit !== undefined
+      ? previewRenderWithShoalFrame(svgOperation, previous, limit)
       : svgOperation;
     const { merman, frame } = renderMerman(facade, preview, detection, preview !== svgOperation);
     const ascii = operation.asciiEnabled
@@ -475,6 +475,7 @@ export function createRenderCoordinator({
       ? Object.freeze({ ...snapshot, supportsShoalFitWidth: true as const })
       : snapshot;
     return {
+      ...(standalone ? { plannedShoal: plan !== undefined } : {}),
       completed: classifyBatch(evaluatedSnapshot, detection, diagnostics, merman, ascii, mermaid, now()),
       ...(frame === undefined ? {} : { frame }),
     };
@@ -924,15 +925,14 @@ function shoalOptionsByteLimit(facade: MermanDomainFacade): number | undefined {
   }
 }
 
-function supportsShoalFitWidth(facade: MermanDomainFacade, operation: FrozenRenderOperation): boolean {
-  if (operation.configurationError) return false;
+function shoalPreviewPlan(facade: MermanDomainFacade, operation: FrozenRenderOperation) {
+  if (operation.configurationError) return undefined;
   try {
     const plan = facade.svgPlan(operation);
-    return plan.schema_version === 1 && plan.ready &&
-      plan.required_capability_ids.includes("layout-shoal") &&
-      plan.supported_layout_adaptation_ids.includes("fit-width");
+    return plan.schema_version === 1 && plan.ready && plan.required_capability_ids.includes("layout-shoal")
+      ? plan : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
