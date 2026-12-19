@@ -10,16 +10,16 @@
       "reason": "Optional math rendering via RaTeX still resolves ttf-parser 0.25.1. Fonttide, Merman export, Merman usvg, and Merman Krilla now use read-fonts, Skrifa, and HarfRust.",
       "dependency_paths": [
         [
-          "merman-render@0.13.0",
-          "merman-render-core@0.13.0",
+          "merman-render@0.13.1",
+          "merman-render-core@0.13.1",
           "ratex-svg@0.1.16",
           "ab_glyph@0.2.33",
           "owned_ttf_parser@0.25.3",
           "ttf-parser@0.25.1"
         ],
         [
-          "merman-render@0.13.0",
-          "merman-render-core@0.13.0",
+          "merman-render@0.13.1",
+          "merman-render-core@0.13.1",
           "ratex-svg@0.1.16",
           "ratex-unicode-font@0.1.16",
           "ttf-parser@0.25.1"
