@@ -1441,7 +1441,7 @@ fn compact_flowchart_places_caption_rows_at_the_parity_anchor() {
         );
         let plate = group.first_element_child().unwrap();
         assert!(plate.has_tag_name("rect"));
-        assert_eq!(plate.attribute("fill-opacity"), Some("0.5"));
+        assert_eq!(plate.attribute("fill-opacity"), None);
         let label = group.last_element_child().unwrap();
         assert!(label.has_tag_name("text"));
         let size = inherited_attr(label, "font-size")
@@ -2301,4 +2301,49 @@ fn compact_flowchart_shoal_keeps_output_limits_and_rejects_unsupported_curves() 
         render_with_config(&step, body, compact_request()),
         "flowchart-requires-classic-shoal-svg-labels-and-supported-curve",
     );
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn compact_flowchart_edge_label_plate_preserves_theme_alpha_without_halving() {
+    let body = "flowchart LR\nA[Plan] -->|ship| B[Done]";
+    let default_config = r#"---
+config:
+  theme: default
+  layout: shoal
+  look: classic
+  htmlLabels: false
+  flowchart:
+    htmlLabels: false
+    curve: linear
+---
+"#;
+    let default_svg = render_with_config(default_config, body, compact_request()).unwrap();
+    let default_doc = roxmltree::Document::parse(&default_svg).unwrap();
+    let default_plate = default_doc
+        .root_element()
+        .children()
+        .find(|node| node.attribute("data-scene-role") == Some("edge-label"))
+        .and_then(|group| group.first_element_child())
+        .expect("default theme compact edge label plate");
+    assert!(default_plate.has_tag_name("rect"));
+    assert_eq!(default_plate.attribute("fill-opacity"), Some("0.8"));
+    assert!(
+        !default_doc
+            .descendants()
+            .any(|node| node.has_tag_name("clipPath")),
+        "default compatibility theme stays DirectPaint-eligible without synthetic clipPaths"
+    );
+
+    let dark_config = default_config.replace("theme: default", "theme: dark");
+    let dark_svg = render_with_config(&dark_config, body, compact_request()).unwrap();
+    let dark_doc = roxmltree::Document::parse(&dark_svg).unwrap();
+    let dark_plate = dark_doc
+        .root_element()
+        .children()
+        .find(|node| node.attribute("data-scene-role") == Some("edge-label"))
+        .and_then(|group| group.first_element_child())
+        .expect("dark theme compact edge label plate");
+    assert!(dark_plate.has_tag_name("rect"));
+    assert_eq!(dark_plate.attribute("fill-opacity"), None);
 }
