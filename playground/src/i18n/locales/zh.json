@@ -34,6 +34,8 @@
     "svgOutput": "SVG 输出",
     "svgProducer": "SVG 生成方式",
     "renderSettings": "渲染设置",
+    "compatibility": "Merman 兼容模式",
+    "preferShoal": "优先使用 Shoal 布局",
     "textMeasurement": "文本测量",
     "font": "字体",
     "export": "导出",
@@ -52,6 +54,15 @@
     "loadFailed": "无法加载{{feature}}",
     "reloadDescription": "请重新加载页面后再次请求此功能。",
     "reload": "重新加载页面"
+  },
+  "compatibility": {
+    "mermaid-13": "Mermaid 13",
+    "mermaid-12": "Mermaid 12"
+  },
+  "preferShoal": {
+    "auto": "自动（跟随版本）",
+    "on": "开启",
+    "off": "关闭"
   },
   "textMeasurement": {
     "browser": "浏览器",
@@ -344,6 +355,15 @@
     "copySvg": "复制 SVG",
     "copied": "已复制！",
     "compareMode": "对比",
+    "compareEngines": "Merman · {{mode}}（{{shoal}}）对比 Mermaid JS {{version}}",
+    "shoal": {
+      "mermaid-13": "默认使用 Shoal",
+      "mermaid-12": "默认使用传统布局",
+      "on": "优先使用 Shoal",
+      "off": "不优先使用 Shoal"
+    },
+    "useParity": "切换到 Mermaid 12 对齐模式",
+    "restoreDefaults": "恢复 Mermaid 13 默认设置",
     "diagnosticsMode": "诊断",
     "parseJson": "解析 JSON",
     "layoutJson": "布局 JSON",
@@ -569,8 +589,8 @@
       "title": "工具",
       "benchmark": "性能基准",
       "advancedRendering": "高级渲染配置",
-      "compareInput": "两列渲染相同的 Mermaid 源码与配置。此视图用于查看两个引擎的输出，不能作为像素一致性核验。",
-      "compareStyled": "两列渲染相同的 Mermaid 源码与配置。左列使用所选的 Merman 主题。"
+      "compareInput": "两侧使用相同的源码和配置，渲染结果可能有像素差异。",
+      "compareStyled": "两侧使用相同的源码和配置，左侧另应用所选的 Merman 主题。"
     },
     "fitWidth": {
       "title": "适配预览宽度",

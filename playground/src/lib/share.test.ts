@@ -30,6 +30,8 @@ const COMPLETE_SNAPSHOT: WorkspaceSnapshot = {
   diagramFont: "arial",
   themePresetId: "future-theme",
   themeDocumentJson: null,
+  compatibility: "mermaid-12",
+  preferShoal: "on",
   svgPipeline: "readable",
   svgProfile: "auto",
   textMeasurementMode: "headless",
@@ -43,13 +45,34 @@ test("round-trips one complete workspace snapshot through the s2 envelope", () =
   assert.equal(Object.hasOwn(decodeS2Payload(hash), "renderViewportMode"), false);
 });
 
-test("historical fragments default to Parity and omit it when re-shared", () => {
+test("shares each non-default render preference independently and preserves historical hashes", () => {
+  for (const compatibility of ["mermaid-13", "mermaid-12"] as const) {
+    for (const preferShoal of ["auto", "on", "off"] as const) {
+      const workspace = { ...WORKSPACE_V2_DEFAULTS, compatibility, preferShoal };
+      const hash = encodeShareHash(workspace);
+      assert.deepEqual(decodeS2Payload(hash), {
+        ...(compatibility === "mermaid-12" ? { compatibility } : {}),
+        ...(preferShoal === "auto" ? {} : { preferShoal }),
+      });
+      assert.deepEqual(decodeShareHash(hash), workspace);
+    }
+  }
+  for (const invalid of [{ compatibility: "v13" }, { preferShoal: true }, { preferShoal: null }]) {
+    assert.equal(decodeShareHash(s2Payload(invalid)), null);
+    assert.throws(() => encodeShareHash({ ...COMPLETE_SNAPSHOT, ...invalid } as WorkspaceSnapshot), RangeError);
+  }
+});
+
+test("historical fragments default to Parity, Mermaid 13 and automatic Shoal", () => {
   const legacy = encodedPayload({ code: "flowchart TD\nA", theme: "default" });
   const compressed = s2Payload({});
   for (const hash of [legacy, ...[2, 3, 4, 5].map((version) => compressed.replace("#s2:", `#s${version}:`))]) {
-    assert.equal(decodeShareHash(hash, COMPLETE_SNAPSHOT)?.svgProfile, "parity");
+    const workspace = decodeShareHash(hash, COMPLETE_SNAPSHOT);
+    assert.equal(workspace?.svgProfile, "parity");
+    assert.equal(workspace?.compatibility, "mermaid-13");
+    assert.equal(workspace?.preferShoal, "auto");
   }
-  assert.equal(Object.hasOwn(decodeS2Payload(encodeShareHash(DEFAULT_WORKSPACE_SNAPSHOT)), "svgProfile"), false);
+  assert.equal(encodeShareHash(DEFAULT_WORKSPACE_SNAPSHOT), s2Payload({ diagramFont: "inherit" }));
 });
 
 const CUSTOM_THEME_DOCUMENT = JSON.stringify({ schema_version: 2, extends: "studio", seed: { accent: "#FF66AA" } });
@@ -342,6 +365,8 @@ test("rejects an invalid required or present optional field as one payload", () 
     { ...valid, config: false },
     { ...valid, svgPipeline: "future-pipeline" },
     { ...valid, svgProfile: "compact" },
+    { ...valid, compatibility: "mermaid-11" },
+    { ...valid, preferShoal: false },
     { ...valid, textMeasurementMode: "approximate" },
     { ...valid, diagramFont: "comic-sans" },
     { ...valid, renderViewportMode: "fluid" },

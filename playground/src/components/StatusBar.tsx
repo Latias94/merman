@@ -177,7 +177,8 @@ function SvgTelemetryPill({ telemetry }: { telemetry: MermanSvgTelemetry }) {
   const { effectiveSvgProfile, requestedSvgProfile, svgBytes, renderMs } = telemetry;
   const fellBack = requestedSvgProfile === "auto" && effectiveSvgProfile === "parity";
   const pill = (
-    <span data-testid="svg-telemetry" tabIndex={fellBack ? 0 : undefined}
+    <span data-testid="svg-telemetry" data-compatibility={telemetry.compatibility}
+      data-prefer-shoal={telemetry.preferShoal} tabIndex={fellBack ? 0 : undefined}
       className="shrink-0 whitespace-nowrap rounded-full border bg-muted px-2 py-0.5 font-medium text-foreground tabular-nums focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
       {t("status.svgTelemetry", {
         profile: t(`svgProfiles.${effectiveSvgProfile}`),

@@ -156,6 +156,8 @@ function createFacade(measureText: HostTextMeasurer): MermanDomainFacade {
           metadata: result.metadata,
           telemetry: {
             effectiveSvgProfile: result.metadata.svg_profile === "compact" ? "compact" : "parity",
+            compatibility: input.compatibility,
+            preferShoal: input.preferShoal,
             requestedSvgProfile: input.svgProfile,
             svgBytes: result.metadata.byte_length,
             renderMs,
@@ -203,6 +205,7 @@ function createFacade(measureText: HostTextMeasurer): MermanDomainFacade {
             encodeMermanOptions(
               {
                 version: BINDING_OPTIONS_SCHEMA_VERSION,
+                compatibility: input.compatibility,
                 site_config: input.bindingOptions.site_config,
                 fixed_unix_millis: input.bindingOptions.fixed_unix_millis,
                 fixed_local_offset_minutes: input.bindingOptions.fixed_local_offset_minutes,

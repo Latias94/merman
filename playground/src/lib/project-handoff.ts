@@ -118,6 +118,7 @@ export function projectHandoffMatchesWorkspace(snapshot: ProjectHandoffSnapshot,
     frozen.diagramTheme === workspace.diagramTheme && frozen.themePresetId === workspace.themePresetId &&
     frozen.themeDocumentJson === workspace.themeDocumentJson && frozen.diagramFont === workspace.diagramFont &&
     frozen.textMeasurementMode === workspace.textMeasurementMode && frozen.svgPipeline === workspace.svgPipeline &&
+    frozen.compatibility === workspace.compatibility && frozen.preferShoal === workspace.preferShoal &&
     frozen.svgProfile === workspace.svgProfile &&
     frozen.themeDocumentLabel?.name === workspace.themeDocumentLabel?.name && frozen.themeDocumentLabel?.source === workspace.themeDocumentLabel?.source &&
     frozen.themeDocumentLabel?.derivedFrom === workspace.themeDocumentLabel?.derivedFrom &&
