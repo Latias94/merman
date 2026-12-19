@@ -68,11 +68,12 @@ use crate::{
 
 #[derive(Clone, Default)]
 pub(super) struct Sources {
-    blobs: HashMap<ContentDigest, FontData>,
+    pub(super) blobs: HashMap<ContentDigest, FontData>,
     aliases: HashMap<PathBuf, PathBuf>,
     files: HashMap<PathBuf, FileSnapshot>,
     path_faces: HashMap<(PathBuf, u32), PhysicalFace>,
-    snapshot_charged_bytes: usize,
+    pub(super) snapshot_cache: super::location::SnapshotCache,
+    pub(super) snapshot_charged_bytes: usize,
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
@@ -293,7 +294,13 @@ impl Sources {
         if let Some(data) = admission.new_blob {
             let digest = data.content_digest();
             if !catalog.0.blobs.contains_key(&digest) && !self.blobs.contains_key(&digest) {
-                stats.unique_resident_font_bytes += data.as_bytes().len();
+                if !self
+                    .snapshot_cache
+                    .values()
+                    .any(|entry| entry.digest == digest)
+                {
+                    stats.unique_resident_font_bytes += data.as_bytes().len();
+                }
                 self.blobs.insert(digest, data);
             }
         }
@@ -394,6 +401,7 @@ impl Sources {
         plan.target_resident_bytes = Some(target_resident_bytes);
 
         enum EvictUnit {
+            Snapshot(super::location::SnapshotKey),
             File(PathBuf),
             #[cfg(all(
                 feature = "platform-query",
@@ -403,7 +411,17 @@ impl Sources {
             Native((Option<PathBuf>, NativeFace)),
         }
 
-        let mut units: Vec<(u64, String, EvictUnit)> = Vec::new();
+        let mut units: Vec<(u64, String, EvictUnit)> = self
+            .snapshot_cache
+            .iter()
+            .map(|(key, snapshot)| {
+                (
+                    snapshot.last_used,
+                    String::new(),
+                    EvictUnit::Snapshot(key.clone()),
+                )
+            })
+            .collect();
         for (path, snapshot) in &self.files {
             if let Some(last_used) = snapshot.last_used() {
                 units.push((
@@ -450,6 +468,11 @@ impl Sources {
                 break;
             }
             match unit {
+                EvictUnit::Snapshot(key) => {
+                    let len = self.snapshot_cache[&key].bytes.len();
+                    simulated_charged = simulated_charged.saturating_sub(len);
+                    plan.freed_bytes = plan.freed_bytes.saturating_add(len);
+                }
                 EvictUnit::File(path) => {
                     let Some(snapshot) = self.files.get(&path) else {
                         continue;
@@ -626,6 +649,7 @@ impl Sources {
         }
 
         enum EvictUnit {
+            Snapshot(super::location::SnapshotKey),
             File(PathBuf),
             #[cfg(all(
                 feature = "platform-query",
@@ -635,7 +659,17 @@ impl Sources {
             Native((Option<PathBuf>, NativeFace)),
         }
 
-        let mut units: Vec<(u64, String, EvictUnit)> = Vec::new();
+        let mut units: Vec<(u64, String, EvictUnit)> = self
+            .snapshot_cache
+            .iter()
+            .map(|(key, snapshot)| {
+                (
+                    snapshot.last_used,
+                    String::new(),
+                    EvictUnit::Snapshot(key.clone()),
+                )
+            })
+            .collect();
         for (path, snapshot) in &self.files {
             if let Some(last_used) = snapshot.last_used() {
                 units.push((
@@ -672,6 +706,13 @@ impl Sources {
                 break;
             }
             match unit {
+                EvictUnit::Snapshot(key) => {
+                    if let Some(snapshot) = self.snapshot_cache.remove(&key) {
+                        self.snapshot_charged_bytes = self
+                            .snapshot_charged_bytes
+                            .saturating_sub(snapshot.bytes.len());
+                    }
+                }
                 EvictUnit::File(path) => {
                     let Some(snapshot) = self.files.remove(&path) else {
                         continue;
@@ -889,8 +930,9 @@ impl Sources {
             .sum();
         let snapshot_unique_bytes: usize =
             self.blobs.values().map(|data| data.as_bytes().len()).sum();
-        stats.unique_resident_font_bytes =
-            catalog_unique_bytes.saturating_add(snapshot_unique_bytes);
+        stats.unique_resident_font_bytes = catalog_unique_bytes
+            .saturating_add(snapshot_unique_bytes)
+            .saturating_add(self.unique_snapshot_bytes(catalog));
         stats.resident_font_bytes = floor.saturating_add(self.snapshot_charged_bytes);
 
         let no_snapshot_faces = self.path_faces.is_empty() && {
@@ -1418,8 +1460,9 @@ impl Sources {
             .sum();
         let snapshot_unique_bytes: usize =
             self.blobs.values().map(|data| data.as_bytes().len()).sum();
-        stats.unique_resident_font_bytes =
-            catalog_unique_bytes.saturating_add(snapshot_unique_bytes);
+        stats.unique_resident_font_bytes = catalog_unique_bytes
+            .saturating_add(snapshot_unique_bytes)
+            .saturating_add(self.unique_snapshot_bytes(catalog));
         let no_snapshot_faces = self.path_faces.is_empty() && {
             #[cfg(all(
                 feature = "platform-query",
@@ -1553,8 +1596,9 @@ impl Sources {
             .sum();
         let snapshot_unique_bytes: usize =
             self.blobs.values().map(|data| data.as_bytes().len()).sum();
-        stats.unique_resident_font_bytes =
-            catalog_unique_bytes.saturating_add(snapshot_unique_bytes);
+        stats.unique_resident_font_bytes = catalog_unique_bytes
+            .saturating_add(snapshot_unique_bytes)
+            .saturating_add(self.unique_snapshot_bytes(catalog));
         stats.resident_font_bytes = catalog
             .stats()
             .initial_resident_bytes

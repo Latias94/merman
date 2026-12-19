@@ -293,7 +293,10 @@ impl Catalog {
             .complete
     }
 
-    pub(super) fn recorded_file_stamp(&self, path: &Path) -> Option<crate::source::FileStamp> {
+    pub(in crate::platform) fn recorded_file_stamp(
+        &self,
+        path: &Path,
+    ) -> Option<crate::source::FileStamp> {
         self.font_file_stamps.get(path).copied()
     }
 

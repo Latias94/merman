@@ -147,6 +147,19 @@ struct IndexedAndroidFace {
 }
 
 impl IndexedAndroidFace {
+    fn location_metadata(&self) -> Arc<crate::FaceMetadata> {
+        Arc::new(crate::FaceMetadata {
+            families: self.families.clone(),
+            post_script_name: self.post_script_name.clone(),
+            weight: self.weight,
+            stretch: self.stretch,
+            style: self.style,
+            monospaced: false,
+            classification: Default::default(),
+            variation_axes: self.variation_axes.clone(),
+        })
+    }
+
     fn to_platform_face_with(
         &self,
         family: String,
@@ -154,6 +167,7 @@ impl IndexedAndroidFace {
         include_other_families: bool,
     ) -> PlatformFace {
         PlatformFace {
+            location_metadata: None,
             index: self.index,
             family,
             post_script_name,
@@ -501,6 +515,7 @@ impl Catalog {
         query: &FamilyQuery,
         limits: &FontLimits,
         preflight_bytes: &Cell<usize>,
+        lazy: bool,
         control: &dyn Checkpoint,
     ) -> Result<(Vec<FamilyFace>, usize), Error> {
         let catalog = self.indexed(limits, preflight_bytes, control, Stage::Query)?;
@@ -527,10 +542,10 @@ impl Catalog {
                 .map(|axis| (axis.tag, axis.value.to_bits()))
                 .collect();
             if seen.insert((face.path.clone(), face.index, var_key)) {
+                let mut physical = face.to_platform_face_for_family(&query.name);
+                physical.location_metadata = lazy.then(|| face.location_metadata());
                 candidates.push(FamilyFace {
-                    candidate: face
-                        .to_platform_face_for_family(&query.name)
-                        .into_file(face.path.clone()),
+                    candidate: physical.into_file(face.path.clone()),
                 });
             }
         }
@@ -542,6 +557,7 @@ impl Catalog {
         post_script_name: &str,
         limits: &FontLimits,
         preflight_bytes: &Cell<usize>,
+        lazy: bool,
         control: &dyn Checkpoint,
     ) -> Result<(Vec<FamilyFace>, usize), Error> {
         if post_script_name.is_empty() {
@@ -555,10 +571,10 @@ impl Catalog {
         for &idx in indices {
             control.check(Stage::Query)?;
             let face = &catalog.faces[idx];
+            let mut physical = face.to_platform_face_for_post_script(post_script_name);
+            physical.location_metadata = lazy.then(|| face.location_metadata());
             candidates.push(FamilyFace {
-                candidate: face
-                    .to_platform_face_for_post_script(post_script_name)
-                    .into_file(face.path.clone()),
+                candidate: physical.into_file(face.path.clone()),
             });
         }
         Ok((candidates, catalog.metadata_bytes))

@@ -136,7 +136,6 @@ impl From<LimitExceeded> for Error {
     }
 }
 
-#[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub(crate) fn source_error(path: &std::path::Path, error: impl fmt::Display) -> Error {
     Error::Source {
         path: path.to_owned(),
@@ -152,7 +151,6 @@ pub(crate) fn io_error(path: &std::path::Path, source: io::Error) -> Error {
     }
 }
 
-#[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub(crate) fn source_changed(path: &std::path::Path, error: impl fmt::Display) -> Error {
     Error::SourceChanged {
         path: path.to_owned(),
