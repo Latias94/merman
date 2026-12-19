@@ -212,6 +212,7 @@ class OutputTests(unittest.TestCase):
 
         def render_cli(command, **_kwargs):
             operation = command[command.index("--format") + 1]
+            self.assertEqual(command[command.index("--svg-profile") + 1], "parity")
             self.assertEqual(command[command.index("--background") + 1],
                              canvas if operation == "png" else "transparent")
             flag, value = ("--scale", "2") if operation == "png" else ("--svg-pipeline", "resvg-safe")

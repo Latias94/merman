@@ -90,6 +90,7 @@ def compare(args):
                 subprocess.run(
                     [str(cli), "render", str(path), "--output", str(cli_output), "--format", operation,
                      "--quiet", "--runtime", "deterministic", "--resource-profile", "interactive",
+                     "--svg-profile", "parity",
                      "--svg-id", FIXTURES["engine_options"]["svg"]["diagram_id"],
                      "--font-measurement", "native", "--font-system", "off", "--background", background,
                      *font_flags, *flags], check=True, timeout=PROTOCOL["timeout_seconds"],
