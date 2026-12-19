@@ -191,7 +191,7 @@ fn best_subtable_covers_character(
 }
 
 #[cfg(not(feature = "cluster-fallback"))]
-fn cmap_format14_variation_coverage(
+pub(crate) fn cmap_format14_variation_coverage(
     cmap: &[u8],
     glyph_count: u16,
     base: char,
@@ -403,6 +403,29 @@ fn has_fixed_latin_advances(face: &crate::sfnt::ParsedFace<'_>) -> bool {
         expected = Some(advance);
     }
     true
+}
+
+#[cfg(all(
+    feature = "platform-query",
+    not(target_family = "wasm"),
+    any(
+        windows,
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "freebsd"
+    )
+))]
+pub(crate) fn classify_lightweight(
+    head: Option<&[u8]>,
+    os2: Option<&[u8]>,
+    monospaced: bool,
+) -> FontClassification {
+    let class = classify_tables(head, os2, None);
+    if class.allows_implicit_text() && monospaced {
+        FontClassification::Monospace
+    } else {
+        class
+    }
 }
 
 fn classify_tables(

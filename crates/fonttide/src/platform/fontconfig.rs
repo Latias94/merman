@@ -23,9 +23,10 @@ use crate::platform::{
     AcceptFallback, AcceptFont, ExplicitFaces, FontCandidate, FontSelection, MAX_FVAR_TABLE_BYTES,
     PlatformFace, PlatformFaceInfo, cache::SingleFlightCache,
 };
+#[cfg(test)]
+use crate::query::FontMatch;
 use crate::query::{
-    FamilyName, FontMatch, FontQuery, GenericFamily, GlyphFallback, missing_preferred_axes,
-    style_rank,
+    FamilyName, FontQuery, GenericFamily, GlyphFallback, missing_preferred_axes, style_rank,
 };
 use crate::registry::platform_file::{OpenPlatformFont, Probe};
 use unicase::UniCase;
@@ -607,13 +608,13 @@ impl Catalog {
         )
     }
 
-    pub(super) fn select_post_script_name(
+    pub(super) fn select_post_script_name<T>(
         &self,
         post_script_name: &str,
         limits: &FontLimits,
         control: &dyn Checkpoint,
-        accept: &mut AcceptFallback<'_>,
-    ) -> Result<Option<FontMatch>, Error> {
+        accept: &mut AcceptFallback<'_, T>,
+    ) -> Result<Option<T>, Error> {
         control.check(Stage::Query)?;
         if post_script_name.is_empty() || post_script_name.contains('\0') {
             return Ok(None);
@@ -688,6 +689,46 @@ impl Catalog {
         preflight_bytes: &mut usize,
         control: &dyn Checkpoint,
     ) -> Result<Vec<PlatformFaceInfo>, Error> {
+        Ok(self
+            .family_entries(family, limits, preflight_bytes, control, false)?
+            .into_iter()
+            .map(|(info, _)| info)
+            .collect())
+    }
+
+    pub(super) fn locate_family_candidates(
+        &self,
+        family: &str,
+        limits: &FontLimits,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<FontCandidate>, Error> {
+        Ok(self
+            .family_entries(family, limits, &mut 0, control, true)?
+            .into_iter()
+            .map(|(info, mut physical)| {
+                physical.location_metadata = Some(Arc::new(crate::FaceMetadata {
+                    families: info.families,
+                    post_script_name: info.post_script_name,
+                    weight: info.weight,
+                    style: info.style,
+                    stretch: info.stretch,
+                    monospaced: false,
+                    classification: Default::default(),
+                    variation_axes: info.variation_axes,
+                }));
+                physical.into_file(info.path.unwrap())
+            })
+            .collect())
+    }
+
+    fn family_entries(
+        &self,
+        family: &str,
+        limits: &FontLimits,
+        preflight_bytes: &mut usize,
+        control: &dyn Checkpoint,
+        lazy: bool,
+    ) -> Result<Vec<(PlatformFaceInfo, PlatformFace)>, Error> {
         control.check(Stage::Query)?;
         if family.is_empty() {
             return Ok(Vec::new());
@@ -746,6 +787,10 @@ impl Catalog {
                 _ => Style::Normal,
             };
             let localized_families = face.localized_families();
+            let mut physical = physical;
+            if lazy {
+                physical.variations = face.variations();
+            }
             entries.push((path, physical, localized_families, weight, stretch, style));
         }
         let mut seen = std::collections::HashSet::new();
@@ -753,13 +798,13 @@ impl Catalog {
             HashMap::new();
         let mut infos = Vec::new();
         let mut metadata_used = 0usize;
-        for (path, physical, mut families, weight, stretch, style) in entries {
+        for (path, mut physical, mut families, weight, stretch, style) in entries {
             lock.outside(|| control.check(Stage::Query))?;
             if !seen.insert((path.clone(), physical.index, physical.named_instance)) {
                 continue;
             }
             let key = (path.clone(), physical.index);
-            let variation_axes = if variable_faces.contains(&key) {
+            let variation_axes = if !lazy && variable_faces.contains(&key) {
                 if let Some(cached) = probed_axes.get(&key) {
                     cached.clone()
                 } else {
@@ -786,9 +831,9 @@ impl Catalog {
                 });
             }
             let info = PlatformFaceInfo {
-                family: physical.family,
+                family: physical.family.clone(),
                 families,
-                post_script_name: physical.post_script_name,
+                post_script_name: physical.post_script_name.clone(),
                 path: Some(path),
                 face_index: Some(physical.index),
                 weight,
@@ -802,7 +847,11 @@ impl Catalog {
                 metadata_used,
                 limits.max_metadata_bytes,
             )?;
-            infos.push(info);
+            if lazy {
+                physical.expected_file_stamp =
+                    self.recorded_file_stamp(info.path.as_deref().unwrap());
+            }
+            infos.push((info, physical));
         }
         Ok(infos)
     }
@@ -830,7 +879,7 @@ impl Catalog {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn select_with_limits(
+    pub(super) fn select_with_limits<T>(
         &self,
         font: &FontQuery,
         explicit: ExplicitFaces<'_>,
@@ -839,8 +888,8 @@ impl Catalog {
         limits: &FontLimits,
         preflight_bytes: &std::cell::Cell<usize>,
         control: &dyn Checkpoint,
-        accept: &mut AcceptFont<'_>,
-    ) -> Result<Option<FontMatch>, Error> {
+        accept: &mut AcceptFont<'_, T>,
+    ) -> Result<Option<T>, Error> {
         let language = fallback
             .and_then(|request| request.language)
             .or(font.language.as_deref());
@@ -854,41 +903,42 @@ impl Catalog {
             accept(selection, implicit)
                 .or_else(|error| defer_missing_source(error, &mut first_missing))
         };
-        let query = |names: &[&str], family_fallback_used, scope, accept: &mut AcceptFont<'_>| {
-            self.search(
-                Query {
-                    families: names,
-                    weight: font.weight,
-                    stretch: font.stretch,
-                    style: font.style,
-                    preferred_axes: &font.preferred_axes,
-                    text: fallback.map(|request| request.text),
-                    language,
-                    hant_region,
-                    rtl: fallback.is_some_and(|request| request.rtl),
-                    variation_pass: if fallback
-                        .is_some_and(|request| request.require_exact_variation)
-                    {
-                        VariationPass::ExactOnly
-                    } else {
-                        VariationPass::NominalOnly
-                    },
-                },
-                limits,
-                preflight_bytes,
-                control,
-                scope,
-                |candidate, exact_name| {
-                    accept(
-                        FontSelection {
-                            candidate,
-                            family_fallback_used,
+        let query =
+            |names: &[&str], family_fallback_used, scope, accept: &mut AcceptFont<'_, T>| {
+                self.search(
+                    Query {
+                        families: names,
+                        weight: font.weight,
+                        stretch: font.stretch,
+                        style: font.style,
+                        preferred_axes: &font.preferred_axes,
+                        text: fallback.map(|request| request.text),
+                        language,
+                        hant_region,
+                        rtl: fallback.is_some_and(|request| request.rtl),
+                        variation_pass: if fallback
+                            .is_some_and(|request| request.require_exact_variation)
+                        {
+                            VariationPass::ExactOnly
+                        } else {
+                            VariationPass::NominalOnly
                         },
-                        !exact_name,
-                    )
-                },
-            )
-        };
+                    },
+                    limits,
+                    preflight_bytes,
+                    control,
+                    scope,
+                    |candidate, exact_name| {
+                        accept(
+                            FontSelection {
+                                candidate,
+                                family_fallback_used,
+                            },
+                            !exact_name,
+                        )
+                    },
+                )
+            };
         let family_fallback = font
             .family_fallback
             .filter(|_| fallback.is_none())
@@ -1968,6 +2018,7 @@ impl Catalog {
         Ok(Some((
             path,
             PlatformFace {
+                location_metadata: None,
                 index,
                 family: family.to_owned(),
                 other_families: families.map(str::to_owned).collect(),

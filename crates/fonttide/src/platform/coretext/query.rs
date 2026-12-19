@@ -52,6 +52,7 @@ pub(in crate::platform) struct SharedCollection {
     /// generation-pinned membership across all Apple targets (macOS, iOS, iPadOS, watchOS,
     /// tvOS, visionOS) without relying on macOS-only family APIs.
     members: Option<HashSet<(String, String)>>,
+    file_stamps: HashMap<String, Option<crate::source::FileStamp>>,
 }
 
 // SAFETY: `CTFontCollection` created by `CTFontCollectionCreateFromAvailableFonts` is an
@@ -86,6 +87,7 @@ impl SharedCollection {
         Self {
             collection,
             members: None,
+            file_stamps: HashMap::new(),
         }
     }
 
@@ -94,12 +96,18 @@ impl SharedCollection {
         stage: Stage,
     ) -> Result<(Self, u64), Error> {
         checkpoint(control, stage)?;
-        let base = Self::open();
+        let mut base = Self::open();
         let descriptors = base.matching_descriptors();
-        let (stamp, members) = inventory_stamp_and_members(descriptors.as_deref(), control, stage)?;
+        let (stamp, members) = inventory_stamp_and_members(
+            descriptors.as_deref(),
+            &mut base.file_stamps,
+            control,
+            stage,
+        )?;
         Ok((
             Self {
                 collection: base.collection,
+                file_stamps: base.file_stamps,
                 members: Some(members),
             },
             stamp,
@@ -181,6 +189,7 @@ impl SharedCollection {
         members.retain(|(name, _)| name != post_script_name);
         Self {
             collection: self.collection.clone(),
+            file_stamps: self.file_stamps.clone(),
             members: Some(members),
         }
     }
@@ -235,6 +244,20 @@ impl LocalizedAliasIndex {
             #[cfg(test)]
             alias_builds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
+    }
+
+    pub(in crate::platform) fn recorded_stamp(
+        &self,
+        path: &Path,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<crate::source::FileStamp>, Error> {
+        let generation = self.current_generation(Some(control), Stage::Query)?;
+        Ok(generation
+            .collection
+            .file_stamps
+            .get(path.to_string_lossy().as_ref())
+            .copied()
+            .flatten())
     }
 
     fn current_generation(
@@ -486,7 +509,14 @@ pub(super) fn post_script_is_present(
     if post_script_name.is_empty() {
         return Ok(false);
     }
-    Ok(match_post_script_name(post_script_name, None, Some(control), Stage::Admission)?.is_some())
+    Ok(match_post_script_name(
+        post_script_name,
+        None,
+        Some(control),
+        Stage::Admission,
+        false,
+    )?
+    .is_some())
 }
 
 type CssStyle = (Weight, Stretch, Style);
@@ -503,6 +533,7 @@ struct FaceAttributes {
 /// Offers the local family in CSS order, stopping when the caller accepts a face.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn match_family<T>(
+    lazy: bool,
     family: &str,
     style: CssStyle,
     preferred_axes: &[[u8; 4]],
@@ -566,12 +597,13 @@ pub(super) fn match_family<T>(
             .collect(),
         style,
         preferred_axes,
-        |(font, descriptor, axes)| match NativeFace::from_font(
+        |(font, descriptor, axes)| match NativeFace::from_font_with_coverage(
             font,
             Some(&descriptor),
             axes,
             control,
             stage,
+            !lazy,
         )? {
             Some(face) => accept(face),
             None => Ok(None),
@@ -586,6 +618,7 @@ pub(super) fn match_post_script_name(
     aliases: Option<&LocalizedAliasIndex>,
     control: Option<&dyn Checkpoint>,
     stage: Stage,
+    lazy: bool,
 ) -> Result<Option<NativeFace>, Error> {
     checkpoint(control, stage)?;
     // Pin the active `CoreTextGeneration` (recording its live inventory stamp) so PostScript-only
@@ -617,12 +650,13 @@ pub(super) fn match_post_script_name(
         if !exact {
             continue;
         }
-        if let Some(face) = NativeFace::from_font(
+        if let Some(face) = NativeFace::from_font_with_coverage(
             font,
             Some(&descriptor),
             MatchingAxes::default(),
             control,
             stage,
+            !lazy,
         )? {
             return Ok(Some(face));
         }
@@ -652,6 +686,7 @@ fn descriptor_posix_path(descriptor: &CTFontDescriptor) -> String {
 
 fn inventory_stamp_and_members(
     descriptors: Option<&CFArray<CTFontDescriptor>>,
+    file_stamps: &mut HashMap<String, Option<crate::source::FileStamp>>,
     control: Option<&dyn Checkpoint>,
     stage: Stage,
 ) -> Result<(u64, HashSet<(String, String)>), Error> {
@@ -672,7 +707,7 @@ fn inventory_stamp_and_members(
     let mut entries: Vec<(String, String, String, Option<crate::source::FileStamp>)> =
         Vec::with_capacity(descriptors.len());
     let mut members: HashSet<(String, String)> = HashSet::with_capacity(descriptors.len());
-    let mut file_stamps: HashMap<String, Option<crate::source::FileStamp>> = HashMap::new();
+
     for (index, descriptor) in descriptors.iter().enumerate() {
         if index.is_multiple_of(64) {
             checkpoint(control, stage)?;

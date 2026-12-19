@@ -169,7 +169,6 @@ pub(crate) fn check_limit(
     }
 }
 
-#[cfg(all(feature = "fs", not(target_family = "wasm")))]
 #[derive(Clone, Copy)]
 pub(crate) struct FontByteBudget {
     resource: ResourceKind,
@@ -177,7 +176,6 @@ pub(crate) struct FontByteBudget {
     maximum: usize,
 }
 
-#[cfg(all(feature = "fs", not(target_family = "wasm")))]
 impl FontByteBudget {
     pub(crate) const fn new(resource: ResourceKind, used: usize, maximum: usize) -> Self {
         Self {

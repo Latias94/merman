@@ -2,11 +2,12 @@
 
 use std::num::NonZeroU16;
 
-#[cfg(all(
-    feature = "platform-query",
-    not(target_family = "wasm"),
-    any(test, target_vendor = "apple")
-))]
+mod assemble;
+pub(crate) use assemble::MAX_TABLES;
+pub(crate) use assemble::from_ranges;
+#[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+pub(crate) use assemble::{HEADER_LEN, TABLE_RECORD_LEN, from_tables};
+
 use read_fonts::TableRecord;
 use read_fonts::tables::cmap::{Cmap, CmapSubtable, EncodingRecord, PlatformId};
 use read_fonts::tables::fvar::{Fvar, VariationAxisRecord};
@@ -64,11 +65,6 @@ impl<'a> RawFace<'a> {
         self.font.table_data(tag).map(|table| table.as_bytes())
     }
 
-    #[cfg(all(
-        feature = "platform-query",
-        not(target_family = "wasm"),
-        any(test, target_vendor = "apple")
-    ))]
     pub(crate) fn table_records(&self) -> &'a [TableRecord] {
         self.font.table_directory.table_records()
     }

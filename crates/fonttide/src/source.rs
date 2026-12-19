@@ -15,7 +15,7 @@ use std::{fs, io::Read, path::Path};
     any(feature = "fs", feature = "system-scan", feature = "platform-query"),
     not(target_family = "wasm")
 ))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct FileStamp {
     pub(crate) len: u64,
     pub(crate) modified: Option<std::time::SystemTime>,

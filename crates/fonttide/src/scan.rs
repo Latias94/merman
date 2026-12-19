@@ -187,6 +187,8 @@ pub(crate) struct ScannedFileEntry {
 #[cfg(not(target_family = "wasm"))]
 #[derive(Clone)]
 pub(crate) struct ScannedFace {
+    pub(crate) stamp: Option<FileStamp>,
+    pub(crate) probe: Option<Arc<FaceProbe>>,
     pub(crate) provenance: FaceProvenance,
     pub(crate) face_index: u32,
     pub(crate) digest: ScannedDigest,
@@ -205,6 +207,13 @@ pub(crate) fn extra_post_script_bytes(names: &[String]) -> usize {
         .fold(std::mem::size_of_val(names), |acc, name| {
             acc.saturating_add(name.len())
         })
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) struct FaceProbe {
+    pub(crate) directory: ContentDigest,
+    pub(crate) tables: Vec<([u8; 4], usize, ContentDigest)>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -848,6 +857,8 @@ impl Scan<'_> {
             let scanned_face = ScannedFace {
                 provenance: FaceProvenance::SystemScan(path.to_owned()),
                 face_index: index,
+                stamp,
+                probe: None,
                 digest: ScannedDigest::Full(hash),
                 metadata: Arc::new(metadata),
                 extra_post_script_names: Arc::from(extra_post_script_names),
@@ -1096,6 +1107,7 @@ impl Scan<'_> {
         }
 
         struct PendingLazyFace {
+            probe: Arc<FaceProbe>,
             index: u32,
             metadata: FaceMetadata,
             extra_post_script_names: Arc<[String]>,
@@ -1385,7 +1397,34 @@ impl Scan<'_> {
                 .as_ref()
                 .and_then(|(_, table)| table.first_chunk::<78>())
                 .copied();
+            // Retain the selected member's part of the collection probe. A filtered
+            // read can check each retained range without opening other TTC members.
+            let mut tables = Vec::new();
+            for (tag, cap) in [
+                (b"head", 54),
+                (b"hhea", 36),
+                (b"maxp", 32),
+                (b"hmtx", usize::MAX),
+                (b"name", usize::MAX),
+                (b"OS/2", 100),
+                (b"post", 32),
+                (b"fvar", usize::MAX),
+                (b"cmap", usize::MAX),
+            ] {
+                if let Some((offset, len)) = find_table(&dir, tag) {
+                    let len = len.min(cap);
+                    if let Some(&digest) = range_digests.get(&(offset, len)) {
+                        tables.push((*tag, len, digest));
+                    }
+                }
+            }
+            let directory = Sha256::new()
+                .chain_update(sfnt_header)
+                .chain_update(&dir)
+                .finalize()
+                .into();
             pending.push(PendingLazyFace {
+                probe: Arc::new(FaceProbe { directory, tables }),
                 index,
                 metadata,
                 extra_post_script_names,
@@ -1505,6 +1544,8 @@ impl Scan<'_> {
             let scanned_face = ScannedFace {
                 provenance: FaceProvenance::SystemScan(path.to_owned()),
                 face_index: member.index,
+                stamp: stamp_before,
+                probe: Some(member.probe),
                 digest: ScannedDigest::Lazy {
                     probe_digest,
                     stamp: stamp_before,

@@ -2,6 +2,7 @@
 
 ## 0.4.0
 
+- **Lazy face location and outline-free SFNT materialization:** Add `LocatedFace`, `FontSnapshot`, `TableSnapshotFilter` (`All`, `MetricsAndShaping`, `SkipOutlines`, `Custom`), `MaterializeMode` (`Cached`, `Uncached`), `MaterializeOptions`, and `FontRegistry::{locate, locate_post_script_name, locate_family_faces, materialize}`. Hosts can filter family variants and check scalar or cluster coverage before loading outline tables, then materialize a cached or caller-owned standalone index-zero SFNT retaining only metrics and shaping tables without copying `glyf`/`CFF`/`gvar`/bitmap payloads or polluting the resident cache.
 - **Replace `ttf-parser` with internal `read-fonts` OpenType parsing (`RUSTSEC-2026-0192`):** Remove `ttf-parser` completely across all feature combinations (`--no-default-features` through `--all-features`) and parse SFNT directories, `head`, `hhea`, `maxp`, `OS/2`, `post`, `cmap`, `hmtx`, `fvar`, and `name` tables internally via `read-fonts` without exposing third-party parser types in `fonttide`'s public API.
 - **Breaking API notes (`0.3.x` -> `0.4.0`):** Removed `From<ttf_parser::Width>`, `From<ttf_parser::Style>`, `coverage::covers_character`, and `coverage::classify` from the public surface; use the parser-agnostic `coverage::covers_bytes(bytes, face_index, character)` and `coverage::classify_bytes(bytes, face_index)` helpers (or `coverage::covers_scalar(&ResolvedFace, character)`) instead.
 

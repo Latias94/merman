@@ -9,6 +9,7 @@ use crate::{
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 mod filesystem;
+mod materialize;
 #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
 mod scan;
 

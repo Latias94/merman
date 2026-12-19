@@ -104,7 +104,7 @@ pub(crate) mod cache;
 #[cfg(target_vendor = "apple")]
 pub(crate) mod coretext;
 #[cfg(windows)]
-mod dwrite;
+pub(crate) mod dwrite;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod fontconfig;
 #[cfg(target_vendor = "apple")]
@@ -221,6 +221,18 @@ pub struct PlatformCatalog {
 }
 
 impl PlatformCatalog {
+    #[cfg(target_vendor = "apple")]
+    pub(crate) fn recorded_stamp(
+        &self,
+        path: Option<&std::path::Path>,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<crate::source::FileStamp>, Error> {
+        match path {
+            Some(path) => self.localized_aliases.recorded_stamp(path, control),
+            None => Ok(None),
+        }
+    }
+
     /// Opens Core Text, DirectWrite, Fontconfig, or Android's native font service on the host.
     pub fn open(control: &dyn Checkpoint) -> Result<Self, Error> {
         control.check(Stage::Admission)?;
@@ -947,6 +959,7 @@ impl PlatformCatalog {
         );
         #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
         self.select_families(
+            false,
             font,
             explicit,
             fallback,
@@ -963,6 +976,143 @@ impl PlatformCatalog {
         target_os = "linux",
         target_os = "freebsd",
         target_os = "android"
+    ))]
+    pub(crate) fn locate(
+        &self,
+        font: &FontQuery,
+        explicit: ExplicitFaces<'_>,
+        limits: &FontLimits,
+        control: &dyn Checkpoint,
+        accept: &mut AcceptFont<'_, crate::LocatedFace>,
+    ) -> Result<Option<crate::LocatedFace>, Error> {
+        let preflight = Cell::new(0);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            let config = self.config(Some(control))?;
+            config.select_with_limits(
+                font,
+                explicit,
+                None,
+                self.hant_region.as_deref(),
+                limits,
+                &preflight,
+                control,
+                &mut |mut selection, implicit| {
+                    if let FontCandidate::File { path, expected, .. } = &mut selection.candidate {
+                        Arc::make_mut(expected).expected_file_stamp =
+                            config.recorded_file_stamp(path);
+                    }
+                    accept(selection, implicit)
+                },
+            )
+        }
+        #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+        self.select_families(
+            true, font, explicit, None, limits, &preflight, control, accept,
+        )
+    }
+
+    #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+    fn lazy_family(
+        &self,
+        query: &FamilyQuery,
+        limits: &FontLimits,
+        _preflight: &Cell<usize>,
+        control: &dyn Checkpoint,
+    ) -> Result<Arc<[FamilyFace]>, Error> {
+        #[cfg(windows)]
+        let faces = self.dwrite.lazy_family(query, limits, control)?;
+        #[cfg(target_os = "android")]
+        let faces = self
+            .android
+            .family_candidates(query, limits, _preflight, true, control)?
+            .0;
+        #[cfg(target_vendor = "apple")]
+        let faces: Vec<_> =
+            coretext::locate_family(query, &self.localized_aliases, limits, control)?
+                .into_iter()
+                .map(|face| FamilyFace {
+                    candidate: FontCandidate::Native(face),
+                })
+                .collect();
+        Ok(faces.into())
+    }
+
+    #[cfg(any(
+        windows,
+        target_vendor = "apple",
+        target_os = "android",
+        target_os = "linux",
+        target_os = "freebsd"
+    ))]
+    pub(crate) fn locate_family_candidates(
+        &self,
+        family: &str,
+        limits: &FontLimits,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<FontCandidate>, Error> {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        return self
+            .config(Some(control))?
+            .locate_family_candidates(family, limits, control);
+        #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+        {
+            let query = FamilyQuery::new(family, &FontQuery::default(), None);
+            Ok(self
+                .lazy_family(&query, limits, &Cell::new(0), control)?
+                .iter()
+                .map(|face| face.candidate.clone())
+                .collect())
+        }
+    }
+
+    #[cfg(any(
+        windows,
+        target_vendor = "apple",
+        target_os = "android",
+        target_os = "linux",
+        target_os = "freebsd"
+    ))]
+    pub(crate) fn locate_post_script(
+        &self,
+        name: &str,
+        _limits: &FontLimits,
+        control: &dyn Checkpoint,
+        accept: &mut AcceptFallback<'_, crate::LocatedFace>,
+    ) -> Result<Option<crate::LocatedFace>, Error> {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        return self
+            .config(Some(control))?
+            .select_post_script_name(name, _limits, control, accept);
+        #[cfg(target_vendor = "apple")]
+        return match coretext::locate_post_script(name, &self.localized_aliases, control)? {
+            Some(face) => accept(FontCandidate::Native(face)),
+            None => Ok(None),
+        };
+        #[cfg(any(windows, target_os = "android"))]
+        {
+            #[cfg(windows)]
+            let faces = self.dwrite.post_script_faces(name, control, true)?;
+            #[cfg(target_os = "android")]
+            let faces = self
+                .android
+                .post_script_candidates(name, _limits, &Cell::new(0), true, control)?
+                .0;
+            for face in faces {
+                if let Some(found) = accept(face.candidate)? {
+                    return Ok(Some(found));
+                }
+            }
+            Ok(None)
+        }
+    }
+
+    #[cfg(any(
+        windows,
+        target_vendor = "apple",
+        target_os = "android",
+        target_os = "linux",
+        target_os = "freebsd"
     ))]
     pub(crate) fn select_post_script_name(
         &self,
@@ -1181,8 +1331,8 @@ fn poisoned() -> Error {
     target_os = "freebsd",
     target_os = "android"
 ))]
-pub(crate) type AcceptFallback<'a> =
-    dyn FnMut(FontCandidate) -> Result<Option<FontMatch>, Error> + 'a;
+pub(crate) type AcceptFallback<'a, T = FontMatch> =
+    dyn FnMut(FontCandidate) -> Result<Option<T>, Error> + 'a;
 #[cfg(any(
     windows,
     target_vendor = "apple",
@@ -1190,8 +1340,8 @@ pub(crate) type AcceptFallback<'a> =
     target_os = "freebsd",
     target_os = "android"
 ))]
-pub(crate) type AcceptFont<'a> =
-    dyn FnMut(FontSelection, bool) -> Result<Option<FontMatch>, Error> + 'a;
+pub(crate) type AcceptFont<'a, T = FontMatch> =
+    dyn FnMut(FontSelection, bool) -> Result<Option<T>, Error> + 'a;
 
 #[cfg(any(
     windows,
@@ -1232,11 +1382,21 @@ pub(crate) enum FontCandidate {
 
 #[cfg(any(
     windows,
+    target_vendor = "apple",
     target_os = "linux",
     target_os = "freebsd",
     target_os = "android"
 ))]
 pub(crate) const MAX_FVAR_TABLE_BYTES: usize = 1024 * 1024;
+
+// Independent proofs let a filtered read validate exactly the retained tables.
+#[cfg(windows)]
+#[derive(PartialEq, Eq, Hash)]
+pub(crate) struct DwriteLocationIdentity {
+    pub(crate) last_write_time: u64,
+    pub(crate) metrics: [Option<(usize, crate::ContentDigest)>; 3],
+    pub(crate) fvar: Option<crate::ContentDigest>,
+}
 
 #[cfg(windows)]
 #[derive(Clone, Copy)]
@@ -1267,6 +1427,11 @@ impl DwriteFileIdentity {
 ))]
 #[derive(Clone)]
 pub(crate) struct PlatformFace {
+    pub(crate) location_metadata: Option<Arc<FaceMetadata>>,
+    #[cfg(windows)]
+    pub(crate) location_identity: Option<Arc<DwriteLocationIdentity>>,
+    #[cfg(windows)]
+    pub(crate) pathless: Option<windows::Win32::Graphics::DirectWrite::IDWriteFontFace>,
     index: u32,
     family: String,
     pub(crate) post_script_name: Option<String>,
@@ -1552,16 +1717,17 @@ impl PlatformCatalog {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn select_families(
+    fn select_families<T>(
         &self,
+        lazy: bool,
         font: &FontQuery,
         explicit: ExplicitFaces<'_>,
         fallback: Option<GlyphFallback<'_>>,
         limits: &FontLimits,
         preflight_bytes: &Cell<usize>,
         control: &dyn Checkpoint,
-        accept: &mut AcceptFont<'_>,
-    ) -> Result<Option<FontMatch>, Error> {
+        accept: &mut AcceptFont<'_, T>,
+    ) -> Result<Option<T>, Error> {
         let language = fallback
             .and_then(|request| request.language)
             .or(font.language.as_deref());
@@ -1615,7 +1781,12 @@ impl PlatformCatalog {
                         && matches!(native_family, FamilyName::Generic(GenericFamily::SystemUi)),
                     ..query
                 };
-                for face in &*self.family_candidates(query, limits, preflight_bytes, control)? {
+                let candidates = if lazy {
+                    self.lazy_family(&query, limits, preflight_bytes, control)?
+                } else {
+                    self.family_candidates(query, limits, preflight_bytes, control)?
+                };
+                for face in &*candidates {
                     control.check(stage)?;
                     #[cfg(windows)]
                     if let Some(fallback) = fallback
@@ -1677,6 +1848,7 @@ impl PlatformCatalog {
                 post_script_name,
                 limits,
                 _preflight_bytes,
+                false,
                 control,
             )?;
             (faces.into(), meta)
@@ -1782,7 +1954,7 @@ impl PlatformCatalog {
         let (candidates, index_metadata_bytes): (Arc<[FamilyFace]>, usize) = {
             let (faces, meta) =
                 self.android
-                    .family_candidates(&query, limits, _preflight_bytes, control)?;
+                    .family_candidates(&query, limits, _preflight_bytes, false, control)?;
             (faces.into(), meta)
         };
         #[cfg(target_vendor = "apple")]
@@ -2643,6 +2815,11 @@ fn locale_match_rank_prefers_traditional_chinese_regions() {
 #[test]
 fn candidate_cache_accounting_includes_cached_value_and_platform_face_struct() {
     let face = PlatformFace {
+        location_metadata: None,
+        #[cfg(windows)]
+        location_identity: None,
+        #[cfg(windows)]
+        pathless: None,
         index: 0,
         family: "TestFam".to_owned(),
         post_script_name: Some("TestFam-Regular".to_owned()),

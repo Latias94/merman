@@ -1,0 +1,573 @@
+//! Selected-member directory validation and bounded range reads.
+
+use super::*;
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+use crate::{
+    error::{io_error, source_changed},
+    source::{open_font_file, verify_font_file},
+};
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+use std::io::{Read, Seek, SeekFrom};
+use std::{collections::BTreeMap, path::Path};
+
+type Directory = BTreeMap<[u8; 4], (u32, usize)>;
+
+enum Input<'a> {
+    #[cfg(all(feature = "platform-query", windows))]
+    DirectWrite(&'a DwriteFace),
+    Bytes(&'a [u8]),
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    File(std::fs::File),
+    #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+    Native(&'a crate::platform::coretext::NativeFace),
+}
+
+pub(super) struct Tables<'a> {
+    input: Input<'a>,
+    directory: Directory,
+    path: &'a Path,
+    control: &'a dyn Checkpoint,
+    #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+    probe: Option<&'a crate::scan::FaceProbe>,
+}
+
+fn insert(
+    directory: &mut Directory,
+    tag: [u8; 4],
+    offset: u32,
+    len: u32,
+    size: u64,
+) -> Result<(), Error> {
+    if offset
+        .checked_add(len)
+        .is_none_or(|end| u64::from(end) > size)
+    {
+        return Err(invalid("SFNT table outside source"));
+    }
+    if directory.insert(tag, (offset, len as usize)).is_some() {
+        return Err(invalid("duplicate SFNT table tag"));
+    }
+    Ok(())
+}
+
+fn memory_directory(bytes: &[u8], index: u32) -> Result<Directory, Error> {
+    let raw = RawFace::parse(bytes, index).map_err(|_| invalid("invalid SFNT directory"))?;
+    if raw.table_records().len() > crate::sfnt::MAX_TABLES {
+        return Err(invalid("too many SFNT tables"));
+    }
+    let mut directory = Directory::new();
+    for record in raw.table_records() {
+        insert(
+            &mut directory,
+            record.tag().to_be_bytes(),
+            record.offset(),
+            record.length(),
+            bytes.len() as u64,
+        )?;
+    }
+    Ok(directory)
+}
+
+fn validate_ranges(directory: &Directory) -> Result<(), Error> {
+    let mut ranges: Vec<_> = directory
+        .values()
+        .copied()
+        .filter(|&(_, len)| len != 0)
+        .collect();
+    ranges.sort_unstable();
+    if ranges
+        .windows(2)
+        .any(|pair| pair[0].0 + pair[0].1 as u32 > pair[1].0)
+    {
+        return Err(invalid("overlapping SFNT tables"));
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+fn read_at(
+    file: &mut (impl Read + Seek),
+    path: &Path,
+    offset: u64,
+    dest: &mut [u8],
+    control: &dyn Checkpoint,
+) -> Result<(), Error> {
+    control.check(Stage::Load)?;
+    #[cfg(test)]
+    READS.with_borrow_mut(|reads| {
+        if let Some(reads) = reads {
+            reads.push(offset..offset + dest.len() as u64);
+        }
+    });
+    file.seek(SeekFrom::Start(offset))
+        .map_err(|err| io_error(path, err))?;
+    for chunk in dest.chunks_mut(64 * 1024) {
+        control.check(Stage::Load)?;
+        file.read_exact(chunk).map_err(|err| io_error(path, err))?;
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+fn file_directory(
+    mut read_range: impl FnMut(u64, &mut [u8]) -> Result<(), Error>,
+    _path: &Path,
+    size: u64,
+    index: u32,
+    #[cfg(feature = "system-scan")] probe: Option<&crate::scan::FaceProbe>,
+) -> Result<Directory, Error> {
+    let mut read = |offset: u64, dest: &mut [u8]| {
+        if offset
+            .checked_add(dest.len() as u64)
+            .is_none_or(|end| end > size)
+        {
+            return Err(invalid("truncated SFNT directory"));
+        }
+        read_range(offset, dest)
+    };
+    let mut header = [0; 12];
+    read(0, &mut header)?;
+    let mut offset = 0u64;
+    if &header[..4] == b"ttcf" {
+        let version = u16::from_be_bytes([header[4], header[5]]);
+        if !matches!(version, 1 | 2) {
+            return Err(invalid("invalid collection version"));
+        }
+        let mut count = u32::from_be_bytes(header[8..12].try_into().unwrap());
+        let mut start = 12u64;
+        let mut word = [0; 4];
+        // TTC 1.1 and 2.1 append a second index after the legacy offsets and DSIG fields.
+        if header[6..8] != [0, 0] {
+            start += u64::from(count) * 4 + if version == 2 { 12 } else { 0 };
+            read(start, &mut word)?;
+            count = u32::from_be_bytes(word);
+            start += 4;
+        }
+        if index >= count || start + u64::from(count) * 4 > size {
+            return Err(invalid("invalid collection index"));
+        }
+        read(start + u64::from(index) * 4, &mut word)?;
+        offset = u64::from(u32::from_be_bytes(word));
+        if offset < start + u64::from(count) * 4 {
+            return Err(invalid("collection member overlaps the offset directory"));
+        }
+        read(offset, &mut header)?;
+    } else if index != 0 {
+        return Err(invalid("invalid standalone face index"));
+    }
+    if !matches!(&header[..4], b"\0\x01\0\0" | b"true" | b"OTTO" | b"typ1") {
+        return Err(invalid("invalid SFNT header"));
+    }
+    let count = usize::from(u16::from_be_bytes([header[4], header[5]]));
+    if count > crate::sfnt::MAX_TABLES {
+        return Err(invalid("too many SFNT tables"));
+    }
+    let len = count
+        .checked_mul(16)
+        .ok_or_else(|| invalid("directory length overflow"))?;
+    let mut records = vec![0; len];
+    read(offset + 12, &mut records)?;
+    #[cfg(feature = "system-scan")]
+    if let Some(probe) = probe {
+        use sha2::{Digest, Sha256};
+        let actual: ContentDigest = Sha256::new()
+            .chain_update(header)
+            .chain_update(&records)
+            .finalize()
+            .into();
+        if actual != probe.directory {
+            return Err(source_changed(_path, "scanned directory changed"));
+        }
+    }
+    let mut directory = Directory::new();
+    for record in records.as_chunks::<16>().0 {
+        let [tag, _, offset, len] = *record.as_chunks::<4>().0.first_chunk::<4>().unwrap();
+        insert(
+            &mut directory,
+            tag,
+            u32::from_be_bytes(offset),
+            u32::from_be_bytes(len),
+            size,
+        )?;
+    }
+    Ok(directory)
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub(crate) fn check_path(
+    path: &Path,
+    stamp: FileStamp,
+    strict_symlinks: bool,
+    control: &dyn Checkpoint,
+) -> Result<(), Error> {
+    if strict_symlinks {
+        verify_font_file(path, control, Stage::Load).map_err(|err| match err {
+            Error::Aborted(_) => err,
+            _ => source_changed(path, "font path or ancestor changed"),
+        })?;
+    } else {
+        control.check(Stage::Load)?;
+        if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+            return Err(source_changed(path, "font path is no longer a file"));
+        }
+    }
+    if FileStamp::of(path) != Some(stamp) {
+        return Err(source_changed(path, "font file changed"));
+    }
+    Ok(())
+}
+
+impl LocatedFace {
+    pub(crate) fn verify(&self, _control: &dyn Checkpoint) -> Result<(), Error> {
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        if let LocatedSource::Disk {
+            path,
+            strict_symlinks,
+            stamp,
+            ..
+        } = self.backing.as_ref()
+        {
+            // DirectWrite records the file time in the native reference. Delay
+            // filesystem metadata access until the host actually uses this face.
+            if stamp.get().is_none() {
+                _control.check(Stage::Load)?;
+                let current = FileStamp::of(path)
+                    .ok_or_else(|| source_changed(path, "missing platform font"))?;
+                #[cfg(all(feature = "platform-query", windows))]
+                if let LocatedSource::Disk {
+                    expected: Some(expected),
+                    ..
+                } = self.backing.as_ref()
+                    && expected
+                        .location_identity
+                        .as_ref()
+                        .is_some_and(|id| id.last_write_time != current.last_write_time)
+                {
+                    return Err(source_changed(path, "DirectWrite file changed"));
+                }
+                stamp.get_or_init(|| current);
+            }
+            check_path(path, *stamp.get().unwrap(), *strict_symlinks, _control)?;
+        }
+        #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+        if let (Some(path), Some(stamp)) = (self.provenance().path(), self.native_stamp) {
+            check_path(path, stamp, false, _control)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn with_coverage_tables<T>(
+        &self,
+        control: &dyn Checkpoint,
+        run: impl FnOnce(&mut Tables<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        if let LocatedSource::Disk {
+            loaded: Some(bytes),
+            ..
+        } = self.backing.as_ref()
+            && let Some(bytes) = bytes.upgrade()
+        {
+            control.check(Stage::Query)?;
+            let directory = memory_directory(&bytes, self.index)?;
+            validate_ranges(&directory)?;
+            return run(&mut Tables {
+                input: Input::Bytes(&bytes),
+                directory,
+                path: self.provenance().path().unwrap(),
+                control,
+                #[cfg(feature = "system-scan")]
+                probe: None,
+            });
+        }
+        self.with_tables(control, run)
+    }
+
+    pub(super) fn with_tables<T>(
+        &self,
+        control: &dyn Checkpoint,
+        run: impl FnOnce(&mut Tables<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        control.check(Stage::Load)?;
+        let path = match self.backing.as_ref() {
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            LocatedSource::Disk { path, .. } => path.as_path(),
+            _ => self.provenance().path().unwrap_or(Path::new("memory")),
+        };
+        #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+        let mut probe = None;
+        let (input, directory) = match self.backing.as_ref() {
+            #[cfg(all(feature = "platform-query", windows))]
+            LocatedSource::DirectWrite(face) => {
+                let (stream, size) = crate::platform::dwrite::DirectoryStream::open(face)?;
+                let directory = file_directory(
+                    |offset, dest| {
+                        control.check(Stage::Load)?;
+                        stream.read(offset, dest)
+                    },
+                    path,
+                    size,
+                    self.index,
+                    #[cfg(feature = "system-scan")]
+                    None,
+                )?;
+                (Input::DirectWrite(face), directory)
+            }
+            LocatedSource::Memory(data) => {
+                let bytes = data.as_bytes();
+                (Input::Bytes(bytes), memory_directory(bytes, self.index)?)
+            }
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            LocatedSource::Disk {
+                stamp,
+                #[cfg(feature = "system-scan")]
+                scanned,
+                ..
+            } => {
+                self.verify(control)?;
+                let (mut file, size) = open_font_file(path)
+                    .map_err(|_| source_changed(path, "font file unavailable"))?;
+                if FileStamp::of_file(&file) != stamp.get().copied() {
+                    return Err(source_changed(path, "opened font changed"));
+                }
+                #[cfg(feature = "system-scan")]
+                {
+                    probe = scanned.as_ref().and_then(|face| face.probe.as_deref());
+                }
+                let directory = file_directory(
+                    |offset, dest| read_at(&mut file, path, offset, dest, control),
+                    path,
+                    size,
+                    self.index,
+                    #[cfg(feature = "system-scan")]
+                    probe,
+                )?;
+                (Input::File(file), directory)
+            }
+            #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+            LocatedSource::CoreText(face) => (Input::Native(face), Directory::new()),
+        };
+        validate_ranges(&directory)?;
+        let mut tables = Tables {
+            input,
+            directory,
+            path,
+            control,
+            #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+            probe,
+        };
+        let result = run(&mut tables);
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        if let (Input::File(file), LocatedSource::Disk { stamp, .. }) =
+            (&tables.input, self.backing.as_ref())
+        {
+            self.verify(control)?;
+            if FileStamp::of_file(file) != stamp.get().copied() {
+                return Err(source_changed(path, "font changed while reading"));
+            }
+        }
+        result
+    }
+}
+
+impl Tables<'_> {
+    fn read(
+        &mut self,
+        _tag: &[u8; 4],
+        offset: u32,
+        part: usize,
+        dest: &mut [u8],
+    ) -> Result<(), Error> {
+        let offset = offset + part as u32;
+        match &mut self.input {
+            #[cfg(all(feature = "platform-query", windows))]
+            Input::DirectWrite(face) => crate::platform::dwrite::read_range(face, _tag, part, dest),
+            Input::Bytes(bytes) => {
+                let start = offset as usize;
+                dest.copy_from_slice(&bytes[start..start + dest.len()]);
+                Ok(())
+            }
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            Input::File(file) => read_at(file, self.path, u64::from(offset), dest, self.control),
+            #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+            Input::Native(_) => unreachable!("Core Text uses tagged access"),
+        }
+    }
+
+    pub(super) fn prefix(&mut self, tag: &[u8; 4], limit: usize) -> Result<Vec<u8>, Error> {
+        #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+        if let Input::Native(face) = self.input {
+            return face.table_prefix(tag, limit, self.control);
+        }
+        let Some(&(offset, len)) = self.directory.get(tag) else {
+            return Ok(Vec::new());
+        };
+        if len.min(limit) > isize::MAX as usize {
+            return Err(invalid("table exceeds addressable memory"));
+        }
+        let mut bytes = vec![0; len.min(limit)];
+        self.read(tag, offset, 0, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    pub(super) fn cmap(&mut self, limits: &FontLimits) -> Result<Vec<u8>, Error> {
+        let limit = limits
+            .max_system_cmap_table_bytes
+            .min(limits.max_system_cmap_bytes);
+        if let Some(&(_, len)) = self.directory.get(b"cmap") {
+            check_limit(
+                ResourceKind::SystemCmapTableBytes,
+                len,
+                limits.max_system_cmap_table_bytes,
+            )?;
+            check_limit(
+                ResourceKind::SystemCmapBytes,
+                len,
+                limits.max_system_cmap_bytes,
+            )?;
+        }
+        self.prefix(b"cmap", limit.saturating_add(1))
+    }
+
+    #[cfg(feature = "cluster-fallback")]
+    pub(super) fn shaping(&mut self) -> Result<Option<ShapingTables>, Error> {
+        use crate::coverage::cluster::{MAX_SHAPING_TABLE_BYTES, SHAPING_TABLES};
+        let mut tables = Vec::new();
+        for tag in [b"head", b"maxp"].into_iter().chain(SHAPING_TABLES) {
+            self.control.check(Stage::Query)?;
+            let limit = match tag {
+                b"head" => 54,
+                b"maxp" => 32,
+                _ => MAX_SHAPING_TABLE_BYTES + 1,
+            };
+            if self
+                .directory
+                .get(tag)
+                .is_some_and(|&(_, len)| len > MAX_SHAPING_TABLE_BYTES)
+            {
+                return Ok(None);
+            }
+            let table = self.prefix(tag, limit)?;
+            if table.len() > MAX_SHAPING_TABLE_BYTES {
+                return Ok(None);
+            }
+            if !table.is_empty() {
+                tables.push((tag, table));
+            }
+        }
+        Ok(Some(tables))
+    }
+
+    #[cfg(all(
+        feature = "platform-query",
+        any(
+            windows,
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )
+    ))]
+    pub(super) fn validate_platform(
+        &mut self,
+        expected: &crate::platform::PlatformFace,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        let raw = RawFace::parse(bytes, 0).map_err(|_| invalid("invalid platform SFNT"))?;
+        if let Some(names) = raw.table(b"name")
+            && let Some(name) = expected.post_script_name.as_deref()
+            && !crate::names::has_post_script_name(names, name)
+        {
+            return Err(source_changed(
+                self.path,
+                "platform PostScript identity changed",
+            ));
+        }
+        #[cfg(windows)]
+        if let Some(identity) = &expected.location_identity {
+            for (tag, proof) in [b"hmtx", b"HVAR", b"avar"]
+                .into_iter()
+                .zip(identity.metrics)
+            {
+                let len = self.directory.get(tag).map(|&(_, len)| len);
+                if len != proof.map(|(size, _)| size) {
+                    return Err(source_changed(
+                        self.path,
+                        "DirectWrite metric length changed",
+                    ));
+                }
+                if let (Some(data), Some((_, digest))) = (raw.table(tag), proof)
+                    && crate::face::digest(data, self.control, Stage::Load)? != digest
+                {
+                    return Err(source_changed(
+                        self.path,
+                        "DirectWrite metric identity changed",
+                    ));
+                }
+            }
+            if let Some(digest) = identity.fvar
+                && (!self.directory.contains_key(b"fvar")
+                    || match raw.table(b"fvar") {
+                        Some(data) => {
+                            crate::face::digest(data, self.control, Stage::Load)? != digest
+                        }
+                        None => false,
+                    })
+            {
+                return Err(source_changed(self.path, "DirectWrite fvar changed"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn assemble(
+        &mut self,
+        filter: &TableSnapshotFilter,
+        budget: FontByteBudget,
+    ) -> Result<Vec<u8>, Error> {
+        filter.validate(|tag| self.directory.contains_key(tag))?;
+        let directory = self.directory.clone();
+        let entries = directory
+            .into_iter()
+            .filter(|(tag, _)| filter.retains(tag))
+            .map(|(tag, (offset, len))| (u32::from_be_bytes(tag), len, (tag, offset)));
+        #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+        use sha2::{Digest, Sha256};
+        #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+        let mut hash = Sha256::new();
+        crate::sfnt::from_ranges(
+            entries,
+            budget,
+            self.control,
+            self.path,
+            |&(_tag, offset), part, dest| {
+                self.read(&_tag, offset, part, dest)?;
+                #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+                if let Some((_, len, expected)) = self
+                    .probe
+                    .and_then(|p| p.tables.iter().find(|(tag, ..)| *tag == _tag))
+                    && part < *len
+                {
+                    let take = (*len - part).min(dest.len());
+                    hash.update(&dest[..take]);
+                    if part + take == *len
+                        && ContentDigest::from(hash.finalize_reset()) != *expected
+                    {
+                        return Err(source_changed(self.path, "scanned table changed"));
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+}
+
+#[cfg(all(test, feature = "fs", not(target_family = "wasm")))]
+thread_local! {
+    #[cfg_attr(
+        target_os = "android",
+        allow(clippy::missing_const_for_thread_local, reason = "Android's emulated TLS triggers this lint even for a const initializer")
+    )]
+    static READS: std::cell::RefCell<Option<Vec<std::ops::Range<u64>>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(test)]
+mod tests;

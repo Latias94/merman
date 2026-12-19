@@ -35,21 +35,25 @@ use crate::platform::PlatformCatalog;
 #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
 use crate::platform::{FontCandidate, coretext};
 
-#[cfg(any(
-    all(feature = "system-scan", not(target_family = "wasm")),
-    all(
-        feature = "platform-query",
-        not(target_family = "wasm"),
-        any(
-            windows,
-            target_vendor = "apple",
-            target_os = "linux",
-            target_os = "freebsd",
-            target_os = "android"
+#[cfg_attr(
+    not(any(
+        all(feature = "system-scan", not(target_family = "wasm")),
+        all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
         )
-    )
-))]
+    )),
+    path = "registry/minimal.rs"
+)]
 mod admission;
+mod location;
 #[cfg(all(
     feature = "platform-query",
     not(target_family = "wasm"),
@@ -113,6 +117,10 @@ pub struct SelectionCharge<'a> {
 const OPERATION_WAIT_SLICE: Duration = Duration::from_millis(2);
 
 thread_local! {
+    #[cfg_attr(
+        target_os = "android",
+        allow(clippy::missing_const_for_thread_local, reason = "Android's emulated TLS triggers this lint even for a const initializer")
+    )]
     static ACTIVE_REGISTRY_OPS: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -321,20 +329,7 @@ struct State {
         )
     ))]
     platform: Option<PlatformCatalog>,
-    #[cfg(any(
-        all(feature = "system-scan", not(target_family = "wasm")),
-        all(
-            feature = "platform-query",
-            not(target_family = "wasm"),
-            any(
-                windows,
-                target_vendor = "apple",
-                target_os = "linux",
-                target_os = "freebsd",
-                target_os = "android"
-            )
-        )
-    ))]
+    location_owner: Arc<()>,
     sources: admission::Sources,
 }
 
@@ -1261,7 +1256,12 @@ impl FontRegistry {
                         reappeared_miss = true;
                     }
                 }
-                let has_changed_files = state.sources.has_changed_files();
+                let has_changed_files = state.sources.has_changed_files()
+                    || state
+                        .sources
+                        .snapshot_cache
+                        .keys()
+                        .any(location::SnapshotKey::changed);
                 if !platform_changed && !has_changed_files {
                     return Ok(false);
                 }
@@ -1283,9 +1283,15 @@ impl FontRegistry {
                 let files_changed = state
                     .sources
                     .prune_changed_files(&mut state.stats, &self.catalog);
-                if !platform_changed && !files_changed {
+                let removed = state.sources.remove_snapshots(
+                    &self.catalog,
+                    &mut state.stats,
+                    |key, entry| key.changed() || (platform_changed && entry.platform),
+                );
+                if !platform_changed && !files_changed && !removed {
                     return Ok(false);
                 }
+                state.location_owner = Arc::default();
                 state.platform = Some(next_platform);
                 #[cfg(target_vendor = "apple")]
                 state.sources.clear_registered();
@@ -1517,8 +1523,10 @@ impl FontRegistry {
                 )
             )))]
             {
-                next.stats.resident_font_bytes = new_catalog_stats.initial_resident_bytes;
-                next.stats.unique_resident_font_bytes = new_catalog_stats.initial_resident_bytes;
+                next.sources.recount_snapshots(&catalog, &mut next.stats);
+                if next.resident_eviction == ResidentEvictionPolicy::EvictLru {
+                    next.evict_resident_to(&catalog, next.limits.max_bytes);
+                }
                 check_limit(
                     ResourceKind::Files,
                     next.stats.input_files,
@@ -2065,6 +2073,44 @@ impl FontRegistry {
         })
     }
 
+    fn primary_position(
+        &self,
+        family: &FamilyName,
+        font: &FontQuery,
+        control: &dyn Checkpoint,
+        stage: Stage,
+    ) -> Result<Option<usize>, Error> {
+        Ok(match family {
+            FamilyName::Named(name) | FamilyName::SystemUiAlias(name) => {
+                let implicit = matches!(family, FamilyName::SystemUiAlias(_));
+                control.check(stage)?;
+                let mut best = None;
+                for &position in self.catalog.family_positions(name) {
+                    control.check(stage)?;
+                    let face = self
+                        .catalog
+                        .face(position)
+                        .expect("family index position exists")
+                        .metadata();
+                    if !implicit || face.classification.allows_implicit_text() {
+                        let rank = ranked_style(font, face);
+                        if best.is_none_or(|(_, current)| rank < current) {
+                            best = Some((position, rank));
+                        }
+                    }
+                }
+                best.map(|(position, _)| position)
+            }
+            FamilyName::Generic(_) => choose_family(
+                self.catalog.faces().map(|face| face.metadata()),
+                family,
+                font,
+                control,
+                stage,
+            )?,
+        })
+    }
+
     fn primary(
         &self,
         state: &mut State,
@@ -2171,31 +2217,7 @@ impl FontRegistry {
                     }
                 }
             } else {
-                let chosen = match family {
-                    FamilyName::Named(name) | FamilyName::SystemUiAlias(name) => {
-                        let implicit = matches!(family, FamilyName::SystemUiAlias(_));
-                        control.check(stage)?;
-                        let mut best = None;
-                        for &position in self.catalog.family_positions(name) {
-                            control.check(stage)?;
-                            let face = self
-                                .catalog
-                                .face(position)
-                                .expect("family index position exists")
-                                .metadata();
-                            if !implicit || face.classification.allows_implicit_text() {
-                                let rank = ranked_style(font, face);
-                                if best.is_none_or(|(_, current)| rank < current) {
-                                    best = Some((position, rank));
-                                }
-                            }
-                        }
-                        best.map(|(position, _)| position)
-                    }
-                    FamilyName::Generic(_) => {
-                        choose_family(metadata.clone(), family, font, control, stage)?
-                    }
-                };
+                let chosen = self.primary_position(family, font, control, stage)?;
                 if let Some(position) = chosen
                     && let Some(pending) = self.prepare_static(
                         state,
@@ -3045,6 +3067,22 @@ impl State {
     }
 
     fn evict_resident_to(&mut self, _catalog: &Catalog, _target_resident_bytes: usize) {
+        #[cfg(not(any(
+            all(feature = "system-scan", not(target_family = "wasm")),
+            all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_vendor = "apple",
+                    target_os = "linux",
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            )
+        )))]
+        self.sources
+            .evict_lru_to(_target_resident_bytes, &mut self.stats, _catalog);
         #[cfg(any(
             all(feature = "system-scan", not(target_family = "wasm")),
             all(
@@ -3108,36 +3146,7 @@ impl State {
         self.stats.cached_miss_bytes = 0;
         self.stats.pinned_selections = 0;
         self.stats.pinned_selection_bytes = 0;
-        #[cfg(any(
-            all(feature = "system-scan", not(target_family = "wasm")),
-            all(
-                feature = "platform-query",
-                not(target_family = "wasm"),
-                any(
-                    windows,
-                    target_vendor = "apple",
-                    target_os = "linux",
-                    target_os = "freebsd",
-                    target_os = "android"
-                )
-            )
-        ))]
         self.sources.clear(&mut self.stats, catalog);
-        #[cfg(not(any(
-            all(feature = "system-scan", not(target_family = "wasm")),
-            all(
-                feature = "platform-query",
-                not(target_family = "wasm"),
-                any(
-                    windows,
-                    target_vendor = "apple",
-                    target_os = "linux",
-                    target_os = "freebsd",
-                    target_os = "android"
-                )
-            )
-        )))]
-        let _ = catalog;
         #[cfg(all(
             feature = "platform-query",
             not(target_family = "wasm"),
@@ -3229,7 +3238,11 @@ impl State {
         if let Some(control) = control {
             control.check(Stage::Admission)?;
         }
-        let mut changed = false;
+        let mut changed = self
+            .sources
+            .remove_snapshots(catalog, &mut self.stats, |key, _| {
+                key.path().is_some_and(|path| match_paths.contains(path))
+            });
         #[cfg(any(
             all(feature = "system-scan", not(target_family = "wasm")),
             all(

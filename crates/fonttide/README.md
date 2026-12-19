@@ -49,6 +49,59 @@ fn choose(bytes: Vec<u8>, family: &str) -> Result<Option<ResolvedFace>, Error> {
 }
 ```
 
+## Filter variants before loading font bytes
+
+For an EPUB reader, start with `locate_family_faces` to inspect the weights and
+styles of a large family. Use `locate` for a ranked CSS query or
+`locate_post_script_name` for an exact physical name. These operations leave
+resident bytes, admissions and selection pins at their previous values.
+Explicit sources already occupy their catalog budget. For on-demand disk
+access use a lazy system scan or a native provider.
+
+```rust
+use fonttide::{Checkpoint, Error, FontRegistry, FontSnapshot, FontWeight, MaterializeOptions};
+
+fn regular_for_text(
+    registry: &FontRegistry,
+    family: &str,
+    control: &dyn Checkpoint,
+) -> Result<Option<FontSnapshot>, Error> {
+    for face in registry.locate_family_faces(family, control)? {
+        if face.metadata().weight == FontWeight::NORMAL
+            && face.covers_scalar('A', control)?
+            && face.covers_cluster("e\u{301}", control)?
+        {
+            let options = MaterializeOptions::metrics_and_shaping_uncached();
+            return registry.materialize(&face, &options, control).map(Some);
+        }
+    }
+    Ok(None)
+}
+```
+
+A `LocatedFace` shares lazy coverage with its clones. It reuses indexed cmap
+data where available. Cluster checks use nominal mappings and Unicode
+variation sequences, with bounded shaping probes under `cluster-fallback`.
+A lazy handle can have no `face_key()` until the full file digest is known.
+Keep the handle with its registry or a snapshot fork. After a source change,
+refresh and locate again.
+
+Every `FontSnapshot` is a standalone SFNT at index zero, even for a collection
+member. Apply its variation coordinates and scale separately. Its SHA-256
+digest identifies the rebuilt bytes. `MaterializeOptions::default()` caches a
+full face. Cached snapshots count their serialized size against the resident
+budget and participate in LRU eviction. Uncached snapshots check the same
+single-result ceiling and leave registry statistics untouched. Caller-held
+bytes remain valid after eviction.
+
+`TableSnapshotFilter::MetricsAndShaping` retains Unicode, name, metric,
+layout and variation metric tables. Use a full face for drawing, glyph
+extents, bitmaps, COLR or SVG. Variable fonts that rely on `gvar` for
+advances fall back to static metrics without `HVAR` or `VVAR`.
+`SkipOutlines` also keeps unknown tables. `Custom` always preserves
+`head`, `maxp`, `hhea`, `hmtx` and `cmap`. Selecting `glyf` also selects
+`loca`. Rebuilding removes the original `DSIG` signature.
+
 ## Index specific system roots
 
 ```rust

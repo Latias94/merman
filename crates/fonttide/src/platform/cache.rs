@@ -14,6 +14,10 @@ use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 thread_local! {
+    #[cfg_attr(
+        target_os = "android",
+        allow(clippy::missing_const_for_thread_local, reason = "Android's emulated TLS triggers this lint even for a const initializer")
+    )]
     static SINGLE_FLIGHT_BUILD_DEPTH: Cell<usize> = const { Cell::new(0) };
 }
 

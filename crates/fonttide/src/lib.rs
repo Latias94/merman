@@ -13,6 +13,7 @@ pub mod control;
 pub mod coverage;
 pub mod error;
 pub mod face;
+pub mod materialize;
 #[cfg(feature = "platform-query")]
 #[cfg_attr(target_family = "wasm", path = "platform/unavailable.rs")]
 pub mod platform;
@@ -38,6 +39,9 @@ pub use face::{
     ContentDigest, FaceKey, FaceMetadata, FaceProvenance, FamilyNameKind, FontClassification,
     FontData, FontStretch, FontStyle, FontWeight, InstanceKey, LocalizedFamilyName, ResolvedFace,
     Variation, VariationAxis,
+};
+pub use materialize::{
+    FontSnapshot, LocatedFace, MaterializeMode, MaterializeOptions, TableSnapshotFilter,
 };
 #[cfg(feature = "platform-query")]
 pub use platform::{PlatformCatalog, PlatformFaceInfo};

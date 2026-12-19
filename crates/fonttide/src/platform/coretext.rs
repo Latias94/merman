@@ -120,6 +120,7 @@ pub(crate) fn named(
 ) -> Option<NativeFace> {
     let mut ignored_alias_bytes = 0usize;
     query::match_family(
+        false,
         family,
         (weight, stretch, style),
         &[],
@@ -170,6 +171,7 @@ pub(super) fn named_candidates_with_aliases(
     let mut candidates = Vec::new();
     let mut alias_metadata_bytes = 0usize;
     query::match_family(
+        false,
         family,
         (weight, stretch, style),
         preferred_axes,
@@ -186,12 +188,62 @@ pub(super) fn named_candidates_with_aliases(
     Ok((candidates, alias_metadata_bytes))
 }
 
+pub(super) fn locate_post_script(
+    name: &str,
+    aliases: &LocalizedAliasIndex,
+    control: &dyn Checkpoint,
+) -> Result<Option<NativeFace>, Error> {
+    query::match_post_script_name(name, Some(aliases), Some(control), Stage::Query, true)
+}
+
+pub(super) fn locate_family(
+    query: &super::FamilyQuery,
+    aliases: &LocalizedAliasIndex,
+    limits: &FontLimits,
+    control: &dyn Checkpoint,
+) -> Result<Vec<NativeFace>, Error> {
+    if query.system_ui {
+        return Ok(system_ui(
+            query.weight,
+            query.stretch,
+            query.style,
+            query.language.as_deref(),
+            control,
+        )?
+        .into_iter()
+        .collect());
+    }
+    let mut faces = Vec::new();
+    query::match_family(
+        true,
+        &query.name,
+        (query.weight, query.stretch, query.style),
+        &query.preferred_axes,
+        Some(aliases),
+        limits.max_metadata_bytes,
+        &mut 0,
+        Some(control),
+        Stage::Query,
+        |face| {
+            faces.push(face);
+            Ok(None::<()>)
+        },
+    )?;
+    Ok(faces)
+}
+
 pub(super) fn post_script_candidate(
     post_script_name: &str,
     aliases: Option<&LocalizedAliasIndex>,
     control: &dyn Checkpoint,
 ) -> Result<Option<NativeFace>, Error> {
-    query::match_post_script_name(post_script_name, aliases, Some(control), Stage::Query)
+    query::match_post_script_name(
+        post_script_name,
+        aliases,
+        Some(control),
+        Stage::Query,
+        false,
+    )
 }
 
 pub(super) fn family_face_infos(
@@ -259,6 +311,17 @@ impl NativeFace {
         control: Option<&dyn Checkpoint>,
         stage: Stage,
     ) -> Result<Option<Self>, Error> {
+        Self::from_font_with_coverage(font, selection_descriptor, css_axes, control, stage, true)
+    }
+
+    fn from_font_with_coverage(
+        font: CFRetained<CTFont>,
+        selection_descriptor: Option<&CTFontDescriptor>,
+        css_axes: MatchingAxes,
+        control: Option<&dyn Checkpoint>,
+        stage: Stage,
+        check_coverage: bool,
+    ) -> Result<Option<Self>, Error> {
         checkpoint(control, stage)?;
         // SAFETY: The font and its returned descriptor are retained through the test.
         let resolved = unsafe { font.font_descriptor() };
@@ -282,7 +345,7 @@ impl NativeFace {
         };
         if tags.contains(&HVGL)
             || !REQUIRED_TABLES.iter().all(|tag| tags.contains(tag))
-            || !coverage::has_minimum_tables(&font, control, stage)?
+            || (check_coverage && !coverage::has_minimum_tables(&font, control, stage)?)
         {
             return Ok(None);
         }
@@ -329,6 +392,99 @@ impl NativeFace {
         self.path
             .as_deref()
             .unwrap_or_else(|| Path::new(&self.post_script_name))
+    }
+
+    pub(crate) fn table_prefix(
+        &self,
+        tag: &[u8; 4],
+        limit: usize,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<u8>, Error> {
+        let data = read_table(
+            &self.font,
+            u32::from_be_bytes(*tag),
+            Some(control),
+            Stage::Load,
+        )?;
+        let bytes = data.as_deref().map(table_bytes).unwrap_or_default();
+        Ok(bytes[..limit.min(bytes.len())].to_vec())
+    }
+
+    pub(crate) fn location_metadata(
+        &self,
+        limits: &FontLimits,
+        control: &dyn Checkpoint,
+    ) -> Result<FaceMetadata, Error> {
+        let names = self.table_prefix(b"name", limits.max_metadata_bytes, control)?;
+        let (families, _) =
+            crate::names::read(&names, 0, limits.max_metadata_bytes, control, Stage::Query)?;
+        let head = self.table_prefix(b"head", 54, control)?;
+        let os2_bytes = self.table_prefix(b"OS/2", 100, control)?;
+        let os2 = crate::sfnt::parse_os2(&os2_bytes);
+        let post = crate::sfnt::parse_post_header(&self.table_prefix(b"post", 32, control)?);
+        let axes = self.table_prefix(b"fvar", super::MAX_FVAR_TABLE_BYTES, control)?;
+        let mut style = os2.map(|m| m.style).unwrap_or_default();
+        if style == Style::Normal && post.is_some_and(|(angle, _)| angle != 0.0) {
+            style = Style::Italic;
+        }
+        let monospaced = post.is_some_and(|(_, mono)| mono);
+        Ok(FaceMetadata {
+            families,
+            post_script_name: Some(self.post_script_name.clone()),
+            weight: os2.map(|m| m.weight).unwrap_or_default(),
+            stretch: os2.map(|m| m.width).unwrap_or_default(),
+            style,
+            monospaced,
+            classification: crate::coverage::classify_lightweight(
+                (!head.is_empty()).then_some(head.as_slice()),
+                (!os2_bytes.is_empty()).then_some(os2_bytes.as_slice()),
+                monospaced,
+            ),
+            variation_axes: crate::sfnt::FvarTable::parse(&axes)
+                .map(crate::face::parse_fvar_table_axes)
+                .unwrap_or_default(),
+        })
+    }
+
+    pub(crate) fn snapshot_filtered(
+        &self,
+        filter: &crate::TableSnapshotFilter,
+        budget: FontByteBudget,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<u8>, Error> {
+        let path = self.diagnostic_path();
+        let mut tags = table_tags(&self.font, Some(control), Stage::Repackage)?
+            .ok_or_else(|| source_error(path, "Core Text exposed no tables"))?;
+        tags.sort_unstable();
+        if tags.len() > sfnt::MAX_TABLES
+            || tags.windows(2).any(|pair| pair[0] == pair[1])
+            || tags.contains(&HVGL)
+        {
+            return Err(source_error(path, "invalid Core Text table directory"));
+        }
+        filter.validate(|tag| tags.binary_search(&u32::from_be_bytes(*tag)).is_ok())?;
+        tags.retain(|tag| filter.retains(&tag.to_be_bytes()));
+        let count = snapshot_table_count(&tags)?;
+        let mut size = sfnt::HEADER_LEN + count * sfnt::TABLE_RECORD_LEN;
+        budget.check(size as u64)?;
+        let mut tables = Vec::with_capacity(count);
+        for tag in tags {
+            let data = read_table(&self.font, tag, Some(control), Stage::Repackage)?
+                .ok_or_else(|| source_error(path, "missing advertised Core Text table"))?;
+            size = data
+                .len()
+                .checked_add(3)
+                .and_then(|len| size.checked_add(len & !3))
+                .ok_or_else(|| source_error(path, "Core Text table size overflow"))?;
+            budget.check(size as u64)?;
+            tables.push((tag, data));
+        }
+        sfnt::from_tables(
+            tables.iter().map(|(tag, data)| (*tag, table_bytes(data))),
+            budget,
+            control,
+            path,
+        )
     }
 
     /// Returns the largest outline table available in the retained face.
@@ -526,6 +682,7 @@ pub(crate) fn fallback_candidates<T>(
         .is_none_or(|face| face.variations.is_empty())
         && let Some(family) = query::fallback_family(&font, style, direct.is_none())
         && let Some(selected) = query::match_family(
+            false,
             &family,
             style,
             &[],
@@ -635,6 +792,7 @@ fn cascade_base_font(
             continue;
         }
         if let Some(face) = query::match_family(
+            false,
             family,
             style,
             &[],

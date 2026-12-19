@@ -606,6 +606,26 @@ impl Catalog {
         control: &dyn Checkpoint,
         remaining_coverage: &mut usize,
     ) -> Result<(Vec<FamilyFace>, usize), FontError> {
+        self.collect_family(query, limits, control, remaining_coverage, false)
+    }
+
+    pub(super) fn lazy_family(
+        &self,
+        query: &FamilyQuery,
+        limits: &FontLimits,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<FamilyFace>, FontError> {
+        Ok(self.collect_family(query, limits, control, &mut 0, true)?.0)
+    }
+
+    fn collect_family(
+        &self,
+        query: &FamilyQuery,
+        limits: &FontLimits,
+        control: &dyn Checkpoint,
+        remaining_coverage: &mut usize,
+        lazy: bool,
+    ) -> Result<(Vec<FamilyFace>, usize), FontError> {
         let mut seen = HashSet::new();
         let mut candidates = Vec::new();
         let (_, alias_metadata_bytes) = self.family_faces(
@@ -619,6 +639,7 @@ impl Catalog {
             None,
             limits.max_metadata_bytes,
             true,
+            lazy,
             control,
             |native, path, face| {
                 if seen.insert((path.clone(), face.index, variation_key(&face.variations))) {
@@ -637,6 +658,15 @@ impl Catalog {
         &self,
         post_script_name: &str,
         control: &dyn Checkpoint,
+    ) -> Result<Vec<FamilyFace>, FontError> {
+        self.post_script_faces(post_script_name, control, false)
+    }
+
+    pub(super) fn post_script_faces(
+        &self,
+        post_script_name: &str,
+        control: &dyn Checkpoint,
+        lazy: bool,
     ) -> Result<Vec<FamilyFace>, FontError> {
         control.check(Stage::Query)?;
         if post_script_name.is_empty() || post_script_name.contains('\0') {
@@ -709,7 +739,7 @@ impl Catalog {
             else {
                 continue;
             };
-            let Some((path, platform_face)) = file_face(&face, 1.0, None, None) else {
+            let Some((path, platform_face)) = file_face(&face, 1.0, None, None, lazy) else {
                 continue;
             };
             let exact = platform_face.post_script_name.as_deref() == Some(post_script_name)
@@ -753,6 +783,7 @@ impl Catalog {
             None,
             limits.max_metadata_bytes,
             true,
+            false,
             control,
             |native, path, face| {
                 if seen.insert((path.clone(), face.index)) {
@@ -811,6 +842,7 @@ impl Catalog {
         request: Option<GlyphFallback<'_>>,
         max_metadata_bytes: usize,
         allow_localized_aliases: bool,
+        lazy: bool,
         control: &dyn Checkpoint,
         mut visit: impl FnMut(
             &IDWriteFontFace,
@@ -912,7 +944,7 @@ impl Catalog {
         let required_alias = via_alias.then_some(name);
         let mut add_checked = |matched: MatchedFace| {
             control.check(stage)?;
-            if let Some((path, face)) = file_face(&matched, 1.0, request, required_alias) {
+            if let Some((path, face)) = file_face(&matched, 1.0, request, required_alias, lazy) {
                 let (weight, width, slant) = rendered_style(matched.native(), &face.variations);
                 let axis_tags = if preferred_axes.is_empty() {
                     Vec::new()
@@ -1123,7 +1155,8 @@ impl Catalog {
             // A partial mapping still proposes a face. Preflight and acceptance use the
             // entire original request, not just the range passed to DirectWrite.
             if let Some(native) = mapped.face
-                && let Some((path, face)) = file_face(&native, mapped.scale, Some(request), None)
+                && let Some((path, face)) =
+                    file_face(&native, mapped.scale, Some(request), None, false)
                 && let Some((candidate, presents_emoji)) = prepare(native.native(), path, face)?
             {
                 if emoji != presents_emoji {
@@ -1184,6 +1217,7 @@ impl Catalog {
                 &[],
                 Some(request),
                 FontLimits::default().max_metadata_bytes,
+                false,
                 false,
                 control,
                 |native, path, face| match prepare(native, path, face)? {
@@ -1912,12 +1946,17 @@ fn file_face(
     fallback_scale: f32,
     request: Option<GlyphFallback<'_>>,
     required_alias: Option<&str>,
+    lazy: bool,
 ) -> Option<(PathBuf, PlatformFace)> {
     if !fallback_scale.is_finite() || fallback_scale <= 0.0 {
         return None;
     }
     let face = matched.native();
-    let (path, last_write_time) = local_file_reference(face)?;
+    let (path, last_write_time, pathless) = match local_file_reference(face) {
+        Some((path, time)) => (path, time, None),
+        None if lazy => (PathBuf::new(), 0, Some(face.clone())),
+        None => return None,
+    };
     // A simulated match still references a real file member. Names and variation axes
     // come from that physical face. The renderer never receives synthetic style flags.
     let names = FontTable::read(face, b"name")?;
@@ -1943,7 +1982,7 @@ fn file_face(
     let hvar = hvar.as_ref().map(FontTable::bytes);
     let avar = FontTable::try_read(face, b"avar").ok()?;
     let avar = avar.as_ref().map(FontTable::bytes);
-    let dwrite_identity = Some(DwriteFileIdentity {
+    let dwrite_identity = (!lazy).then(|| DwriteFileIdentity {
         last_write_time,
         hmtx_len: hmtx.len(),
         hvar_len: hvar.map(<[u8]>::len),
@@ -1956,9 +1995,52 @@ fn file_face(
             .into(),
     });
     let (variations, fvar_digest) = variations(matched)?;
+    let location_identity = lazy.then(|| {
+        let digest = |data: &[u8]| (data.len(), Sha256::digest(data).into());
+        Arc::new(super::DwriteLocationIdentity {
+            last_write_time,
+            metrics: [Some(digest(hmtx)), hvar.map(digest), avar.map(digest)],
+            fvar: fvar_digest,
+        })
+    });
     Some((
         path,
         PlatformFace {
+            location_metadata: if lazy {
+                let (weight, width, style) = rendered_style(face, &variations);
+                let families = names
+                    .localized_families_bounded(
+                        0,
+                        FontLimits::default().max_metadata_bytes,
+                        None,
+                        Stage::Query,
+                    )
+                    .ok()?
+                    .0;
+                let monospaced = FontTable::read(face, b"post")
+                    .and_then(|post| sfnt::parse_post_header(post.bytes()))
+                    .is_some_and(|(_, mono)| mono);
+                let head = FontTable::read(face, b"head");
+                let os2 = FontTable::read(face, b"OS/2");
+                Some(Arc::new(FaceMetadata {
+                    families,
+                    post_script_name: physical_name(name_id::POST_SCRIPT_NAME),
+                    weight: Weight(weight.round().clamp(1.0, 1000.0) as u16),
+                    stretch: stretch_from_percentage(width),
+                    style,
+                    monospaced,
+                    classification: crate::coverage::classify_lightweight(
+                        head.as_ref().map(FontTable::bytes),
+                        os2.as_ref().map(FontTable::bytes),
+                        monospaced,
+                    ),
+                    variation_axes: fvar_axis_tags(face),
+                }))
+            } else {
+                None
+            },
+            pathless,
+            location_identity,
             index,
             family,
             post_script_name: physical_name(name_id::POST_SCRIPT_NAME),
@@ -2264,6 +2346,76 @@ fn covers_cluster(face: &IDWriteFontFace, request: GlyphFallback<'_>) -> bool {
             request.require_exact_variation,
         )
     })
+}
+
+/// Access a pathless face through its loader solely to discover table ranges.
+pub(crate) struct DirectoryStream(windows::Win32::Graphics::DirectWrite::IDWriteFontFileStream);
+
+impl DirectoryStream {
+    pub(crate) fn open(face: &IDWriteFontFace) -> Result<(Self, u64), FontError> {
+        let error = |err| failed("opening the DirectWrite font stream", err);
+        // SAFETY: the face owns the single file and the reference key lives through stream creation.
+        unsafe {
+            let mut count = 0;
+            face.GetFiles(&mut count, None).map_err(error)?;
+            if count != 1 {
+                return Err(FontError::Platform("expected one SFNT stream".into()));
+            }
+            let mut file = None;
+            face.GetFiles(&mut count, Some(&mut file)).map_err(error)?;
+            let file =
+                file.ok_or_else(|| FontError::Platform("missing DirectWrite file".into()))?;
+            let mut key = ptr::null_mut();
+            let mut len = 0;
+            file.GetReferenceKey(&mut key, &mut len).map_err(error)?;
+            let stream = file
+                .GetLoader()
+                .map_err(error)?
+                .CreateStreamFromKey(key, len)
+                .map_err(error)?;
+            let size = stream.GetFileSize().map_err(error)?;
+            Ok((Self(stream), size))
+        }
+    }
+
+    pub(crate) fn read(&self, offset: u64, dest: &mut [u8]) -> Result<(), FontError> {
+        if dest.is_empty() {
+            return Ok(());
+        }
+        let mut data = ptr::null_mut();
+        let mut context = ptr::null_mut();
+        // SAFETY: a successful lease covers the requested range until ReleaseFileFragment.
+        unsafe {
+            self.0
+                .ReadFileFragment(&mut data, offset, dest.len() as u64, &mut context)
+                .map_err(|err| failed("reading the DirectWrite directory", err))?;
+            if !data.is_null() {
+                ptr::copy_nonoverlapping(data.cast::<u8>(), dest.as_mut_ptr(), dest.len());
+            }
+            self.0.ReleaseFileFragment(context);
+        }
+        if data.is_null() {
+            return Err(FontError::Platform("missing DirectWrite fragment".into()));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn read_range(
+    face: &IDWriteFontFace,
+    tag: &[u8; 4],
+    start: usize,
+    dest: &mut [u8],
+) -> Result<(), FontError> {
+    let table = FontTable::try_read(face, tag)
+        .map_err(|err| failed("reading a DirectWrite table", err))?
+        .ok_or_else(|| FontError::Platform("missing DirectWrite table".into()))?;
+    let range = start
+        .checked_add(dest.len())
+        .and_then(|end| table.bytes().get(start..end))
+        .ok_or_else(|| FontError::Platform("truncated DirectWrite table".into()))?;
+    dest.copy_from_slice(range);
+    Ok(())
 }
 
 struct FontTable<'a> {

@@ -75,13 +75,6 @@ struct ExplicitFileSlot {
     owns_canonical_path: bool,
     input_bytes: usize,
     digest: Option<ContentDigest>,
-    #[cfg(any(
-        feature = "system-scan",
-        all(
-            feature = "platform-query",
-            any(target_os = "linux", target_os = "freebsd", target_os = "android")
-        )
-    ))]
     stamp: Option<FileStamp>,
     faces: Vec<ResolvedFace>,
     retained_blob: Option<FontData>,
@@ -212,6 +205,25 @@ impl std::fmt::Debug for Catalog {
 impl Catalog {
     pub fn builder() -> CatalogBuilder {
         CatalogBuilder::new()
+    }
+
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub(crate) fn location_file(&self, path: &Path) -> Option<(PathBuf, FileStamp)> {
+        let matches =
+            |slot: &ExplicitFileSlot| slot.raw_path == path || slot.canonical_path == path;
+        self.0
+            .explicit_sources
+            .iter()
+            .find_map(|source| match source {
+                ExplicitSourceEntry::File(slot) if matches(slot) => {
+                    slot.stamp.map(|stamp| (slot.canonical_path.clone(), stamp))
+                }
+                ExplicitSourceEntry::Directory { entries, .. } => entries
+                    .values()
+                    .find(|slot| matches(slot))
+                    .and_then(|slot| slot.stamp.map(|stamp| (slot.canonical_path.clone(), stamp))),
+                _ => None,
+            })
     }
 
     pub fn initial_faces(&self) -> &[ResolvedFace] {
@@ -738,17 +750,6 @@ impl Catalog {
                                             owns_canonical_path: true,
                                             input_bytes: 0,
                                             digest: None,
-                                            #[cfg(any(
-                                                feature = "system-scan",
-                                                all(
-                                                    feature = "platform-query",
-                                                    any(
-                                                        target_os = "linux",
-                                                        target_os = "freebsd",
-                                                        target_os = "android"
-                                                    )
-                                                )
-                                            ))]
                                             stamp: None,
                                             faces: Vec::new(),
                                             retained_blob: None,
@@ -806,17 +807,6 @@ impl Catalog {
                                 owns_canonical_path: true,
                                 input_bytes: 0,
                                 digest: None,
-                                #[cfg(any(
-                                    feature = "system-scan",
-                                    all(
-                                        feature = "platform-query",
-                                        any(
-                                            target_os = "linux",
-                                            target_os = "freebsd",
-                                            target_os = "android"
-                                        )
-                                    )
-                                ))]
                                 stamp: None,
                                 faces: Vec::new(),
                                 retained_blob: None,
@@ -3242,13 +3232,6 @@ impl<'a> Loader<'a> {
             owns_canonical_path: true,
             input_bytes: file_len,
             digest: Some(hash),
-            #[cfg(any(
-                feature = "system-scan",
-                all(
-                    feature = "platform-query",
-                    any(target_os = "linux", target_os = "freebsd", target_os = "android")
-                )
-            ))]
             stamp: stamp_opened,
             faces: outcome.published_faces,
             unretained_shadowed: retained_blob.is_none(),
@@ -3646,13 +3629,6 @@ fn parse_explicit_blob_into_catalog(
 struct ExplicitFileRead {
     canonical: PathBuf,
     data: FontData,
-    #[cfg(any(
-        feature = "system-scan",
-        all(
-            feature = "platform-query",
-            any(target_os = "linux", target_os = "freebsd", target_os = "android")
-        )
-    ))]
     stamp: Option<FileStamp>,
 }
 
@@ -3712,13 +3688,6 @@ fn read_explicit_file_bytes(
     Ok(ExplicitFileRead {
         canonical,
         data,
-        #[cfg(any(
-            feature = "system-scan",
-            all(
-                feature = "platform-query",
-                any(target_os = "linux", target_os = "freebsd", target_os = "android")
-            )
-        ))]
         stamp,
     })
 }
@@ -3872,16 +3841,7 @@ fn replay_explicit_file_slot(
             slot.owns_canonical_path = true;
             slot.input_bytes = loaded.data.as_bytes().len();
             slot.digest = Some(loaded.data.content_digest());
-            #[cfg(any(
-                feature = "system-scan",
-                all(
-                    feature = "platform-query",
-                    any(target_os = "linux", target_os = "freebsd", target_os = "android")
-                )
-            ))]
-            {
-                slot.stamp = loaded.stamp;
-            }
+            slot.stamp = loaded.stamp;
             reparse_blob = Some(loaded.data);
             refreshed_from_disk = true;
         } else {
@@ -3991,16 +3951,7 @@ fn replay_explicit_file_slot(
             slot.owns_canonical_path = true;
             slot.input_bytes = loaded.data.as_bytes().len();
             slot.digest = Some(loaded.data.content_digest());
-            #[cfg(any(
-                feature = "system-scan",
-                all(
-                    feature = "platform-query",
-                    any(target_os = "linux", target_os = "freebsd", target_os = "android")
-                )
-            ))]
-            {
-                slot.stamp = loaded.stamp;
-            }
+            slot.stamp = loaded.stamp;
             reparse_blob = Some(loaded.data);
             refreshed_from_disk = true;
         }
