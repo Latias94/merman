@@ -408,12 +408,14 @@ fn svg_only_overrides(value: &Value, options: &BindingOptions) -> Option<SvgOver
     for (key, value) in value.as_object()? {
         match key.as_str() {
             "version" => {}
+            "background" => overrides.background = Some(options.background),
             "svg" => {
                 let svg = options.svg.as_ref()?;
                 for key in value.as_object()?.keys() {
                     match key.as_str() {
                         "diagram_id" => overrides.diagram_id = Some(svg.diagram_id.clone()),
-                        "profile" => overrides.profile = Some(svg.profile.unwrap_or_default()),
+                        // A null profile inherits the artifact default (Parity when available).
+                        "profile" => overrides.profile = Some(svg.profile?),
                         _ => return None,
                     }
                 }
@@ -423,6 +425,7 @@ fn svg_only_overrides(value: &Value, options: &BindingOptions) -> Option<SvgOver
                 for key in value.as_object()?.keys() {
                     match key.as_str() {
                         "backend" => overrides.layout = Some(layout.backend),
+                        "prefer_shoal" => overrides.prefer_shoal = Some(layout.prefer_shoal),
                         _ => return None,
                     }
                 }
@@ -436,9 +439,14 @@ fn svg_only_overrides(value: &Value, options: &BindingOptions) -> Option<SvgOver
 #[cfg(any(feature = "svg-slim", feature = "ascii"))]
 impl BindingRequestOverlay {
     #[cfg(feature = "svg-slim")]
-    pub(crate) fn take_svg_overrides(&mut self) -> Option<SvgOverrides> {
+    pub(crate) fn take_svg_overrides(
+        &mut self,
+        defaults: &crate::render::RenderOperationConfig,
+    ) -> Option<SvgOverrides> {
         match self {
-            Self::Override { svg_overrides, .. } => svg_overrides.take(),
+            Self::Override { svg_overrides, .. } => svg_overrides.take().filter(|changes| {
+                changes.background.is_none() || defaults.can_override_background()
+            }),
             Self::Unchanged => None,
         }
     }

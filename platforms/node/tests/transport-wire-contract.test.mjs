@@ -16,6 +16,9 @@ import {
   assertUtf8Field,
   decodeWireResponse,
   encodeTransportJson,
+  encodeOperationOptions,
+  encodedOptionsText,
+  validateOperationOptionsJson,
   jsonStringFieldBytes,
   normalizeOperationSignal,
   parseTransportJsonText,
@@ -1599,4 +1602,16 @@ test("encodeIconPacks snapshots own data properties once without invoking access
     '[{"json":"{\\"prefix\\":\\"test\\",\\"icons\\":{}}","registrationName":"fleet"},{"json":"{}"}]',
   );
   assert.equal(getterCalls, 0);
+});
+
+test("only SDK-encoded options skip parsing, raw options still require valid JSON", context => {
+  const parse = context.mock.method(JSON, "parse");
+  const value = { layout: { prefer_shoal: false }, background: "red" };
+  const encoded = encodeOperationOptions(value);
+  assert.equal(encodedOptionsText(encoded), JSON.stringify(value));
+  assert.equal(encodedOptionsText(new Proxy(encoded, {})), undefined);
+  assert.equal(parse.mock.callCount(), 0);
+  assert.throws(() => validateOperationOptionsJson('{"layout":}'), MermanInvalidTransportError);
+  validateOperationOptionsJson(encodedOptionsText(encoded));
+  assert.ok(parse.mock.callCount() > 0);
 });

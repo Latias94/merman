@@ -521,7 +521,16 @@ export type HostTextMeasurerPreparedSourceOutputOptions = Omit<PreparedSourceOut
 export type PreparedSourceDrawListOptions = PreparedSourceOutputOptions & DrawListOptionFields;
 export type HostTextMeasurerPreparedSourceDrawListOptions = HostTextMeasurerPreparedSourceOutputOptions & DrawListOptionFields;
 
+/** Layout settings that can change after parsing. */
+export type PreparedLayoutOptions = Omit<LayoutOptions, "backend"> & { backend?: never };
+export type PreparedOutputOptions = Omit<PreparedSourceOutputOptions, "layout"> & { layout?: PreparedLayoutOptions };
+
 export interface BrowserPreparedSource {
+  renderSvg(options?: PreparedOutputOptions | string): string;
+  renderSvgResult(options?: PreparedOutputOptions | string): SvgRenderResult;
+  layoutJson(options?: PreparedOutputOptions | string): string;
+  drawListJson(options?: PreparedOutputOptions & DrawListOptionFields | string): string;
+  edgeGeometryJson(options?: PreparedOutputOptions | string): string;
   renderSvg(options?: PreparedSourceOutputOptions | string): string;
   renderSvgResult(options?: PreparedSourceOutputOptions | string): SvgRenderResult;
   layoutJson(options?: PreparedSourceOutputOptions | string): string;

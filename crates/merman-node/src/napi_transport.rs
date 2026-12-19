@@ -1,5 +1,5 @@
 use merman_bindings_core::{
-    BindingEngine, BindingEngineServices, BindingError, BindingPreparedSource, DirectSvgRequest,
+    BindingEngine, BindingEngineServices, BindingError, BoundPreparedSource, DirectSvgRequest,
     LayoutBackendOption, OperationControl,
 };
 use napi::{
@@ -383,14 +383,11 @@ impl NativeEngine {
     pub fn prepare_source(&self, source: JsString<'_>) -> napi::Result<NativePreparedSource> {
         let engine = self.engine()?;
         let source = read_svg_source(source)?;
-        let prepared = wire::prepare_source(engine, &source).map_err(napi_binding_error)?;
-        let services = self
-            .services
-            .as_ref()
-            .expect("open engine services")
-            .clone();
+        let services = self.services.as_ref().expect("open engine services");
+        let prepared =
+            wire::prepare_source(engine, &source, services).map_err(napi_binding_error)?;
         Ok(NativePreparedSource {
-            prepared: Some((prepared, services)),
+            prepared: Some(prepared),
         })
     }
 
@@ -512,12 +509,7 @@ impl TypedSvgInput {
             "layered" => Some(LayoutBackendOption::Layered),
             _ => None,
         })?;
-        let profile = read_svg_enum(profile, "svg.profile", |value| match value {
-            "parity" => Some("parity"),
-            "compact" => Some("compact"),
-            "auto" => Some("auto"),
-            _ => None,
-        })?;
+        let profile = read_svg_profile(profile)?;
         Ok(Self {
             source,
             diagram_id,
@@ -545,6 +537,15 @@ impl TypedSvgInput {
             control,
         )
     }
+}
+
+fn read_svg_profile(profile: Option<JsString<'_>>) -> napi::Result<Option<&'static str>> {
+    read_svg_enum(profile, "svg.profile", |value| match value {
+        "parity" => Some("parity"),
+        "compact" => Some("compact"),
+        "auto" => Some("auto"),
+        _ => None,
+    })
 }
 
 fn read_svg_enum<T>(
@@ -578,23 +579,45 @@ fn read_typed_timeout(timeout: Option<f64>) -> napi::Result<Option<u32>> {
 
 #[napi]
 pub struct NativePreparedSource {
-    prepared: Option<(BindingPreparedSource, BindingEngineServices)>,
+    prepared: Option<BoundPreparedSource>,
 }
 
 impl NativePreparedSource {
+    fn render_typed(
+        &self,
+        diagram_id: Option<JsString<'_>>,
+        timeout_ms: Option<f64>,
+        profile: Option<JsString<'_>>,
+    ) -> napi::Result<Result<String, BindingError>> {
+        let prepared = self
+            .prepared
+            .as_ref()
+            .ok_or_else(|| napi_binding_error(wire::disposed_error()))?;
+        let timeout_ms = read_typed_timeout(timeout_ms)?;
+        let (_, limit) = wire::direct_svg_field_limits();
+        let id = diagram_id
+            .map(|value| read_svg_text(value, "operation request diagramId", limit))
+            .transpose()?;
+        Ok(wire::render_prepared_svg_typed(
+            prepared,
+            id.as_deref(),
+            read_svg_profile(profile)?,
+            timeout_ms,
+        ))
+    }
+
     fn render(
         &self,
         options_json: Option<JsString<'_>>,
         timeout_ms: Option<u32>,
     ) -> napi::Result<Result<String, BindingError>> {
-        let (prepared, services) = self
+        let prepared = self
             .prepared
             .as_ref()
             .ok_or_else(|| napi_binding_error(wire::disposed_error()))?;
         let options_json = read_svg_options(options_json)?;
         Ok(wire::render_prepared_svg(
             prepared,
-            services,
             options_json.as_deref(),
             timeout_ms,
         ))
@@ -603,6 +626,30 @@ impl NativePreparedSource {
 
 #[napi]
 impl NativePreparedSource {
+    #[napi(js_name = "renderSvgTypedSync")]
+    pub fn render_svg_typed_sync(
+        &self,
+        diagram_id: Option<JsString<'_>>,
+        timeout_ms: Option<f64>,
+        profile: Option<JsString<'_>>,
+    ) -> napi::Result<SvgResult<String>> {
+        Ok(svg_result(
+            self.render_typed(diagram_id, timeout_ms, profile)?,
+        ))
+    }
+
+    #[napi(js_name = "renderSvgBufferTypedSync")]
+    pub fn render_svg_buffer_typed_sync(
+        &self,
+        diagram_id: Option<JsString<'_>>,
+        timeout_ms: Option<f64>,
+        profile: Option<JsString<'_>>,
+    ) -> napi::Result<SvgResult<Buffer>> {
+        Ok(svg_buffer(
+            self.render_typed(diagram_id, timeout_ms, profile)?,
+        ))
+    }
+
     #[napi(js_name = "renderSvgSync")]
     pub fn render_svg_sync(
         &self,

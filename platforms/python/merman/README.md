@@ -96,11 +96,14 @@ from merman import Merman, svg_options_json
 
 options = svg_options_json(
     profile="auto",
-    layout_backend="dagre",
     base_options_json='{"svg":{"diagram_id":"preview"}}',
 )
 svg = Merman().render_svg("flowchart LR\nA --> B", options)
 ```
+
+For mixed families, leave the backend unset. To disable the Shoal preference or request
+legacy behavior, use `svg_options_json(profile="auto", prefer_shoal=False, compatibility="mermaid-12")`.
+Reserve `layout_backend="shoal"` for families that support it.
 
 The helper accepts `"parity"`, `"compact"`, and `"auto"`. The standard wheel uses Parity with
 `"auto"`. Compact and Shoal require builds with `native-compact` and `layout-shoal`, respectively.

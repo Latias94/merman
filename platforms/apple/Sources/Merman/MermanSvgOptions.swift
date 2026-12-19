@@ -27,15 +27,34 @@ public struct MermanSvgOptions: Sendable {
         self.layoutBackend = layoutBackend
     }
 
+    public private(set) var preferShoal: Bool?
+    public private(set) var compatibility: String?
+
+    public static func mixedFamily(preferShoal: Bool? = nil, compatibility: String? = nil) -> Self {
+        configured(profile: .auto, preferShoal: preferShoal, compatibility: compatibility)
+    }
+
+    public static func configured(
+        profile: MermanSvgProfile? = nil, layoutBackend: MermanLayoutBackend? = nil,
+        preferShoal: Bool? = nil, compatibility: String? = nil
+    ) -> Self {
+        var options = Self(profile: profile, layoutBackend: layoutBackend)
+        options.preferShoal = preferShoal
+        options.compatibility = compatibility
+        return options
+    }
+
     /// Encodes Options JSON v4, omitting unset groups so engine defaults apply.
     public func optionsJson() throws -> String {
         var options: [String: Any] = ["version": 4]
         if let profile {
             options["svg"] = ["profile": profile.rawValue]
         }
-        if let layoutBackend {
-            options["layout"] = ["backend": layoutBackend.rawValue]
-        }
+        var layout: [String: Any] = [:]
+        if let layoutBackend { layout["backend"] = layoutBackend.rawValue }
+        if let preferShoal { layout["prefer_shoal"] = preferShoal }
+        if !layout.isEmpty { options["layout"] = layout }
+        if let compatibility { options["compatibility"] = compatibility }
         return String(decoding: try JSONSerialization.data(withJSONObject: options), as: UTF8.self)
     }
 }

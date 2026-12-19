@@ -829,7 +829,7 @@ async function main() {
       !/^[1-9]\d*$/u.test(values.samples) || !Number.isSafeInteger(samples) ||
       !["warmup-calls", "warmup-ms", "warmup-min-calls"].every((key) => /^\d+$/u.test(values[key]) && Number.isSafeInteger(Number(values[key]))) ||
       !(timeoutSeconds > 0 && timeoutSeconds * 1000 <= 2_147_483_647)) {
-    throw new Error(`Usage: node tools/bench/collectors/node_runner.mjs --plan FILE --engine ${Object.keys(products).join("|")} [--module ENTRY] [--variant-label LABEL [--options-json JSON | --direct-id] [--site-layout dagre|elk|shoal|tidy-tree|cytoscape]] [--merman-api string|buffer|prepared] [--mermaid-output-mode default|no-css-vars|no-css-vars-no-ast] [--warmup-min-calls N] [--samples N] [--warmup-calls N] [--warmup-ms N] [--timeout-seconds N] [--drawing-dir DIR [--all-drawings]]\nPass --options-json={} or --direct-id to match the plan IDs in a named Merman variant. With neither flag, a named Merman variant collects a no-options diagnostic without a timing ratio.\nWarmup stops after ${DEFAULT_WARMUP.max_calls} calls or ${DEFAULT_WARMUP.max_ms} ms by default, whichever comes first. Set either limit to 0 to skip warmup.`);
+    throw new Error(`Usage: node tools/bench/collectors/node_runner.mjs --plan FILE --engine ${Object.keys(products).join("|")} [--module ENTRY] [--variant-label LABEL [--options-json JSON | --direct-id] [--engine-options-json JSON] [--site-layout dagre|elk|shoal|tidy-tree|cytoscape]] [--merman-api string|buffer|prepared] [--mermaid-output-mode default|no-css-vars|no-css-vars-no-ast] [--warmup-min-calls N] [--samples N] [--warmup-calls N] [--warmup-ms N] [--timeout-seconds N] [--drawing-dir DIR [--all-drawings]]\nPass --options-json={} or --direct-id to match the plan IDs in a named Merman variant. With neither flag, a named Merman variant collects a no-options diagnostic without a timing ratio.\nWarmup stops after ${DEFAULT_WARMUP.max_calls} calls or ${DEFAULT_WARMUP.max_ms} ms by default, whichever comes first. Set either limit to 0 to skip warmup.`);
   }
   if (values["all-drawings"] && !values["drawing-dir"]) throw new Error("--all-drawings requires --drawing-dir");
   const label = values["variant-label"] ?? (values["merman-api"] ? "merman-" + values["merman-api"] : undefined);
@@ -851,6 +851,11 @@ async function main() {
     const parsedEngine = JSON.parse(engineOptionsJson);
     if (parsedEngine === null || typeof parsedEngine !== "object" || Array.isArray(parsedEngine)) {
       throw new Error("--engine-options-json requires a JSON object");
+    }
+    const site = parsedEngine.site_config;
+    if (siteLayout !== undefined && site !== undefined &&
+        (site === null || typeof site !== "object" || Array.isArray(site) || Object.hasOwn(site, "layout"))) {
+      throw new Error("--site-layout conflicts with --engine-options-json site_config.layout");
     }
   }
   if (directId && (label === undefined || values.engine !== "merman" || optionsJson !== undefined)) {

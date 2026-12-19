@@ -1181,3 +1181,27 @@ test("minimum warmup calls survive a slow first call", async () => {
   assert.equal(result.cold_batch.results[0].output_bytes, Buffer.byteLength("<svg><text>夜</text></svg>"));
   assert.equal(result.cold_batch.results[0].status, "ok");
 });
+
+test("constructor options retain exact text and reject ambiguous site layouts before loading", t => {
+  const dir = project(t);
+  plan(dir, [{ id: "doc", requests: [request("source", "case")] }]);
+  const named = ["--variant-label", "constructor"];
+  for (const [engine, args, message] of [
+    ["merman", ["--engine-options-json={}"], /requires a Merman variant/],
+    ["pele", [...named, "--engine-options-json={}"], /requires a Merman variant/],
+    ["merman", [...named, "--engine-options-json=[]"], /requires a JSON object/],
+    ["merman", [...named, "--engine-options-json=null"], /requires a JSON object/],
+    ["merman", [...named, '--engine-options-json={"site_config":{"layout":"shoal"}}', "--site-layout=dagre"], /conflicts/],
+  ]) {
+    const { report, status } = run(dir, engine, args);
+    assert.notEqual(status, 0);
+    assert.match(report.error, message);
+  }
+  const text = ' { "svg": {"profile":"auto"}, "site_config": {"look":"classic"} } ';
+  install(dir, "@mermanjs/node", drawModule.replace("function createNodeEngine() {", `function createNodeEngine({ bindingOptions }) {
+    if (bindingOptions.svg.profile !== "auto" || bindingOptions.site_config.look !== "classic") throw Error("missing defaults");`));
+  const { status, report, stderr } = run(dir, "merman", [...named, "--engine-options-json=" + text, "--options-json={}", "--warmup-calls=0"]);
+  assert.equal(status, 0, stderr);
+  assert.equal(report.variant.engine_options_json, text);
+  assert.equal(report.diagram_id_mode, "plan");
+});

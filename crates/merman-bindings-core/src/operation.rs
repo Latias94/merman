@@ -463,12 +463,7 @@ impl BindingOperationExecution {
 
     #[cfg(feature = "svg-slim")]
     fn into_svg_text(self) -> Result<String, BindingError> {
-        match self.output.data {
-            BindingOperationData::Svg(svg) => Ok(svg),
-            BindingOperationData::Bytes(_) => Err(BindingError::internal(
-                "SVG execution did not produce SVG text",
-            )),
-        }
+        self.output.into_svg_text()
     }
 
     fn into_result(
@@ -927,6 +922,16 @@ impl BindingOperationMetadata {
 }
 
 impl BindingOperationOutput {
+    #[cfg(feature = "svg-slim")]
+    pub(crate) fn into_svg_text(self) -> Result<String, BindingError> {
+        match self.data {
+            BindingOperationData::Svg(svg) => Ok(svg),
+            BindingOperationData::Bytes(_) => Err(BindingError::internal(
+                "SVG execution did not produce SVG text",
+            )),
+        }
+    }
+
     #[cfg(feature = "svg-slim")]
     pub(crate) fn with_svg_profile(mut self, profile: merman::svg::SvgOutputProfile) -> Self {
         self.details.svg_profile = Some(match profile {

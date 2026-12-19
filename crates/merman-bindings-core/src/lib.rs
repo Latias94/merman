@@ -80,7 +80,7 @@ pub use common::{
 pub use compact::CompactSvgRenderer;
 pub use engine::BindingEngine;
 #[cfg(feature = "svg-slim")]
-pub use engine::BindingPreparedSource;
+pub use engine::{BindingPreparedSource, BoundPreparedSource};
 #[doc(hidden)]
 pub use lifecycle::BindingEngineSlot;
 pub use lifecycle::{

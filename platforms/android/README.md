@@ -140,13 +140,16 @@ val svg = Merman.renderSvg(
 
 ```kotlin
 import io.merman.Merman
-import io.merman.MermanLayoutBackend
 import io.merman.MermanSvgOptions
-import io.merman.MermanSvgProfile
 
-val options = MermanSvgOptions(profile = MermanSvgProfile.AUTO, layoutBackend = MermanLayoutBackend.DAGRE)
+val options = MermanSvgOptions.mixedFamily()
 val svg = Merman.renderSvg("flowchart LR\nA --> B", optionsJson = options.toOptionsJson())
 ```
+
+Use `mixedFamily()` for varied diagrams. It selects automatic SVG production and leaves
+layout selection to each family. Both `mixedFamily` and `configured` accept `preferShoal`
+and `compatibility` (for example, `"mermaid-12"`). Use `configured` with an explicit
+`layoutBackend` only when the diagram family supports it.
 
 The profile choices are `PARITY`, `COMPACT`, and `AUTO`. The standard AAR uses Parity with `AUTO`.
 Compact and Shoal require builds with `native-compact` and `layout-shoal`, respectively.

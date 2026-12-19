@@ -140,7 +140,23 @@ impl BindingPreparedSource {
             operation.key() == crate::OperationKey::Svg && self.defaults.outlines(),
         )?;
         overlay.validate_prepared_output()?;
-        let config = match overlay {
+        let config = self.output_config(overlay, services)?;
+        config.validate_svg_outlines(operation.key(), &self.artifact)?;
+        let output = config
+            .materialize(services, &self.artifact)
+            .render_prepared_output(&self.source, operation.key(), control.clone(), metadata)?;
+        control
+            .checkpoint_at(OperationPhase::Postprocess)
+            .map_err(BindingError::cancelled)?;
+        Ok(output)
+    }
+
+    fn output_config(
+        &self,
+        overlay: common::BindingRequestOverlay,
+        services: &BindingEngineServices,
+    ) -> Result<RenderOperationConfig, BindingError> {
+        Ok(match overlay {
             common::BindingRequestOverlay::Unchanged => {
                 // Validate the selector against each request's services without recompiling defaults.
                 services.validate_options(&self.default_options)?;
@@ -157,14 +173,126 @@ impl BindingPreparedSource {
                     theme,
                 )?
             }
-        };
-        config.validate_svg_outlines(operation.key(), &self.artifact)?;
-        let output = config
-            .materialize(services, &self.artifact)
-            .render_prepared_output(&self.source, operation.key(), control.clone(), metadata)?;
+        })
+    }
+
+    /// Binds a transport handle to one immutable set of host services.
+    #[doc(hidden)]
+    pub fn bind_services(
+        self,
+        services: BindingEngineServices,
+    ) -> Result<BoundPreparedSource, BindingError> {
+        self.artifact.validate_engine_services(&services)?;
+        services.validate_options(&self.default_options)?;
+        let renderer = self.defaults.clone().materialize(&services, &self.artifact);
+        Ok(BoundPreparedSource {
+            prepared: self,
+            services,
+            renderer,
+        })
+    }
+}
+
+/// Transport-local renderer. Unbound callers can still vary services per request.
+#[doc(hidden)]
+pub struct BoundPreparedSource {
+    prepared: BindingPreparedSource,
+    services: BindingEngineServices,
+    renderer: crate::render::CachedRenderEngine,
+}
+
+impl BoundPreparedSource {
+    pub fn render_svg_text(
+        &self,
+        options: &[u8],
+        control: OperationControl,
+    ) -> Result<String, BindingError> {
+        let prepared = &self.prepared;
+        let control = control.child();
+        control
+            .checkpoint_at(OperationPhase::Admission)
+            .map_err(BindingError::cancelled)?;
+        let operation = BindingOperationKind::from_id("svg")?;
+        let mut overlay = common::parse_request_overlay_for_artifact(
+            common::BindingRequestOptions::Raw(options),
+            operation.resource_scope(),
+            &prepared.artifact,
+            prepared.defaults.outlines(),
+        )?;
+        overlay.validate_prepared_output()?;
+        if matches!(overlay, common::BindingRequestOverlay::Unchanged) {
+            return self.render(None, control);
+        }
+        if let Some(changes) = overlay.take_svg_overrides(&prepared.defaults) {
+            return self.render(Some(changes), control);
+        }
+        let config = prepared.output_config(overlay, &self.services)?;
+        config.validate_svg_outlines(operation.key(), &prepared.artifact)?;
+        let svg = config
+            .materialize(&self.services, &prepared.artifact)
+            .render_prepared_svg(&prepared.source, control.clone(), None)?;
         control
             .checkpoint_at(OperationPhase::Postprocess)
             .map_err(BindingError::cancelled)?;
-        Ok(output)
+        Ok(svg)
+    }
+
+    pub fn render_svg_typed(
+        &self,
+        diagram_id: Option<&str>,
+        profile: Option<&str>,
+        control: OperationControl,
+    ) -> Result<String, BindingError> {
+        let control = control.child();
+        control
+            .checkpoint_at(OperationPhase::Admission)
+            .map_err(BindingError::cancelled)?;
+        let profile = profile
+            .map(crate::svg_options::SvgOutputProfileSelection::from_id)
+            .transpose()?;
+        crate::DirectSvgRequest {
+            diagram_id,
+            ..Default::default()
+        }
+        .validate_options_budget(profile)?;
+        if diagram_id.is_some() || profile.is_some() {
+            common::require_option_group(
+                &self.prepared.artifact,
+                crate::BindingOptionGroupKey::Svg,
+            )?;
+        }
+        self.render(
+            Some(crate::svg_options::SvgOverrides {
+                diagram_id: diagram_id.map(|id| Some(id.to_owned())),
+                profile,
+                ..Default::default()
+            }),
+            control,
+        )
+    }
+
+    fn render(
+        &self,
+        changes: Option<crate::svg_options::SvgOverrides>,
+        control: OperationControl,
+    ) -> Result<String, BindingError> {
+        let prepared = &self.prepared;
+        let changes = changes
+            .map(|changes| {
+                prepared
+                    .defaults
+                    .validate_overrides(changes, &prepared.artifact)
+            })
+            .transpose()?;
+        prepared
+            .defaults
+            .validate_svg_outlines(crate::OperationKey::Svg, &prepared.artifact)?;
+        let svg = self
+            .renderer
+            .render_prepared_svg(&prepared.source, control.clone(), changes)?;
+        control
+            .checkpoint_at(OperationPhase::Postprocess)
+            .map_err(BindingError::cancelled)?;
+        Ok(svg)
     }
 }
