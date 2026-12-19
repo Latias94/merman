@@ -14,14 +14,21 @@ from unittest import mock
 from scripts import release_registry_dependents as release
 
 
-def resolution(candidate: Path, version: str, *, selected="candidate", dependent_version="0.7.0"):
+def resolution(
+    candidate: Path,
+    version: str,
+    *,
+    selected="candidate",
+    dependent_version="0.7.0",
+    old_version="0.12.8",
+):
     return json.dumps({
         "packages": [
             {"id": "consumer", "name": "merman-render", "version": dependent_version},
             {"id": "adapter", "name": "adapter"},
             {"id": "candidate", "name": "roughr-merman", "version": version,
              "source": None, "manifest_path": str(candidate / "Cargo.toml")},
-            {"id": "old", "name": "roughr-merman", "version": "0.12.8", "source": "registry+crates.io"},
+            {"id": "old", "name": "roughr-merman", "version": old_version, "source": "registry+crates.io"},
         ],
         "resolve": {"root": "root", "nodes": [
             {"id": "root", "dependencies": ["consumer", "candidate"]},
@@ -149,6 +156,35 @@ class RegistryDependentTests(unittest.TestCase):
                     data, release.PackageSpec("roughr-merman", "0.13.0"),
                     release.PackageSpec("merman-render", "0.7.0"), candidate, allow_incompatible=True,
                 )
+
+    def test_same_semver_line_registry_version_fails_even_with_opt_out(self) -> None:
+        candidate = Path.cwd() / "candidate"
+        for candidate_ver, registry_ver in (
+            ("0.13.1", "0.13.0"),
+            ("0.13.0", "0.13.0-alpha.1"),
+            ("1.2.0", "1.1.0"),
+            ("0.0.1", "0.0.1"),
+        ):
+            data = resolution(candidate, candidate_ver, selected="old", old_version=registry_ver)
+            with self.subTest(candidate=candidate_ver, registry=registry_ver), self.assertRaises(
+                release.RegistryDependentError
+            ):
+                release.candidate_selected(
+                    data,
+                    release.PackageSpec("roughr-merman", candidate_ver),
+                    release.PackageSpec("merman-render", "0.13.1"),
+                    candidate,
+                    allow_incompatible=True,
+                )
+
+    def test_semver_compat_line_rules(self) -> None:
+        self.assertEqual(release.semver_compat_line("0.12.8"), (0, 12))
+        self.assertEqual(release.semver_compat_line("0.13.0"), (0, 13))
+        self.assertEqual(release.semver_compat_line("0.13.1"), (0, 13))
+        self.assertEqual(release.semver_compat_line("0.13.0-alpha.2+build"), (0, 13))
+        self.assertEqual(release.semver_compat_line("0.0.2"), (0, 0, 2))
+        self.assertEqual(release.semver_compat_line("1.4.9"), (1,))
+        self.assertEqual(release.semver_compat_line("2.0.0"), (2,))
 
     def test_verify_rejects_candidate_version_drift(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

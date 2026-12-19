@@ -129,6 +129,18 @@ def run_cargo_check(command: list[str], *, cwd: Path, env: dict[str, str]) -> su
     )
 
 
+def semver_compat_line(version: str) -> tuple[int, ...]:
+    """Return Cargo's caret compatibility line for a canonical SemVer version."""
+    core, _, _build = version.partition("+")
+    base, _, _pre = core.partition("-")
+    major, minor, patch = (int(part) for part in base.split("."))
+    if major > 0:
+        return (major,)
+    if minor > 0:
+        return (0, minor)
+    return (0, 0, patch)
+
+
 def candidate_selected(
     metadata: str,
     dependency: PackageSpec,
@@ -177,7 +189,11 @@ def candidate_selected(
     )
     if registry_versions:
         message += f" (resolved registry versions: {', '.join(sorted(registry_versions))})"
-    if allow_incompatible and registry_versions and dependency.version not in registry_versions:
+    candidate_line = semver_compat_line(dependency.version)
+    all_registry_incompatible = bool(registry_versions) and all(
+        semver_compat_line(version) != candidate_line for version in registry_versions
+    )
+    if allow_incompatible and all_registry_incompatible:
         print(f"SKIPPED {message}", file=os.sys.stderr)
         return False
     raise RegistryDependentError(message)
@@ -290,7 +306,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--allow-incompatible-published-dependents",
         action="store_true",
-        help="explicitly skip a candidate lane that only resolves other registry versions",
+        help=(
+            "explicitly skip a candidate lane when every resolved registry version "
+            "lies on a different Cargo SemVer compatibility line"
+        ),
     )
     parser.add_argument("--repo-root", type=Path, default=ROOT, help=argparse.SUPPRESS)
     return parser.parse_args(argv)

@@ -185,6 +185,7 @@ jobs:
           python3 scripts/release_registry_dependents.py \
             --dependency "$PACKAGE=$VERSION" \
             --candidate-path crates/roughr \
+            --allow-incompatible-published-dependents \
             --dependent "merman-render=$STABLE_DEPENDENT_VERSION" \
             --dependent "merman-render=$PRERELEASE_DEPENDENT_VERSION"
 
