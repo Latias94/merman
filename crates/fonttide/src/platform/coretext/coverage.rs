@@ -19,11 +19,10 @@ pub(super) fn has_minimum_tables(
     else {
         return Ok(false);
     };
-    Ok(ttf_parser::head::Table::parse(head).is_some()
-        && ttf_parser::hhea::Table::parse(hhea).is_some()
-        && ttf_parser::maxp::Table::parse(maxp).is_some()
-        && ttf_parser::cmap::Table::parse(cmap)
-            .is_some_and(|cmap| cmap.subtables.into_iter().next().is_some()))
+    Ok(crate::sfnt::parse_head_valid(head)
+        && crate::sfnt::parse_hhea_metrics_count(hhea).is_some()
+        && crate::sfnt::parse_maxp_glyph_count(maxp).is_some()
+        && crate::sfnt::cmap_has_any_subtable(cmap))
 }
 
 /// Check the portable maps before copying the tables needed for cluster shaping.
@@ -64,10 +63,10 @@ pub(super) fn check(
     let Some(request) = fallback else {
         return Ok(true);
     };
-    let Some(glyphs) = ttf_parser::maxp::Table::parse(maxp) else {
+    let Some(glyphs) = crate::sfnt::parse_maxp_glyph_count(maxp) else {
         return Ok(false);
     };
-    let glyph_count = glyphs.number_of_glyphs.get();
+    let glyph_count = glyphs.get();
     if !cluster::cmap_may_cover_with_os2(
         cmap,
         os2.as_deref().map(table_bytes),

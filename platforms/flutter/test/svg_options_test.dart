@@ -4,6 +4,31 @@ import 'package:merman/merman.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('mixed family requests keep the layout optional', () {
+    expect(jsonDecode(const MermanSvgOptions.mixedFamily().toOptionsJson()), {
+      'version': 4,
+      'svg': {'profile': 'auto'},
+    });
+    const legacy = MermanSvgOptions.mixedFamily(
+      preferShoal: false,
+      compatibility: 'mermaid-12',
+    );
+    expect(jsonDecode(legacy.toOptionsJson()), {
+      'version': 4,
+      'svg': {'profile': 'auto'},
+      'layout': {'prefer_shoal': false},
+      'compatibility': 'mermaid-12',
+    });
+    const request = MermanSvgOptions.configured(
+      layoutBackend: MermanLayoutBackend.dagre,
+      preferShoal: true,
+    );
+    expect(jsonDecode(request.toOptionsJson())['layout'], {
+      'backend': 'dagre',
+      'prefer_shoal': true,
+    });
+  });
+
   test('SVG options emit only the supplied v4 groups', () {
     expect(jsonDecode(const MermanSvgOptions().toOptionsJson()), {
       'version': 4,

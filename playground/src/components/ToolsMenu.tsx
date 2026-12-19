@@ -1,6 +1,6 @@
 import { lazy, useCallback, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Braces, Columns2, Gauge, MoveHorizontal, Settings2, Wrench } from "lucide-react";
+import { Braces, ChevronDown, Columns2, Gauge, MoveHorizontal, Settings2, Wrench } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 
 import { Button } from "@/components/ui/button";
@@ -24,6 +24,9 @@ import {
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { LazyFeatureBoundary } from "./LazyFeatureBoundary";
+import {
+  COMPATIBILITY_MODES, isCompatibility, isShoalPreference, SHOAL_PREFERENCES,
+} from "@/src/lib/workspace-snapshot";
 import { pauseRenderCoordinator } from "@/src/runtime/render-coordinator-browser";
 import { CANONICAL_RENDER_VIEWPORT, isPositiveCssWidth } from "@/src/runtime/render-viewport";
 import { selectVisibleRenderBatch, useRenderCoordinator } from "@/src/runtime/use-render-coordinator";
@@ -33,13 +36,9 @@ const BenchWorkbench = lazy(() => import("./BenchWorkbench").then((module) => ({
   default: module.BenchWorkbench,
 })));
 
-export function ToolsMenu() {
+export function ToolsMenu({ compact }: { compact: boolean }) {
   const { t } = useTranslation();
-  const { previewMode, textMeasurementMode, setTextMeasurementMode } = useAppStore(useShallow((state) => ({
-    previewMode: state.previewMode,
-    textMeasurementMode: state.textMeasurementMode,
-    setTextMeasurementMode: state.setTextMeasurementMode,
-  })));
+  const previewMode = useAppStore((state) => state.previewMode);
   const [activated, setActivated] = useState(false);
   const [benchOpen, setBenchOpen] = useState(false);
   const [fitWidthOpen, setFitWidthOpen] = useState(false);
@@ -99,19 +98,7 @@ export function ToolsMenu() {
           </DropdownMenuItem>
         )}
         <DropdownMenuSeparator />
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger><Settings2 className="size-4" />{t("workbench.tools.advancedRendering")}</DropdownMenuSubTrigger>
-          <DropdownMenuSubContent className="max-w-[calc(100vw-1rem)]">
-            <DropdownMenuLabel>{t("toolbar.textMeasurement")}</DropdownMenuLabel>
-            <DropdownMenuRadioGroup value={textMeasurementMode} onValueChange={(value) => {
-              if (value === "browser" || value === "headless") setTextMeasurementMode(value);
-            }}>
-              {(["browser", "headless"] as const).map((mode) => <DropdownMenuRadioItem key={mode} value={mode}>
-                {t(`textMeasurement.${mode}`)}
-              </DropdownMenuRadioItem>)}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
+        <RenderingMenu compact={compact} />
       </DropdownMenuContent>
     </DropdownMenu>
 
@@ -127,6 +114,75 @@ export function ToolsMenu() {
       onClose={() => setFitWidthOpen(false)}
       restoreFocus={restoreFocus}
     />}
+  </>;
+}
+
+function RenderingMenu({ compact }: { compact: boolean }) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const label = <><Settings2 className="size-4" />{t("workbench.tools.advancedRendering")}</>;
+  if (compact) {
+    return <>
+      <DropdownMenuItem aria-expanded={expanded} onSelect={(event) => {
+        event.preventDefault();
+        setExpanded(!expanded);
+      }}>
+        {label}
+        <ChevronDown className={expanded ? "ml-auto rotate-180" : "ml-auto"} />
+      </DropdownMenuItem>
+      {expanded && <RenderingOptions />}
+    </>;
+  }
+  return <DropdownMenuSub>
+    <DropdownMenuSubTrigger>{label}</DropdownMenuSubTrigger>
+    <DropdownMenuSubContent className="max-h-(--radix-dropdown-menu-content-available-height) overflow-y-auto">
+      <RenderingOptions />
+    </DropdownMenuSubContent>
+  </DropdownMenuSub>;
+}
+
+function RenderingOptions() {
+  const { t } = useTranslation();
+  const {
+    compatibility, setCompatibility, preferShoal, setPreferShoal,
+    textMeasurementMode, setTextMeasurementMode,
+  } = useAppStore(useShallow((state) => ({
+    compatibility: state.compatibility,
+    setCompatibility: state.setCompatibility,
+    preferShoal: state.preferShoal,
+    setPreferShoal: state.setPreferShoal,
+    textMeasurementMode: state.textMeasurementMode,
+    setTextMeasurementMode: state.setTextMeasurementMode,
+  })));
+  return <>
+    <DropdownMenuLabel>{t("toolbar.compatibility")}</DropdownMenuLabel>
+    <DropdownMenuRadioGroup aria-label={t("toolbar.compatibility")} value={compatibility}
+      onValueChange={(value) => {
+        if (isCompatibility(value)) setCompatibility(value);
+      }}>
+      {COMPATIBILITY_MODES.map((mode) => <DropdownMenuRadioItem key={mode} value={mode}>
+        {t(`compatibility.${mode}`)}
+      </DropdownMenuRadioItem>)}
+    </DropdownMenuRadioGroup>
+    <DropdownMenuSeparator />
+    <DropdownMenuLabel>{t("toolbar.preferShoal")}</DropdownMenuLabel>
+    <DropdownMenuRadioGroup aria-label={t("toolbar.preferShoal")} value={preferShoal}
+      onValueChange={(value) => {
+        if (isShoalPreference(value)) setPreferShoal(value);
+      }}>
+      {SHOAL_PREFERENCES.map((preference) => <DropdownMenuRadioItem key={preference} value={preference}>
+        {t(`preferShoal.${preference}`)}
+      </DropdownMenuRadioItem>)}
+    </DropdownMenuRadioGroup>
+    <DropdownMenuSeparator />
+    <DropdownMenuLabel>{t("toolbar.textMeasurement")}</DropdownMenuLabel>
+    <DropdownMenuRadioGroup aria-label={t("toolbar.textMeasurement")} value={textMeasurementMode} onValueChange={(value) => {
+      if (value === "browser" || value === "headless") setTextMeasurementMode(value);
+    }}>
+      {(["browser", "headless"] as const).map((mode) => <DropdownMenuRadioItem key={mode} value={mode}>
+        {t(`textMeasurement.${mode}`)}
+      </DropdownMenuRadioItem>)}
+    </DropdownMenuRadioGroup>
   </>;
 }
 

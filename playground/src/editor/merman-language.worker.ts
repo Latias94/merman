@@ -4,15 +4,18 @@ import {
   createEditorSession,
   editorCompletionTriggerCharacters,
   initMerman,
+  MERMAN_WASM_URL,
   runtimeCatalog,
   transportApiVersion,
 } from "@mermanjs/web";
 import {
   createEditorWorkerRuntime,
+  initializeWorkerMerman,
   type EditorWorkerRuntimePort,
 } from "./worker-runtime.ts";
 
 const scope = self as unknown as {
+  readonly location: { readonly href: string };
   addEventListener(
     type: "message",
     listener: (event: MessageEvent<unknown>) => void,
@@ -29,7 +32,14 @@ const port: EditorWorkerRuntimePort = {
 const runtime = createEditorWorkerRuntime(port, {
   createEditorSession,
   editorCompletionTriggerCharacters,
-  initMerman,
+  initMerman: () =>
+    initializeWorkerMerman({
+      initMerman,
+      fetchWasmNoStore: () =>
+        fetch(new URL(MERMAN_WASM_URL, scope.location.href), {
+          cache: "no-store",
+        }),
+    }),
   runtimeCatalog,
   transportApiVersion,
 });

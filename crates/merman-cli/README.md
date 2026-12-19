@@ -21,6 +21,14 @@ The commands in this guide target the current source checkout. Use `merman-cli -
 
 `render` and `batch` prefer the bundled [Shoal layout engine](https://github.com/Latias94/merman/blob/main/docs/rendering/SHOAL_LAYOUT.md) for eligible diagrams. Use `--layout <BACKEND>` to select a compiled backend or `--compat mermaid12` to use Mermaid 12 semantics and parity SVG without the implicit Shoal preference. Use `--fit-width --width 720` to fit a Shoal layout to a target width.
 
+Add `--explain-layout` to `render`, `batch`, `mmdc`, or `layout` to print one line per diagram to stderr, including with piped output. For example, `merman-cli render diagram.mmd --explain-layout -o -` can report
+
+```text
+layout explain [diagram.mmd]: family=flowchart compat=mermaid-13 backend=shoal source=prefer-shoal profile=compact requested_profile=auto
+```
+
+Markdown labels include the one-based block number. Diagram configuration takes precedence over family site configuration, then `--layout`, root site configuration, the Shoal preference, and family defaults. The profile reports the selected producer. It reads `n/a` for text, layout JSON, DrawList, or a rejected layout.
+
 For native exports (`--svg-outlines`, `resvg-safe`, PNG, JPEG, PDF, or `draw-list-json`) containing unavailable formulas, pass `--native-math-fallback strict|source-text|drop` (defaults to `strict`). See the [DrawList v1 guide](https://github.com/Latias94/merman/blob/main/docs/rendering/DRAW_LIST.md) for schema and compact-admission rules.
 
 Raw SVG input requires a compiled PNG, JPEG, or PDF encoder and one of those output formats.

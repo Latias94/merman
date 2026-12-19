@@ -1,8 +1,8 @@
+use crate::sfnt::FvarTable;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFType};
 use objc2_core_text::{
     CTFont, CTFontDescriptor, kCTFontOpticalSizeAttribute, kCTFontVariationAttribute,
 };
-use ttf_parser::fvar;
 
 use crate::control::{Checkpoint, Stage};
 use crate::error::Error;
@@ -34,11 +34,7 @@ impl MatchingAxes {
         stage: Stage,
     ) -> Result<(Self, Vec<VariationAxis>), Error> {
         let table = read_table(font, FVAR, control, stage)?;
-        let Some(fvar) = table
-            .as_deref()
-            .map(table_bytes)
-            .and_then(fvar::Table::parse)
-        else {
+        let Some(fvar) = table.as_deref().map(table_bytes).and_then(FvarTable::parse) else {
             return Ok((Self::default(), Vec::new()));
         };
         let variation_axes = parse_fvar_table_axes(fvar);
@@ -56,17 +52,17 @@ impl MatchingAxes {
     }
 
     pub(super) fn from_fvar(
-        table: fvar::Table<'_>,
+        table: FvarTable<'_>,
         weight: f32,
         width: f32,
         mut native: impl FnMut([u8; 4]) -> (Option<f32>, Option<f32>),
     ) -> Self {
         let mut axes = Self::default();
-        if table.axes.len() > MAX_VARIATION_AXES {
+        if table.len() > MAX_VARIATION_AXES {
             return axes;
         }
-        for axis in table.axes {
-            let tag = axis.tag.0.to_be_bytes();
+        for axis in table.iter() {
+            let tag = axis.tag;
             let (position, requested) = match &tag {
                 b"wght" => (&mut axes.weight, weight),
                 b"wdth" => (&mut axes.width, width),
@@ -100,11 +96,7 @@ pub(super) fn read(
         return Ok(Some(Vec::new()));
     }
     let table = read_table(font, FVAR, control, stage)?;
-    let Some(fvar) = table
-        .as_deref()
-        .map(table_bytes)
-        .and_then(fvar::Table::parse)
-    else {
+    let Some(fvar) = table.as_deref().map(table_bytes).and_then(FvarTable::parse) else {
         // A descriptor axis can be only a matching preference for a static face.
         return Ok((!has_selected).then(Vec::new));
     };
@@ -129,7 +121,7 @@ pub(super) fn read(
 }
 
 fn physical_variations(
-    fvar: fvar::Table<'_>,
+    fvar: FvarTable<'_>,
     selected: Option<&AxisValues>,
     requested: Option<&AxisValues>,
     css_axes: MatchingAxes,
@@ -137,10 +129,10 @@ fn physical_variations(
     explicit_optical_size: bool,
 ) -> Option<Vec<FontVariation>> {
     let selected_count = selected.map_or(0, CFDictionary::len);
-    if fvar.axes.len() > MAX_VARIATION_AXES || selected_count > usize::from(fvar.axes.len()) {
+    if fvar.len() > MAX_VARIATION_AXES || selected_count > usize::from(fvar.len()) {
         return None;
     }
-    let mut axes: Vec<_> = fvar.axes.into_iter().collect();
+    let mut axes: Vec<_> = fvar.iter().collect();
     axes.sort_unstable_by_key(|axis| axis.tag);
     if axes.windows(2).any(|pair| pair[0].tag == pair[1].tag) {
         return None;
@@ -149,7 +141,7 @@ fn physical_variations(
     let mut variations = Vec::with_capacity(selected_count);
     let mut matched = 0;
     for axis in axes {
-        let tag = axis.tag.0.to_be_bytes();
+        let tag = axis.tag;
         let key = CFNumber::new_i32(i32::from_be_bytes(tag));
         let requested = dictionary_axis_value(requested, &key);
         let selected = if let Some(value) = selected.and_then(|axes| axes.get(&key)) {
@@ -168,12 +160,12 @@ fn physical_variations(
         }
         .map(|value| css_axis_position(axis, selected, requested, value));
         let Some(value) = css
-            .filter(|value| *value != axis.def_value)
+            .filter(|value| *value != axis.default_value)
             .or(selected)
             .or_else(|| {
                 // CTFontCopyVariation omits defaults. Keep the coordinate if the descriptor
                 // used to select the font asked for it explicitly.
-                requested.filter(|value| *value == axis.def_value)
+                requested.filter(|value| *value == axis.default_value)
             })
         else {
             continue;
@@ -196,7 +188,7 @@ fn physical_variations(
 }
 
 fn css_axis_position(
-    axis: fvar::VariationAxis,
+    axis: VariationAxis,
     selected: Option<f32>,
     requested: Option<f32>,
     css: f32,
@@ -204,9 +196,9 @@ fn css_axis_position(
     // Preserve the native instance and default coordinates explicitly pinned by its descriptor.
     selected
         .filter(|value| {
-            *value != axis.def_value && (axis.min_value..=axis.max_value).contains(value)
+            *value != axis.default_value && (axis.min_value..=axis.max_value).contains(value)
         })
-        .or_else(|| requested.filter(|value| *value == axis.def_value))
+        .or_else(|| requested.filter(|value| *value == axis.default_value))
         .unwrap_or_else(|| css.clamp(axis.min_value, axis.max_value))
 }
 
@@ -234,9 +226,9 @@ fn axis_value(value: &CFType) -> Option<f32> {
 
 #[cfg(test)]
 mod tests {
+    use crate::sfnt::FvarTable;
     use objc2_core_foundation::{CFNumber, CFRetained, CFString};
     use objc2_core_text::CTFontDescriptor;
-    use ttf_parser::fvar;
 
     use crate::face::Variation as FontVariation;
 
@@ -255,7 +247,7 @@ mod tests {
     #[test]
     fn coretext_keeps_explicit_default_weight_from_the_selection_descriptor() {
         let data = fvar_table(&[(*b"wght", [100, 100, 900])]);
-        let table = fvar::Table::parse(&data).unwrap();
+        let table = FvarTable::parse(&data).unwrap();
         let name = CFString::from_str("FonttideVariableWeight-Thin");
         let weight = CFNumber::new_i32(i32::from_be_bytes(*b"wght"));
         // SAFETY: These retained objects supply metadata for an immutable descriptor.
@@ -331,7 +323,7 @@ mod tests {
     #[test]
     fn coretext_transports_the_ranked_width_and_preserves_instance_coordinates() {
         let data = fvar_table(&[(WDTH, [50, 50, 150])]);
-        let table = fvar::Table::parse(&data).unwrap();
+        let table = FvarTable::parse(&data).unwrap();
         for (native, descriptor, width, expected) in [
             (None, None, 100.0, 100.0),
             (Some(50.0), None, 100.0, 100.0),
@@ -364,7 +356,7 @@ mod tests {
     #[test]
     fn coretext_transports_reachable_weight_and_width_together() {
         let data = fvar_table(&[(WGHT, [100, 400, 800]), (WDTH, [75, 100, 125])]);
-        let table = fvar::Table::parse(&data).unwrap();
+        let table = FvarTable::parse(&data).unwrap();
         let ranked = MatchingAxes::from_fvar(table, 900.0, 90.0, |_| (None, None));
         let variations = physical_variations(table, None, None, ranked, 12.0, false).unwrap();
         assert_eq!(
@@ -385,7 +377,7 @@ mod tests {
     #[test]
     fn coretext_preserves_explicit_optical_size_and_omits_the_provisional_size() {
         let data = fvar_table(&[(OPSZ, [8, 12, 200])]);
-        let table = fvar::Table::parse(&data).unwrap();
+        let table = FvarTable::parse(&data).unwrap();
         let optical_size = values(*b"opsz", 150.0);
         let expected = [FontVariation {
             tag: *b"opsz",
@@ -451,7 +443,7 @@ mod tests {
         let selected = values(*b"wght", 700.0);
         for count in [64, MAX_VARIATION_AXES] {
             let data = fvar_table(&axes[..usize::from(count)]);
-            let table = fvar::Table::parse(&data).unwrap();
+            let table = FvarTable::parse(&data).unwrap();
             assert_eq!(
                 physical_variations(
                     table,
@@ -469,7 +461,7 @@ mod tests {
             );
         }
         let data = fvar_table(&axes);
-        let table = fvar::Table::parse(&data).unwrap();
+        let table = FvarTable::parse(&data).unwrap();
         assert!(
             physical_variations(
                 table,
@@ -486,7 +478,7 @@ mod tests {
     #[test]
     fn coretext_rejects_nonportable_selected_axes() {
         let data = fvar_table(&[(*b"wght", [100, 100, 900])]);
-        let table = fvar::Table::parse(&data).unwrap();
+        let table = FvarTable::parse(&data).unwrap();
         for (tag, value) in [(WDTH, 150.0), (*b"wght", 1000.0), (*b"wght", f64::NAN)] {
             let selected = values(tag, value);
             assert!(

@@ -8,7 +8,7 @@ use merman_render::{
 
 use super::RenderError;
 #[cfg(feature = "svg")]
-use super::profile::SvgOutputProfileSelection;
+use super::profile::SvgProfilePreference;
 
 pub(super) const fn default_prefer_shoal_layout() -> bool {
     cfg!(any(feature = "layout-shoal", feature = "layout-shoal-flat"))
@@ -76,8 +76,8 @@ pub(super) fn resolve_native_font_context(
 pub struct SvgEnvironment {
     backend: BackendRenderEnvironment,
     #[cfg(feature = "svg")]
-    pub(super) output_profile_selection: SvgOutputProfileSelection,
-    pub(super) prefer_shoal_layout: bool,
+    pub(super) output_profile_selection: SvgProfilePreference,
+    pub(super) prefer_shoal_layout: Option<bool>,
     #[cfg(feature = "svg")]
     pub(super) export_pipeline_is_default: bool,
     pub(super) projected_config: Option<merman_model::presentation::PresentationConfig>,
@@ -125,8 +125,8 @@ impl SvgEnvironment {
     pub fn deterministic() -> Self {
         Self {
             #[cfg(feature = "svg")]
-            output_profile_selection: SvgOutputProfileSelection::default(),
-            prefer_shoal_layout: default_prefer_shoal_layout(),
+            output_profile_selection: SvgProfilePreference::default(),
+            prefer_shoal_layout: None,
             #[cfg(feature = "svg")]
             export_pipeline_is_default: false,
             projected_config: None,
@@ -390,7 +390,7 @@ impl SvgEnvironment {
 
     /// Controls whether supported graphical families prefer Shoal when no layout is authored.
     pub fn with_prefer_shoal_layout(mut self, prefer: bool) -> Self {
-        self.prefer_shoal_layout = prefer;
+        self.prefer_shoal_layout = Some(prefer);
         self
     }
 

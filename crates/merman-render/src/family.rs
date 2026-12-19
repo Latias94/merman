@@ -620,11 +620,21 @@ impl<'parsed> ClassFamilyArtifact<'parsed> {
     }
 }
 
+// Layout and rendering share preparation and construct the same artifacts. Keep paint
+// fields in these initializers even when the selected outputs omit their readers.
 #[derive(Debug)]
 #[cfg(feature = "diagram-gantt")]
 pub(crate) struct GanttFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::gantt::GanttDiagramRenderModel, GanttDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     style: crate::gantt::GanttStyle,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     task_source_indices: Vec<usize>,
 }
 
@@ -632,6 +642,10 @@ pub(crate) struct GanttFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-pie")]
 pub(crate) struct PieFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::pie::PieDiagramModel, PieDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     appearance: crate::pie::PieAppearance,
 }
 
@@ -639,6 +653,10 @@ pub(crate) struct PieFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-timeline")]
 pub(crate) struct TimelineFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::timeline::TimelineDiagramModel, TimelineDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     style: crate::timeline::TimelineStyle,
 }
 
@@ -646,6 +664,10 @@ pub(crate) struct TimelineFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-journey")]
 pub(crate) struct JourneyFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::journey::JourneyDiagramModel, JourneyDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     style: crate::journey::JourneyStyle,
 }
 
@@ -657,6 +679,7 @@ impl<'parsed> JourneyFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn style(&self) -> &crate::journey::JourneyStyle {
         &self.style
     }
@@ -669,6 +692,10 @@ pub(crate) struct QuadrantChartFamilyArtifact<'parsed> {
         &'parsed diagrams::quadrant_chart::QuadrantChartDiagramModel,
         QuadrantChartDiagramLayout,
     >,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     point_theme: crate::quadrantchart::QuadrantChartPointThemePlan,
 }
 
@@ -683,6 +710,7 @@ impl<'parsed> QuadrantChartFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn point_theme(&self) -> &crate::quadrantchart::QuadrantChartPointThemePlan {
         &self.point_theme
     }
@@ -692,6 +720,10 @@ impl<'parsed> QuadrantChartFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-xychart")]
 pub(crate) struct XyChartFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::xy_chart::XyChartDiagramRenderModel, XyChartDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     style: merman_render_charts::xychart::XyChartStyle,
 }
 
@@ -699,6 +731,10 @@ pub(crate) struct XyChartFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-radar")]
 pub(crate) struct RadarFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::radar::RadarDiagramModel, RadarDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     style: crate::radar::RadarStyle,
 }
 
@@ -706,6 +742,10 @@ pub(crate) struct RadarFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-sankey")]
 pub(crate) struct SankeyFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::sankey::SankeyDiagramModel, SankeyDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     style: merman_render_charts::sankey::SankeyStyle,
 }
 
@@ -713,6 +753,10 @@ pub(crate) struct SankeyFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-venn")]
 pub(crate) struct VennFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::venn::VennDiagramModel, VennDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     style: merman_render_charts::venn::VennStyle,
 }
 
@@ -723,6 +767,10 @@ pub(crate) struct ZenumlFamilyArtifact<'parsed> {
         &'parsed diagrams::zenuml::ZenumlDiagramModel,
         crate::zenuml::ZenumlDiagramLayout,
     >,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     style: crate::zenuml::ZenumlSourceStyle,
 }
 
@@ -737,6 +785,7 @@ impl<'parsed> ZenumlFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn style(&self) -> &crate::zenuml::ZenumlSourceStyle {
         &self.style
     }
@@ -749,6 +798,10 @@ pub(crate) struct EventModelingFamilyArtifact<'parsed> {
         &'parsed diagrams::event_modeling::EventModelingDiagramModel,
         EventModelingDiagramLayout,
     >,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     prepared: crate::eventmodeling::EventModelingPrepared,
 }
 
@@ -756,6 +809,10 @@ pub(crate) struct EventModelingFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-ishikawa")]
 pub(crate) struct IshikawaFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::ishikawa::IshikawaDiagramModel, IshikawaDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     text_theme: crate::ishikawa::IshikawaTextThemePlan,
 }
 
@@ -767,6 +824,7 @@ impl<'parsed> IshikawaFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn text_theme(&self) -> &crate::ishikawa::IshikawaTextThemePlan {
         &self.text_theme
     }
@@ -783,6 +841,7 @@ impl<'parsed> EventModelingFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn prepared(&self) -> &crate::eventmodeling::EventModelingPrepared {
         &self.prepared
     }
@@ -796,6 +855,7 @@ impl<'parsed> VennFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn style(&self) -> &merman_render_charts::venn::VennStyle {
         &self.style
     }
@@ -805,15 +865,28 @@ impl<'parsed> VennFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-block")]
 pub(crate) struct BlockFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::block::BlockDiagramRenderModel, BlockDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     prepared_labels: crate::block::BlockPreparedLabels,
     #[cfg_attr(not(feature = "parity-svg"), allow(dead_code))]
     node_bindings: crate::block::BlockNodeBindings,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     edge_routes: crate::block::BlockEdgeRoutes,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     typography_theme: crate::block::BlockTypographyThemePlan,
 }
 
 #[cfg(feature = "diagram-block")]
 impl<'parsed> BlockFamilyArtifact<'parsed> {
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn prepared_labels(&self) -> &crate::block::BlockPreparedLabels {
         &self.prepared_labels
     }
@@ -824,6 +897,7 @@ impl<'parsed> BlockFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn typography_theme(&self) -> &crate::block::BlockTypographyThemePlan {
         &self.typography_theme
     }
@@ -833,6 +907,7 @@ impl<'parsed> BlockFamilyArtifact<'parsed> {
         &self.node_bindings
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn edge_routes(&self) -> &crate::block::BlockEdgeRoutes {
         &self.edge_routes
     }
@@ -854,6 +929,7 @@ impl RailroadPrepared {
         }
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) fn render(&self) -> Option<&crate::railroad::PreparedRailroadRender> {
         match self {
             Self::Layout(_) => None,
@@ -880,6 +956,7 @@ impl<'parsed> RailroadFamilyArtifact<'parsed> {
         self.pair.layout().layout()
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) fn prepared_render(&self) -> Option<&crate::railroad::PreparedRailroadRender> {
         self.pair.layout().render()
     }
@@ -909,6 +986,10 @@ impl<'parsed> ErrorFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-info")]
 pub(crate) struct InfoFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::info::InfoDiagramModel, InfoDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     typography_theme: crate::info::InfoAppearance,
 }
 
@@ -920,6 +1001,7 @@ impl<'parsed> InfoFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn typography_theme(&self) -> &crate::info::InfoAppearance {
         &self.typography_theme
     }
@@ -929,6 +1011,10 @@ impl<'parsed> InfoFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-cynefin")]
 pub(crate) struct CynefinFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::cynefin::CynefinDiagramModel, CynefinDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     style: crate::cynefin::CynefinStyle,
 }
 
@@ -940,6 +1026,7 @@ impl<'parsed> CynefinFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn style(&self) -> &crate::cynefin::CynefinStyle {
         &self.style
     }
@@ -949,6 +1036,10 @@ impl<'parsed> CynefinFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-wardley")]
 pub(crate) struct WardleyFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::wardley::WardleyDiagramModel, WardleyDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     style: crate::wardley::WardleyStyle,
 }
 
@@ -960,6 +1051,7 @@ impl<'parsed> WardleyFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn style(&self) -> &crate::wardley::WardleyStyle {
         &self.style
     }
@@ -973,6 +1065,7 @@ impl<'parsed> SankeyFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn style(&self) -> &merman_render_charts::sankey::SankeyStyle {
         &self.style
     }
@@ -982,6 +1075,10 @@ impl<'parsed> SankeyFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-git-graph")]
 pub(crate) struct GitGraphFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::git_graph::GitGraphDiagramModel, GitGraphDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     typography_theme: merman_render_graph::gitgraph::GitGraphTypographyThemePlan,
 }
 
@@ -994,6 +1091,7 @@ impl<'parsed> GitGraphFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn typography_theme(
         &self,
     ) -> &merman_render_graph::gitgraph::GitGraphTypographyThemePlan {
@@ -1005,6 +1103,10 @@ impl<'parsed> GitGraphFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-treemap")]
 pub(crate) struct TreemapFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::treemap::TreemapDiagramRenderModel, TreemapDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     style: crate::treemap::TreemapStyle,
 }
 
@@ -1015,6 +1117,10 @@ pub(crate) struct RequirementFamilyArtifact<'parsed> {
         &'parsed diagrams::requirement::RequirementDiagramModel,
         crate::requirement::RequirementPreparedArtifact,
     >,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     paint_theme: crate::requirement::RequirementPaintThemePlan,
 }
 
@@ -1022,6 +1128,10 @@ pub(crate) struct RequirementFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-packet")]
 pub(crate) struct PacketFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::packet::PacketDiagramModel, PacketDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     style: crate::packet::PacketStyle,
 }
 
@@ -1033,6 +1143,7 @@ impl<'parsed> PacketFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn style(&self) -> &crate::packet::PacketStyle {
         &self.style
     }
@@ -1049,6 +1160,7 @@ impl<'parsed> RequirementFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn paint_theme(&self) -> &crate::requirement::RequirementPaintThemePlan {
         &self.paint_theme
     }
@@ -1063,6 +1175,7 @@ impl<'parsed> TreemapFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn style(&self) -> &crate::treemap::TreemapStyle {
         &self.style
     }
@@ -1076,6 +1189,7 @@ impl<'parsed> RadarFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn style(&self) -> &crate::radar::RadarStyle {
         &self.style
     }
@@ -1090,6 +1204,7 @@ impl<'parsed> XyChartFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn style(&self) -> &merman_render_charts::xychart::XyChartStyle {
         &self.style
     }
@@ -1099,6 +1214,10 @@ impl<'parsed> XyChartFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-tree-view")]
 pub(crate) struct TreeViewFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::tree_view::TreeViewDiagramModel, TreeViewDiagramLayout>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     theme: crate::tree_view::TreeViewCssBinding,
 }
 
@@ -1113,13 +1232,34 @@ pub(crate) type MindmapFamilyArtifact<'parsed> = FamilyPair<
 pub(crate) struct ErFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::er::ErDiagramModel, ErDiagramLayout>,
     #[cfg(feature = "layout-shoal-flat")]
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     render_model: Option<diagrams::er::ErDiagramModel>,
+    #[cfg_attr(
+        not(any(feature = "native-compact", feature = "parity-svg")),
+        allow(dead_code)
+    )]
     entity_theme: crate::er::ErEntityThemePlan,
+    #[cfg_attr(
+        not(any(
+            feature = "native-compact",
+            feature = "parity-svg",
+            feature = "layout-shoal-flat"
+        )),
+        allow(dead_code)
+    )]
     routes: crate::er::ErRoutes,
 }
 
 #[cfg(feature = "diagram-er")]
 impl<'parsed> ErFamilyArtifact<'parsed> {
+    #[cfg(any(
+        feature = "native-compact",
+        feature = "parity-svg",
+        feature = "layout-shoal-flat"
+    ))]
     pub(crate) const fn routes(&self) -> &crate::er::ErRoutes {
         &self.routes
     }
@@ -1130,10 +1270,12 @@ impl<'parsed> ErFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn entity_theme(&self) -> &crate::er::ErEntityThemePlan {
         &self.entity_theme
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) fn render_model(&self) -> &diagrams::er::ErDiagramModel {
         #[cfg(feature = "layout-shoal-flat")]
         if let Some(model) = &self.render_model {
@@ -1151,6 +1293,7 @@ impl<'parsed> PieFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn appearance(&self) -> &crate::pie::PieAppearance {
         &self.appearance
     }
@@ -1164,6 +1307,7 @@ impl<'parsed> TimelineFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn style(&self) -> &crate::timeline::TimelineStyle {
         &self.style
     }
@@ -1178,6 +1322,7 @@ impl<'parsed> TreeViewFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn theme(&self) -> &crate::tree_view::TreeViewCssBinding {
         &self.theme
     }
@@ -1191,10 +1336,12 @@ impl<'parsed> GanttFamilyArtifact<'parsed> {
         &self.pair
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) const fn style(&self) -> &crate::gantt::GanttStyle {
         &self.style
     }
 
+    #[cfg(any(feature = "native-compact", feature = "parity-svg"))]
     pub(crate) fn task_source_indices(&self) -> &[usize] {
         &self.task_source_indices
     }
@@ -1204,8 +1351,57 @@ impl<'parsed> GanttFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-state")]
 pub(crate) struct StateFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::state::StateDiagramRenderModel, StateDiagramLayout>,
+    #[cfg_attr(
+        not(any(
+            feature = "parity-svg",
+            all(
+                feature = "native-compact",
+                any(
+                    feature = "layout-dagre",
+                    feature = "layout-elk",
+                    feature = "layout-shoal-flat",
+                    feature = "layout-grid",
+                    feature = "layout-layered"
+                )
+            )
+        )),
+        allow(dead_code)
+    )]
     label_sidecar: crate::state::StateLabelSidecar,
+    // Shoal also reports placement from these routes in layout-only builds.
+    #[cfg_attr(
+        not(any(
+            feature = "layout-shoal-flat",
+            feature = "parity-svg",
+            all(
+                feature = "native-compact",
+                any(
+                    feature = "layout-dagre",
+                    feature = "layout-elk",
+                    feature = "layout-grid",
+                    feature = "layout-layered"
+                )
+            )
+        )),
+        allow(dead_code)
+    )]
     routes: crate::state::StateRoutes,
+    #[cfg_attr(
+        not(any(
+            feature = "parity-svg",
+            all(
+                feature = "native-compact",
+                any(
+                    feature = "layout-dagre",
+                    feature = "layout-elk",
+                    feature = "layout-shoal-flat",
+                    feature = "layout-grid",
+                    feature = "layout-layered"
+                )
+            )
+        )),
+        allow(dead_code)
+    )]
     style: crate::state::StateStylePlan,
 }
 
@@ -1216,7 +1412,23 @@ impl<'parsed> StateFamilyArtifact<'parsed> {
     ) -> &FamilyPair<&'parsed diagrams::state::StateDiagramRenderModel, StateDiagramLayout> {
         &self.pair
     }
+}
 
+#[cfg(feature = "diagram-state")]
+#[cfg(any(
+    feature = "parity-svg",
+    all(
+        feature = "native-compact",
+        any(
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal-flat",
+            feature = "layout-grid",
+            feature = "layout-layered"
+        )
+    )
+))]
+impl StateFamilyArtifact<'_> {
     pub(crate) const fn label_sidecar(&self) -> &crate::state::StateLabelSidecar {
         &self.label_sidecar
     }
@@ -1842,7 +2054,7 @@ impl BuiltinFamilyArtifact<'_> {
             #[cfg(feature = "diagram-mindmap")]
             Self::Mindmap(artifact) => LayoutProjection::MindmapDiagram(artifact.layout().layout()),
             #[cfg(feature = "diagram-state")]
-            Self::State(artifact) => LayoutProjection::StateDiagram(artifact.pair.layout()),
+            Self::State(artifact) => LayoutProjection::StateDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-sequence")]
             Self::Sequence(pair) => LayoutProjection::SequenceDiagram(pair.layout().layout()),
             #[cfg(feature = "diagram-zenuml")]
@@ -1880,39 +2092,39 @@ impl BuiltinFamilyArtifact<'_> {
             #[cfg(feature = "diagram-gantt")]
             Self::Gantt(artifact) => LayoutProjection::GanttDiagram(artifact.pair.layout()),
             #[cfg(feature = "diagram-pie")]
-            Self::Pie(artifact) => LayoutProjection::PieDiagram(artifact.pair.layout()),
+            Self::Pie(artifact) => LayoutProjection::PieDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-packet")]
             Self::Packet(artifact) => LayoutProjection::PacketDiagram(artifact.pair.layout()),
             #[cfg(feature = "diagram-timeline")]
-            Self::Timeline(artifact) => LayoutProjection::TimelineDiagram(artifact.pair.layout()),
+            Self::Timeline(artifact) => LayoutProjection::TimelineDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-journey")]
-            Self::Journey(artifact) => LayoutProjection::JourneyDiagram(artifact.pair.layout()),
+            Self::Journey(artifact) => LayoutProjection::JourneyDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-requirement")]
             Self::Requirement(artifact) => {
-                LayoutProjection::RequirementDiagram(artifact.pair.layout().layout())
+                LayoutProjection::RequirementDiagram(artifact.pair().layout().layout())
             }
             #[cfg(feature = "diagram-sankey")]
             Self::Sankey(artifact) => LayoutProjection::SankeyDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-radar")]
-            Self::Radar(artifact) => LayoutProjection::RadarDiagram(artifact.pair.layout()),
+            Self::Radar(artifact) => LayoutProjection::RadarDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-info")]
             Self::Info(artifact) => LayoutProjection::InfoDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-treemap")]
-            Self::Treemap(artifact) => LayoutProjection::TreemapDiagram(artifact.pair.layout()),
+            Self::Treemap(artifact) => LayoutProjection::TreemapDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-block")]
             Self::Block(artifact) => LayoutProjection::BlockDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-er")]
-            Self::Er(artifact) => LayoutProjection::ErDiagram(artifact.pair.layout()),
+            Self::Er(artifact) => LayoutProjection::ErDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-quadrant-chart")]
             Self::QuadrantChart(artifact) => {
-                LayoutProjection::QuadrantChartDiagram(artifact.pair.layout())
+                LayoutProjection::QuadrantChartDiagram(artifact.pair().layout())
             }
             #[cfg(feature = "diagram-xychart")]
-            Self::XyChart(artifact) => LayoutProjection::XyChartDiagram(artifact.pair.layout()),
+            Self::XyChart(artifact) => LayoutProjection::XyChartDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-git-graph")]
-            Self::GitGraph(artifact) => LayoutProjection::GitGraphDiagram(artifact.pair.layout()),
+            Self::GitGraph(artifact) => LayoutProjection::GitGraphDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-tree-view")]
-            Self::TreeView(artifact) => LayoutProjection::TreeViewDiagram(artifact.pair.layout()),
+            Self::TreeView(artifact) => LayoutProjection::TreeViewDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-json")]
             Self::Json(pair) => LayoutProjection::JsonDiagram(pair.layout()),
             #[cfg(feature = "diagram-ishikawa")]
@@ -2479,7 +2691,7 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
             #[cfg(all(feature = "layout-shoal-flat", feature = "diagram-class"))]
             BuiltinFamilyArtifact::Class(artifact) => artifact.routes().placement(),
             #[cfg(all(feature = "layout-shoal-flat", feature = "diagram-state"))]
-            BuiltinFamilyArtifact::State(artifact) => artifact.routes().placement(),
+            BuiltinFamilyArtifact::State(artifact) => artifact.routes.placement(),
             #[cfg(all(feature = "layout-shoal-flat", feature = "diagram-er"))]
             BuiltinFamilyArtifact::Er(artifact) => artifact.routes().placement(),
             #[cfg(all(feature = "layout-shoal-flat", feature = "diagram-requirement"))]

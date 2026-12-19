@@ -203,22 +203,24 @@ pub fn parse_yaml_tree_controlled(
             }
         };
         let step: Result<(), String> = (|| match event {
-            Event::DocumentStart(_, _) => {
+            Event::DocumentStart { .. } => {
                 doc_count += 1;
                 if doc_count > 1 {
                     return Err("YAML diagrams support a single document only".to_owned());
                 }
                 Ok(())
             }
-            Event::StreamStart | Event::StreamEnd | Event::DocumentEnd => Ok(()),
-            Event::Alias(_) => {
+            Event::StreamStart { .. } | Event::StreamEnd { .. } | Event::DocumentEnd { .. } => {
+                Ok(())
+            }
+            Event::Alias { .. } => {
                 if budget.reject_anchors {
                     Err("YAML aliases are not supported in this context".to_owned())
                 } else {
                     Err("YAML aliases are not supported in YAML diagrams".to_owned())
                 }
             }
-            Event::SequenceStart(_, anchor_id, _) => {
+            Event::SequenceStart { anchor_id, .. } => {
                 if anchor_id != 0 && budget.reject_anchors {
                     return Err("YAML anchors are not supported in this context".to_owned());
                 }
@@ -231,7 +233,7 @@ pub fn parse_yaml_tree_controlled(
                 stack.push(Frame::Seq(Vec::new()));
                 Ok(())
             }
-            Event::MappingStart(_, anchor_id, _) => {
+            Event::MappingStart { anchor_id, .. } => {
                 if anchor_id != 0 && budget.reject_anchors {
                     return Err("YAML anchors are not supported in this context".to_owned());
                 }
@@ -247,13 +249,13 @@ pub fn parse_yaml_tree_controlled(
                 });
                 Ok(())
             }
-            Event::SequenceEnd => match stack.pop() {
+            Event::SequenceEnd { .. } => match stack.pop() {
                 Some(Frame::Seq(items)) => {
                     push_value(&mut stack, &mut root, YamlTreeNode::Array(items))
                 }
                 _ => Err("unexpected YAML sequence end".to_owned()),
             },
-            Event::MappingEnd => match stack.pop() {
+            Event::MappingEnd { .. } => match stack.pop() {
                 Some(Frame::Map {
                     mut entries,
                     pending_key,
@@ -265,12 +267,18 @@ pub fn parse_yaml_tree_controlled(
                 }
                 _ => Err("unexpected YAML mapping end".to_owned()),
             },
-            Event::Scalar(raw, style, anchor_id, tag) => {
+            Event::Scalar {
+                value: raw,
+                style,
+                anchor_id,
+                tag,
+                ..
+            } => {
                 if anchor_id != 0 && budget.reject_anchors {
                     return Err("YAML anchors are not supported in this context".to_owned());
                 }
                 charge_yaml_arena(&mut remaining, JSON_VALUE_CHARGE_BYTES)?;
-                let multiline = matches!(style, ScalarStyle::Literal);
+                let multiline = matches!(style, ScalarStyle::Literal { .. });
                 let mut probe_remaining = remaining;
                 let value = scalar_to_value(&raw, style, tag.as_deref(), &mut probe_remaining)?;
                 remaining = probe_remaining;
@@ -278,7 +286,7 @@ pub fn parse_yaml_tree_controlled(
                     Value::Null => YamlTreeNode::Null,
                     Value::Bool(v) => YamlTreeNode::Bool(v),
                     Value::Number(num) => {
-                        let text = if style == ScalarStyle::Plain
+                        let text = if matches!(style, ScalarStyle::Plain { .. })
                             && yaml_nonfinite_number(&raw).is_none()
                         {
                             charge_yaml_arena(&mut remaining, raw.len())?;
@@ -794,9 +802,16 @@ pub(crate) fn contains_yaml_anchor_controlled(
         }
         index += 1;
         match event {
-            Event::Alias(_) => return Ok(true),
-            Event::Scalar(_, _, anchor, _) if anchor != 0 => return Ok(true),
-            Event::SequenceStart(_, anchor, _) | Event::MappingStart(_, anchor, _) => {
+            Event::Alias { .. } => return Ok(true),
+            Event::Scalar {
+                anchor_id: anchor, ..
+            } if anchor != 0 => return Ok(true),
+            Event::SequenceStart {
+                anchor_id: anchor, ..
+            }
+            | Event::MappingStart {
+                anchor_id: anchor, ..
+            } => {
                 if anchor != 0 {
                     return Ok(true);
                 }
@@ -805,7 +820,7 @@ pub(crate) fn contains_yaml_anchor_controlled(
                     return Ok(false);
                 }
             }
-            Event::SequenceEnd | Event::MappingEnd => depth = depth.saturating_sub(1),
+            Event::SequenceEnd { .. } | Event::MappingEnd { .. } => depth = depth.saturating_sub(1),
             _ => {}
         }
     }
@@ -968,12 +983,15 @@ fn project_yaml_capture(
 
 fn yaml_key_span(input: &str, span: Span, style: ScalarStyle) -> Option<Range<usize>> {
     let mut range = span.byte_range()?;
-    if matches!(style, ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted) {
+    if matches!(
+        style,
+        ScalarStyle::SingleQuoted { .. } | ScalarStyle::DoubleQuoted { .. }
+    ) {
         let source = input.get(range.clone())?;
         let quote = match style {
-            ScalarStyle::SingleQuoted => '\'',
-            ScalarStyle::DoubleQuoted => '"',
-            ScalarStyle::Plain | ScalarStyle::Literal | ScalarStyle::Folded => unreachable!(),
+            ScalarStyle::SingleQuoted { .. } => '\'',
+            ScalarStyle::DoubleQuoted { .. } => '"',
+            _ => unreachable!(),
         };
         if !source.starts_with(quote) || !source.ends_with(quote) || source.len() < 2 {
             return None;
@@ -1110,8 +1128,10 @@ impl YamlValueBuilder {
             slot.observe(&event, span, self.stack.len() > 1);
         }
         match event {
-            Event::StreamStart | Event::StreamEnd | Event::DocumentStart(..) => Ok(()),
-            Event::DocumentEnd => {
+            Event::StreamStart { .. } | Event::StreamEnd { .. } | Event::DocumentStart { .. } => {
+                Ok(())
+            }
+            Event::DocumentEnd { .. } => {
                 #[cfg(feature = "yaml-editor")]
                 if self.frontmatter_appendable && !span.is_empty() {
                     self.frontmatter_appendable = false;
@@ -1119,11 +1139,11 @@ impl YamlValueBuilder {
                 Ok(())
             }
             #[cfg(feature = "yaml-editor")]
-            Event::Comment(_, _) => {
+            Event::Comment { .. } => {
                 self.rewrite_safe = false;
                 Ok(())
             }
-            Event::Alias(anchor_id) => {
+            Event::Alias { anchor_id, .. } => {
                 if self.reject_anchors {
                     return Err("YAML aliases are not supported in this context".to_string());
                 }
@@ -1139,13 +1159,22 @@ impl YamlValueBuilder {
                     .ok_or_else(|| "unsupported forward YAML alias".to_string())?;
                 self.complete_node(node, role, 0, None, true)
             }
-            Event::Scalar(raw, style, anchor_id, tag) => {
+            Event::Scalar {
+                value: raw,
+                style,
+                anchor_id,
+                tag,
+                ..
+            } => {
                 if self.reject_anchors && anchor_id != 0 {
                     return Err("YAML anchors are not supported in this context".to_string());
                 }
                 #[cfg(feature = "yaml-editor")]
                 if self.frontmatter_appendable
-                    && matches!(style, ScalarStyle::Literal | ScalarStyle::Folded)
+                    && matches!(
+                        style,
+                        ScalarStyle::Literal { .. } | ScalarStyle::Folded { .. }
+                    )
                     && span.end.byte_offset() == Some(input.len())
                 {
                     self.frontmatter_appendable = false;
@@ -1153,7 +1182,10 @@ impl YamlValueBuilder {
                 #[cfg(feature = "yaml-editor")]
                 if anchor_id != 0
                     || tag.is_some()
-                    || matches!(style, ScalarStyle::Literal | ScalarStyle::Folded)
+                    || matches!(
+                        style,
+                        ScalarStyle::Literal { .. } | ScalarStyle::Folded { .. }
+                    )
                 {
                     self.rewrite_safe = false;
                 }
@@ -1172,7 +1204,7 @@ impl YamlValueBuilder {
                 }
                 let nonfinite = if !matches!(self.grid_root_scope, GridYamlScope::Ignore) {
                     yaml_nonfinite_number(raw).filter(|_| match tag {
-                        None => style == ScalarStyle::Plain,
+                        None => matches!(style, ScalarStyle::Plain { .. }),
                         Some(tag) => tag.core_suffix() == Some("float"),
                     })
                 } else {
@@ -1224,7 +1256,11 @@ impl YamlValueBuilder {
                 }
                 self.complete_node(node, role, anchor_id, grid_key_span, false)
             }
-            Event::SequenceStart(_, anchor_id, _tag) => {
+            Event::SequenceStart {
+                anchor_id,
+                tag: _tag,
+                ..
+            } => {
                 if self.reject_anchors && anchor_id != 0 {
                     return Err("YAML anchors are not supported in this context".to_string());
                 }
@@ -1246,7 +1282,12 @@ impl YamlValueBuilder {
                     path,
                 })
             }
-            Event::MappingStart(_style, anchor_id, _tag) => {
+            Event::MappingStart {
+                style: _style,
+                anchor_id,
+                tag: _tag,
+                ..
+            } => {
                 if self.reject_anchors && anchor_id != 0 {
                     return Err("YAML anchors are not supported in this context".to_string());
                 }
@@ -1278,22 +1319,24 @@ impl YamlValueBuilder {
                     path,
                 })
             }
-            end_event @ (Event::SequenceEnd | Event::MappingEnd) => {
+            end_event @ (Event::SequenceEnd { .. } | Event::MappingEnd { .. }) => {
                 let frame = self
                     .stack
                     .pop()
                     .ok_or_else(|| "unexpected YAML collection end".to_string())?;
                 let node = match (end_event, frame.container) {
-                    (Event::SequenceEnd, Container::Sequence(items)) => YamlNode::Sequence(items),
+                    (Event::SequenceEnd { .. }, Container::Sequence(items)) => {
+                        YamlNode::Sequence(items)
+                    }
                     (
-                        Event::MappingEnd,
+                        Event::MappingEnd { .. },
                         Container::Mapping {
                             entries,
                             keys: _,
                             pending_key: _,
                         },
                     ) => YamlNode::Mapping(entries),
-                    (Event::SequenceEnd, _) | (Event::MappingEnd, _) => {
+                    (Event::SequenceEnd { .. }, _) | (Event::MappingEnd { .. }, _) => {
                         return Err("mismatched YAML collection end".to_string());
                     }
                     _ => unreachable!(),

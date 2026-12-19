@@ -1,6 +1,6 @@
 use std::cell::Cell;
 
-use ttf_parser::{RawFace, name_id};
+use crate::sfnt::{RawFace, name_id};
 
 use crate::budget::{LimitExceeded, ResourceKind};
 use crate::control::{Abort, CheckpointFn, NoopCheckpoint, Stage};
@@ -90,7 +90,7 @@ fn native_aliases_and_postscript_names_are_read_from_the_selected_member() {
     let name = |index| {
         RawFace::parse(&bytes, index)
             .unwrap()
-            .table(ttf_parser::Tag::from_bytes(b"name"))
+            .table(b"name")
             .unwrap()
     };
     assert!(has_family_name(name(0), "OTHER"));

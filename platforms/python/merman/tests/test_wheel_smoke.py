@@ -97,6 +97,22 @@ class EngineShimTests(unittest.TestCase):
         )
         self.assertEqual(self.shipped_shim.read_bytes(), template.read_bytes())
 
+    def test_svg_options_mixed_family_and_compatibility(self):
+        options = self.sdk.svg_options_json
+        self.assertEqual(json.loads(options(profile="auto")), {"version": 4, "svg": {"profile": "auto"}})
+        base = '{"layout":{"prefer_shoal":true,"backend":"dagre"},"compatibility":"mermaid-13"}'
+        self.assertEqual(json.loads(options(base_options_json=base)), {**json.loads(base), "version": 4})
+        for prefer in (False, True):
+            request = options(base_options_json=base, prefer_shoal=prefer, compatibility="mermaid-12")
+            self.assertEqual(json.loads(request), {
+                "version": 4, "compatibility": "mermaid-12",
+                "layout": {"backend": "dagre", "prefer_shoal": prefer},
+            })
+        for invalid in ({"prefer_shoal": 1}, {"compatibility": "latest"},
+                        {"prefer_shoal": True, "base_options_json": '{"layout":1}'}):
+            with self.assertRaises(ValueError):
+                options(**invalid)
+
     def test_svg_options_exports_all_profiles_and_layout_backends(self):
         self.assertIn("svg_options_json", self.sdk.__all__)
         options = self.sdk.svg_options_json

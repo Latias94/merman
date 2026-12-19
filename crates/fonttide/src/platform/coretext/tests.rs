@@ -3,9 +3,9 @@ use std::hash::{Hash, Hasher};
 use std::ptr;
 use std::sync::Arc;
 
+use crate::sfnt::{ParsedFace as Face, RawFace};
 use objc2_core_foundation::CFString;
 use objc2_core_text::CTFont;
-use ttf_parser::{Face, RawFace, Tag};
 
 use crate::budget::{FontByteBudget, ResourceKind};
 use crate::control::{Abort, CheckpointFn, NoopCheckpoint, Stage};
@@ -171,7 +171,7 @@ fn native_snapshot_round_trips_and_reuses_coretext_identity() {
     assert!(
         RawFace::parse(&bytes, 0)
             .unwrap()
-            .table(Tag(DSIG))
+            .table(&DSIG.to_be_bytes())
             .is_none()
     );
     assert!(first.matches_data(&bytes, 0, &NoopCheckpoint).unwrap());
@@ -203,7 +203,7 @@ fn registered_base_requires_equal_tables_even_with_equal_postscript_names() {
     assert!(registered_base(&base, &NoopCheckpoint).unwrap().is_some());
 
     let raw = RawFace::parse(&bytes, 0).unwrap();
-    let hmtx = raw.table(Tag::from_bytes(b"hmtx")).unwrap();
+    let hmtx = raw.table(b"hmtx").unwrap();
     let advance = hmtx.as_ptr() as usize - bytes.as_ptr() as usize;
     bytes[advance] ^= 1;
     let replacement = resolved(bytes);

@@ -1,18 +1,25 @@
 use crate::text::Font;
 use crate::text::{GlyphId, KrillaGlyph};
-use rustybuzz::ttf_parser::Tag;
-use rustybuzz::{Direction, UnicodeBuffer};
+use harfrust::font::Variation;
+use harfrust::{Buffer, Direction, ShapeOptions, ShaperFont, Tag};
 
 /// Naively shape some text with a single font.
 pub(crate) fn naive_shape(text: &str, font: Font, direction: TextDirection) -> Vec<KrillaGlyph> {
     let data = font.font_data();
-    let mut rb_font = rustybuzz::Face::from_slice(data.as_ref(), font.index()).unwrap();
+    let base = harfrust::Font::new(data.0.clone(), font.index()).unwrap();
+    let variations = font.variation_coordinates();
+    let hf_font =
+        if variations.is_empty() {
+            base
+        } else {
+            base.instance_builder()
+                .variations(variations.iter().map(|variation| {
+                    Variation::new(Tag::new(variation.0.get()), variation.1.get())
+                }))
+                .build()
+        };
 
-    for variation in font.variation_coordinates() {
-        rb_font.set_variation(Tag::from_bytes(variation.0.get()), variation.1.get());
-    }
-
-    let mut buffer = UnicodeBuffer::new();
+    let mut buffer = Buffer::new();
     buffer.push_str(text);
     buffer.guess_segment_properties();
 
@@ -26,14 +33,14 @@ pub(crate) fn naive_shape(text: &str, font: Font, direction: TextDirection) -> V
 
     let dir = buffer.direction();
 
-    let output = rustybuzz::shape(&rb_font, &[], buffer);
+    harfrust::shape(&ShaperFont::new(&hf_font), &mut buffer, ShapeOptions::new()).unwrap();
 
-    let positions = output.glyph_positions();
-    let infos = output.glyph_infos();
+    let positions = buffer.glyph_positions();
+    let infos = buffer.glyph_infos();
 
     let mut glyphs = vec![];
 
-    for i in 0..output.len() {
+    for i in 0..infos.len() {
         let pos = positions[i];
         let start_info = infos[i];
 

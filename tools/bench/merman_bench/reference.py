@@ -67,15 +67,102 @@ def execution_identity(report):
     return identity
 
 
+def validate_engine_options(engine, variant):
+    if "engine_options_json" not in variant:
+        return
+    text = variant["engine_options_json"]
+    if engine != "merman" or not isinstance(text, str) or not text.strip():
+        raise ValueError("engine Options JSON requires a Merman variant and nonempty text")
+
+    def invalid_number(token):
+        raise ValueError(f"invalid JSON number: {token}")
+
+    options = json.loads(text, parse_constant=invalid_number)
+    if not isinstance(options, dict):
+        raise ValueError("engine Options JSON requires a JSON object")
+    site = options.get("site_config", {})
+    if "site_layout" in variant and (not isinstance(site, dict) or "layout" in site):
+        raise ValueError("site layout conflicts with engine Options JSON site_config.layout")
+
+
+def realized_svg(row, index):
+    """Return a producer and layout only when the probe agrees with the plan."""
+    facts, plans = row.get("realized"), row.get("layout_plans")
+    if any(not isinstance(items, list) or len(items) != len(row["requests"]) for items in (facts, plans)):
+        return None
+    fact, plan = facts[index], plans[index]
+    if not isinstance(fact, dict) or fact.get("status") != "recorded" or not isinstance(plan, dict):
+        return None
+    caps, diagram = plan.get("required_capability_ids"), plan.get("diagram_type")
+    if (not isinstance(caps, list) or not all(isinstance(cap, str) for cap in caps)
+            or not isinstance(diagram, str) or not diagram):
+        return None
+    layouts = [cap[7:] for cap in caps if cap.startswith("layout-")]
+    layout = layouts[0] if layouts else "tidy-tree" if diagram == "mindmap" else "fixed"
+    profiles = {"compact": "native-compact", "parity": "mermaid-v12-parity"}
+    profile = fact.get("svg_profile")
+    if (len(layouts) > 1 or not layout or layout != fact.get("layout") or not isinstance(profile, str)
+            or profile not in profiles or profiles[profile] != fact.get("output_profile")):
+        return None
+    return profile, layout, diagram
+
+
+def _json_values_equal(left, right):
+    """Compare decoded JSON values: keep bools distinct from numbers, compare finite numbers by value."""
+    if type(left) is bool or type(right) is bool:
+        return type(left) is type(right) and left == right
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return isfinite(left) and isfinite(right) and left == right
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_json_values_equal(a, b) for a, b in zip(left, right))
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_json_values_equal(left[k], right[k]) for k in left)
+    return left == right
+
+
+def verify_svg_equivalence(left, right, observed):
+    """Verify each planned occurrence across both cold runs and every warm sample.
+
+    Returns `(reason_code, message)` when equivalence fails, or `(None, None)` when verified.
+    """
+    for index in range(len(left["requests"])):
+        actual = realized_svg(left, index)
+        other = realized_svg(right, index)
+        if not actual or not other:
+            return "unverified-equivalence", f"Unverified SVG producer or layout at request {index + 1}."
+        if actual != other:
+            return "producer-or-layout-mismatch", f"Different SVG producer or layout at request {index + 1}."
+        signature = None
+        for batches in observed:
+            if not batches:
+                return "missing-evidence", f"Missing SVG measurements at request {index + 1}."
+            for batch in batches:
+                result = batch["results"][index]
+                digest, size = result.get("output_sha256"), result.get("output_bytes")
+                if (result["status"] != "ok" or type(size) is not int or size <= 0
+                        or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)):
+                    return "unverified-equivalence", f"Unverified SVG bytes at request {index + 1}."
+                if signature is not None and signature != (digest, size):
+                    return "different-svg", f"Declared equivalent variants returned different SVG bytes at request {index + 1}."
+                signature = digest, size
+    return None, None
+
+
 def same_svg_contract(left, right):
     """Bridge, buffer and preparation costs can differ with identical rendering settings."""
-    def settings(report):
+    def parts(report):
         variant = report.get("variant", {})
         options = json.loads(variant.get("options_json") or "{}")
         engine_options = json.loads(variant["engine_options_json"]) if "engine_options_json" in variant else None
-        return (report["package"], report["version"], report["backend"], variant.get("site_layout"),
-                engine_options, options, report.get("mermaid_output_mode"))
-    return settings(left) == settings(right)
+        omitted = bool(variant and variant.get("options_json") is None and not variant.get("direct_id") and not variant.get("api"))
+        key = (report["package"], report["version"], report["backend"], variant.get("site_layout"),
+               omitted, report.get("mermaid_output_mode"))
+        return key, [engine_options, options]
+    left_key, left_settings = parts(left)
+    right_key, right_settings = parts(right)
+    return left_key == right_key and _json_values_equal(left_settings, right_settings)
 
 
 def matching_protocol(products, collectors):
@@ -194,6 +281,7 @@ def _product(report, node):
             if (not isinstance(variant, dict) or variant.keys() - {"site_layout", "direct_id", "api", "engine_options_json"} != {"label", "options_json"}
                     or not valid_node_variant_label(variant["label"])):
                 raise ValueError("invalid Node variant identity")
+            validate_engine_options(engine, variant)
             options = variant["options_json"]
             if options is not None and (engine != "merman" or not isinstance(options, str) or not options.strip()):
                 raise ValueError("explicit Options JSON requires a Merman variant")
@@ -289,7 +377,7 @@ def _timing(timed_batches, measure, allow_ratio):
     )
 
 
-def _scenario(left, right, node, png, samples, allow_ratio, drawings, *, identical_svg=False):
+def _scenario(left, right, node, png, samples, allow_ratio, drawings, *, identical_svg=False, declared_equivalent=False):
     name = left["id"]
     planned = len(left["requests"])
     if (
@@ -383,12 +471,21 @@ def _scenario(left, right, node, png, samples, allow_ratio, drawings, *, identic
         common_render_ms=None,
         complete_batch_ms=None,
     )
+    if declared_equivalent:
+        reason_code, reason = verify_svg_equivalence(left, right, observed)
+        result["svg_equivalence"] = "unverified" if reason else "verified"
+        if reason:
+            result["ratio_withheld_code"] = reason_code
+            result["ratio_withheld_reason"] = reason
+            allow_ratio = False
     if worker_failures:
         result["worker_failures"] = worker_failures
     if topology_issue:
+        result["ratio_withheld_code"] = "topology-mismatch"
         result["ratio_withheld_reason"] = "SVG topology unavailable or different."
         allow_ratio = False
     if different_svg:
+        result["ratio_withheld_code"] = "different-svg"
         result["ratio_withheld_reason"] = "Equivalent rendering settings returned different SVG bytes."
         allow_ratio = False
     if any(r.get("drawing_required") for r in requests):
@@ -423,7 +520,7 @@ def _scenario(left, right, node, png, samples, allow_ratio, drawings, *, identic
     return result
 
 
-def compare_reference(left: dict, right: dict, *, drawing_products=None) -> dict:
+def compare_reference(left: dict, right: dict, *, drawing_products=None, declared_equivalent=False) -> dict:
     """Use warm Node batches (cold also checks identity) or fresh CLI processes per request.
 
     common_completed counts requests that passed every adapter check on both sides. common_stable
@@ -491,6 +588,12 @@ def compare_reference(left: dict, right: dict, *, drawing_products=None) -> dict
     settings = "explicit, different or unknown" if withheld else "renderer defaults"
     if variants:
         settings = "declared Node variants"
+    if declared_equivalent:
+        if not node or variants != 2 or engines != {"merman"}:
+            raise ValueError("SVG equivalence requires two named Merman variants")
+        if any(report.get("diagram_id_mode") != "plan" for report in (left, right)):
+            raise ValueError("SVG equivalence requires plan diagram IDs")
+        settings = "declared equivalent Node variants"
     identical_svg = node and same_svg_contract(*products)
     if node and all(engine.startswith("mermaid-v13") for engine in engines):
         if products[0].get("mermaid_output_mode") != products[1].get("mermaid_output_mode"):
@@ -517,7 +620,7 @@ def compare_reference(left: dict, right: dict, *, drawing_products=None) -> dict
             for side, product in zip(("left", "right"), products, strict=True)
         }
         scenarios.append(_scenario(a, b, node, fmt == "png", samples, withheld is None, drawings,
-                                   identical_svg=identical_svg))
+                                   identical_svg=identical_svg, declared_equivalent=declared_equivalent))
     return dict(
         schema_version=1,
         classification="diagnostic",

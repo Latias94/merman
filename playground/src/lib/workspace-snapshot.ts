@@ -16,7 +16,23 @@ export interface ThemeDocumentLabel {
   readonly derivedFrom?: string;
 }
 
-export interface WorkspaceSnapshot {
+export const COMPATIBILITY_MODES = ["mermaid-13", "mermaid-12"] as const;
+export const SHOAL_PREFERENCES = ["auto", "on", "off"] as const;
+
+export interface RenderPreferences {
+  readonly compatibility: (typeof COMPATIBILITY_MODES)[number];
+  readonly preferShoal: (typeof SHOAL_PREFERENCES)[number];
+}
+
+export function isCompatibility(value: unknown): value is RenderPreferences["compatibility"] {
+  return COMPATIBILITY_MODES.some((mode) => mode === value);
+}
+
+export function isShoalPreference(value: unknown): value is RenderPreferences["preferShoal"] {
+  return SHOAL_PREFERENCES.some((preference) => preference === value);
+}
+
+export interface WorkspaceSnapshot extends RenderPreferences {
   readonly code: string;
   readonly mermaidConfig: string;
   readonly diagramTheme: MermaidThemeSelection;
@@ -30,8 +46,17 @@ export interface WorkspaceSnapshot {
   readonly diagramFont: DiagramFont;
 }
 
+// Snapshots saved before v0.13 omit these settings.
+export type WorkspaceSnapshotInput = Omit<WorkspaceSnapshot, keyof RenderPreferences> & Partial<RenderPreferences>;
+
+export const DEFAULT_RENDER_PREFERENCES = Object.freeze({
+  compatibility: "mermaid-13",
+  preferShoal: "auto",
+} satisfies RenderPreferences);
+
 export const DEFAULT_WORKSPACE_SNAPSHOT: Readonly<WorkspaceSnapshot> =
   Object.freeze({
+    ...DEFAULT_RENDER_PREFERENCES,
     code: `flowchart TD
     A[Start] --> B{Condition?}
     B -->|Yes| C[Execute]

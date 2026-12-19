@@ -1,5 +1,6 @@
 mod admission;
 mod execute;
+pub(crate) mod explain;
 #[cfg(feature = "native-fonts")]
 mod fonts;
 #[cfg(feature = "icons")]

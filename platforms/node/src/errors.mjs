@@ -181,6 +181,26 @@ export function parseTransportJsonText(value, label, limits) {
   return parseJsonText(value, label);
 }
 
+// Keep the trusted encoding local to this module. A caller-supplied object or
+// Proxy cannot claim that its raw optionsJson has already been validated.
+class EncodedOptions {
+  #text;
+  constructor(value) {
+    this.#text = encodeTransportJson(value, "operation request options", NODE_TRANSPORT_LIMITS.binding_options);
+  }
+  static unwrap(value) {
+    return value !== null && typeof value === "object" && #text in value ? value.#text : undefined;
+  }
+}
+
+export function encodeOperationOptions(value) {
+  return new EncodedOptions(value);
+}
+
+export function encodedOptionsText(value) {
+  return EncodedOptions.unwrap(value);
+}
+
 export function validateOperationOptionsJson(value, countJsonEscapes = false) {
   if (typeof value !== "string") {
     throw new TypeError("optionsJson must be a JSON string when provided.");
@@ -325,7 +345,7 @@ function cloneJsonWireArray(value, label, limits, budget, active, depth) {
       throw new TypeError(`${label} arrays must not contain holes.`);
     }
     const descriptor = Object.getOwnPropertyDescriptor(value, String(index));
-    if (!descriptor?.enumerable || !("value" in descriptor)) {
+    if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value")) {
       throw new TypeError(`${label}[${index}] must be an enumerable data property.`);
     }
     if (index > 0) addJsonWireBytes(budget, 1);
@@ -353,7 +373,7 @@ function cloneJsonWireObject(value, label, limits, budget, active, depth) {
       throw new TypeError(`${label} must not contain symbol keys.`);
     }
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    if (!descriptor?.enumerable || !("value" in descriptor)) {
+    if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value")) {
       throw new TypeError(`${label}.${key} must be an enumerable data property.`);
     }
     if (member > 0) addJsonWireBytes(budget, 1);

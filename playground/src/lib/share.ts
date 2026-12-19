@@ -4,7 +4,10 @@ import { isThemeName } from "@mermanjs/web";
 import { isMermaidThemeSelection } from "./mermaid-theme-name.ts";
 import { isDiagramFont } from "./diagram-font.ts";
 import { exceedsUtf8ByteBudget, utf8ByteLength } from "./utf8.ts";
-import type { ThemeDocumentLabel, WorkspaceSnapshot } from "./workspace-snapshot.ts";
+import {
+  isCompatibility, isShoalPreference,
+  type RenderPreferences, type ThemeDocumentLabel, type WorkspaceSnapshot, type WorkspaceSnapshotInput,
+} from "./workspace-snapshot.ts";
 import { isMermanSvgPipeline, isMermanSvgProfile } from "../runtime/merman-core.ts";
 import { isThemeAppearancePreference } from "./theme-appearance.ts";
 import { THEME_DOCUMENT_BYTE_LIMIT } from "../themes/v2.ts";
@@ -37,11 +40,17 @@ export const SHARE_V3_LIMITS = Object.freeze({
   jsonBytes: SHARE_LIMITS.jsonBytes + SHARE_THEME_DOCUMENT_BYTES,
 });
 
+const SHARE_RENDER_DEFAULTS = Object.freeze({
+  compatibility: "mermaid-13",
+  preferShoal: "auto",
+} satisfies RenderPreferences);
+
 // This is the complete default snapshot owned by the s2 wire format. Keep it
 // independent from application defaults so future UI changes cannot reinterpret
 // fields omitted by an already-shared URL. The historical omitted/default theme
 // is represented by `auto` because it never injected a Mermaid theme override.
 export const WORKSPACE_V2_DEFAULTS: Readonly<WorkspaceSnapshot> = Object.freeze({
+  ...SHARE_RENDER_DEFAULTS,
   code: `flowchart TD
     A[Start] --> B{Condition?}
     B -->|Yes| C[Execute]
@@ -59,6 +68,7 @@ export const WORKSPACE_V2_DEFAULTS: Readonly<WorkspaceSnapshot> = Object.freeze(
 
 // The s3 wire format owns its defaults independently of both the UI and s2.
 export const WORKSPACE_V3_DEFAULTS: Readonly<WorkspaceSnapshot> = Object.freeze({
+  ...SHARE_RENDER_DEFAULTS,
   code: `flowchart TD
     A[Start] --> B{Condition?}
     B -->|Yes| C[Execute]
@@ -76,6 +86,7 @@ export const WORKSPACE_V3_DEFAULTS: Readonly<WorkspaceSnapshot> = Object.freeze(
 
 // Named themes use a new envelope; existing links retain their historical defaults.
 export const WORKSPACE_V4_DEFAULTS: Readonly<WorkspaceSnapshot> = Object.freeze({
+  ...SHARE_RENDER_DEFAULTS,
   code: `flowchart TD
     A[Start] --> B{Condition?}
     B -->|Yes| C[Execute]
@@ -102,6 +113,8 @@ const WORKSPACE_V2_KEYS = new Set([
   "themeSelection",
   "config",
   "themePresetId",
+  "compatibility",
+  "preferShoal",
   "svgPipeline",
   "svgProfile",
   "textMeasurementMode",
@@ -121,7 +134,8 @@ export class ShareUrlSizeError extends RangeError {
   }
 }
 
-export function encodeShareHash(data: WorkspaceSnapshot): string {
+export function encodeShareHash(snapshot: WorkspaceSnapshotInput): string {
+  const data = { ...SHARE_RENDER_DEFAULTS, ...snapshot };
   if (exceedsUtf8ByteBudget(data.code, SHARE_LIMITS.sourceBytes) ||
     exceedsUtf8ByteBudget(data.mermaidConfig, SHARE_LIMITS.configBytes) ||
     (data.themeDocumentJson !== null && exceedsUtf8ByteBudget(data.themeDocumentJson, SHARE_THEME_DOCUMENT_BYTES)) ||
@@ -185,7 +199,7 @@ export interface ShareCommandEnvironment extends ShareLocation {
 }
 
 export function createWorkspaceShareUrl(
-  data: WorkspaceSnapshot,
+  data: WorkspaceSnapshotInput,
   location: ShareLocation = window.location
 ): string {
   return `${location.origin}${location.pathname}${encodeShareHash(data)}`;
@@ -194,7 +208,7 @@ export function createWorkspaceShareUrl(
 export const createShareUrl = createWorkspaceShareUrl;
 
 export async function copyWorkspaceShareUrl(
-  data: WorkspaceSnapshot,
+  data: WorkspaceSnapshotInput,
   environment: ShareCommandEnvironment = browserShareEnvironment()
 ): Promise<void> {
   await environment.writeClipboardText(createWorkspaceShareUrl(data, environment));
@@ -217,6 +231,8 @@ function encodeWorkspacePayload(
   if (data.themePresetId !== defaults.themePresetId) {
     payload.themePresetId = data.themePresetId;
   }
+  if (data.compatibility !== defaults.compatibility) payload.compatibility = data.compatibility;
+  if (data.preferShoal !== defaults.preferShoal) payload.preferShoal = data.preferShoal;
   if (data.svgPipeline !== defaults.svgPipeline) {
     payload.svgPipeline = data.svgPipeline;
   }
@@ -454,7 +470,7 @@ function decodeBase64Url(value: string): Uint8Array {
 function decodeCurrentRenderOptions(
   value: Record<string, unknown>,
   defaults: Readonly<WorkspaceSnapshot>
-): Pick<WorkspaceSnapshot, "themePresetId" | "svgPipeline" | "svgProfile"> | null {
+): Pick<WorkspaceSnapshot, keyof RenderPreferences | "themePresetId" | "svgPipeline" | "svgProfile"> | null {
   const themePresetId = optionalNullableString(
     value,
     "themePresetId",
@@ -468,11 +484,16 @@ function decodeCurrentRenderOptions(
     isMermanSvgPipeline
   );
   const svgProfile = optionalEnum(value, "svgProfile", "parity", isMermanSvgProfile);
+  const compatibility = optionalEnum(value, "compatibility", SHARE_RENDER_DEFAULTS.compatibility, isCompatibility);
+  const preferShoal = optionalEnum(value, "preferShoal", SHARE_RENDER_DEFAULTS.preferShoal, isShoalPreference);
+  if (compatibility === null || preferShoal === null) return null;
   if (themePresetId === undefined || svgPipeline === null || svgProfile === null) {
     return null;
   }
   return {
     themePresetId,
+    compatibility,
+    preferShoal,
     svgPipeline,
     svgProfile,
   };
@@ -512,6 +533,8 @@ function isValidShareSnapshot(value: WorkspaceSnapshot): boolean {
     (value.themeAppearance === undefined || isThemeAppearancePreference(value.themeAppearance)) &&
     (value.themeDocumentLabel == null || (isThemeDocumentLabel(value.themeDocumentLabel, true) && value.themeDocumentJson !== null)) &&
     (value.themeDocumentJson === null || value.themePresetId === null) &&
+    isCompatibility(value.compatibility) &&
+    isShoalPreference(value.preferShoal) &&
     isMermanSvgPipeline(value.svgPipeline) &&
     isMermanSvgProfile(value.svgProfile) &&
     isTextMeasurementMode(value.textMeasurementMode) &&

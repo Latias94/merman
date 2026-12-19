@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "roughr-merman"
-version = "0.12.8"
+version = "0.13.0"
 authors = ["orhanbalci@gmail.com <orhanbalci@gmail.com>"]
 build = false
 publish = true
@@ -36,13 +36,12 @@ license = "MIT"
 repository = "https://github.com/Latias94/merman"
 
 [features]
-default = ["legacy-compat"]
+default = []
 host-random = [
     "dep:rand",
     "dep:getrandom",
     "getrandom/wasm_js",
 ]
-legacy-compat = ["host-random", "dep:svgtypes_0_11"]
 
 [lib]
 name = "roughr"
@@ -68,11 +67,6 @@ version = "1.0.3"
 
 [dependencies.svgtypes]
 version = "0.16.1"
-
-[dependencies.svgtypes_0_11]
-package = "svgtypes"
-version = "0.11"
-optional = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies.getrandom]
 version = "0.4.3"

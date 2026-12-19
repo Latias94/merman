@@ -14,7 +14,7 @@ from .coverage import summarize_coverage
 from .drawing import audit_drawings
 from .paths import first_existing_path
 from .reference import (MERMAN_APIS, NODE_PRODUCTS, SITE_LAYOUTS, compare_reference, locked_versions,
-                        node_worker_failures, product_label, valid_node_variant_label)
+                        node_worker_failures, product_label, realized_svg, valid_node_variant_label, validate_engine_options)
 
 
 HERE = Path(__file__).resolve().parents[1]
@@ -142,9 +142,11 @@ def _paired_samples(comparison, raw, reference_products, reference_outputs, same
             # Within-worker stability covers the cold output and every warm batch.
             for side in ("left", "right"):
                 label = product_label(comparison[side])
-                cold = raw[label]["scenarios"][index]["cold_batch"]["results"]
+                scenario = raw[label]["scenarios"][index]
+                cold = scenario["cold_batch"]["results"]
                 for i, (request, result) in enumerate(zip(row["requests"], cold, strict=True)):
-                    signature = (result["output_sha256"], result["output_bytes"], request[side]["output_class"])
+                    signature = (result["output_sha256"], result["output_bytes"], request[side]["output_class"],
+                                 realized_svg(scenario, i) if comparison[side]["engine"] == "merman" else None)
                     if reference_outputs.setdefault((label, row["id"], i), signature) != signature:
                         issues.append(f"{label} output changed at request {i + 1} ({request['diagram_id']})")
                         break
@@ -295,16 +297,28 @@ def _variant_recipes(specs, layouts=(), direct_ids=(), apis=(), engine_options=(
             raise ValueError(f"expected --variant-engine-options LABEL=OPTIONS_JSON for a Merman variant: {spec!r}")
         if "engine_options_json" in recipe:
             raise ValueError(f"duplicate engine options for Node variant {label}")
-        parsed = json.loads(opts)
-        if not isinstance(parsed, dict):
-            raise ValueError(f"--variant-engine-options requires a JSON object: {spec!r}")
         recipe["engine_options_json"] = opts
+        validate_engine_options(recipe["engine"], recipe)
     left, *peers = recipes
     filenames = ["coverage.json", "drawing-audit.json", *(f"{name}.json" for name in recipes),
                  *(_comparison_file(left, name) for name in peers)]
     if len(filenames) != len({name.casefold() for name in filenames}):
         raise ValueError("Node variant labels collide with report filenames")
     return recipes
+
+
+def equivalent_peers(declarations, engines):
+    baseline = next(iter(engines))
+    peers = set()
+    for declaration in declarations:
+        if not isinstance(declaration, str):
+            raise ValueError("invalid Node equivalence declaration")
+        left, _, peer = declaration.partition("=")
+        if (left != baseline or peer == baseline or peer in peers
+                or engines[left] != "merman" or engines.get(peer) != "merman"):
+            raise ValueError("--variant-equivalent requires a unique Merman BASELINE=PEER pair")
+        peers.add(peer)
+    return peers
 
 
 def collect_node_matrix(args):
@@ -323,6 +337,7 @@ def collect_node_matrix(args):
     layouts = getattr(args, "variant_layout", None) or ()
     direct_ids = getattr(args, "variant_direct_id", None) or ()
     engine_options = getattr(args, "variant_engine_options", None) or ()
+    declarations = getattr(args, "variant_equivalent", None) or []
     rounds = getattr(args, "process_rounds", None)
     if variants:
         if args.peer or args.merman_module:
@@ -331,6 +346,10 @@ def collect_node_matrix(args):
         if rounds is None:
             rounds = 2
     else:
+        if engine_options:
+            raise ValueError("--variant-engine-options requires --variant")
+        if declarations:
+            raise ValueError("--variant-equivalent requires --variant")
         if apis:
             raise ValueError("--variant-api requires --variant")
         if layouts:
@@ -342,6 +361,7 @@ def collect_node_matrix(args):
             raise ValueError("choose distinct registered Node peers for Merman")
         candidate = args.merman_module.resolve(strict=True) if args.merman_module else None
         recipes = {name: dict(engine=name, module=candidate if name == "merman" else None) for name in ("merman", *peers)}
+    equivalent = equivalent_peers(declarations, {label: row["engine"] for label, row in recipes.items()})
     if args.samples < 1:
         raise ValueError("samples must be positive")
     if rounds is not None and (type(rounds) is not int or rounds < 2 or rounds % 2):
@@ -389,10 +409,12 @@ def collect_node_matrix(args):
                   for name, recipe in recipes.items()]
         write_report(dest / "variants.json", dict(schema_version=1, plan_sha256=inventory["plan_sha256"], left=left,
                      process_rounds=rounds, samples=args.samples, timeout_seconds=args.timeout_seconds,
-                     warmup_overrides=warmup, variants=frozen))
+                     warmup_overrides=warmup, variants=frozen,
+                     **({"equivalent_pairs": declarations} if declarations else {})))
 
     def collect(directory, order):
-        return _collect_round(args, plan, raw_plan, directory, order, recipes, versions, inventory, warmup, rounds is not None)
+        return _collect_round(args, plan, raw_plan, directory, order, recipes, versions, inventory,
+                              warmup, rounds is not None, equivalent)
 
     if rounds is None:
         coverage, _, compared, _ = collect(dest, products)
@@ -403,6 +425,8 @@ def collect_node_matrix(args):
         report = _collect_process_rounds(dest, products, inventory, rounds, args.samples, collect)
         if variants:
             report["variants"] = "variants.json"
+        if declarations:
+            report["equivalent_pairs"] = declarations
         evidence = "process-rounds.json"
         write_report(dest / evidence, report)
         summary = _rounds_markdown(report)
@@ -414,7 +438,7 @@ def collect_node_matrix(args):
     return dest / "summary.md"
 
 
-def _collect_round(args, plan, raw_plan, dest, order, recipes, versions, inventory, warmup, check_samples):
+def _collect_round(args, plan, raw_plan, dest, order, recipes, versions, inventory, warmup, check_samples, equivalent=()):
     coverage = dict(inventory, comparisons=[])
     accepted, runs, compared, errors = {}, {}, {}, {}
     for name in order:
@@ -524,7 +548,8 @@ def _collect_round(args, plan, raw_plan, dest, order, recipes, versions, invento
         if left in accepted and peer in accepted:
             filename = _comparison_file(left, peer)
             try:
-                result = compare_reference(accepted[left], accepted[peer], drawing_products=drawing_products)
+                result = compare_reference(accepted[left], accepted[peer], drawing_products=drawing_products,
+                                           declared_equivalent=peer in equivalent)
                 summary = summarize_coverage(raw_plan, [result])["comparisons"][0]
                 write_report(dest / filename, result)
                 coverage["comparisons"].append(summary)

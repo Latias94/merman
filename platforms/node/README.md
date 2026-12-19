@@ -21,7 +21,7 @@ npm install --save-exact @mermanjs/node@0.12.5
 ```js
 import { createNodeEngine } from "@mermanjs/node";
 
-const engine = await createNodeEngine();
+const engine = await createNodeEngine({ preset: "fast" });
 
 try {
   const svg = await engine.renderSvg("flowchart TD\nA --> B");
@@ -30,6 +30,14 @@ try {
   await engine.dispose();
 }
 ```
+
+For mixed families, `preset: "fast"` selects automatic SVG production. You can also use
+`engine.renderSvg(source, { options: { svg: { profile: "auto" } } })` per request.
+Leave the backend unset so each family can select a supported layout. To opt out of implicit Shoal
+(on 0.13.0+), pass `{ options: { layout: { prefer_shoal: false } } }` (current source builds also
+accept the request shorthand `{ layout: { prefer_shoal: false } }`). An explicit `layout.backend`
+is a site default and can fail for unsupported families such as Sequence.
+A prepared source fixes the backend, site configuration and compatibility at parse time.
 
 ## Diagram themes
 
@@ -123,7 +131,7 @@ hosts specifically:
   arrives so addon loading and engine setup happen once instead of on the first diagram. Call
   `await engine.dispose()` (or use `await using`) during teardown.
 - **Pass typed options objects for layout and profile switches:** Passing
-  `{ layout: { backend: "shoal" }, svg: { profile: "compact" } }` on `renderSvg()`,
+  `{ options: { svg: { profile: "auto", diagram_id: "preview" } } }` on `renderSvg()`,
   `renderSvgSync()`, or `renderSvgBufferSync()` takes the direct typed N-API fast path with zero
   JSON serialization/parsing overhead. Reserve `executeOperation()` / `executeOperationSync()` for
   calls that need `metadata_json` (such as `theme_outcome`).

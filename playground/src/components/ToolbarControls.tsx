@@ -85,7 +85,7 @@ export function ToolbarControls({ isWideLayout }: { isWideLayout: boolean }) {
           <ProjectUseLauncher compact={false} />
         </div>
       </ToolbarArtifactActions>
-      <ToolsMenu />
+      <ToolsMenu compact={!isWideLayout} />
       <AppSettings />
     </div>
   );

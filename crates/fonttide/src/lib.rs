@@ -24,6 +24,7 @@ pub mod scan;
 pub mod source;
 
 mod names;
+mod sfnt;
 
 #[cfg(test)]
 mod test_font;

@@ -176,7 +176,7 @@ fn init_rewrite_uses_first_detector_namespace_without_scanning_the_diagram_tail(
 fn frontmatter_collection_text_preserves_source_order() {
     let mut source = String::from("---\nanchor: &ordered {z: 1, a: \"café\\n\"}\n");
     source.push_str("commented: # first comment\n");
-    source.push_str(&"# buffered comment\n".repeat(128));
+    source.push_str(&"#\n".repeat(1056));
     source.push_str(
         "title: [*ordered, {y: false, b: null}]\ndisplayMode: *ordered\n---\nflowchart TD\nA-->B",
     );

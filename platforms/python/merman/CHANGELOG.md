@@ -4,6 +4,21 @@ All notable changes to the Python package will be documented in this file.
 
 The format is based on Keep a Changelog, and this package follows the merman workspace version.
 
+## [Unreleased]
+
+### Added
+
+- Add optional keyword-only `prefer_shoal` and `compatibility` parameters to `svg_options_json(...)` for mixed-family and Mermaid 12 configuration while preserving Options JSON v4 and UniFFI 8.
+- Emit structured `merman.render.unsupported_layout_backend` and `merman.render.unsupported_layout_construct` diagnostic details on rejected explicit layouts.
+
+### Changed
+
+- Upgrade bundled wheel dependencies to `fonttide 0.4.0` (`read-fonts`), `merman-krilla 0.8.5` (`harfrust`), and `granit-parser 3.1.1`, removing `rustybuzz` (`RUSTSEC-2026-0206`) and non-math `ttf-parser` (`RUSTSEC-2026-0192`).
+
+### Fixed
+
+- Honor explicit `prefer_shoal=True` under `compatibility="mermaid-12"` while keeping `profile="auto"` on Parity and defaulting omitted or `null` `prefer_shoal` to legacy layout.
+
 ## [0.13.0] - 2026-12-18
 
 ### Added

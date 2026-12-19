@@ -3576,3 +3576,107 @@ test("native typed SVG shortcuts don't encode or scan options JSON", async (cont
     parse.mock.restore();
   }
 });
+
+test("nested typed SVG requests observe mutations and bypass JSON on native handles", async (context) => {
+  const calls = [];
+  const record = (...args) => { calls.push(args); return "<svg />"; };
+  const buffer = (...args) => Buffer.from(record(...args));
+  const factory = transportFactory();
+  const transport = wrapCandidateEngine({
+    ...factory.transport,
+    executeSvgTypedSync: record, executeSvgTyped: record, executeSvgBufferTypedSync: buffer,
+    prepareSource: () => ({ renderSvgTypedSync: record, renderSvgBufferTypedSync: buffer, dispose() {} }),
+  }, "native", { forwardsAbortSignal: true });
+  const engine = await createNodeEngine({}, { loadTransport: async () => transport });
+  context.after(() => engine.dispose());
+  const source = "flowchart LR\nA --> B";
+  const prepared = engine.prepare(source);
+  const options = { version: 4, svg: { profile: "auto", diagram_id: "first" }, layout: { backend: "shoal" } };
+  const forbid = () => assert.fail("unexpected JSON operation");
+  const stringify = context.mock.method(JSON, "stringify", forbid);
+  const parse = context.mock.method(JSON, "parse", forbid);
+  try {
+    engine.renderSvgSync(source, { options: {} });
+    engine.renderSvgSync(source, { options: { version: 4 } });
+    assert.equal(engine.renderSvgSync(source, { options }), "<svg />");
+    assert.deepEqual(calls.at(-1), [source, "first", undefined, "shoal", "auto"]);
+    options.svg.diagram_id = "second";
+    options.layout.backend = "cytoscape";
+    assert.ok(Buffer.isBuffer(engine.renderSvgBufferSync(source, { options })));
+    assert.deepEqual(calls.at(-1), [source, "second", undefined, "cose-bilkent", "auto"]);
+    delete options.layout;
+    await engine.renderSvg(source, { options });
+    assert.deepEqual(calls.at(-1).slice(0, 5), [source, "second", undefined, undefined, "auto"]);
+    assert.equal(prepared.renderSvgSync({ options }), "<svg />");
+    assert.ok(Buffer.isBuffer(prepared.renderSvgBufferSync({ options })));
+    assert.deepEqual(calls.at(-1), ["second", undefined, "auto"]);
+  } finally {
+    stringify.mock.restore();
+    parse.mock.restore();
+    prepared.dispose();
+  }
+  let reads = 0;
+  const proxy = new Proxy({ profile: "auto" }, { ownKeys(target) { reads++; return Reflect.ownKeys(target); } });
+  engine.renderSvgSync(source, { options: { svg: proxy } });
+  assert.equal(reads, 1);
+  const invalid = { get profile() { assert.fail("getter invoked"); } };
+  let topLevelReads = 0;
+  assert.equal(engine.renderSvgSync(source, {
+    get options() {
+      topLevelReads += 1;
+      return { version: 4, svg: { profile: "auto" } };
+    },
+  }), "<svg />");
+  assert.equal(topLevelReads, 1);
+  let fallbackReads = 0;
+  engine.renderSvgSync(source, {
+    get options() {
+      fallbackReads += 1;
+      return { svg: { future: true } };
+    },
+  });
+  assert.equal(fallbackReads, 1);
+  assert.throws(() => engine.renderSvgSync(source, {
+    layout: { get prefer_shoal() { assert.fail("shorthand getter invoked"); } },
+  }), TypeError);
+  const before = calls.length;
+  for (const options of [{ version: "4" }, { version: 3 }, { svg: { profile: null } },
+    { layout: { backend: "unknown" } }, { svg: { diagram_id: null } }, { svg: { future: true } }]) {
+    engine.renderSvgSync(source, { options });
+    assert.deepEqual(JSON.parse(factory.calls.at(-1).options_json), options);
+  }
+  assert.equal(calls.length, before);
+  assert.throws(() => engine.renderSvgSync(source, { options: { svg: { diagram_id: "\ud800" } } }), /isolated UTF-16/);
+  for (const svg of [invalid, { [Symbol()]: true }, Object.defineProperty({}, "profile", { value: "auto" })]) {
+    assert.throws(() => engine.renderSvgSync(source, { options: { svg } }), MermanInvalidTransportError);
+  }
+  assert.throws(() => engine.renderSvgSync(source, { diagramId: "id", options }), /options.svg.diagram_id/);
+  assert.throws(() => engine.renderSvgSync(source, { optionsJson: "{}", options }), /cannot be used together/);
+  assert.throws(() => engine.renderSvgSync(source, { options, layout: { prefer_shoal: false } }), /shorthand/);
+  assert.throws(() => engine.renderSvgSync(source, { layout: { prefer_shoal: 1 } }), TypeError);
+  engine.renderSvgSync(source, { layout: { backend: "dagre", prefer_shoal: false } });
+  assert.deepEqual(JSON.parse(factory.calls.at(-1).options_json), { layout: { backend: "dagre", prefer_shoal: false } });
+  const id = "a".repeat(NODE_TRANSPORT_FIELD_LIMITS.options_json_utf8_bytes - '{"svg":{"diagram_id":""}}'.length);
+  assert.throws(() => engine.renderSvgSync(source, { options: { version: 4, svg: { diagram_id: id } } }), /wire limit/);
+});
+
+test("generic transport validates raw JSON but does not reparse SDK-encoded object options", async context => {
+  const factory = transportFactory();
+  const engine = await createNodeEngine({}, { loadTransport: factory.loadTransport });
+  context.after(() => engine.dispose());
+  const source = "sequenceDiagram\nA->>B: hi";
+  const options = { background: "#abcdef", layout: { prefer_shoal: false } };
+  const optionsJson = JSON.stringify(options);
+  const parse = JSON.parse;
+  let count = 0;
+  context.mock.method(JSON, "parse", (text, reviver) => {
+    if (text === optionsJson) count++;
+    return parse(text, reviver);
+  });
+  engine.renderSvgSync(source, { options });
+  await engine.renderSvg(source, { options });
+  assert.equal(count, 0);
+  engine.renderSvgSync(source, { optionsJson });
+  assert.equal(count, 1);
+  assert.throws(() => engine.renderSvgSync(source, { optionsJson: '{"invalid":}' }), MermanInvalidTransportError);
+});

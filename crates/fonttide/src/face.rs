@@ -59,38 +59,12 @@ impl FontStretch {
     }
 }
 
-impl From<ttf_parser::Width> for FontStretch {
-    fn from(width: ttf_parser::Width) -> Self {
-        match width {
-            ttf_parser::Width::UltraCondensed => Self::UltraCondensed,
-            ttf_parser::Width::ExtraCondensed => Self::ExtraCondensed,
-            ttf_parser::Width::Condensed => Self::Condensed,
-            ttf_parser::Width::SemiCondensed => Self::SemiCondensed,
-            ttf_parser::Width::Normal => Self::Normal,
-            ttf_parser::Width::SemiExpanded => Self::SemiExpanded,
-            ttf_parser::Width::Expanded => Self::Expanded,
-            ttf_parser::Width::ExtraExpanded => Self::ExtraExpanded,
-            ttf_parser::Width::UltraExpanded => Self::UltraExpanded,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum FontStyle {
     #[default]
     Normal,
     Italic,
     Oblique,
-}
-
-impl From<ttf_parser::Style> for FontStyle {
-    fn from(style: ttf_parser::Style) -> Self {
-        match style {
-            ttf_parser::Style::Normal => Self::Normal,
-            ttf_parser::Style::Italic => Self::Italic,
-            ttf_parser::Style::Oblique => Self::Oblique,
-        }
-    }
 }
 
 /// A design-space coordinate for an OpenType variation axis.
@@ -247,13 +221,13 @@ impl FaceMetadata {
     }
 
     pub(crate) fn parse(
-        face: &ttf_parser::Face<'_>,
+        face: &crate::sfnt::ParsedFace<'_>,
         metadata_bytes: usize,
         limit: usize,
         control: &dyn Checkpoint,
         stage: Stage,
     ) -> Result<Option<Self>, Error> {
-        let Some(names) = face.raw_face().table(ttf_parser::Tag::from_bytes(b"name")) else {
+        let Some(names) = face.table(b"name") else {
             return Ok(None);
         };
         let (families, post_script_name) =
@@ -261,34 +235,37 @@ impl FaceMetadata {
         if families.is_empty() {
             return Ok(None);
         }
-        let style = if face.style() == ttf_parser::Style::Normal && face.is_italic() {
+        let style = if face.style() == FontStyle::Normal && face.is_italic() {
             FontStyle::Italic
         } else {
-            face.style().into()
+            face.style()
         };
         let metadata = Self {
             families,
             post_script_name,
-            weight: FontWeight(face.weight().to_number()),
-            stretch: face.width().into(),
+            weight: face.weight(),
+            stretch: face.width(),
             style,
             monospaced: face.is_monospaced(),
             classification: coverage::classify(face),
-            variation_axes: parse_variation_axes(face.raw_face()),
+            variation_axes: face
+                .raw_face()
+                .map(parse_variation_axes)
+                .unwrap_or_default(),
         };
         metadata.check_size(metadata_bytes, limit)?;
         Ok(Some(metadata))
     }
 
     pub(crate) fn parse_primary(
-        raw: &ttf_parser::RawFace<'_>,
-        parsed: Option<&ttf_parser::Face<'_>>,
+        raw: &crate::sfnt::RawFace<'_>,
+        parsed: Option<&crate::sfnt::ParsedFace<'_>>,
         metadata_bytes: usize,
         limit: usize,
         control: &dyn Checkpoint,
         stage: Stage,
     ) -> Result<Option<Self>, Error> {
-        let Some(names) = raw.table(ttf_parser::Tag::from_bytes(b"name")) else {
+        let Some(names) = raw.table(b"name") else {
             return Ok(None);
         };
         let used = metadata_bytes.saturating_add(size_of::<Self>());
@@ -297,20 +274,17 @@ impl FaceMetadata {
         else {
             return Ok(None);
         };
-        let os2 = raw.table(ttf_parser::Tag::from_bytes(b"OS/2"));
-        let os2 = os2.and_then(ttf_parser::os2::Table::parse);
-        let post = raw.table(ttf_parser::Tag::from_bytes(b"post"));
-        let mut style = os2.map_or(FontStyle::Normal, |table| table.style().into());
+        let os2 = raw.table(b"OS/2").and_then(crate::sfnt::parse_os2);
+        let post = raw.table(b"post");
+        let mut style = os2.map_or(FontStyle::Normal, |table| table.style);
         if style == FontStyle::Normal && post.is_some_and(|data| data.get(4..8) != Some(&[0; 4])) {
             style = FontStyle::Italic;
         }
         let metadata = Self {
             families,
             post_script_name: Some(post_script_name),
-            weight: os2.map_or(FontWeight::NORMAL, |table| {
-                FontWeight(table.weight().to_number())
-            }),
-            stretch: os2.map_or(FontStretch::Normal, |table| table.width().into()),
+            weight: os2.map_or(FontWeight::NORMAL, |table| table.weight),
+            stretch: os2.map_or(FontStretch::Normal, |table| table.width),
             style,
             monospaced: post.is_some_and(|data| data.get(12..16) != Some(&[0; 4])),
             classification: parsed.map(coverage::classify).unwrap_or_default(),
@@ -324,7 +298,7 @@ impl FaceMetadata {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn parse_probed(
         primary_names: bool,
-        parsed: Option<&ttf_parser::Face<'_>>,
+        parsed: Option<&crate::sfnt::ParsedFace<'_>>,
         head: Option<&[u8]>,
         name: Option<&[u8]>,
         os2: Option<&[u8]>,
@@ -339,10 +313,10 @@ impl FaceMetadata {
             return Ok(None);
         };
         let variation_axes = fvar
-            .and_then(ttf_parser::fvar::Table::parse)
+            .and_then(crate::sfnt::FvarTable::parse)
             .map(parse_fvar_table_axes)
             .unwrap_or_default();
-        let post_header = post.and_then(parse_post_header);
+        let post_header = post.and_then(crate::sfnt::parse_post_header);
         let post_italic = post_header.is_some_and(|(angle, _)| angle != 0.0);
         let post_monospaced = post_header.is_some_and(|(_, monospaced)| monospaced);
         if primary_names {
@@ -352,8 +326,8 @@ impl FaceMetadata {
             else {
                 return Ok(None);
             };
-            let os2_table = os2.and_then(ttf_parser::os2::Table::parse);
-            let mut style = os2_table.map_or(FontStyle::Normal, |table| table.style().into());
+            let os2_table = os2.and_then(crate::sfnt::parse_os2);
+            let mut style = os2_table.map_or(FontStyle::Normal, |table| table.style);
             if style == FontStyle::Normal && post_italic {
                 style = FontStyle::Italic;
             }
@@ -364,10 +338,8 @@ impl FaceMetadata {
             let metadata = Self {
                 families,
                 post_script_name: Some(post_script_name),
-                weight: os2_table.map_or(FontWeight::NORMAL, |table| {
-                    FontWeight(table.weight().to_number())
-                }),
-                stretch: os2_table.map_or(FontStretch::Normal, |table| table.width().into()),
+                weight: os2_table.map_or(FontWeight::NORMAL, |table| table.weight),
+                stretch: os2_table.map_or(FontStretch::Normal, |table| table.width),
                 style,
                 monospaced: post_monospaced,
                 classification,
@@ -384,17 +356,16 @@ impl FaceMetadata {
         if families.is_empty() {
             return Ok(None);
         }
-        let style =
-            if face.style() == ttf_parser::Style::Normal && (face.is_italic() || post_italic) {
-                FontStyle::Italic
-            } else {
-                face.style().into()
-            };
+        let style = if face.style() == FontStyle::Normal && (face.is_italic() || post_italic) {
+            FontStyle::Italic
+        } else {
+            face.style()
+        };
         let metadata = Self {
             families,
             post_script_name,
-            weight: FontWeight(face.weight().to_number()),
-            stretch: face.width().into(),
+            weight: face.weight(),
+            stretch: face.width(),
             style,
             monospaced: face.is_monospaced() || post_monospaced,
             classification: coverage::classify_probed(face, head, os2),
@@ -414,51 +385,19 @@ impl FaceMetadata {
     }
 }
 
-/// Extracts `(italic_angle, is_monospaced)` from the 32-byte OpenType `post` fixed header.
-///
-/// Reading the fixed header directly handles `post` version 2.0/2.5 fonts where full table
-/// parsing requires trailing glyph-name indices beyond the probed 32-byte prefix.
-#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
-fn parse_post_header(post: &[u8]) -> Option<(f32, bool)> {
-    let header = post.get(..32)?;
-    let version = u32::from_be_bytes(*header[0..4].first_chunk()?);
-    if !matches!(
-        version,
-        0x0001_0000 | 0x0002_0000 | 0x0002_5000 | 0x0003_0000 | 0x0004_0000
-    ) {
-        return None;
-    }
-    let italic_angle_fixed = i32::from_be_bytes(*header[4..8].first_chunk()?);
-    let italic_angle = italic_angle_fixed as f32 / 65536.0;
-    let is_fixed_pitch = u32::from_be_bytes(*header[12..16].first_chunk()?) != 0;
-    Some((italic_angle, is_fixed_pitch))
-}
-
-pub(crate) fn parse_variation_axes(raw: &ttf_parser::RawFace<'_>) -> Vec<VariationAxis> {
-    let Some(table) = raw
-        .table(ttf_parser::Tag::from_bytes(b"fvar"))
-        .and_then(ttf_parser::fvar::Table::parse)
-    else {
+pub(crate) fn parse_variation_axes(raw: &crate::sfnt::RawFace<'_>) -> Vec<VariationAxis> {
+    let Some(table) = raw.table(b"fvar").and_then(crate::sfnt::FvarTable::parse) else {
         return Vec::new();
     };
     parse_fvar_table_axes(table)
 }
 
-pub(crate) fn parse_fvar_table_axes(table: ttf_parser::fvar::Table<'_>) -> Vec<VariationAxis> {
+pub(crate) fn parse_fvar_table_axes(table: crate::sfnt::FvarTable<'_>) -> Vec<VariationAxis> {
     const MAX_VARIATION_AXES: u16 = 256;
-    if table.axes.len() > MAX_VARIATION_AXES {
+    if table.len() > MAX_VARIATION_AXES {
         return Vec::new();
     }
-    table
-        .axes
-        .into_iter()
-        .map(|axis| VariationAxis {
-            tag: axis.tag.to_bytes(),
-            min_value: axis.min_value,
-            default_value: axis.def_value,
-            max_value: axis.max_value,
-        })
-        .collect()
+    table.iter().collect()
 }
 
 /// Where the registry obtained a physical face. The location is diagnostic.
@@ -688,16 +627,15 @@ impl ResolvedFace {
             return Ok(self.clone());
         }
         if !variations.is_empty() {
-            let axes = self
-                .parser_face()
-                .ok_or(Error::InvalidQuery(
-                    "font instance has an invalid physical face",
-                ))?
-                .variation_axes();
+            let parsed = self.parser_face().ok_or(Error::InvalidQuery(
+                "font instance has an invalid physical face",
+            ))?;
+            let axes = parsed
+                .table(b"fvar")
+                .and_then(crate::sfnt::FvarTable::parse);
             for variation in variations {
-                let axis = axes
-                    .into_iter()
-                    .find(|axis| axis.tag.to_bytes() == variation.tag);
+                let axis =
+                    axes.and_then(|table| table.iter().find(|axis| axis.tag == variation.tag));
                 if !variation.value.is_finite()
                     || axis.is_none_or(|axis| {
                         !(axis.min_value..=axis.max_value).contains(&variation.value)
@@ -740,8 +678,8 @@ impl ResolvedFace {
         })))
     }
 
-    pub(crate) fn parser_face(&self) -> Option<ttf_parser::Face<'_>> {
-        ttf_parser::Face::parse(self.bytes(), self.face_index()).ok()
+    pub(crate) fn parser_face(&self) -> Option<crate::sfnt::ParsedFace<'_>> {
+        crate::sfnt::ParsedFace::parse(self.bytes(), self.face_index()).ok()
     }
 }
 

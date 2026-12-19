@@ -7,7 +7,10 @@ import type {
   StartupShareHydration,
 } from "../lib/share-view.ts";
 import {
+  DEFAULT_RENDER_PREFERENCES,
   DEFAULT_WORKSPACE_SNAPSHOT,
+  type RenderPreferences,
+  type WorkspaceSnapshotInput,
   type WorkspaceSnapshot,
 } from "../lib/workspace-snapshot.ts";
 import type {
@@ -45,7 +48,7 @@ export type { SvgPresentationMode };
 export type { DiagramFont };
 export { DEFAULT_WORKSPACE_SNAPSHOT, type WorkspaceSnapshot };
 
-export interface AppState {
+export interface AppState extends RenderPreferences {
   // Editor state
   code: string;
   setCode: (code: string) => void;
@@ -69,6 +72,9 @@ export interface AppState {
   selectTheme: (choice: DiagramThemeChoice) => void;
   appearanceHistory: readonly AppearanceChange[];
   undoAppearance: () => boolean;
+  setCompatibility: (mode: RenderPreferences["compatibility"]) => void;
+  setPreferShoal: (preference: RenderPreferences["preferShoal"]) => void;
+  applyComparePreset: (mode: RenderPreferences["compatibility"]) => void;
   svgPipeline: SvgPipeline;
   setSvgPipeline: (pipeline: SvgPipeline) => void;
   svgProfile: MermanSvgProfile;
@@ -77,7 +83,7 @@ export interface AppState {
   setTextMeasurementMode: (mode: TextMeasurementMode) => void;
   diagramFont: DiagramFont;
   setDiagramFont: (font: DiagramFont) => void;
-  applyWorkspaceSnapshot: (snapshot: WorkspaceSnapshot) => void;
+  applyWorkspaceSnapshot: (snapshot: WorkspaceSnapshotInput) => void;
   shareViewWarning: Readonly<ShareViewWarning> | null;
   applyStartupShareHydration: (hydration: StartupShareHydration) => void;
 
@@ -114,10 +120,25 @@ export function selectWorkspaceSnapshot(
     themeDocumentJson: state.themeDocumentJson,
     ...(state.themeDocumentLabel ? { themeDocumentLabel: state.themeDocumentLabel } : {}),
     ...(state.themeAppearance && state.themeAppearance !== "default" ? { themeAppearance: state.themeAppearance } : {}),
+    compatibility: state.compatibility,
+    preferShoal: state.preferShoal,
     svgPipeline: state.svgPipeline,
     svgProfile: state.svgProfile,
     textMeasurementMode: state.textMeasurementMode,
     diagramFont: state.diagramFont,
+  };
+}
+
+function restoreWorkspace(snapshot: WorkspaceSnapshotInput, state: AppState) {
+  return {
+    ...snapshot,
+    compatibility: snapshot.compatibility ?? DEFAULT_RENDER_PREFERENCES.compatibility,
+    preferShoal: snapshot.preferShoal ?? DEFAULT_RENDER_PREFERENCES.preferShoal,
+    documentRevision: state.documentRevision + 1,
+    themeDocumentLabel: snapshot.themeDocumentLabel ?? null,
+    themeAppearance: snapshot.themeAppearance ?? "default",
+    appearanceHistory: [],
+    themePanelOpen: false,
   };
 }
 
@@ -170,6 +191,17 @@ function applyResolvedTheme(resolvedTheme: ResolvedUITheme): void {
 const initialUITheme = getInitialUITheme();
 const initialResolvedTheme = resolveUITheme(initialUITheme);
 
+const COMPARE_PRESETS = {
+  "mermaid-12": { compatibility: "mermaid-12", preferShoal: "auto", svgProfile: "parity" },
+  "mermaid-13": { compatibility: "mermaid-13", preferShoal: "auto", svgProfile: "auto" },
+} as const;
+
+export function selectComparePresets(state: Pick<AppState, "compatibility" | "preferShoal" | "svgProfile">) {
+  return Object.values(COMPARE_PRESETS).filter((preset) =>
+    preset.compatibility !== state.compatibility || preset.preferShoal !== state.preferShoal || preset.svgProfile !== state.svgProfile,
+  );
+}
+
 export const useAppStore = create<AppState>((set, get) => {
   function changeAppearance(fields: Partial<DiagramAppearance>): void {
     const state = get();
@@ -216,6 +248,10 @@ export const useAppStore = create<AppState>((set, get) => {
       set({ appearanceHistory: [] });
       return false;
     },
+    ...DEFAULT_RENDER_PREFERENCES,
+    setCompatibility: (compatibility) => set({ compatibility }),
+    setPreferShoal: (preferShoal) => set({ preferShoal }),
+    applyComparePreset: (compatibility) => set(COMPARE_PRESETS[compatibility]),
     svgPipeline: DEFAULT_WORKSPACE_SNAPSHOT.svgPipeline,
     setSvgPipeline: (svgPipeline) => set({ svgPipeline }),
     svgProfile: DEFAULT_WORKSPACE_SNAPSHOT.svgProfile,
@@ -224,23 +260,11 @@ export const useAppStore = create<AppState>((set, get) => {
     setTextMeasurementMode: (textMeasurementMode) => set({ textMeasurementMode }),
     diagramFont: DEFAULT_WORKSPACE_SNAPSHOT.diagramFont,
     setDiagramFont: (diagramFont) => changeAppearance({ diagramFont }),
-    applyWorkspaceSnapshot: (snapshot) => set((state) => ({
-      ...snapshot,
-      documentRevision: state.documentRevision + 1,
-      themeDocumentLabel: snapshot.themeDocumentLabel ?? null,
-      themeAppearance: snapshot.themeAppearance ?? "default",
-      appearanceHistory: [],
-      themePanelOpen: false,
-    })),
+    applyWorkspaceSnapshot: (snapshot) => set((state) => restoreWorkspace(snapshot, state)),
     shareViewWarning: null,
     applyStartupShareHydration: ({ workspace, view, warning }) =>
       set((state) => ({
-        ...workspace,
-        documentRevision: state.documentRevision + 1,
-        themeDocumentLabel: workspace.themeDocumentLabel ?? null,
-        themeAppearance: workspace.themeAppearance ?? "default",
-        appearanceHistory: [],
-        themePanelOpen: false,
+        ...restoreWorkspace(workspace, state),
         workspacePane: view.workspacePane,
         editorMode: view.editorMode,
         previewMode: view.previewMode,

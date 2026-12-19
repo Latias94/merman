@@ -248,9 +248,12 @@ mod tests {
         let configured = crate::config::ConfiguredRenderer {
             renderer: merman::Renderer::new().with_resource_policy(*policy.input_policy()),
             svg,
+            requested_svg_profile: Default::default(),
         };
         let renderer = PreparedGraphicalRender {
             implicit_pipeline: true,
+            explain_label: None,
+            cli_layout: None,
             source: PreparedGraphicalSource::Mermaid(Box::new(configured)),
             pipeline: merman::svg::SvgPipeline::parity(),
             output: PreparedGraphicalOutput::Svg,

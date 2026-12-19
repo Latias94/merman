@@ -389,8 +389,7 @@ impl<'a> Captions<'a> {
             let plate = if raw_fill.eq_ignore_ascii_case("none") {
                 None
             } else {
-                let mut fill = resolved_color(raw_fill, work)?;
-                fill.alpha *= 0.5;
+                let fill = resolved_color(raw_fill, work)?;
                 (fill.alpha > 0.0).then_some(SceneRect {
                     bounds: scene_box(gap),
                     radius: 0.0,

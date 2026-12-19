@@ -294,15 +294,15 @@ impl NativeFace {
         let find_name = |id| names.find_name(id, false, |name| !is_last_resort(name));
         // A named variable instance can report its resolved name. Use a stable
         // PostScript name from the physical face for snapshots and comparisons.
-        let Some(post_script_name) = find_name(ttf_parser::name_id::POST_SCRIPT_NAME) else {
+        let Some(post_script_name) = find_name(crate::sfnt::name_id::POST_SCRIPT_NAME) else {
             return Ok(None);
         };
         let family = if names.has_family_name(&family) {
             family
         } else {
             // Some UI handles report a family alias that exists only in Core Text.
-            find_name(ttf_parser::name_id::TYPOGRAPHIC_FAMILY)
-                .or_else(|| find_name(ttf_parser::name_id::FAMILY))
+            find_name(crate::sfnt::name_id::TYPOGRAPHIC_FAMILY)
+                .or_else(|| find_name(crate::sfnt::name_id::FAMILY))
                 .unwrap_or(family)
         };
         let css_axes = if tags.contains(&FVAR) {
@@ -335,10 +335,15 @@ impl NativeFace {
     pub(crate) fn largest_outline(
         &self,
         control: &dyn Checkpoint,
-    ) -> Result<Option<(ttf_parser::Tag, usize)>, Error> {
+    ) -> Result<Option<(crate::sfnt::Tag, usize)>, Error> {
         let mut largest = None;
-        for tag in [b"glyf", b"CFF ", b"CFF2"].map(ttf_parser::Tag::from_bytes) {
-            if let Some(table) = read_table(&self.font, tag.0, Some(control), Stage::Load)? {
+        for tag in [b"glyf", b"CFF ", b"CFF2"].map(crate::sfnt::Tag::new) {
+            if let Some(table) = read_table(
+                &self.font,
+                u32::from_be_bytes(tag.to_be_bytes()),
+                Some(control),
+                Stage::Load,
+            )? {
                 let length = table.len();
                 if length > 0 && largest.is_none_or(|(_, previous)| length > previous) {
                     largest = Some((tag, length));
@@ -421,19 +426,19 @@ impl NativeFace {
         stage: Stage,
     ) -> Result<bool, Error> {
         control.check(stage)?;
-        let Ok(source) = ttf_parser::RawFace::parse(data, index) else {
+        let Ok(source) = crate::sfnt::RawFace::parse(data, index) else {
             return Ok(false);
         };
         if !source
-            .table(ttf_parser::Tag(NAME))
+            .table(&NAME.to_be_bytes())
             .is_some_and(|table| has_post_script_name(table, &self.post_script_name))
         {
             return Ok(false);
         }
         let source_count = source
-            .table_records
-            .into_iter()
-            .filter(|record| record.tag.0 != DSIG)
+            .table_records()
+            .iter()
+            .filter(|record| u32::from_be_bytes(record.tag().to_be_bytes()) != DSIG)
             .count();
         let path = self.diagnostic_path();
         let tags = table_tags(&self.font, Some(control), stage)?
@@ -442,7 +447,7 @@ impl NativeFace {
             return Ok(false);
         }
         for tag in tags.into_iter().filter(|&tag| tag != DSIG) {
-            let Some(source_table) = source.table(ttf_parser::Tag(tag)) else {
+            let Some(source_table) = source.table(&tag.to_be_bytes()) else {
                 return Ok(false);
             };
             // Compare one retained table at a time, without a second SFNT allocation.

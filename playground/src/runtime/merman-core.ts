@@ -14,6 +14,7 @@ import type {
   ThemeResolveOptions,
   ValidationResult,
 } from "@mermanjs/web";
+import type { RenderPreferences } from "../lib/workspace-snapshot.ts";
 import type { MermaidCanvasTone } from "../lib/mermaid-canvas-tone.ts";
 import { projectError, type ErrorProjection } from "./error-projection.ts";
 import type { NavigableInlineSvg } from "./render-artifact.ts";
@@ -44,7 +45,7 @@ export type MermanRecovery = "reload" | "retry";
 export type MermanRequestCache = "default" | "reload";
 export type MermanRenderFailureStage = "render" | "svg-validation";
 
-export interface MermanSvgTelemetry {
+export interface MermanSvgTelemetry extends RenderPreferences {
   readonly effectiveSvgProfile: "compact" | "parity";
   readonly requestedSvgProfile: MermanSvgProfile;
   readonly svgBytes: number;

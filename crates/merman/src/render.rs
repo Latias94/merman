@@ -136,7 +136,9 @@ impl OperationExecutionPath {
 #[cfg(all(feature = "lean-compact-svg", not(feature = "svg")))]
 use merman_render::SvgRenderOptions;
 #[cfg(feature = "svg")]
-use merman_render::svg::{SvgDebugOptions, SvgOutputProfile, SvgPipeline, SvgRenderOptions};
+pub use merman_render::svg::SvgOutputProfile;
+#[cfg(feature = "svg")]
+use merman_render::svg::{SvgDebugOptions, SvgPipeline, SvgRenderOptions};
 #[cfg(feature = "svg")]
 use merman_render::theme::ThemePortabilityRequirement;
 #[cfg(any(
@@ -145,6 +147,8 @@ use merman_render::theme::ThemePortabilityRequirement;
     feature = "lean-compact-svg"
 ))]
 use merman_render::{LayoutOptions, ResourceLimitExceeded as SvgResourceLimitExceeded};
+#[cfg(feature = "svg")]
+pub use profile::SvgProfilePreference;
 #[cfg(feature = "svg")]
 pub use target_admission::{
     DocumentPortabilityReport, RenderArtifactKind, TargetAdmissionError, TargetAdmissionReason,
@@ -628,6 +632,7 @@ pub enum RenderTarget {
     #[cfg(feature = "svg")]
     EdgeGeometryJson(SvgRequest),
     #[cfg(feature = "svg")]
+    /// Plans layout and session requirements. A plan can be returned with missing capabilities.
     SvgPlan(SvgRequest),
     #[cfg(feature = "ascii")]
     Ascii(AsciiRequest),
@@ -938,9 +943,31 @@ impl SvgRequest {
         self
     }
 
-    /// Replaces host services while preserving the request's layout and output preferences.
+    /// Starts a fresh request using the environment's Shoal and SVG profile preferences.
+    /// Layout options, rendering options, and pipeline start at their defaults.
+    pub fn from_environment(mut environment: SvgEnvironment) -> Self {
+        environment.projected_config = None;
+        environment.export_pipeline_is_default = false;
+        let profile = environment.output_profile_selection;
+        let mut request = Self::for_environment(environment);
+        if profile == SvgProfilePreference::Compact {
+            request.output_profile = SvgOutputProfile::NativeCompact;
+        }
+        request
+    }
+
+    /// Reports the request preference before family, site, and source layout selection.
+    pub fn prefers_shoal_layout(&self) -> bool {
+        self.environment
+            .prefer_shoal_layout
+            .unwrap_or_else(environment::default_prefer_shoal_layout)
+    }
+
+    /// Replaces host services while retaining this request's Shoal preference, SVG profile,
+    /// pipeline, and layout options. Use [`Self::from_environment`] to inherit preferences
+    /// from the supplied environment instead.
     pub fn with_environment(mut self, mut environment: SvgEnvironment) -> Self {
-        environment.output_profile_selection = self.profile_selection();
+        environment.output_profile_selection = self.profile_preference();
         environment.prefer_shoal_layout = self.environment.prefer_shoal_layout;
         environment.export_pipeline_is_default = self.environment.export_pipeline_is_default;
         environment.projected_config = None;
@@ -974,13 +1001,13 @@ impl SvgRequest {
     /// when compact admission is unavailable. Terminal exports prefer direct paint.
     pub fn with_auto_output_profile(mut self) -> Self {
         self.output_profile = SvgOutputProfile::MermaidV12Parity;
-        self.environment.output_profile_selection = profile::SvgOutputProfileSelection::Auto;
+        self.environment.output_profile_selection = profile::SvgProfilePreference::Auto;
         self
     }
 
     /// Controls whether supported families prefer Shoal when no layout is authored.
     pub fn with_prefer_shoal_layout(mut self, prefer: bool) -> Self {
-        self.environment.prefer_shoal_layout = prefer;
+        self.environment.prefer_shoal_layout = Some(prefer);
         self
     }
 
@@ -1448,6 +1475,9 @@ pub enum RenderOutput {
     #[cfg(feature = "svg")]
     EdgeGeometryJson(Option<merman_render::model::EdgePaintGeometryOutput>),
     #[cfg(feature = "svg")]
+    /// Check the plan's `is_ready()` and `missing_capabilities()` before rendering.
+    /// Readiness covers session requirements only. Model validation, SVG producer
+    /// admission, and resource limits can still fail during rendering.
     SvgPlan(Option<merman_render::family::RenderCapabilityPlan>),
     #[cfg(feature = "ascii")]
     Ascii(Option<AsciiOutput>),
@@ -1538,7 +1568,9 @@ impl Renderer {
     }
 
     /// Installs a full-only Mermaid engine, including its custom adapters and configuration.
-    /// Semantic and ASCII requests continue to use the explicitly selected canonical parser.
+    /// This replaces the inherited presentation engine, including builder site layout and
+    /// compatibility settings. Configure those on the supplied engine as needed. Semantic
+    /// and ASCII requests continue to use the canonical parser. Target defaults still apply.
     #[cfg(feature = "lean-presentation")]
     pub fn with_presentation_engine(mut self, engine: MermaidEngine) -> Self {
         self.presentation_engine = PresentationEngineSource::Explicit(engine);
@@ -1594,6 +1626,21 @@ impl Renderer {
 
     /// Returns the input semantic compatibility policy configured on this renderer's parser.
     pub const fn compatibility_policy(&self) -> merman_model::config::CompatibilityPolicy {
+        self.parser.compatibility_policy()
+    }
+
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
+    pub(super) fn graphical_compatibility_policy(
+        &self,
+    ) -> merman_model::config::CompatibilityPolicy {
+        #[cfg(feature = "lean-presentation")]
+        if let PresentationEngineSource::Explicit(engine) = &self.presentation_engine {
+            return engine.compatibility_policy();
+        }
         self.parser.compatibility_policy()
     }
 
@@ -2442,10 +2489,8 @@ fn render_draw_list_target<T>(
 ) -> Result<T, RenderError> {
     let draw_list_options = request.environment.draw_list_options;
     let fallback = request.native_math_fallback();
-    let target = RenderTarget::Svg(request.into_compact_request());
-    let RenderTarget::Svg(mut request) = semantic.admit_target(target)? else {
-        unreachable!("admission retains the compact preparation options");
-    };
+    let mut request = request.into_compact_request();
+    profile::admit_draw_list_request(&semantic, &mut request)?;
     crate::operation_runner::checkpoint(semantic.control(), OperationPhase::Layout)?;
     if request.environment.theme_portability_requirement()
         == ThemePortabilityRequirement::RequirePortable
@@ -2871,7 +2916,7 @@ fn prepare_rendered_family_svg(
     ),
     RenderError,
 > {
-    let auto = request.profile_selection() == profile::SvgOutputProfileSelection::Auto;
+    let auto = request.profile_preference() == profile::SvgProfilePreference::Auto;
     with_prepared_family(
         semantic,
         request,

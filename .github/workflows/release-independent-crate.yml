@@ -169,6 +169,10 @@ jobs:
             printf 'prerelease_version=%s\n' "${prerelease_tag#v}"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Check workspace rough SVG consumer
+        if: ${{ needs.validate-inputs.outputs.package == 'roughr-merman' }}
+        run: cargo check --locked -p merman-render --features rough-svg
+
       - name: Compile published dependents against the candidate
         if: ${{ steps.history.outputs.sha256 == '' && needs.validate-inputs.outputs.package == 'roughr-merman' }}
         env:

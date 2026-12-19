@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "ab_glyph"
-version = "0.2.32"
+version = "0.2.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
+checksum = "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9"
 dependencies = [
  "ab_glyph_rasterizer",
  "owned_ttf_parser",
@@ -173,12 +173,6 @@ name = "array-const-fn-init"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8bcb85e548c05d407fa6faff46b750ba287714ef32afc0f5e15b4641ffd6affb"
-
-[[package]]
-name = "arraydeque"
-version = "0.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
 
 [[package]]
 name = "arrayref"
@@ -679,7 +673,7 @@ dependencies = [
  "comemo-macros",
  "parking_lot",
  "rustc-hash 2.1.4",
- "siphasher 1.0.4",
+ "siphasher",
  "slab",
 ]
 
@@ -1099,6 +1093,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fancy-regex"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4c0c707940e9d2a4b631e00c38ca68e562893adadfb411ec81e4dad22e052f2"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1224,7 +1229,7 @@ dependencies = [
 
 [[package]]
 name = "fonttide"
-version = "0.3.3"
+version = "0.4.0"
 dependencies = [
  "harfrust",
  "libloading",
@@ -1232,7 +1237,6 @@ dependencies = [
  "objc2-core-text",
  "read-fonts 0.46.0",
  "sha2",
- "ttf-parser",
  "unicase",
  "unicode-bidi-mirroring",
  "unicode-general-category",
@@ -1378,20 +1382,6 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd"
-dependencies = [
- "cfg-if",
- "js-sys",
- "libc",
- "r-efi 5.3.0",
- "wasip2",
- "wasm-bindgen",
-]
-
-[[package]]
-name = "getrandom"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
@@ -1399,7 +1389,7 @@ dependencies = [
  "cfg-if",
  "js-sys",
  "libc",
- "r-efi 7.2.0",
+ "r-efi",
  "rand_core",
  "wasm-bindgen",
 ]
@@ -1439,11 +1429,10 @@ dependencies = [
 
 [[package]]
 name = "granit-parser"
-version = "2.2.0"
+version = "3.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9bd04d0d9c7079b416b458d2317aea4aa964c81938cb7c20f559758c4f422dc8"
+checksum = "0c0c9c8d86604ffb2ea33fd74af1c56902afeabd6570996f27088cd56cbcdaec"
 dependencies = [
- "arraydeque",
  "smallvec",
 ]
 
@@ -2074,16 +2063,15 @@ dependencies = [
 
 [[package]]
 name = "jsonschema"
-version = "0.65.0"
+version = "0.66.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d9bcaf4377b58ea1100d926fb8eb86426bd6ec2e2dba8fe6fd2ffcbebdbf4049"
+checksum = "4c61a58bdc092eb91bc2b8753f82109b0a317b892cc74da6e56141375da9326b"
 dependencies = [
  "ahash",
  "bytecount",
  "data-encoding",
  "email_address",
- "fancy-regex",
- "getrandom 0.3.4",
+ "fancy-regex 0.21.0",
  "itoa",
  "jsonschema-graph",
  "jsonschema-regex",
@@ -2103,9 +2091,9 @@ dependencies = [
 
 [[package]]
 name = "jsonschema-graph"
-version = "0.65.0"
+version = "0.66.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b933a381d46fa64864c0f9ed8655bb9d57def0cd41345002e03364fca17f731"
+checksum = "ad5e5b98294f58c524d65562fed8c6d50c6326f4d85bccebe2407e96a004a393"
 dependencies = [
  "ahash",
  "jsonschema-value",
@@ -2115,35 +2103,25 @@ dependencies = [
 
 [[package]]
 name = "jsonschema-regex"
-version = "0.65.0"
+version = "0.66.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "723d58cb08051f479662f756ae2ed535afd0314bcc0381631f5a863c7d4268ed"
+checksum = "f85528c391db0b0197f06b8ebae6e75896619651f94af94d0328488bbda0cad5"
 dependencies = [
  "regex-syntax",
 ]
 
 [[package]]
 name = "jsonschema-value"
-version = "0.65.0"
+version = "0.66.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3bf0874ee12e88106e6ff7e09563af209e45a16deca387eac7cd54e30345cbe5"
+checksum = "2a339befdd8d68a7f4c4d0a68cd31daf31808a292395a9a48d193c7cd02fa066"
 dependencies = [
  "ahash",
  "bytecount",
- "getrandom 0.3.4",
  "memchr",
  "num-traits",
  "serde_json",
  "zmij",
-]
-
-[[package]]
-name = "kurbo"
-version = "0.9.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd85a5776cd9500c2e2059c8c76c3b01528566b7fcbaf8098b55a33fc298849b"
-dependencies = [
- "arrayvec",
 ]
 
 [[package]]
@@ -2290,6 +2268,7 @@ dependencies = [
  "base64 0.23.1",
  "criterion",
  "dhat",
+ "harfrust",
  "merman-analysis",
  "merman-ascii",
  "merman-ascii-test-contracts",
@@ -2305,7 +2284,6 @@ dependencies = [
  "merman-usvg",
  "png",
  "roxmltree",
- "rustybuzz",
  "serde",
  "serde_json",
  "sha2",
@@ -2581,6 +2559,7 @@ dependencies = [
  "cssparser",
  "data-url",
  "fonttide",
+ "harfrust",
  "image",
  "merman-krilla",
  "merman-krilla-svg",
@@ -2590,13 +2569,13 @@ dependencies = [
  "merman-usvg",
  "png",
  "quick-xml",
- "rustybuzz",
+ "read-fonts 0.46.0",
  "sha2",
- "svgtypes 0.16.2",
+ "skrifa 0.49.0",
+ "svgtypes",
  "tempfile",
  "thiserror 2.0.21",
  "tiny-skia",
- "ttf-parser",
  "unicase",
 ]
 
@@ -2655,7 +2634,7 @@ dependencies = [
 
 [[package]]
 name = "merman-krilla"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "base64 0.22.1",
  "bumpalo",
@@ -2663,6 +2642,7 @@ dependencies = [
  "flate2",
  "float-cmp",
  "gif",
+ "harfrust",
  "hayro-write",
  "image-webp",
  "imagesize 0.14.0",
@@ -2671,8 +2651,7 @@ dependencies = [
  "png",
  "rayon",
  "rustc-hash 2.1.4",
- "rustybuzz",
- "siphasher 1.0.4",
+ "siphasher",
  "skrifa 0.42.1",
  "smallvec",
  "subsetter",
@@ -2684,7 +2663,7 @@ dependencies = [
 
 [[package]]
 name = "merman-krilla-svg"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "flate2",
  "merman-krilla",
@@ -2780,7 +2759,7 @@ dependencies = [
  "dugong",
  "futures",
  "indexmap",
- "kurbo 0.13.1",
+ "kurbo",
  "manatee",
  "merman-core",
  "merman-fixture-render-context",
@@ -2802,7 +2781,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "svgtypes 0.16.2",
+ "svgtypes",
  "thiserror 2.0.21",
 ]
 
@@ -2812,7 +2791,7 @@ version = "0.13.0"
 dependencies = [
  "cssparser",
  "indexmap",
- "kurbo 0.13.1",
+ "kurbo",
  "libm",
  "merman-markup",
  "merman-model",
@@ -2824,7 +2803,7 @@ dependencies = [
  "ryu-js",
  "serde",
  "serde_json",
- "svgtypes 0.16.2",
+ "svgtypes",
  "thiserror 2.0.21",
 ]
 
@@ -2838,7 +2817,7 @@ dependencies = [
  "euclid",
  "imagesize 0.15.0",
  "indexmap",
- "kurbo 0.13.1",
+ "kurbo",
  "manatee",
  "memchr",
  "merman-core",
@@ -2861,7 +2840,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "svgtypes 0.16.2",
+ "svgtypes",
  "thiserror 2.0.21",
  "unicode-segmentation",
  "unicode-width",
@@ -2875,7 +2854,7 @@ dependencies = [
  "cssparser",
  "dugong",
  "indexmap",
- "kurbo 0.13.1",
+ "kurbo",
  "memchr",
  "merman-layout-elk",
  "merman-layout-shoal",
@@ -2889,7 +2868,7 @@ dependencies = [
  "ryu-js",
  "serde",
  "serde_json",
- "svgtypes 0.16.2",
+ "svgtypes",
  "unicode-segmentation",
 ]
 
@@ -2902,7 +2881,7 @@ dependencies = [
  "dugong",
  "euclid",
  "indexmap",
- "kurbo 0.13.1",
+ "kurbo",
  "manatee",
  "merman-core",
  "merman-layout-elk",
@@ -2925,7 +2904,7 @@ name = "merman-render-sequence"
 version = "0.13.0"
 dependencies = [
  "cssparser",
- "kurbo 0.13.1",
+ "kurbo",
  "merman-core",
  "merman-markup",
  "merman-model",
@@ -2946,7 +2925,7 @@ dependencies = [
  "base64 0.23.1",
  "cssparser",
  "indexmap",
- "kurbo 0.13.1",
+ "kurbo",
  "merman-core",
  "merman-markup",
  "merman-model",
@@ -2958,7 +2937,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "svgtypes 0.16.2",
+ "svgtypes",
 ]
 
 [[package]]
@@ -2971,7 +2950,7 @@ dependencies = [
  "log",
  "merman-usvg",
  "rgb",
- "svgtypes 0.16.2",
+ "svgtypes",
  "tiny-skia",
  "zune-jpeg",
 ]
@@ -3037,15 +3016,15 @@ dependencies = [
  "fontdb 0.24.0",
  "harfrust",
  "imagesize 0.15.0",
- "kurbo 0.13.1",
+ "kurbo",
  "log",
  "once_cell",
  "roxmltree",
  "simplecss",
- "siphasher 1.0.4",
+ "siphasher",
  "skrifa 0.49.0",
  "strict-num",
- "svgtypes 0.16.2",
+ "svgtypes",
  "tiny-skia-path",
  "unicode-bidi",
  "unicode-script",
@@ -3389,9 +3368,9 @@ checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
 name = "owned_ttf_parser"
-version = "0.25.1"
+version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
 dependencies = [
  "ttf-parser",
 ]
@@ -3576,7 +3555,7 @@ version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e57fef6bc5981e38c2ce2d63bfa546861309f875b8a75f092d1d54ae2d64f266"
 dependencies = [
- "siphasher 1.0.4",
+ "siphasher",
 ]
 
 [[package]]
@@ -3585,7 +3564,7 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6fd9027e2d9319be6349febd1db4e8d02aa544921200c9b777720ac34a3aa89"
 dependencies = [
- "siphasher 1.0.4",
+ "siphasher",
 ]
 
 [[package]]
@@ -3851,12 +3830,6 @@ dependencies = [
 
 [[package]]
 name = "r-efi"
-version = "5.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
-
-[[package]]
-name = "r-efi"
 version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
@@ -3945,7 +3918,7 @@ version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1dbc57077b89566bde9fc17f468b83d6b17df90930874f8a3d0e7ef988f1ae9c"
 dependencies = [
- "fancy-regex",
+ "fancy-regex 0.20.2",
  "ratex-font",
  "ratex-lexer",
  "ratex-types",
@@ -4067,13 +4040,12 @@ dependencies = [
 
 [[package]]
 name = "referencing"
-version = "0.65.0"
+version = "0.66.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78ac21c72f1472ef75c8e9dda4102edc47b74103543e22244bacd186f1e117a2"
+checksum = "cfcf808dd79a497cf7fac45f1035de324b0a5e2b1da251f63bc7aef1590e6fd5"
 dependencies = [
  "ahash",
  "fluent-uri",
- "getrandom 0.3.4",
  "hashbrown 0.17.2",
  "itoa",
  "micromap",
@@ -4199,7 +4171,7 @@ dependencies = [
 
 [[package]]
 name = "roughr-merman"
-version = "0.12.8"
+version = "0.13.0"
 dependencies = [
  "euclid",
  "getrandom 0.4.4",
@@ -4207,8 +4179,7 @@ dependencies = [
  "palette",
  "rand",
  "ryu-js",
- "svgtypes 0.11.0",
- "svgtypes 0.16.2",
+ "svgtypes",
 ]
 
 [[package]]
@@ -4342,24 +4313,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
-name = "rustybuzz"
-version = "0.20.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fd3c7c96f8a08ee34eff8857b11b49b07d71d1c3f4e88f8a88d4c9e9f90b1702"
-dependencies = [
- "bitflags",
- "bytemuck",
- "core_maths",
- "log",
- "smallvec",
- "ttf-parser",
- "unicode-bidi-mirroring",
- "unicode-ccc",
- "unicode-properties",
- "unicode-script",
-]
-
-[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4457,9 +4410,9 @@ dependencies = [
 
 [[package]]
 name = "serde-saphyr"
-version = "2.2.0"
+version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "969cde0349344dbbf58b5f9badbfb8f806db13969364eb8007c057ef687007d9"
+checksum = "5587fbafefea75483aab6909a20bb990d235b20b98e9d021e41c761cc9b38d02"
 dependencies = [
  "annotate-snippets",
  "base64 0.23.1",
@@ -4602,12 +4555,6 @@ checksum = "7a9c6883ca9c3c7c90e888de77b7a5c849c779d25d74a1269b0218b14e8b136c"
 dependencies = [
  "log",
 ]
-
-[[package]]
-name = "siphasher"
-version = "0.3.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38b58827f4464d87d377d175e90bf58eb00fd8716ff0a62f80356b5e61555d0d"
 
 [[package]]
 name = "siphasher"
@@ -4771,7 +4718,7 @@ version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "38803281d1c23166c5ebcb455439a5d2afe711cc909cf88af72448c297756ad6"
 dependencies = [
- "kurbo 0.13.1",
+ "kurbo",
  "rustc-hash 2.1.4",
  "skrifa 0.42.1",
  "write-fonts",
@@ -4785,22 +4732,12 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "svgtypes"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed4b0611e7f3277f68c0fa18e385d9e2d26923691379690039548f867cef02a7"
-dependencies = [
- "kurbo 0.9.5",
- "siphasher 0.3.11",
-]
-
-[[package]]
-name = "svgtypes"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f12b12995e3638c70618c1facb1ce65302f6a6f706b675f07c58a5d7391120e"
 dependencies = [
- "kurbo 0.13.1",
- "siphasher 1.0.4",
+ "kurbo",
+ "siphasher",
 ]
 
 [[package]]
@@ -5324,12 +5261,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5dfa6e8c60bb66d49db113e0125ee8711b7647b5579dc7f5f19c42357ed039fe"
 
 [[package]]
-name = "unicode-ccc"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce61d488bcdc9bc8b5d1772c404828b17fc481c0a582b5581e95fb233aef503e"
-
-[[package]]
 name = "unicode-general-category"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5349,12 +5280,6 @@ checksum = "75cd3fb03d5288b3ba9a1ee103ac7e9cbb59f0b03d64f8ddfcc04dd42758a85d"
 dependencies = [
  "tinyvec",
 ]
-
-[[package]]
-name = "unicode-properties"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "993ad287eb20e8ba755312801cfe1413e0f25d604075863acaddca10b04c1833"
 
 [[package]]
 name = "unicode-script"
@@ -5469,7 +5394,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af0c88664a9cb9559856f5a250283c9708923b303170e2e5c7db8f4ad65e9459"
 dependencies = [
  "anyhow",
- "siphasher 1.0.4",
+ "siphasher",
  "uniffi_internal_macros",
  "uniffi_pipeline",
 ]
@@ -5614,15 +5539,6 @@ name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b"
-
-[[package]]
-name = "wasip2"
-version = "1.0.4+wasi-0.2.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487"
-dependencies = [
- "wit-bindgen",
-]
 
 [[package]]
 name = "wasm-bindgen"
@@ -6057,12 +5973,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "wit-bindgen"
-version = "0.57.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
-
-[[package]]
 name = "write-fonts"
 version = "0.48.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6070,7 +5980,7 @@ checksum = "cb731d4c4d93eacc69a1ad2f270f905788a98e4a3438267bcafbe08d3431c8d8"
 dependencies = [
  "font-types 0.11.3",
  "indexmap",
- "kurbo 0.13.1",
+ "kurbo",
  "log",
  "read-fonts 0.39.2",
 ]
@@ -6117,7 +6027,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2",
- "svgtypes 0.16.2",
+ "svgtypes",
  "tempfile",
  "thiserror 2.0.21",
  "toml",

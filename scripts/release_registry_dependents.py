@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import re
@@ -85,6 +86,10 @@ def render_manifest(
     *,
     candidate_path: Path | None,
 ) -> str:
+    # roughr is optional in merman-render. Exercise its consumer in both lanes.
+    features = ', features = ["rough-svg"]' if (
+        dependency.name == "roughr-merman" and dependent.name == "merman-render"
+    ) else ""
     lines = [
         "[package]",
         f'name = "{PACKAGE_NAME}"',
@@ -93,7 +98,7 @@ def render_manifest(
         "publish = false",
         "",
         "[dependencies]",
-        f'"{dependent.name}" = {{ version = "={dependent.version}" }}',
+        f'"{dependent.name}" = {{ version = "={dependent.version}"{features} }}',
     ]
     if candidate_path is not None:
         lines.extend(
@@ -124,12 +129,67 @@ def run_cargo_check(command: list[str], *, cwd: Path, env: dict[str, str]) -> su
     )
 
 
+def candidate_selected(
+    metadata: str,
+    dependency: PackageSpec,
+    dependent: PackageSpec,
+    candidate_path: Path,
+    *,
+    allow_incompatible: bool,
+) -> bool:
+    """Follow Cargo package IDs from the smoke project's direct dependent."""
+    try:
+        document = json.loads(metadata)
+        packages = {package["id"]: package for package in document["packages"]}
+        resolve = document["resolve"]
+        edges = {node["id"]: node["dependencies"] for node in resolve["nodes"]}
+        roots = [
+            key for key in edges[resolve["root"]]
+            if packages[key]["name"] == dependent.name
+            and packages[key]["version"] == dependent.version
+        ]
+        if len(roots) != 1:
+            raise RegistryDependentError(f"expected one direct dependent {dependent.name} {dependent.version}")
+        pending = list(roots)
+        visited = set()
+        registry_versions = set()
+        while pending:
+            key = pending.pop()
+            if key in visited:
+                continue
+            visited.add(key)
+            package = packages[key]
+            pending.extend(edges[key])
+            if package["name"] != dependency.name:
+                continue
+            if package["source"] is None and package["version"] == dependency.version and (
+                Path(package["manifest_path"]).resolve() == candidate_path / "Cargo.toml"
+            ):
+                return True
+            if (package["source"] or "").startswith("registry+"):
+                registry_versions.add(package["version"])
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        raise RegistryDependentError(f"invalid cargo metadata for {dependent.name}: {error}") from error
+
+    message = (
+        f"candidate: {dependent.name} {dependent.version} did not select "
+        f"{dependency.name} {dependency.version} from {candidate_path}"
+    )
+    if registry_versions:
+        message += f" (resolved registry versions: {', '.join(sorted(registry_versions))})"
+    if allow_incompatible and registry_versions and dependency.version not in registry_versions:
+        print(f"SKIPPED {message}", file=os.sys.stderr)
+        return False
+    raise RegistryDependentError(message)
+
+
 def verify(
     dependency: PackageSpec,
     dependents: tuple[PackageSpec, ...],
     *,
     candidate_path: Path | None = None,
     target_directory: Path | None = None,
+    allow_incompatible_published_dependents: bool = False,
     run_check=run_cargo_check,
 ) -> None:
     if not dependents:
@@ -179,6 +239,24 @@ def verify(
                 env = dict(os.environ)
                 env["CARGO_TERM_COLOR"] = "never"
                 env["CARGO_TARGET_DIR"] = str(shared_target)
+                if patch_path is not None:
+                    metadata = run_check(
+                        ["cargo", "metadata", "--manifest-path", str(manifest), "--format-version", "1"],
+                        cwd=project,
+                        env=env,
+                    )
+                    if metadata.returncode != 0:
+                        raise RegistryDependentError(
+                            f"candidate metadata failed for {dependent.name} {dependent.version}: "
+                            f"{metadata.stderr or metadata.stdout or metadata.returncode}"
+                        )
+                    if not candidate_selected(
+                        metadata.stdout, dependency, dependent, patch_path,
+                        allow_incompatible=allow_incompatible_published_dependents,
+                    ):
+                        continue
+                    # Compile the exact resolution just inspected.
+                    command.append("--locked")
                 completed = run_check(command, cwd=project, env=env)
                 if completed.returncode != 0:
                     detail = (completed.stderr or completed.stdout or "").strip()
@@ -209,6 +287,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=Path,
         help="local candidate package path; when present, run candidate and registry lanes",
     )
+    parser.add_argument(
+        "--allow-incompatible-published-dependents",
+        action="store_true",
+        help="explicitly skip a candidate lane that only resolves other registry versions",
+    )
     parser.add_argument("--repo-root", type=Path, default=ROOT, help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
@@ -225,6 +308,7 @@ def main(argv: list[str] | None = None) -> int:
             dependency,
             dependents,
             candidate_path=args.candidate_path,
+            allow_incompatible_published_dependents=args.allow_incompatible_published_dependents,
             target_directory=(
                 args.repo_root.resolve() / "target" / "registry-dependent-smoke"
             ),

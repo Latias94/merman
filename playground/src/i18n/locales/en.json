@@ -34,6 +34,8 @@
     "svgOutput": "SVG output",
     "svgProducer": "SVG producer",
     "renderSettings": "Render settings",
+    "compatibility": "Merman compatibility",
+    "preferShoal": "Prefer Shoal layout",
     "textMeasurement": "Text measurement",
     "font": "Font",
     "export": "Export",
@@ -52,6 +54,15 @@
     "loadFailed": "{{feature}} could not be loaded",
     "reloadDescription": "Reload the page to request this feature again.",
     "reload": "Reload page"
+  },
+  "compatibility": {
+    "mermaid-13": "Mermaid 13",
+    "mermaid-12": "Mermaid 12"
+  },
+  "preferShoal": {
+    "auto": "Auto (follow version)",
+    "on": "On",
+    "off": "Off"
   },
   "textMeasurement": {
     "browser": "Browser",
@@ -344,6 +355,15 @@
     "copySvg": "Copy SVG",
     "copied": "Copied!",
     "compareMode": "Compare",
+    "compareEngines": "Merman · {{mode}} ({{shoal}}) vs Mermaid JS {{version}}",
+    "shoal": {
+      "mermaid-13": "Shoal by default",
+      "mermaid-12": "legacy layout by default",
+      "on": "Shoal preferred",
+      "off": "Shoal preference off"
+    },
+    "useParity": "Use Mermaid 12 parity",
+    "restoreDefaults": "Restore Mermaid 13 defaults",
     "diagnosticsMode": "Diagnostics",
     "parseJson": "Parse JSON",
     "layoutJson": "Layout JSON",
@@ -569,8 +589,8 @@
       "title": "Tools",
       "benchmark": "Benchmark",
       "advancedRendering": "Advanced rendering",
-      "compareInput": "Both panes render the same Mermaid source and configuration. Compare shows each engine’s output; it does not certify pixel parity.",
-      "compareStyled": "Both panes use the same Mermaid source and configuration. The left pane renders with the selected Merman theme."
+      "compareInput": "Both panes use the same source and configuration. Pixel differences may remain.",
+      "compareStyled": "Both panes use the same source and configuration. The left pane also applies the Merman theme."
     },
     "fitWidth": {
       "title": "Fit preview width",

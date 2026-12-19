@@ -170,6 +170,10 @@ pub(crate) struct LayoutArgs {
     #[arg(long)]
     pub(crate) snapshot: bool,
 
+    /// Explain the layout backend and its source on stderr.
+    #[arg(long, help_heading = "Layout controls")]
+    pub(crate) explain_layout: bool,
+
     #[command(flatten)]
     pub(crate) parse: ParseCliArgs,
 

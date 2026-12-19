@@ -164,7 +164,9 @@ impl ConfigSlot {
             || span.start.line() != span.end.line()
             || !matches!(
                 style,
-                ScalarStyle::Plain | ScalarStyle::SingleQuoted | ScalarStyle::DoubleQuoted
+                ScalarStyle::Plain { .. }
+                    | ScalarStyle::SingleQuoted { .. }
+                    | ScalarStyle::DoubleQuoted { .. }
             )
             || !yaml_key_span_is_rewrite_safe(input, span, style, name)
         {
@@ -185,7 +187,7 @@ impl ConfigSlot {
             return;
         }
         match event {
-            Event::Comment(..) => {
+            Event::Comment { .. } => {
                 if let Some(offset) = span.start.byte_offset() {
                     self.first_comment =
                         Some(self.first_comment.map_or(offset, |first| first.min(offset)));
@@ -194,17 +196,26 @@ impl ConfigSlot {
                 }
                 return;
             }
-            Event::Alias(_) => self.safe = false,
-            Event::Scalar(_, style, anchor, tag) => {
-                self.safe &= *anchor == 0
+            Event::Alias { .. } => self.safe = false,
+            Event::Scalar {
+                style,
+                anchor_id,
+                tag,
+                ..
+            } => {
+                self.safe &= *anchor_id == 0
                     && tag.is_none()
-                    && !matches!(style, ScalarStyle::Literal | ScalarStyle::Folded)
+                    && !matches!(
+                        style,
+                        ScalarStyle::Literal { .. } | ScalarStyle::Folded { .. }
+                    )
                     && !(nested && span.is_empty());
             }
-            Event::SequenceStart(_, anchor, tag) | Event::MappingStart(_, anchor, tag) => {
-                self.safe &= *anchor == 0 && tag.is_none();
+            Event::SequenceStart { anchor_id, tag, .. }
+            | Event::MappingStart { anchor_id, tag, .. } => {
+                self.safe &= *anchor_id == 0 && tag.is_none();
             }
-            Event::SequenceEnd | Event::MappingEnd => {}
+            Event::SequenceEnd { .. } | Event::MappingEnd { .. } => {}
             _ => return,
         }
         if !span.is_empty() {
@@ -432,8 +443,9 @@ mod tests {
 
     #[test]
     fn comment_capture_limit_preserves_semantic_values_and_resource_limits() {
+        let overflow = granit_parser::Options::default().max_buffered_comment_events + 32;
         let mut input = String::from("key: # first comment\n");
-        input.push_str(&"# buffered comment\n".repeat(128));
+        input.push_str(&"#\n".repeat(overflow));
         input.push_str("next:\n  value: true\n");
         assert_eq!(
             parse_yaml_value(&input, 16).expect("comments do not change YAML values"),
@@ -472,8 +484,9 @@ mod tests {
 
     #[test]
     fn comment_capture_limit_does_not_hide_later_yaml_syntax_errors() {
+        let overflow = granit_parser::Options::default().max_buffered_comment_events + 32;
         let mut input = String::from("key: # first comment\n");
-        input.push_str(&"# buffered comment\n".repeat(128));
+        input.push_str(&"#\n".repeat(overflow));
         input.push_str("next: [\n");
         let expected = parse_yaml_value(&input, 16).expect_err("unclosed sequence");
         let captured = capture_yaml(&input);

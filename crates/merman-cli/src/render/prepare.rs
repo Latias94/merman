@@ -56,6 +56,7 @@ pub(crate) struct PreparedSingleRender {
 
 #[cfg(feature = "ascii")]
 pub(super) struct PreparedTextRender {
+    pub(super) explain_label: Option<String>,
     pub(super) destination: ResolvedDestination,
     pub(super) renderer: Box<merman::Renderer>,
     pub(super) request: merman::AsciiRequest,
@@ -75,9 +76,11 @@ pub(super) enum PreparedSingleOutput {
 
 #[cfg(feature = "svg")]
 pub(crate) struct PreparedGraphicalRender {
+    pub(super) explain_label: Option<String>,
     pub(super) source: PreparedGraphicalSource,
     pub(super) pipeline: SvgPipeline,
     pub(super) implicit_pipeline: bool,
+    pub(super) cli_layout: Option<String>,
     pub(super) output: PreparedGraphicalOutput,
     pub(super) admission: BackendAdmission,
     pub(super) quiet: bool,
@@ -477,6 +480,7 @@ fn prepare_single(
                 source,
                 control,
                 output: PreparedSingleOutput::Text(Box::new(PreparedTextRender {
+                    explain_label: common.explain_label,
                     destination,
                     renderer: Box::new(renderer),
                     request,
@@ -675,7 +679,7 @@ pub(crate) fn prepare_graphical_output(
     let may_use_direct_paint = !raw_svg
         && implicit_pipeline
         && cfg!(feature = "draw-list")
-        && common.render.svg_profile != crate::cli::SvgProfileKind::Parity;
+        && common.render.svg_profile() != crate::cli::SvgProfileKind::Parity;
     let admission = match &output {
         PreparedGraphicalOutput::Svg => BackendAdmission::for_svg(&common.resources)?,
         #[cfg(feature = "draw-list")]
@@ -813,6 +817,8 @@ pub(crate) fn prepare_graphical_output(
             source,
             pipeline,
             implicit_pipeline,
+            explain_label: common.explain_label,
+            cli_layout: common.render.layout_backend,
             output,
             admission,
             quiet: common.quiet,
@@ -859,10 +865,11 @@ fn prepare_rustdoc_renderer(
         },
     };
     let render = crate::invocation::ResolvedRenderOptions {
-        svg_profile: crate::cli::SvgProfileKind::Parity,
+        requested_svg_profile: crate::cli::SvgProfileKind::Parity,
         explicit_svg_pipeline: false,
         native_math_fallback: merman::svg::NativeMathFallbackPolicy::Strict,
         layout_backend: None,
+        prefer_shoal: None,
         compatibility_policy: Default::default(),
         #[cfg(feature = "layout-shoal")]
         preview_frame_in: None,
@@ -894,6 +901,8 @@ fn prepare_rustdoc_renderer(
         source: PreparedGraphicalSource::Mermaid(Box::new(renderer)),
         pipeline,
         implicit_pipeline: false,
+        explain_label: None,
+        cli_layout: None,
         output: PreparedGraphicalOutput::Svg,
         admission,
         quiet: true,

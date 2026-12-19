@@ -138,7 +138,30 @@ Add that feature for `SealedSvg` fallback or retained `RenderedDocument` exports
 
 ## Set an application layout default
 
-This development-build example enables Shoal as the only graph engine for Flowchart SVG.
+For mixed documents, keep `Renderer::new()` or set the preference on a builder.
+With default features, this uses Shoal for Flowchart and the native layout for Pie.
+
+```rust
+use merman::{Renderer, svg::SvgProfilePreference};
+
+let renderer = Renderer::builder().prefer_shoal_layout().build()?;
+let request = renderer.default_svg_request();
+assert!(request.prefers_shoal_layout());
+assert_eq!(request.profile_preference(), SvgProfilePreference::Auto);
+let flow = renderer.render_svg("flowchart LR\nA --> B")?;
+let pie = renderer.render_svg("pie\n  \"Ready\" : 3")?;
+```
+
+`request.with_environment(services)` preserves the request's profile and layout preferences.
+`SvgRequest::from_environment(services)` starts a new request with the supplied preferences.
+Installing a custom engine with `with_presentation_engine` replaces inherited presentation
+settings. Apply the desired site config and compatibility policy to that engine.
+Use `fast_defaults()` before individual overrides. For Mermaid 12 replay, start with
+`parity_v12_defaults()` and enable `parity-svg,layout-mermaid-legacy`.
+
+### Require Shoal for a Flowchart-only renderer
+
+This development build selects Shoal as the only graph engine for Flowchart SVG.
 
 ```toml
 [dependencies]
@@ -149,13 +172,14 @@ merman = { path = "../merman/crates/merman", default-features = false, features 
 use merman::{LayoutBackend, Renderer};
 
 let renderer = Renderer::builder()
-    .with_default_layout(LayoutBackend::Shoal)
+    .with_site_layout(LayoutBackend::Shoal)
     .build()?;
 let svg = renderer.render_svg("flowchart TD\nA[Start] --> B[Done]")?;
 println!("{}", svg.svg());
 ```
 
-`with_default_layout` sets the renderer's top-level site default. Use
+`with_site_layout` and `with_default_layout` both set an explicit root layout for every
+diagram. Mermaid 13 rejects unsupported combinations such as Pie with Shoal. Use
 `with_site_config` with a `MermaidConfig` to set a family-specific default such as
 `flowchart.layout`. Document frontmatter and directives still follow Mermaid's configuration
 precedence. A document override can request a different engine and will need that engine's feature.
@@ -384,6 +408,11 @@ must request full presentation explicitly; a successful editor snapshot does not
 graphical preview will succeed.
 
 ## Handle unavailable languages and backends
+
+`RenderOutput::SvgPlan(Some(plan))` can report missing capabilities. Check `plan.is_ready()`
+and inspect `plan.missing_capabilities()` before rendering. A ready plan still requires a valid
+model, a compatible SVG producer and enough work budget. CoSE-Bilkent needs a root
+and rejects a rootless Class model even when `layout-cytoscape` is available.
 
 Known identities remain in `diagram_family_capabilities()` even when their parsers are not compiled. Use its implementation flags and `supported_diagrams()` for actual parser availability, not detection or header recognition alone. Strict parsing rejects an unavailable language; lenient parsing can produce an Error model and must not be used as proof that the language is supported. The facade diagnostic suggests `diagram-*` or `all-diagrams` only when its catalog confirms a known built-in parser is absent; the structured code remains `merman.parse.unsupported_diagram`.
 

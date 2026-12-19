@@ -887,8 +887,8 @@ fn lazy_hashing_scanner_detects_disk_modification_on_first_hit() {
 
 #[test]
 fn catalog_faces_by_family_indexes_localized_aliases() {
+    use crate::sfnt::name_id;
     use crate::test_font::{names, put_u16, sfnt, tables};
-    use ttf_parser::name_id;
 
     let mut raw_tables = tables("SimSun", 400, &[('中', 1)]);
     for (tag, data) in &mut raw_tables {

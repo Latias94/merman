@@ -19,7 +19,7 @@ use std::time::Duration;
 use merman_bindings_core::transport_boundary::catch_transport_unwind;
 use merman_bindings_core::{
     BINDING_OPERATION_SCHEMA_VERSION, BindingEngine, BindingEngineServices, BindingError,
-    BindingErrorBody, BindingErrorKind, BindingPreparedSource, BindingStatus, OperationControl,
+    BindingErrorBody, BindingErrorKind, BindingStatus, BoundPreparedSource, OperationControl,
     OperationKey, OperationPhase, RUNTIME_CATALOG_MAX_SAFE_INTEGER, build_icon_registry_from_json,
 };
 use serde::Serialize;
@@ -116,7 +116,8 @@ pub(crate) fn warmup(engine: &BindingEngine) -> Result<(), BindingError> {
 pub(crate) fn prepare_source(
     engine: &BindingEngine,
     source: &str,
-) -> Result<BindingPreparedSource, BindingError> {
+    services: &BindingEngineServices,
+) -> Result<BoundPreparedSource, BindingError> {
     binding_boundary(|| {
         ensure_field(
             source,
@@ -124,13 +125,14 @@ pub(crate) fn prepare_source(
             node_wire_contract().fields.source_utf8_bytes,
         )
         .map_err(json::caller_options_error)?;
-        engine.prepare_source(source.as_bytes(), OperationControl::new())
+        engine
+            .prepare_source(source.as_bytes(), OperationControl::new())?
+            .bind_services(services.clone())
     })
 }
 
 pub(crate) fn render_prepared_svg(
-    prepared: &BindingPreparedSource,
-    services: &BindingEngineServices,
+    prepared: &BoundPreparedSource,
     options_json: Option<&str>,
     timeout_ms: Option<u32>,
 ) -> Result<String, BindingError> {
@@ -145,10 +147,20 @@ pub(crate) fn render_prepared_svg(
             validate_bounded_json_text(options, label, contract.documents.binding_options)
                 .map_err(json::caller_options_error)?;
         }
-        let bytes = prepared.render_svg(options.as_bytes(), control, services)?;
-        let data = String::from_utf8(bytes)
-            .map_err(|error| response_data_utf8_error(OperationKey::Svg, error.utf8_error()))?;
-        direct_svg_response(data)
+        direct_svg_response(prepared.render_svg_text(options.as_bytes(), control)?)
+    })
+}
+
+#[cfg(feature = "transport-napi")]
+pub(crate) fn render_prepared_svg_typed(
+    prepared: &BoundPreparedSource,
+    diagram_id: Option<&str>,
+    profile: Option<&str>,
+    timeout_ms: Option<u32>,
+) -> Result<String, BindingError> {
+    let control = admitted_operation_control(timeout_ms);
+    binding_boundary(|| {
+        direct_svg_response(prepared.render_svg_typed(diagram_id, profile, control)?)
     })
 }
 

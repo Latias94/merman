@@ -259,7 +259,10 @@ fn gantt_data() -> merman_model::ParsedSemanticDiagram {
     )
 }
 
-#[cfg(feature = "ascii")]
+#[cfg(all(
+    feature = "ascii",
+    any(feature = "data-flowchart", feature = "data-gantt")
+))]
 fn verify_declared_ascii(diagram: &merman_model::ParsedSemanticDiagram, labels: &[&str]) {
     let renderer = merman_ascii::AsciiRenderer::default();
     let control = merman_model::OperationControl::new();

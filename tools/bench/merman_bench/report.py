@@ -190,6 +190,12 @@ def node_reading(row, baseline, peer):
     if "different-svg" in reasons:
         direction = f"Warm ratio withheld. Same-backend variants returned different SVG bytes ({eligible}/{planned} eligible pairs)."
         return "different_svg", direction, drawing
+    if "producer-or-layout-mismatch" in reasons:
+        direction = f"Warm ratio withheld. Declared equivalent variants realized different SVG producers or layouts ({eligible}/{planned} eligible pairs)."
+        return "insufficient", direction, drawing
+    if "unverified-equivalence" in reasons:
+        direction = f"Warm ratio withheld. SVG equivalence could not be verified from the recorded metadata ({eligible}/{planned} eligible pairs)."
+        return "insufficient", direction, drawing
     pairs = row["pairs"]
     if row["status"] != "complete" or not row["ratio"] or not planned or eligible != planned or len(pairs) != planned:
         detail = f" ({', '.join(reasons)})" if reasons else ""

@@ -1,7 +1,7 @@
 use wasm_bindgen::prelude::*;
 
 use merman_bindings_core::{
-    BindingEngine, BindingEngineServices, BindingError, BindingPreparedSource, OperationControl,
+    BindingEngine, BindingEngineServices, BindingError, BoundPreparedSource, OperationControl,
 };
 
 use crate::wire;
@@ -100,9 +100,10 @@ impl WasmEngine {
     #[wasm_bindgen(js_name = "prepareSource")]
     pub fn prepare_source(&self, source: String) -> Result<WasmPreparedSource, JsValue> {
         let (engine, services) = self.state()?;
-        let prepared = wire::prepare_source(engine, &source).map_err(wasm_binding_error)?;
+        let prepared =
+            wire::prepare_source(engine, &source, services).map_err(wasm_binding_error)?;
         Ok(WasmPreparedSource {
-            prepared: Some((prepared, services.clone())),
+            prepared: Some(prepared),
         })
     }
 
@@ -125,7 +126,7 @@ impl WasmEngine {
 
 #[wasm_bindgen]
 pub struct WasmPreparedSource {
-    prepared: Option<(BindingPreparedSource, BindingEngineServices)>,
+    prepared: Option<BoundPreparedSource>,
 }
 
 #[wasm_bindgen]
@@ -136,11 +137,11 @@ impl WasmPreparedSource {
         options_json: Option<String>,
         timeout_ms: Option<u32>,
     ) -> Result<String, JsValue> {
-        let (prepared, services) = self
+        let prepared = self
             .prepared
             .as_ref()
             .ok_or_else(|| wasm_binding_error(wire::disposed_error()))?;
-        wire::render_prepared_svg(prepared, services, options_json.as_deref(), timeout_ms)
+        wire::render_prepared_svg(prepared, options_json.as_deref(), timeout_ms)
             .map_err(wasm_binding_error)
     }
 

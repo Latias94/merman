@@ -89,7 +89,8 @@ FONTTIDE_PROFILE_SELECTORS = {
     "rust-fonttide-platform-query": ("platform-query",),
     "rust-fonttide-system-scan": ("system-scan",),
 }
-FONTTIDE_CORE_DEPENDENCIES = frozenset({"sha2", "ttf-parser", "unicase"})
+FONTTIDE_CORE_DEPENDENCIES = frozenset({"read-fonts", "sha2", "unicase"})
+FONTTIDE_CORE_ALLOWED_PROC_MACROS = frozenset({"bytemuck_derive", "yoke-derive", "zerofrom-derive"})
 FONTTIDE_FS = frozenset({"fs"})
 FONTTIDE_SCAN = FONTTIDE_FS | {"system-scan"}
 FONTTIDE_PLATFORM = FONTTIDE_FS | {"cluster-fallback", "platform-query"}
@@ -110,7 +111,7 @@ FONTTIDE_ARTIFACT_FEATURES = {
     },
 }
 FONTTIDE_CLUSTER_PACKAGES = frozenset({
-    "harfrust", "read-fonts", "unicode-bidi-mirroring", "unicode-general-category", "unicode-normalization",
+    "harfrust", "unicode-bidi-mirroring", "unicode-general-category", "unicode-normalization",
 })
 FONTTIDE_PLATFORM_PACKAGES = {
     "aarch64-apple-darwin": frozenset({"objc2-core-foundation", "objc2-core-text"}),
@@ -325,6 +326,7 @@ FONTTIDE_CLAIMS = tuple(
             "merman",
             "fontdb",
             "rustybuzz",
+            "ttf-parser",
             "write-fonts",
             *TREE_SITTER_FORBIDDEN_PACKAGES,
         ),
@@ -1267,8 +1269,12 @@ def check_case(
                 f"package 'fonttide' must have exactly {sorted(FONTTIDE_CORE_DEPENDENCIES)!r} "
                 f"as direct normal dependencies, found {sorted(closure.direct_normal_packages)!r}"
             )
-        if normal_build and closure.proc_macro_packages:
-            failures.append("forbidden proc-macro packages present: " + ", ".join(sorted(closure.proc_macro_packages)))
+        unexpected_proc_macros = closure.proc_macro_packages - FONTTIDE_CORE_ALLOWED_PROC_MACROS
+        if normal_build and unexpected_proc_macros:
+            failures.append(
+                "forbidden proc-macro packages present: "
+                + ", ".join(sorted(unexpected_proc_macros))
+            )
 
     explicit_dagre = not normal_build and "layout-dagre" in recipe_features
     full_shoal = not normal_build and profile_id in FULL_SHOAL_PROFILE_IDS

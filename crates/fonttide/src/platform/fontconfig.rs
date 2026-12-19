@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use ttf_parser::Tag;
+use crate::sfnt::FvarTable;
 
 use crate::budget::{FontLimits, ResourceKind, check_limit};
 use crate::control::{Checkpoint, Stage};
@@ -281,7 +281,7 @@ impl Coverage {
         let Some(face) = face.parser_face() else {
             return false;
         };
-        let table = |tag| face.raw_face().table(Tag::from_bytes(tag));
+        let table = |tag| face.table(tag);
         if let Self::LegacyArabic(pages) = self {
             return table(b"OS/2")
                 .and_then(PlatformCmap::legacy_arabic_page)
@@ -2031,7 +2031,7 @@ fn probe_fvar_axis_tags(
     }) else {
         return Ok(Vec::new());
     };
-    let Some(table) = ttf_parser::fvar::Table::parse(&bytes) else {
+    let Some(table) = FvarTable::parse(&bytes) else {
         return Ok(Vec::new());
     };
     Ok(crate::face::parse_fvar_table_axes(table))

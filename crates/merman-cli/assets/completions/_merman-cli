@@ -212,15 +212,27 @@ _arguments "${_arguments_options[@]}" : \
 '--preview-frame-in=[Replay an optional Shoal preview layout frame from a JSON file]:PATH:_files' \
 '--preview-frame-out=[Write a captured Shoal preview layout frame to a new JSON file when available]:PATH:_files' \
 '--input-kind=[Interpret the input as Mermaid source or an existing SVG document for PNG, JPEG, or PDF output]:INPUT_KIND:(mermaid svg)' \
-'-f+[Output format. Defaults to the first compiled output format]:FORMAT:(svg ascii unicode png jpg pdf draw-list-json)' \
-'--format=[Output format. Defaults to the first compiled output format]:FORMAT:(svg ascii unicode png jpg pdf draw-list-json)' \
-'--layout=[Set the default layout backend for graphical output]:BACKEND:(dagre elk shoal cose-bilkent tidy-tree)' \
-'--compat=[Input compatibility policy. Mermaid 12 also selects parity SVG and disables Shoal preference]:POLICY:_default' \
-'--svg-pipeline=[SVG consumer\: parity (default), static for fixed markup, or resvg-safe for resvg/usvg]:SVG_PIPELINE:((parity\:"Default for browsers and Webviews; preserves Mermaid HTML labels and styles"
+'-f+[Output format. Defaults to the first compiled output format]:FORMAT:((svg\:""
+ascii\:""
+unicode\:""
+png\:""
+jpg\:""
+pdf\:""
+draw-list-json\:"Export native drawing commands as JSON. Requires a Compact-compatible scene"))' \
+'--format=[Output format. Defaults to the first compiled output format]:FORMAT:((svg\:""
+ascii\:""
+unicode\:""
+png\:""
+jpg\:""
+pdf\:""
+draw-list-json\:"Export native drawing commands as JSON. Requires a Compact-compatible scene"))' \
+'--layout=[Set an explicit site layout for every diagram, including every chart in batch. Unsupported families fail under Mermaid 13. tidy-tree is Mindmap-only]:BACKEND:(dagre elk shoal cose-bilkent tidy-tree)' \
+'--compat=[Input compatibility policy. Mermaid 12 selects Parity SVG and defaults to no Shoal preference]:POLICY:_default' \
+'--svg-pipeline=[Select SVG processing for the consumer. The parity pipeline (default) preserves browser markup. Use --svg-profile to choose the producer]:SVG_PIPELINE:((parity\:"Default for browsers and Webviews; preserves Mermaid HTML labels and styles"
 static\:"Generates SVG for fixed markup, emitting only the container palette slots it uses"
 readable\:"Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates"
 resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
-'--svg-profile=[SVG producer and native export preference. Auto supplies compatible defaults]:SVG_PROFILE:(parity compact auto)' \
+'--svg-profile=[Choose the producer. Auto (default) tries Compact with compatible defaults, then Parity. Explicit Compact requires compatible input such as classic SVG labels]:SVG_PROFILE:(parity compact auto)' \
 '--native-math-fallback=[Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it]:NATIVE_MATH_FALLBACK:(strict source-text drop)' \
 '-C+[CSS file injected into SVG output before export]:CSS_FILE:_files' \
 '--css-file=[CSS file injected into SVG output before export]:CSS_FILE:_files' \
@@ -251,8 +263,8 @@ resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
 '--theme=[Merman preset ID, v2 JSON file (\`-\` for stdin), or Mermaid theme ID]:ID_OR_PATH:_files' \
 '--appearance=[Appearance for a native preset or document. Defaults to the selected theme'\''s default]:APPEARANCE:(light dark)' \
 '--theme-precedence=[Decide whether the CLI selection or a source-authored Mermaid theme takes precedence]:THEME_PRECEDENCE:(host source)' \
-'-b+[Override the diagram canvas with a color or \`transparent\`]:COLOR:_default' \
-'--background=[Override the diagram canvas with a color or \`transparent\`]:COLOR:_default' \
+'-b+[Paint the diagram canvas with a color or use \`transparent\`. Native SVG paints an opaque background as a rectangle behind the diagram]:COLOR:_default' \
+'--background=[Paint the diagram canvas with a color or use \`transparent\`. Native SVG paints an opaque background as a rectangle behind the diagram]:COLOR:_default' \
 '*--font-file=[Load a local font file and enable native Mermaid text measurement; repeatable, earlier sources take precedence]:PATH:_files' \
 '*--font-dir=[Load fonts from a bounded directory scan and enable native Mermaid text measurement; repeatable]:PATH:_files -/' \
 '--font-measurement=[SVG defaults to deterministic measurement. PNG/JPEG/PDF default to native measurement and fall back to deterministic measurement for unsupported CSS]:FONT_MEASUREMENT:(deterministic native)' \
@@ -300,8 +312,11 @@ unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining 
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
 '--fit-width[Fit Shoal or Kanban placement toward --width in CSS pixels when supported (experimental)]' \
 '--draw-list-expand-markers[Bake endpoint markers and edge overlays into DrawList paths]' \
+'(--no-prefer-shoal)--prefer-shoal[Prefer Shoal where supported, including with --compat mermaid12. Explicit layouts win]' \
+'--no-prefer-shoal[Use family defaults unless --layout or the diagram selects a layout]' \
+'--explain-layout[Explain the layout backend, its source and SVG profile on stderr for each diagram]' \
 '--svg-outlines[Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis]' \
-'--fast[Prefer the auto SVG profile]' \
+'--fast[Compatibility shorthand for the default Auto preference. Explicit --svg-profile takes precedence]' \
 '-q[Suppress non-error log output]' \
 '--quiet[Suppress non-error log output]' \
 '(--raster-max-width --raster-max-height --raster-max-pixels)--raster-unbounded[Disable raster size limits. Use only for trusted oversized exports]' \
@@ -334,13 +349,13 @@ _arguments "${_arguments_options[@]}" : \
 '--jobs=[Maximum number of Markdown charts rendered concurrently]:JOBS:_default' \
 '-f+[Output format. Defaults to SVG]:FORMAT:(svg png jpg pdf)' \
 '--format=[Output format. Defaults to SVG]:FORMAT:(svg png jpg pdf)' \
-'--layout=[Set the default layout backend for graphical output]:BACKEND:(dagre elk shoal cose-bilkent tidy-tree)' \
-'--compat=[Input compatibility policy. Mermaid 12 also selects parity SVG and disables Shoal preference]:POLICY:_default' \
-'--svg-pipeline=[SVG consumer\: parity (default), static for fixed markup, or resvg-safe for resvg/usvg]:SVG_PIPELINE:((parity\:"Default for browsers and Webviews; preserves Mermaid HTML labels and styles"
+'--layout=[Set an explicit site layout for every diagram, including every chart in batch. Unsupported families fail under Mermaid 13. tidy-tree is Mindmap-only]:BACKEND:(dagre elk shoal cose-bilkent tidy-tree)' \
+'--compat=[Input compatibility policy. Mermaid 12 selects Parity SVG and defaults to no Shoal preference]:POLICY:_default' \
+'--svg-pipeline=[Select SVG processing for the consumer. The parity pipeline (default) preserves browser markup. Use --svg-profile to choose the producer]:SVG_PIPELINE:((parity\:"Default for browsers and Webviews; preserves Mermaid HTML labels and styles"
 static\:"Generates SVG for fixed markup, emitting only the container palette slots it uses"
 readable\:"Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates"
 resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
-'--svg-profile=[SVG producer and native export preference. Auto supplies compatible defaults]:SVG_PROFILE:(parity compact auto)' \
+'--svg-profile=[Choose the producer. Auto (default) tries Compact with compatible defaults, then Parity. Explicit Compact requires compatible input such as classic SVG labels]:SVG_PROFILE:(parity compact auto)' \
 '--native-math-fallback=[Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it]:NATIVE_MATH_FALLBACK:(strict source-text drop)' \
 '-C+[CSS file injected into SVG output before export]:CSS_FILE:_files' \
 '--css-file=[CSS file injected into SVG output before export]:CSS_FILE:_files' \
@@ -371,8 +386,8 @@ resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
 '--theme=[Merman preset ID, v2 JSON file (\`-\` for stdin), or Mermaid theme ID]:ID_OR_PATH:_files' \
 '--appearance=[Appearance for a native preset or document. Defaults to the selected theme'\''s default]:APPEARANCE:(light dark)' \
 '--theme-precedence=[Decide whether the CLI selection or a source-authored Mermaid theme takes precedence]:THEME_PRECEDENCE:(host source)' \
-'-b+[Override the diagram canvas with a color or \`transparent\`]:COLOR:_default' \
-'--background=[Override the diagram canvas with a color or \`transparent\`]:COLOR:_default' \
+'-b+[Paint the diagram canvas with a color or use \`transparent\`. Native SVG paints an opaque background as a rectangle behind the diagram]:COLOR:_default' \
+'--background=[Paint the diagram canvas with a color or use \`transparent\`. Native SVG paints an opaque background as a rectangle behind the diagram]:COLOR:_default' \
 '*--font-file=[Load a local font file and enable native Mermaid text measurement; repeatable, earlier sources take precedence]:PATH:_files' \
 '*--font-dir=[Load fonts from a bounded directory scan and enable native Mermaid text measurement; repeatable]:PATH:_files -/' \
 '--font-measurement=[SVG defaults to deterministic measurement. PNG/JPEG/PDF default to native measurement and fall back to deterministic measurement for unsupported CSS]:FONT_MEASUREMENT:(deterministic native)' \
@@ -397,8 +412,11 @@ trusted-native\:"Local CLI and controlled native batch rendering"
 unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining hard backend capabilities"))' \
 '*--resource-limit=[Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated]:STABLE_ID=POSITIVE_U64:_default' \
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
+'(--no-prefer-shoal)--prefer-shoal[Prefer Shoal where supported, including with --compat mermaid12. Explicit layouts win]' \
+'--no-prefer-shoal[Use family defaults unless --layout or the diagram selects a layout]' \
+'--explain-layout[Explain the layout backend, its source and SVG profile on stderr for each diagram]' \
 '--svg-outlines[Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis]' \
-'--fast[Prefer the auto SVG profile]' \
+'--fast[Compatibility shorthand for the default Auto preference. Explicit --svg-profile takes precedence]' \
 '-q[Suppress non-error log output]' \
 '--quiet[Suppress non-error log output]' \
 '(--raster-max-width --raster-max-height --raster-max-pixels)--raster-unbounded[Disable raster size limits. Use only for trusted oversized exports]' \
@@ -522,6 +540,7 @@ unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining 
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
 '--pretty[Pretty-print JSON output]' \
 '--snapshot[Include compatibility semantics, metadata, and the full effective configuration]' \
+'--explain-layout[Explain the layout backend and its source on stderr]' \
 '--suppress-errors[Emit an error diagram instead of failing on parse errors]' \
 '--system-clock[Use the system clock while keeping other runtime sources deterministic]' \
 '--system-timezone[Use the system local timezone while keeping other runtime sources deterministic]' \
@@ -551,7 +570,9 @@ _arguments "${_arguments_options[@]}" : \
 static\:"Generates SVG for fixed markup, emitting only the container palette slots it uses"
 readable\:"Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates"
 resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
-'--svg-profile=[SVG producer and native export preference. Auto supplies compatible defaults]:SVG_PROFILE:(parity compact auto)' \
+'--layout=[Set an explicit site layout for every diagram, including every chart in batch. Unsupported families fail under Mermaid 13. tidy-tree is Mindmap-only]:BACKEND:(dagre elk shoal cose-bilkent tidy-tree)' \
+'--compat=[Input compatibility policy. Mermaid 12 selects Parity SVG and defaults to no Shoal preference]:POLICY:_default' \
+'--svg-profile=[Choose the producer. Auto (default) tries Compact with compatible defaults, then Parity. Explicit Compact requires compatible input such as classic SVG labels]:SVG_PROFILE:(parity compact auto)' \
 '--native-math-fallback=[Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it]:NATIVE_MATH_FALLBACK:(strict source-text drop)' \
 '-b+[Background color for the selected rendered output. \`mmdc\` defaults to white]:BACKGROUND_COLOR:_default' \
 '--backgroundColor=[Background color for the selected rendered output. \`mmdc\` defaults to white]:BACKGROUND_COLOR:_default' \
@@ -607,7 +628,10 @@ unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining 
 '*--resource-limit=[Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated]:STABLE_ID=POSITIVE_U64:_default' \
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
 '--svg-outlines[Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis]' \
-'--fast[Prefer the auto SVG profile]' \
+'(--no-prefer-shoal)--prefer-shoal[Prefer Shoal where supported, including with --compat mermaid12. Explicit layouts win]' \
+'--no-prefer-shoal[Use family defaults unless --layout or the diagram selects a layout]' \
+'--explain-layout[Explain the layout backend, its source and SVG profile on stderr for each diagram]' \
+'--fast[Compatibility shorthand for the default Auto preference. Explicit --svg-profile takes precedence]' \
 '-f[Scale PDF to fit chart. Accepted for mmdc compatibility]' \
 '--pdfFit[Scale PDF to fit chart. Accepted for mmdc compatibility]' \
 '-q[Suppress non-error log output]' \

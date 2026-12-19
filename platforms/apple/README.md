@@ -232,15 +232,22 @@ Use `MermanSvgOptions` to set the SVG profile and default layout in the same Opt
 ```swift
 import Merman
 
-let options = MermanSvgOptions(profile: .auto, layoutBackend: .dagre)
+let options = MermanSvgOptions.mixedFamily()
 let svg = try Merman().renderSvg(
     source: "flowchart LR\nA --> B",
     optionsJson: options.optionsJson()
 )
 ```
 
-The profile choices are `.parity`, `.compact`, and `.auto`. The standard XCFramework uses Parity
-with `.auto`. Compact and Shoal require builds with `native-compact` and `layout-shoal`, respectively.
+Use `mixedFamily()` for varied diagrams. It selects automatic SVG production and leaves
+layout selection to each family. Both `mixedFamily` and `configured` accept `preferShoal`
+and `compatibility` (for example, `"mermaid-12"`). Use `configured` with an explicit
+`layoutBackend` only when the diagram family supports it.
+
+The profile choices are `.parity`, `.compact`, and `.auto`. Omitting `svg.profile` keeps Mermaid
+12.4.1 Parity on the standard XCFramework. `.auto` selects Compact for plain diagrams and falls back
+to Parity for explicit HTML labels, Sankey gradients, hand-drawn looks, or `"compatibility":"mermaid-12"`.
+Pass `.parity` explicitly when you need fixed Mermaid 12.4.1 markup across every diagram.
 
 Use `MermanOperationRequestV4` and `client.execute(request:)` when the selected output is dynamic; put its options in the request's `optionsJson` field and pass `control: nil` when cancellation is not needed. The generated `MermanOperationResult` carries binary-safe bytes, media type, and typed operation metadata. For repeated work, construct `try MermanEngine(optionsJson:services:)` directly with baseline options and an optional immutable `MermanEngineServices` bundle. Per-operation options deep-merge over that baseline but cannot change the constructor-owned runtime policy. Call `close()` deterministically when an engine may retain foreign services; close is idempotent and retryable after busy or reentrant failures.
 

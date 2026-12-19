@@ -525,7 +525,10 @@ function renderedSvg(label: string, requestedSvgProfile: WorkspaceSnapshot["svgP
     error: null,
     metadata: null,
     status: "success",
-    telemetry: { effectiveSvgProfile: "parity", requestedSvgProfile, svgBytes: Buffer.byteLength(output), renderMs: 1 },
+    telemetry: {
+      compatibility: "mermaid-13", preferShoal: "auto", effectiveSvgProfile: "parity",
+      requestedSvgProfile, svgBytes: Buffer.byteLength(output), renderMs: 1,
+    },
   } as const;
 }
 

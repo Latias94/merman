@@ -2,7 +2,7 @@
 mod prepared_source;
 mod semantic_analysis;
 #[cfg(feature = "svg-slim")]
-pub use prepared_source::BindingPreparedSource;
+pub use prepared_source::{BindingPreparedSource, BoundPreparedSource};
 #[cfg(all(test, feature = "svg-slim", feature = "diagram-flowchart"))]
 use semantic_analysis::SEMANTIC_ENGINE_MATERIALIZATIONS;
 #[cfg(all(test, feature = "fixes", feature = "diagram-flowchart"))]
@@ -372,7 +372,7 @@ impl BindingEngine {
         #[cfg(feature = "svg-slim")]
         let mut overlay = overlay;
         #[cfg(feature = "svg-slim")]
-        if let Some(overlay) = overlay.take_svg_overrides() {
+        if let Some(overlay) = overlay.take_svg_overrides(&self.render_config) {
             return self.prepare_svg_overrides(overlay);
         }
         match overlay {
@@ -426,6 +426,7 @@ impl BindingEngine {
             diagram_id: request.diagram_id.map(|id| Some(id.to_owned())),
             layout: request.layout.map(Some),
             profile,
+            ..Default::default()
         })
     }
 
@@ -434,15 +435,8 @@ impl BindingEngine {
         &self,
         overrides: SvgOverrides,
     ) -> Result<PreparedRequestOverlay, BindingError> {
-        if self.render_config.is_mermaid_12()
-            && matches!(overrides.profile, Some(SvgOutputProfileSelection::Compact))
-        {
-            return Err(BindingError::invalid_options_json(
-                "compatibility `mermaid-12` cannot be combined with svg.profile `compact`",
-            ));
-        }
-        overrides
-            .validate(&self.artifact_contract)
+        self.render_config
+            .validate_overrides(overrides, &self.artifact_contract)
             .map(PreparedRequestOverlay::Svg)
     }
 

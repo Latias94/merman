@@ -106,6 +106,7 @@ export function classifyDiagramForSlim(source: string, options?: SlimRenderOptio
 
   const family = header(source);
   const tier = familyTier(family);
+  if (tier === "slim-sequence" && options?.layout?.backend === "shoal") return full("layout-backend");
   if (!tier) return full(family ? `family:${family}` : "unknown-family");
   const body = source.replace(/^[^\S\r\n]*%%[^\r\n]*/gm, "");
   if (/<\/?[a-z][\w:-]*(?:\s[^<>]*|\s*\/?)>|<!--[\s\S]*?-->/i.test(body.replace(/<\/?br\s*\/?>/gi, ""))) {

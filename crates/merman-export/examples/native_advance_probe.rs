@@ -36,19 +36,25 @@ mod probe {
     }
 
     fn direct(bytes: &[u8], text: &str, font_size: f64) -> Result<(f64, bool)> {
-        let face = rustybuzz::Face::from_slice(bytes, 0).ok_or("invalid prototype font")?;
-        let mut buffer = rustybuzz::UnicodeBuffer::new();
+        let font = harfrust::Font::new(bytes.to_vec(), 0).ok_or("invalid prototype font")?;
+        let units_per_em = font.units_per_em();
+        let mut buffer = harfrust::Buffer::new();
         buffer.push_str(text);
         buffer.guess_segment_properties();
-        let shaped = rustybuzz::shape(&face, &[], buffer);
-        let advance = shaped
+        harfrust::shape(
+            &harfrust::ShaperFont::new(&font),
+            &mut buffer,
+            harfrust::ShapeOptions::new(),
+        )
+        .map_err(|_| "harfrust shape failed")?;
+        let advance = buffer
             .glyph_positions()
             .iter()
             .map(|position| f64::from(position.x_advance))
             .sum::<f64>()
             * font_size
-            / f64::from(face.units_per_em());
-        let missing = shaped.glyph_infos().iter().any(|glyph| glyph.glyph_id == 0);
+            / f64::from(units_per_em);
+        let missing = buffer.glyph_infos().iter().any(|glyph| glyph.glyph_id == 0);
         Ok((advance.abs(), missing))
     }
 

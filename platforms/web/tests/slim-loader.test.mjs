@@ -483,3 +483,18 @@ test("full package assembly exposes slim through its npm name and a browser npm 
     if (typeof createSlimEngine !== "function" || classifyDiagramForSlim("gantt").tier !== "full") process.exit(1);
   `], { cwd: consumer });
 });
+
+test("explicit Shoal on Sequence preserves full renderer rejection", async () => {
+  const failure = new Error("unsupported layout backend");
+  using engine = createSlimEngine({
+    loadSequenceSlim: assert.fail,
+    loadFull: () => ({
+      renderSvg(source, json) {
+        assert.equal(source, sequence);
+        assert.deepEqual(JSON.parse(json), { svg: {}, layout: { backend: "shoal" } });
+        throw failure;
+      },
+    }),
+  });
+  await assert.rejects(engine.renderSvg(sequence, { layout: { backend: "shoal" } }), failure);
+});

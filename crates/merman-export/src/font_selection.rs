@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use usvg::fontdb::{Database, FaceInfo, Family, ID, Query, Stretch, Style, Weight};
 
 #[cfg(feature = "native-fonts")]
-use fonttide::{FontClassification as FaceClass, coverage::covers_character};
+use fonttide::{FontClassification as FaceClass, coverage::covers_bytes};
 
 #[cfg(all(
     feature = "native-fonts",
@@ -17,10 +17,7 @@ use fonttide::{FontClassification as FaceClass, coverage::covers_character};
     )
 ))]
 fn classify(bytes: &[u8], index: u32) -> FaceClass {
-    ttf_parser::Face::parse(bytes, index)
-        .as_ref()
-        .map(fonttide::coverage::classify)
-        .unwrap_or_default()
+    fonttide::coverage::classify_bytes(bytes, index).unwrap_or_default()
 }
 
 #[cfg(not(feature = "native-fonts"))]
@@ -236,16 +233,10 @@ impl FontSelectionPolicy {
         if let Some((source, face_index)) = database.face_source(id)
             && let Some(data) = usvg::load_shared_font_source(&source)
         {
-            return ttf_parser::Face::parse((*data).as_ref(), face_index)
-                .ok()
-                .is_some_and(|face| covers_character(&face, character));
+            return covers_bytes((*data).as_ref(), face_index, character);
         }
         database
-            .with_face_data(id, |bytes, index| {
-                ttf_parser::Face::parse(bytes, index)
-                    .ok()
-                    .is_some_and(|face| covers_character(&face, character))
-            })
+            .with_face_data(id, |bytes, index| covers_bytes(bytes, index, character))
             .unwrap_or(false)
     }
 
@@ -276,44 +267,186 @@ pub(crate) fn fallback_style_matches(base: &FaceInfo, face: &FaceInfo) -> bool {
 }
 
 #[cfg(not(feature = "native-fonts"))]
-pub(crate) fn covers_character(face: &ttf_parser::Face<'_>, character: char) -> bool {
-    face.tables()
-        .cmap
-        .is_some_and(|cmap| cmap_covers_character(cmap, face.number_of_glyphs(), character))
+fn validate_minimal_sfnt_tables(face: &read_fonts::FontRef<'_>) -> Option<u16> {
+    use read_fonts::{TableProvider, types::Version16Dot16};
+
+    let head = face.head().ok()?;
+    if !(16..=16384).contains(&head.units_per_em()) || !matches!(head.index_to_loc_format(), 0 | 1)
+    {
+        return None;
+    }
+    let _hhea = face.hhea().ok()?;
+    let maxp = face.maxp().ok()?;
+    if !matches!(
+        maxp.version(),
+        Version16Dot16::VERSION_0_5 | Version16Dot16::VERSION_1_0
+    ) {
+        return None;
+    }
+    let num_glyphs = maxp.num_glyphs();
+    (num_glyphs > 0).then_some(num_glyphs)
+}
+
+#[cfg(not(feature = "native-fonts"))]
+fn map_cmap_format2(data: &[u8], codepoint: u32) -> Option<u16> {
+    let code_point = u16::try_from(codepoint).ok()?;
+    let high_byte = usize::from(code_point >> 8);
+    let low_byte = code_point & 0x00ff;
+    const SUB_HEADER_KEYS_OFFSET: usize = 6;
+    const SUB_HEADERS_OFFSET: usize = SUB_HEADER_KEYS_OFFSET + 256 * 2;
+    const SUB_HEADER_SIZE: usize = 8;
+
+    let keys_bytes = data.get(SUB_HEADER_KEYS_OFFSET..SUB_HEADERS_OFFSET)?;
+    let mut max_sub_header_index = 0usize;
+    for chunk in keys_bytes.as_chunks::<2>().0 {
+        let idx = usize::from(u16::from_be_bytes(*chunk) / 8);
+        if idx > max_sub_header_index {
+            max_sub_header_index = idx;
+        }
+    }
+    let sub_headers_count = max_sub_header_index.checked_add(1)?;
+    let sub_headers_end =
+        SUB_HEADERS_OFFSET.checked_add(sub_headers_count.checked_mul(SUB_HEADER_SIZE)?)?;
+    if data.len() < sub_headers_end {
+        return None;
+    }
+
+    let sub_header_index = if code_point < 0xff {
+        0
+    } else {
+        let key_off = SUB_HEADER_KEYS_OFFSET + high_byte * 2;
+        usize::from(u16::from_be_bytes(*data.get(key_off..key_off + 2)?.first_chunk()?) / 8)
+    };
+    let sh_off = SUB_HEADERS_OFFSET.checked_add(sub_header_index.checked_mul(SUB_HEADER_SIZE)?)?;
+    let sh = data.get(sh_off..sh_off + SUB_HEADER_SIZE)?;
+    let first_code = u16::from_be_bytes([sh[0], sh[1]]);
+    let entry_count = u16::from_be_bytes([sh[2], sh[3]]);
+    let id_delta = i16::from_be_bytes([sh[4], sh[5]]);
+    let id_range_offset = u16::from_be_bytes([sh[6], sh[7]]);
+
+    let range_end = first_code.checked_add(entry_count)?;
+    if low_byte < first_code || low_byte >= range_end {
+        return None;
+    }
+    let index_offset = usize::from(low_byte - first_code).checked_mul(2)?;
+    let glyph_off = sh_off
+        .checked_add(6)?
+        .checked_add(usize::from(id_range_offset))?
+        .checked_add(index_offset)?;
+    let glyph_bytes = data.get(glyph_off..glyph_off + 2)?;
+    let raw_glyph = u16::from_be_bytes([glyph_bytes[0], glyph_bytes[1]]);
+    if raw_glyph == 0 {
+        return None;
+    }
+    let mapped =
+        u16::try_from((i32::from(raw_glyph) + i32::from(id_delta)).rem_euclid(65536)).ok()?;
+    (mapped != 0).then_some(mapped)
+}
+
+#[cfg(not(feature = "native-fonts"))]
+fn map_cmap_subtable_codepoint(
+    subtable: &read_fonts::tables::cmap::CmapSubtable<'_>,
+    codepoint: u32,
+) -> Option<read_fonts::types::GlyphId> {
+    use read_fonts::tables::cmap::CmapSubtable;
+
+    match subtable {
+        CmapSubtable::Format0(item) => item
+            .map_codepoint(codepoint)
+            .filter(|glyph| glyph.to_u32() != 0),
+        CmapSubtable::Format2(item) => {
+            map_cmap_format2(item.offset_data().as_bytes(), codepoint).map(Into::into)
+        }
+        other => other.map_codepoint(codepoint),
+    }
+}
+
+#[cfg(not(feature = "native-fonts"))]
+pub(crate) fn covers_bytes(bytes: &[u8], face_index: u32, character: char) -> bool {
+    use read_fonts::{FontRef, TableProvider};
+
+    let Ok(face) = FontRef::from_index(bytes, face_index) else {
+        return false;
+    };
+    let Some(num_glyphs) = validate_minimal_sfnt_tables(&face) else {
+        return false;
+    };
+    let Ok(cmap) = face.cmap() else {
+        return false;
+    };
+    cmap_covers_character(cmap, num_glyphs, character)
+}
+
+#[cfg(not(feature = "native-fonts"))]
+fn cmap_subtable_is_unicode(
+    record: &read_fonts::tables::cmap::EncodingRecord,
+    subtable: &read_fonts::tables::cmap::CmapSubtable<'_>,
+) -> bool {
+    use read_fonts::tables::cmap::{CmapSubtable, PlatformId};
+
+    match record.platform_id() {
+        PlatformId::Unicode => true,
+        PlatformId::Windows if record.encoding_id() == 1 => true,
+        PlatformId::Windows if record.encoding_id() == 10 => {
+            matches!(
+                subtable,
+                CmapSubtable::Format12(_) | CmapSubtable::Format13(_)
+            )
+        }
+        _ => false,
+    }
 }
 
 #[cfg(not(feature = "native-fonts"))]
 pub(crate) fn cmap_covers_character(
-    cmap: ttf_parser::cmap::Table<'_>,
+    cmap: read_fonts::tables::cmap::Cmap<'_>,
     num_glyphs: u16,
     character: char,
 ) -> bool {
-    cmap.subtables.into_iter().any(|table| {
-        table.is_unicode()
-            && table
-                .glyph_index(u32::from(character))
-                .is_some_and(|glyph| glyph.0 != 0 && glyph.0 < num_glyphs)
+    let num_glyphs = u32::from(num_glyphs);
+    let cp = u32::from(character);
+    let offset_data = cmap.offset_data();
+    cmap.encoding_records().iter().any(|record| {
+        record.subtable(offset_data).ok().is_some_and(|table| {
+            cmap_subtable_is_unicode(record, &table)
+                && map_cmap_subtable_codepoint(&table, cp)
+                    .is_some_and(|glyph| glyph.to_u32() != 0 && glyph.to_u32() < num_glyphs)
+        })
     })
 }
 
 #[cfg(test)]
 #[test]
 fn cmap_notdef_is_not_fallback_coverage() {
-    let face =
-        ttf_parser::Face::parse(include_bytes!("../tests/fonts/Cousine-Regular.ttf"), 0).unwrap();
+    use read_fonts::{FontRef, TableProvider};
+
+    let bytes = include_bytes!("../tests/fonts/Cousine-Regular.ttf");
+    let face = FontRef::from_index(bytes, 0).unwrap();
     // The format 4 sentinel maps to glyph zero, which is not a real fallback glyph.
-    assert_eq!(face.glyph_index('\u{ffff}'), Some(ttf_parser::GlyphId(0)));
-    assert!(!covers_character(&face, '\u{ffff}'));
-    assert!(covers_character(&face, 'A'));
+    assert_eq!(
+        face.cmap().unwrap().map_codepoint('\u{ffff}'),
+        Some(read_fonts::types::GlyphId::NOTDEF)
+    );
+    assert!(!covers_bytes(bytes, 0, '\u{ffff}'));
+    assert!(covers_bytes(bytes, 0, 'A'));
 }
 
 #[cfg(not(feature = "native-fonts"))]
 fn classify(bytes: &[u8], index: u32) -> FaceClass {
-    let Ok(face) = ttf_parser::Face::parse(bytes, index) else {
+    use read_fonts::{FontRef, TableProvider};
+
+    let Ok(face) = FontRef::from_index(bytes, index) else {
         return FaceClass::Unclassified;
     };
+    if validate_minimal_sfnt_tables(&face).is_none() {
+        return FaceClass::Unclassified;
+    }
     let class = classify_family(&face);
-    if class.allows_implicit_text() && !face.is_monospaced() && has_fixed_latin_advances(&face) {
+    let is_monospaced = face
+        .post()
+        .ok()
+        .is_some_and(|post| post.is_fixed_pitch() != 0);
+    if class.allows_implicit_text() && !is_monospaced && has_fixed_latin_advances(&face) {
         FaceClass::Monospace
     } else {
         class
@@ -321,13 +454,32 @@ fn classify(bytes: &[u8], index: u32) -> FaceClass {
 }
 
 #[cfg(not(feature = "native-fonts"))]
-fn has_fixed_latin_advances(face: &ttf_parser::Face<'_>) -> bool {
+fn has_fixed_latin_advances(face: &read_fonts::FontRef<'_>) -> bool {
+    use read_fonts::TableProvider;
+
+    let Ok(cmap) = face.cmap() else {
+        return false;
+    };
+    let Ok(hmtx) = face.hmtx() else {
+        return false;
+    };
+    let Ok(maxp) = face.maxp() else {
+        return false;
+    };
+    let glyph_count = u32::from(maxp.num_glyphs());
+    let offset_data = cmap.offset_data();
     let mut expected = None;
     for character in b' '..=b'~' {
-        let Some(advance) = face
-            .glyph_index(char::from(character))
-            .filter(|glyph| glyph.0 != 0)
-            .and_then(|glyph| face.glyph_hor_advance(glyph))
+        let cp = u32::from(character);
+        let glyph = cmap.encoding_records().iter().find_map(|record| {
+            let subtable = record.subtable(offset_data).ok()?;
+            cmap_subtable_is_unicode(record, &subtable)
+                .then(|| map_cmap_subtable_codepoint(&subtable, cp))
+                .flatten()
+        });
+        let Some(advance) = glyph
+            .filter(|glyph| glyph.to_u32() != 0 && glyph.to_u32() < glyph_count)
+            .and_then(|glyph| hmtx.advance(glyph))
             .filter(|advance| *advance != 0)
         else {
             return false;
@@ -341,17 +493,24 @@ fn has_fixed_latin_advances(face: &ttf_parser::Face<'_>) -> bool {
 }
 
 #[cfg(not(feature = "native-fonts"))]
-fn classify_family(face: &ttf_parser::Face<'_>) -> FaceClass {
-    let table = |tag| face.raw_face().table(ttf_parser::Tag::from_bytes(tag));
-    classify_tables(table(b"head"), table(b"OS/2"), face.tables().cmap)
+fn classify_family(face: &read_fonts::FontRef<'_>) -> FaceClass {
+    use read_fonts::TableProvider;
+
+    let table = |tag| {
+        face.table_data(read_fonts::types::Tag::new(tag))
+            .map(|data| data.as_bytes())
+    };
+    classify_tables(table(b"head"), table(b"OS/2"), face.cmap().ok())
 }
 
 #[cfg(not(feature = "native-fonts"))]
 fn classify_tables(
     head: Option<&[u8]>,
     os2: Option<&[u8]>,
-    cmap: Option<ttf_parser::cmap::Table<'_>>,
+    cmap: Option<read_fonts::tables::cmap::Cmap<'_>>,
 ) -> FaceClass {
+    use read_fonts::tables::cmap::PlatformId;
+
     // OpenType head.flags bit 14 marks generic code-point-range placeholders,
     // whose nonzero cmap glyphs do not establish readable character coverage.
     // https://learn.microsoft.com/en-us/typography/opentype/spec/head
@@ -359,12 +518,19 @@ fn classify_tables(
         return FaceClass::LastResort;
     }
     if cmap.is_some_and(|cmap| {
-        cmap.subtables.into_iter().any(|subtable| {
-            subtable.platform_id == ttf_parser::PlatformId::Windows && subtable.encoding_id == 0
-        }) && !cmap
-            .subtables
-            .into_iter()
-            .any(|subtable| subtable.is_unicode())
+        let offset_data = cmap.offset_data();
+        let has_symbol = cmap.encoding_records().iter().any(|record| {
+            record.platform_id() == PlatformId::Windows
+                && record.encoding_id() == 0
+                && record.subtable(offset_data).is_ok()
+        });
+        let has_unicode = cmap.encoding_records().iter().any(|record| {
+            record
+                .subtable(offset_data)
+                .ok()
+                .is_some_and(|subtable| cmap_subtable_is_unicode(record, &subtable))
+        });
+        has_symbol && !has_unicode
     }) {
         return FaceClass::SymbolEncoding;
     }
@@ -438,19 +604,18 @@ pub(crate) fn face_family_name(face: &FaceInfo) -> Option<String> {
 
 #[cfg(all(test, feature = "bundled-fonts"))]
 #[test]
-fn face_coverage_direct_lookup_matches_ttf_parser_cmap() {
+fn face_coverage_direct_lookup_matches_read_fonts_cmap() {
     let bytes = include_bytes!("../assets/fonts/Cousine-Regular.ttf");
     let mut database = Database::new();
     database.load_font_data(bytes.to_vec());
     let policy = FontSelectionPolicy::from_database(&database);
     let face_id = database.faces().next().expect("bundled face loaded").id;
-    let face = ttf_parser::Face::parse(bytes, 0).expect("bundled Cousine parses");
     for ch in [
         'A', 'z', '0', ' ', '—', '✓', '中', '日', '😀', '\u{0000}', '\u{0378}',
     ] {
         assert_eq!(
             policy.face_covers_character(face_id, ch, &database),
-            covers_character(&face, ch),
+            covers_bytes(bytes, 0, ch),
             "coverage mismatch for U+{:04X}",
             u32::from(ch)
         );

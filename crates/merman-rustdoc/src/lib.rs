@@ -96,6 +96,10 @@
 //!
 //! # Embedding defaults
 //!
+//! Enabling `parity-svg` on `merman-rustdoc` changes the default SVG producer from
+//! Auto to Parity for both inline and included diagrams. The `pipeline` option controls
+//! how the macro processes the resulting markup.
+//!
 //! Embedded SVGs have a transparent canvas by default. Set `background = "white"`
 //! for the previous behavior, or use another CSS color independently of the Mermaid theme.
 //! IDs are automatically isolated per invocation, document, diagram, and theme.
@@ -167,8 +171,7 @@
 //!
 //! `pipeline = "parity"` is the default processing mode. The default build emits
 //! `NativeCompact` SVG and validates inline content strictly through `svg-inline-contract`.
-//! Enabling `parity-svg` makes the macro explicitly select the Parity emitter and enables
-//! HTML labels and `pipeline = "readable"`. Readable output adds SVG text alongside HTML
+//! Enable `parity-svg` for HTML labels and `pipeline = "readable"`. Readable output adds SVG text alongside HTML
 //! labels, so browsers may display both. `resvg-safe` keeps the SVG text for rasterizers.
 //!
 //! Use `scope = "tree"` to process docs on children inside an inline module, trait, impl block,

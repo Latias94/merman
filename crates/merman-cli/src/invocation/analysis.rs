@@ -79,6 +79,7 @@ pub(super) fn normalize_layout(
         parse.theme_precedence = Some(merman::theme::ThemePrecedence::Source);
     }
     Ok(ResolvedLayout {
+        explain_layout: args.explain_layout,
         input: resolve_native_input(args.input, facts.stdin_is_terminal, "layout")?,
         pretty: args.pretty,
         snapshot: args.snapshot,

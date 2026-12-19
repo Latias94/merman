@@ -108,6 +108,16 @@ mod prepared_redraw_contract;
 #[path = "prepared_render.rs"]
 mod prepared_render;
 
+#[cfg(all(
+    feature = "svg",
+    feature = "layout-shoal",
+    feature = "diagram-flowchart",
+    feature = "diagram-pie",
+    feature = "native-compact"
+))]
+#[path = "layout_preference_contract.rs"]
+mod layout_preference_contract;
+
 #[path = "renderer_ergonomics.rs"]
 mod renderer_ergonomics;
 

@@ -11,6 +11,7 @@ import { buildMermaidSiteConfig, pendingMermanSitePaletteIssue, type MermaidConf
 import { exceedsUtf8ByteBudget } from "../lib/utf8.ts";
 import {
   DEFAULT_WORKSPACE_SNAPSHOT,
+  type RenderPreferences,
   type WorkspaceSnapshot,
 } from "../lib/workspace-snapshot.ts";
 import type { RealmViewport } from "./realm/channel-protocol.ts";
@@ -40,7 +41,7 @@ export interface MermanRuntimeSnapshot {
   readonly localOffsetMinutes: number;
 }
 
-export interface MermanOperationOptions {
+export interface MermanOperationOptions extends Partial<RenderPreferences> {
   readonly diagramFont?: DiagramFont;
   readonly layoutEnvironment?: MermanLayoutEnvironment;
   readonly runtimeSnapshot?: MermanRuntimeSnapshot;
@@ -66,12 +67,13 @@ export function isMermanSvgProfile(value: unknown): value is MermanSvgProfile {
 }
 
 type PlaygroundSvgBindingOptions = HostTextMeasurerSvgBindingOptions & {
+  readonly compatibility: RenderPreferences["compatibility"];
   readonly svg: Readonly<NonNullable<HostTextMeasurerSvgBindingOptions["svg"]> & {
     profile: MermanSvgProfile;
   }>;
 };
 
-export interface ConfiguredMermanOperationInput {
+export interface ConfiguredMermanOperationInput extends RenderPreferences {
   readonly bindingOptions: Readonly<PlaygroundSvgBindingOptions>;
   readonly bindingOptionsJson: string;
   readonly configurationError: ErrorProjection | null;
@@ -128,6 +130,8 @@ export function configuredMermanOperationInput(
   options: MermanOperationOptions | undefined,
 ): ConfiguredMermanOperationInput {
   return freezeConfiguredInput(source, theme, configJson, {
+    compatibility: options?.compatibility ?? DEFAULT_WORKSPACE_SNAPSHOT.compatibility,
+    preferShoal: options?.preferShoal ?? DEFAULT_WORKSPACE_SNAPSHOT.preferShoal,
     diagramFont: options?.diagramFont ?? DEFAULT_WORKSPACE_SNAPSHOT.diagramFont,
     layoutEnvironment: options?.layoutEnvironment,
     runtimeSnapshot: options?.runtimeSnapshot,
@@ -165,6 +169,8 @@ export function freezeRenderOperation({
     selection.mermaidTheme,
     workspace.mermaidConfig,
     {
+      compatibility: workspace.compatibility,
+      preferShoal: workspace.preferShoal,
       diagramFont: workspace.diagramFont,
       layoutEnvironment: frozenLayout,
       runtimeSnapshot,
@@ -288,6 +294,8 @@ export function sameRenderOperation(
       right.layoutEnvironment.containerHeight &&
     (left.layoutEnvironment.screenAvailableWidth ?? null) ===
       (right.layoutEnvironment.screenAvailableWidth ?? null) &&
+    left.compatibility === right.compatibility &&
+    left.preferShoal === right.preferShoal &&
     left.svgPipeline === right.svgPipeline &&
     left.svgProfile === right.svgProfile &&
     left.asciiEnabled === right.asciiEnabled &&
@@ -300,7 +308,7 @@ export function sameRenderOperation(
   );
 }
 
-interface NormalizedMermanOptions {
+interface NormalizedMermanOptions extends RenderPreferences {
   readonly diagramFont: DiagramFont;
   readonly layoutEnvironment?: Readonly<MermanLayoutEnvironment>;
   readonly runtimeSnapshot?: MermanRuntimeSnapshot;
@@ -356,6 +364,8 @@ function freezeConfiguredInput(
     configurationError,
     pendingSitePaletteIssue,
     source,
+    compatibility: options.compatibility,
+    preferShoal: options.preferShoal,
     svgProfile: options.svgProfile,
     textMeasurementMode: options.textMeasurementMode,
     themeDocumentJson: options.themeDocumentJson,
@@ -371,20 +381,21 @@ function bindingOptionsForRender(
     profile: options.svgProfile,
     ...(options.svgPipeline === "parity" ? {} : { pipeline: options.svgPipeline }),
   });
-  const layout = options.layoutEnvironment
-    ? Object.freeze({
-        container_width: options.layoutEnvironment.containerWidth,
-        container_height: options.layoutEnvironment.containerHeight,
-        ...(options.layoutEnvironment.screenAvailableWidth === undefined
-          ? {}
-          : {
-              screen_available_width:
-                options.layoutEnvironment.screenAvailableWidth,
-            }),
-      })
-    : undefined;
+  const { layoutEnvironment, preferShoal } = options;
+  // Authored layout choices stay in site_config and take precedence over this preference.
+  const layout = {
+    ...(layoutEnvironment && {
+      container_width: layoutEnvironment.containerWidth,
+      container_height: layoutEnvironment.containerHeight,
+    }),
+    ...(layoutEnvironment?.screenAvailableWidth !== undefined && {
+      screen_available_width: layoutEnvironment.screenAvailableWidth,
+    }),
+    ...(preferShoal !== "auto" && { prefer_shoal: preferShoal === "on" }),
+  };
   return Object.freeze({
     version: BINDING_OPTIONS_SCHEMA_VERSION,
+    compatibility: options.compatibility,
     ...(options.runtimeSnapshot ? {
       fixed_unix_millis: options.runtimeSnapshot.unixMillis,
       fixed_local_offset_minutes: options.runtimeSnapshot.localOffsetMinutes,
@@ -392,7 +403,7 @@ function bindingOptionsForRender(
     ...(theme ? { theme } : {}),
     ...(siteConfig && Object.keys(siteConfig).length > 0 ? { site_config: siteConfig } : {}),
     svg,
-    ...(layout ? { layout } : {}),
+    ...(layoutEnvironment || preferShoal !== "auto" ? { layout: Object.freeze(layout) } : {}),
   });
 }
 
@@ -418,7 +429,7 @@ function freezeLayoutEnvironment(
 
 /** Keep authored JSON intact so Rust can reject duplicate fields and unknown schema members. */
 export function encodeMermanOptions(
-  options: Readonly<HostTextMeasurerSvgBindingOptions>,
+  options: Readonly<HostTextMeasurerSvgBindingOptions & Pick<RenderPreferences, "compatibility">>,
   documentJson: string | null,
 ): string {
   const { theme, ...base } = options;
@@ -451,6 +462,7 @@ export function matchesWorkspaceRender(
     operation.theme === workspace.diagramTheme && operation.diagramFont === workspace.diagramFont &&
     operation.themePresetId === workspace.themePresetId && operation.themeDocumentJson === workspace.themeDocumentJson &&
     operation.textMeasurementMode === workspace.textMeasurementMode && operation.svgPipeline === workspace.svgPipeline &&
+    operation.compatibility === workspace.compatibility && operation.preferShoal === workspace.preferShoal &&
     operation.svgProfile === workspace.svgProfile &&
     matchesWorkspaceAppearance(operation, workspace, hostAppearance);
 }

@@ -19,6 +19,25 @@ list Wasm wrapper counts separately. Merman uses MIT OR Apache-2.0. ELK adds EPL
 `layout-elk`, including via `layout-mermaid-legacy`. Dependencies retain their own
 [licenses](../../THIRD_PARTY_NOTICES.md).
 
+## Choosing a layout for mixed-family documents
+
+For Markdown containing a Flowchart and a Pie, use `Renderer::new()` or run
+`merman-cli batch guide.md --output-dir out`. Shoal handles the Flowchart and Pie uses its
+own layout. `Renderer::builder().prefer_shoal_layout().build()?` and `--prefer-shoal`
+make the same preference explicit. Mindmap keeps `tidy-tree` and EventModeling keeps
+its native route until a diagram or scoped configuration requests Shoal.
+
+| Intent | Rust | CLI |
+| --- | --- | --- |
+| Let each family select its layout | `with_prefer_shoal_layout(false)` | `--no-prefer-shoal` |
+| Require a backend only for Flowchart | Set `flowchart.layout` in `with_site_config` | Supply `{"flowchart":{"layout":"dagre"}}` via `--config-file` |
+| Set a site layout for every diagram | `with_site_layout(LayoutBackend::Shoal)` or `with_default_layout(LayoutBackend::Shoal)` | `--layout shoal` |
+
+Under Mermaid 13, an explicit root `layout: shoal` fails on Pie, Sequence, Kanban and JSON.
+A failed batch rolls back its staged output. Allowed source settings can override site settings,
+and `flowchart-elk` selects ELK. Enable the selected backend's Cargo feature.
+Mermaid 12 disables implicit Shoal by default and selects Parity SVG, even with `--fast`.
+
 ## Strictly Additive Feature Rule
 
 Cargo determines what a build **can** render. The request determines what it **does** render.
@@ -32,6 +51,8 @@ Cargo determines what a build **can** render. The request determines what it **d
 | `look: handDrawn` or `look: sketch` | Add `rough-svg` for `roughr-merman` and `parity-svg` for the SVG emitter. |
 | CSS selectors, DOM hooks or snapshots tied to Mermaid 12.4.1 | Add `parity-svg` and request `MermaidV12Parity`. Use `Renderer::parity_v12()` with the required legacy layouts for v12 input semantics too. |
 | Only compact output is acceptable | Request `SvgOutputProfile::NativeCompact` and handle `UnsupportedSvgOutputProfile` for unsupported constructs. |
+
+The `merman-rustdoc` macro explicitly selects Parity when its `parity-svg` feature is enabled.
 
 Auto returns `MissingCapability` when a required producer is absent or denied. Check
 `output.output_profile()` to see which producer ran. See the [Rust examples](../rendering/RUST_EMBEDDING.md).

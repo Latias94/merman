@@ -12,7 +12,8 @@ use crate::error::{Error, Result};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PipelineMode {
-    /// Keep the Mermaid-compatible SVG unchanged for browser presentation.
+    /// Preserve browser markup. The `parity-svg` feature changes the default
+    /// producer from Auto to Parity independently of this processing mode.
     Parity,
     /// Retain native HTML labels and add SVG text fallbacks alongside them.
     ///

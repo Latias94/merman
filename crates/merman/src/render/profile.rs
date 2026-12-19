@@ -14,16 +14,21 @@ use merman_render::{Error, family, svg::SvgOutputProfile};
 use serde_json::json;
 
 #[cfg(feature = "svg")]
+/// Requested SVG producer before diagram and capability admission.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) enum SvgOutputProfileSelection {
-    Parity,
-    Compact,
+#[non_exhaustive]
+pub enum SvgProfilePreference {
+    /// Try Compact for eligible diagrams and fall back to Parity.
     #[default]
     Auto,
+    /// Require the Mermaid parity producer.
+    Parity,
+    /// Request the native compact producer.
+    Compact,
 }
 
 #[cfg(feature = "svg")]
-impl From<SvgOutputProfile> for SvgOutputProfileSelection {
+impl From<SvgOutputProfile> for SvgProfilePreference {
     fn from(profile: SvgOutputProfile) -> Self {
         match profile {
             SvgOutputProfile::MermaidV12Parity => Self::Parity,
@@ -34,13 +39,14 @@ impl From<SvgOutputProfile> for SvgOutputProfileSelection {
 
 #[cfg(feature = "svg")]
 impl SvgRequest {
-    pub(super) fn profile_selection(&self) -> SvgOutputProfileSelection {
+    /// Returns the requested preference, including Auto, before producer selection.
+    pub fn profile_preference(&self) -> SvgProfilePreference {
         if self.output_profile == SvgOutputProfile::NativeCompact {
-            SvgOutputProfileSelection::Compact
-        } else if self.environment.output_profile_selection == SvgOutputProfileSelection::Auto {
-            SvgOutputProfileSelection::Auto
+            SvgProfilePreference::Compact
+        } else if self.environment.output_profile_selection == SvgProfilePreference::Auto {
+            SvgProfilePreference::Auto
         } else {
-            SvgOutputProfileSelection::Parity
+            SvgProfilePreference::Parity
         }
     }
 
@@ -54,8 +60,32 @@ impl SvgRequest {
         )
     ))]
     pub(super) fn prefers_compact(&self) -> bool {
-        self.profile_selection() != SvgOutputProfileSelection::Parity
+        self.profile_preference() != SvgProfilePreference::Parity
     }
+}
+
+/// Projects layout defaults and rough-capability checks for native DrawList output without
+/// requiring an SVG Parity producer under Mermaid 12.
+#[cfg(feature = "native-compact")]
+pub(super) fn admit_draw_list_request(
+    semantic: &PresentationArtifact,
+    request: &mut SvgRequest,
+) -> Result<(), RenderError> {
+    let metadata = semantic.metadata();
+    if merman_render::requests_rough_rendering(
+        metadata.effective_config.get_str("look"),
+        metadata.effective_config.get_str("theme"),
+        false,
+    ) && (!cfg!(feature = "rough-svg")
+        || !request
+            .environment
+            .capability_policy()
+            .allows(RenderCapability::RoughSvg))
+    {
+        return Err(merman_render::missing_rough_svg_capability(&metadata.diagram_type).into());
+    }
+    crate::operation_runner::checkpoint(semantic.control(), OperationPhase::Layout)?;
+    project_graphical_defaults(semantic, &mut request.environment, false)
 }
 
 /// Projects layout defaults for graphical preparation and admits SVG producers where applicable.
@@ -126,18 +156,17 @@ fn admit_svg_profile(
         .compatibility_policy()
         .is_mermaid_12()
     {
-        request.environment.prefer_shoal_layout = false;
-        request.environment.output_profile_selection = SvgOutputProfileSelection::Parity;
+        request.environment.output_profile_selection = SvgProfilePreference::Parity;
         request.output_profile = SvgOutputProfile::MermaidV12Parity;
     }
-    let selection = request.profile_selection();
+    let selection = request.profile_preference();
     let phase = if document {
         OperationPhase::Export
     } else {
         OperationPhase::Layout
     };
     crate::operation_runner::checkpoint(semantic.control(), phase)?;
-    if standalone && selection == SvgOutputProfileSelection::Compact {
+    if standalone && selection == SvgProfilePreference::Compact {
         if !cfg!(feature = "native-compact") {
             return Err(Error::UnsupportedSvgOutputProfile {
                 profile: request.output_profile,
@@ -150,7 +179,7 @@ fn admit_svg_profile(
             semantic.family_id(),
             request.pipeline.as_ref(),
         )?;
-    } else if document && selection == SvgOutputProfileSelection::Compact {
+    } else if document && selection == SvgProfilePreference::Compact {
         return Err(Error::UnsupportedSvgOutputProfile {
             profile: request.output_profile,
             reason: "a retained document requires the parity SVG profile",
@@ -158,7 +187,7 @@ fn admit_svg_profile(
         .into());
     }
 
-    let mut auto = selection == SvgOutputProfileSelection::Auto;
+    let mut auto = selection == SvgProfilePreference::Auto;
     if auto {
         let can_try = cfg!(feature = "native-compact")
             && (standalone
@@ -182,11 +211,11 @@ fn admit_svg_profile(
             false
         };
         if !auto {
-            request.environment.output_profile_selection = SvgOutputProfileSelection::Parity;
+            request.environment.output_profile_selection = SvgProfilePreference::Parity;
         }
     }
     if !auto
-        && selection != SvgOutputProfileSelection::Compact
+        && selection != SvgProfilePreference::Compact
         && (!cfg!(feature = "parity-svg")
             || !request
                 .environment
@@ -227,7 +256,9 @@ pub(super) fn project_graphical_defaults(
     let frozen = &metadata.effective_config;
     let owns_layout = owns_layout(frozen, &metadata.diagram_type);
     let prefer_shoal = !owns_layout
-        && environment.prefer_shoal_layout
+        && environment
+            .prefer_shoal_layout
+            .unwrap_or(frozen.compatibility_policy().is_mermaid_13())
         && super::environment::default_prefer_shoal_layout()
         && environment
             .capability_policy()

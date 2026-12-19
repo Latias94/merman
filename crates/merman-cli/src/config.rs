@@ -29,6 +29,7 @@ use merman::theme::ThemePrecedence;
 pub(crate) struct ConfiguredRenderer {
     pub(crate) renderer: merman::Renderer,
     pub(crate) svg: merman::SvgRequest,
+    pub(crate) requested_svg_profile: crate::cli::SvgProfileKind,
 }
 
 #[cfg(all(feature = "svg", any(feature = "icons", feature = "native-fonts")))]
@@ -367,7 +368,9 @@ fn renderer_from_config(
     }
 
     let legacy = render.compatibility_policy.is_mermaid_12();
-    let prefer_shoal = !legacy && render.layout_backend.is_none() && cfg!(feature = "layout-shoal");
+    let prefer_shoal = render.prefer_shoal.unwrap_or(!legacy)
+        && render.layout_backend.is_none()
+        && cfg!(feature = "layout-shoal");
     let renderer = merman::Renderer::builder()
         .with_prefer_shoal_layout(prefer_shoal)
         .build()
@@ -395,7 +398,7 @@ fn renderer_from_config(
         pipeline: None,
         output_profile: Default::default(),
     };
-    let svg_request = match render.svg_profile {
+    let svg_request = match render.svg_profile() {
         crate::cli::SvgProfileKind::Parity => {
             svg_request.with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
         }
@@ -408,6 +411,7 @@ fn renderer_from_config(
     ConfiguredRenderer {
         renderer,
         svg: svg_request,
+        requested_svg_profile: render.requested_svg_profile,
     }
 }
 

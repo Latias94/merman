@@ -775,8 +775,12 @@ pub(crate) fn retained_system_environment(
                     &mut font,
                 )?;
                 bytes += font.len();
-                faces = faces
-                    .saturating_add(ttf_parser::fonts_in_collection(&font).unwrap_or(1) as usize);
+                let collection_faces = if font.len() >= 12 && &font[..4] == b"ttcf" {
+                    u32::from_be_bytes([font[8], font[9], font[10], font[11]])
+                } else {
+                    1
+                };
+                faces = faces.saturating_add(collection_faces as usize);
                 check_limit("system-font-faces", faces, MAX_SYSTEM_FACES)?;
                 for id in database.load_font_source(usvg::fontdb::Source::Binary(Arc::new(font))) {
                     control.terminal_checkpoint_at(OperationPhase::Admission)?;

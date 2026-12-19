@@ -2163,6 +2163,8 @@ jobs:
                 self.assertNotRegex(workflow, r"--dependent merman-render=0\.")
         candidate = workflow_job(independent, "preflight")
         self.assertIn("fetch-depth: 0", candidate)
+        self.assertIn("cargo check --locked -p merman-render --features rough-svg", candidate)
+        self.assertNotIn("--allow-incompatible-published-dependents", candidate)
         self.assertIn("steps.dependent-versions.outputs.stable_version", candidate)
         self.assertIn("steps.dependent-versions.outputs.prerelease_version", candidate)
         self.assertIn("needs.preflight.outputs.stable_dependent_version", published)

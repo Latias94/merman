@@ -3,13 +3,34 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
 from scripts import release_registry_dependents as release
+
+
+def resolution(candidate: Path, version: str, *, selected="candidate", dependent_version="0.7.0"):
+    return json.dumps({
+        "packages": [
+            {"id": "consumer", "name": "merman-render", "version": dependent_version},
+            {"id": "adapter", "name": "adapter"},
+            {"id": "candidate", "name": "roughr-merman", "version": version,
+             "source": None, "manifest_path": str(candidate / "Cargo.toml")},
+            {"id": "old", "name": "roughr-merman", "version": "0.12.8", "source": "registry+crates.io"},
+        ],
+        "resolve": {"root": "root", "nodes": [
+            {"id": "root", "dependencies": ["consumer", "candidate"]},
+            {"id": "consumer", "dependencies": ["adapter"]},
+            {"id": "adapter", "dependencies": [selected]},
+            {"id": "candidate", "dependencies": []},
+            {"id": "old", "dependencies": []},
+        ]},
+    })
 
 
 class RegistryDependentTests(unittest.TestCase):
@@ -28,7 +49,7 @@ class RegistryDependentTests(unittest.TestCase):
             release.PackageSpec("merman-render", "0.8.0-alpha.5"),
             candidate_path=Path("/tmp/candidate"),
         )
-        self.assertIn('"merman-render" = { version = "=0.8.0-alpha.5" }', manifest)
+        self.assertIn('"merman-render" = { version = "=0.8.0-alpha.5", features = ["rough-svg"] }', manifest)
         self.assertNotIn('"roughr-merman" = { version = "=0.12.3" }', manifest)
         self.assertIn('[patch.crates-io]', manifest)
         candidate_path = release.toml_string(str(Path("/tmp/candidate")))
@@ -41,6 +62,16 @@ class RegistryDependentTests(unittest.TestCase):
         calls: list[tuple[list[str], Path, str, str]] = []
 
         def fake_check(command, *, cwd, env):
+            if command[1] == "metadata":
+                self.assertEqual(command[2:], ["--manifest-path", str(cwd / "Cargo.toml"), "--format-version", "1"])
+                self.assertFalse((cwd / "Cargo.lock").exists())
+                (cwd / "Cargo.lock").touch()
+                spec = tomllib.loads((cwd / "Cargo.toml").read_text())["dependencies"]["merman-render"]
+                data = resolution(candidate, "0.12.3", dependent_version=spec["version"][1:])
+                return subprocess.CompletedProcess(command, 0, data, "")
+            self.assertEqual(command[1], "check")
+            self.assertEqual("--locked" in command, cwd.name.startswith("candidate-"))
+            self.assertEqual((cwd / "Cargo.lock").exists(), "--locked" in command)
             calls.append(
                 (
                     command,
@@ -74,14 +105,14 @@ class RegistryDependentTests(unittest.TestCase):
         self.assertEqual(sum("[patch.crates-io]" not in text for _, _, text, _ in calls), 2)
         self.assertEqual(
             sum(
-                '"merman-render" = { version = "=0.7.0" }' in text
+                '"merman-render" = { version = "=0.7.0", features = ["rough-svg"] }' in text
                 for _, _, text, _ in calls
             ),
             2,
         )
         self.assertEqual(
             sum(
-                '"merman-render" = { version = "=0.8.0-alpha.5" }' in text
+                '"merman-render" = { version = "=0.8.0-alpha.5", features = ["rough-svg"] }' in text
                 for _, _, text, _ in calls
             ),
             2,
@@ -90,6 +121,34 @@ class RegistryDependentTests(unittest.TestCase):
             all("--manifest-path" in command for command, _, _, _ in calls)
         )
         self.assertEqual(len({target for _, _, _, target in calls}), 1)
+
+    def test_ignored_patch_never_reports_a_candidate_compile(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            candidate = Path(temp_dir)
+            (candidate / "Cargo.toml").write_text('[package]\nname = "roughr-merman"\nversion = "0.13.0"\n')
+            data = resolution(candidate, "0.13.0", selected="old")
+            dependency = release.PackageSpec("roughr-merman", "0.13.0")
+            dependents = (release.PackageSpec("merman-render", "0.7.0"),)
+            runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0, data, ""))
+            with self.assertRaisesRegex(release.RegistryDependentError, "did not select.*0.13.0.*0.12.8"):
+                release.verify(dependency, dependents, candidate_path=candidate, run_check=runner)
+            self.assertEqual(runner.call_count, 1)
+            runner.reset_mock()
+            with mock.patch("builtins.print") as output:
+                release.verify(dependency, dependents, candidate_path=candidate, run_check=runner,
+                               allow_incompatible_published_dependents=True)
+            self.assertEqual([call.args[0][1] for call in runner.call_args_list], ["metadata", "check"])
+            self.assertIn("SKIPPED", output.call_args_list[0].args[0])
+            output.assert_called_with("registry: merman-render 0.7.0 compiled")
+
+    def test_candidate_must_match_the_local_manifest_even_with_an_opt_out(self) -> None:
+        candidate = Path.cwd() / "candidate"
+        for data in (resolution(candidate.parent, "0.13.0"), resolution(candidate, "0.12.8"), "{}"):
+            with self.subTest(data=data), self.assertRaises(release.RegistryDependentError):
+                release.candidate_selected(
+                    data, release.PackageSpec("roughr-merman", "0.13.0"),
+                    release.PackageSpec("merman-render", "0.7.0"), candidate, allow_incompatible=True,
+                )
 
     def test_verify_rejects_candidate_version_drift(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

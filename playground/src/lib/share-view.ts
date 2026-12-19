@@ -5,7 +5,7 @@ import {
   type ShareCommandEnvironment,
   type ShareLocation,
 } from "./share.ts";
-import type { WorkspaceSnapshot } from "./workspace-snapshot.ts";
+import type { WorkspaceSnapshot, WorkspaceSnapshotInput } from "./workspace-snapshot.ts";
 import {
   validateRealmViewport,
   validateScreenAvailableWidth,
@@ -152,7 +152,7 @@ export function encodeShareView(view: ShareViewDescriptor): string {
 }
 
 export function createIssueShareUrl(
-  workspace: WorkspaceSnapshot,
+  workspace: WorkspaceSnapshotInput,
   view: ShareViewDescriptor,
   location: ShareLocation = window.location,
 ): string {
@@ -161,7 +161,7 @@ export function createIssueShareUrl(
 }
 
 export async function copyIssueShareUrl(
-  workspace: WorkspaceSnapshot,
+  workspace: WorkspaceSnapshotInput,
   view: ShareViewDescriptor,
   environment: ShareCommandEnvironment = browserShareEnvironment(),
 ): Promise<void> {

@@ -221,8 +221,8 @@ impl ScannedFace {
     }
 
     pub(crate) fn covers_scalar(&self, character: char) -> bool {
-        ttf_parser::cmap::Table::parse(&self.cmap).is_some_and(|table| {
-            crate::coverage::cmap_covers_character(table, self.glyph_count, character)
+        crate::sfnt::parse_cmap(&self.cmap).is_some_and(|table| {
+            crate::coverage::cmap_covers_character(&table, self.glyph_count, character)
         })
     }
 }
@@ -551,8 +551,8 @@ pub(crate) fn apply_probed_file_summary(
 impl Scan<'_> {
     fn metadata(
         &self,
-        raw: &ttf_parser::RawFace<'_>,
-        face: Option<&ttf_parser::Face<'_>>,
+        raw: &crate::sfnt::RawFace<'_>,
+        face: Option<&crate::sfnt::ParsedFace<'_>>,
         stage: Stage,
     ) -> Result<Option<FaceMetadata>, Error> {
         let used = self.stats.metadata_bytes;
@@ -778,11 +778,11 @@ impl Scan<'_> {
         let mut local_published: HashSet<DescriptorDigest> = HashSet::new();
         for index in 0..count {
             self.control.check(Stage::Discovery)?;
-            let parsed = ttf_parser::Face::parse(bytes, index).ok();
+            let parsed = crate::sfnt::ParsedFace::parse(bytes, index).ok();
             let raw;
-            let raw = if let Some(face) = &parsed {
-                face.raw_face()
-            } else if let Ok(tables) = ttf_parser::RawFace::parse(bytes, index) {
+            let raw = if let Some(raw_face) = parsed.as_ref().and_then(|face| face.raw_face()) {
+                raw_face
+            } else if let Ok(tables) = crate::sfnt::RawFace::parse(bytes, index) {
                 raw = tables;
                 &raw
             } else {
@@ -831,7 +831,7 @@ impl Scan<'_> {
                 .saturating_add(size_of::<FaceMetadata>())
                 .saturating_add(metadata.heap_bytes());
             let extra_post_script_names = raw
-                .table(ttf_parser::Tag::from_bytes(b"name"))
+                .table(b"name")
                 .and_then(crate::names::Records::parse)
                 .map(|records| {
                     records.extra_post_script_names(
@@ -854,10 +854,10 @@ impl Scan<'_> {
                 cmap: Arc::from(cmap),
                 glyph_count: parsed
                     .as_ref()
-                    .map_or(0, ttf_parser::Face::number_of_glyphs),
+                    .map_or(0, crate::sfnt::ParsedFace::number_of_glyphs),
                 #[cfg(feature = "cluster-fallback")]
                 os2: raw
-                    .table(ttf_parser::Tag::from_bytes(b"OS/2"))
+                    .table(b"OS/2")
                     .and_then(|table| table.first_chunk::<78>())
                     .copied(),
             };
@@ -936,7 +936,59 @@ impl Scan<'_> {
         probe_hasher.update(LAZY_PROBE_DOMAIN);
         probe_hasher.update(len.to_be_bytes());
         let face_offsets: Vec<u64> = if &header[..4] == b"ttcf" {
-            let count = be_u32(&header[8..12]);
+            let major = u16::from_be_bytes([header[4], header[5]]);
+            let minor = u16::from_be_bytes([header[6], header[7]]);
+            let legacy_count = be_u32(&header[8..12]);
+            let (count, offsets_start) = if matches!(major, 1 | 2) && minor >= 1 {
+                let Some(legacy_end) = u64::from(legacy_count)
+                    .checked_mul(4)
+                    .and_then(|size| size.checked_add(12))
+                else {
+                    return Ok(ScannedFileEntry {
+                        canonical_path: path.to_owned(),
+                        oversized: false,
+                        digest: None,
+                        digest_is_full: false,
+                        file_len: Some(len),
+                        stamp: stamp_before,
+                        published_faces: Vec::new(),
+                        shadowed_descriptors: Vec::new(),
+                        skipped_as_duplicate_digest: false,
+                    });
+                };
+                let Some(count_pos) = legacy_end.checked_add(if major == 2 { 12 } else { 0 })
+                else {
+                    return Ok(ScannedFileEntry {
+                        canonical_path: path.to_owned(),
+                        oversized: false,
+                        digest: None,
+                        digest_is_full: false,
+                        file_len: Some(len),
+                        stamp: stamp_before,
+                        published_faces: Vec::new(),
+                        shadowed_descriptors: Vec::new(),
+                        skipped_as_duplicate_digest: false,
+                    });
+                };
+                if count_pos.saturating_add(4) > len {
+                    return Ok(ScannedFileEntry {
+                        canonical_path: path.to_owned(),
+                        oversized: false,
+                        digest: None,
+                        digest_is_full: false,
+                        file_len: Some(len),
+                        stamp: stamp_before,
+                        published_faces: Vec::new(),
+                        shadowed_descriptors: Vec::new(),
+                        skipped_as_duplicate_digest: false,
+                    });
+                }
+                let mut ext_count_bytes = [0u8; 4];
+                reader.read_at(count_pos, &mut ext_count_bytes)?;
+                (be_u32(&ext_count_bytes), count_pos + 4)
+            } else {
+                (legacy_count, 12u64)
+            };
             if count == 0 {
                 return Ok(ScannedFileEntry {
                     canonical_path: path.to_owned(),
@@ -979,7 +1031,7 @@ impl Scan<'_> {
                 )?;
             }
             let offsets_len = (count as usize).saturating_mul(4);
-            if 12 + offsets_len as u64 > len {
+            if offsets_start.saturating_add(offsets_len as u64) > len {
                 return Ok(ScannedFileEntry {
                     canonical_path: path.to_owned(),
                     oversized: false,
@@ -992,7 +1044,7 @@ impl Scan<'_> {
                     skipped_as_duplicate_digest: false,
                 });
             }
-            let offset_bytes = reader.read_vec(12, offsets_len)?;
+            let offset_bytes = reader.read_vec(offsets_start, offsets_len)?;
             probe_hasher.update(b"ttcf");
             probe_hasher.update(count.to_be_bytes());
             let mut offsets = Vec::with_capacity(count as usize);
@@ -1217,20 +1269,16 @@ impl Scan<'_> {
                 hhea.as_ref().map(|(_, b)| b.as_slice()),
                 maxp.as_ref().map(|(_, b)| b.as_slice()),
             ) {
-                (Some(head), Some(hhea), Some(maxp)) => {
-                    ttf_parser::Face::from_raw_tables(ttf_parser::RawFaceTables {
-                        head,
-                        hhea,
-                        maxp,
-                        hmtx: hmtx.as_ref().map(|(_, b)| b.as_slice()),
-                        cmap: cmap_loaded,
-                        name: name.as_ref().map(|(_, b)| b.as_slice()),
-                        os2: os2.as_ref().map(|(_, b)| b.as_slice()),
-                        post: post.as_ref().map(|(_, b)| b.as_slice()),
-                        ..Default::default()
-                    })
-                    .ok()
-                }
+                (Some(head), Some(hhea), Some(maxp)) => crate::sfnt::ParsedFace::from_raw_tables(
+                    head,
+                    hhea,
+                    maxp,
+                    hmtx.as_ref().map(|(_, b)| b.as_slice()),
+                    cmap_loaded,
+                    os2.as_ref().map(|(_, b)| b.as_slice()),
+                    post.as_ref().map(|(_, b)| b.as_slice()),
+                )
+                .ok(),
                 _ => None,
             };
             // Bound transient metadata parsing cumulatively within this file (independent of
@@ -1301,7 +1349,7 @@ impl Scan<'_> {
             pending_metadata_bytes = meta_used;
             let glyph_count = parsed
                 .as_ref()
-                .map_or(0, ttf_parser::Face::number_of_glyphs);
+                .map_or(0, crate::sfnt::ParsedFace::number_of_glyphs);
             let has_parsed = parsed.is_some();
             let (cmap, cmap_exceeded) = if has_parsed {
                 match probed_cmap {
@@ -1643,14 +1691,39 @@ pub(crate) fn compute_probe_digest_from_bytes(
     hasher.update(LAZY_PROBE_DOMAIN);
     hasher.update(len.to_be_bytes());
     let face_offsets: Vec<u64> = if &header[..4] == b"ttcf" {
-        let count = be_u32(&header[8..12]);
+        let major = u16::from_be_bytes([header[4], header[5]]);
+        let minor = u16::from_be_bytes([header[6], header[7]]);
+        let legacy_count = be_u32(&header[8..12]);
+        let (count, offsets_start) = if matches!(major, 1 | 2) && minor >= 1 {
+            let Some(legacy_end) = (legacy_count as usize)
+                .checked_mul(4)
+                .and_then(|size| size.checked_add(12))
+            else {
+                return Ok(None);
+            };
+            let Some(count_pos) = legacy_end.checked_add(if major == 2 { 12 } else { 0 }) else {
+                return Ok(None);
+            };
+            let Some(ext_count_bytes) = count_pos
+                .checked_add(4)
+                .and_then(|end| bytes.get(count_pos..end))
+            else {
+                return Ok(None);
+            };
+            (be_u32(ext_count_bytes), count_pos + 4)
+        } else {
+            (legacy_count, 12usize)
+        };
         if count == 0 {
             return Ok(None);
         }
         let Some(offsets_len) = (count as usize).checked_mul(4) else {
             return Ok(None);
         };
-        let Some(offset_bytes) = bytes.get(12..12 + offsets_len) else {
+        let Some(offsets_end) = offsets_start.checked_add(offsets_len) else {
+            return Ok(None);
+        };
+        let Some(offset_bytes) = bytes.get(offsets_start..offsets_end) else {
             return Ok(None);
         };
         hasher.update(b"ttcf");

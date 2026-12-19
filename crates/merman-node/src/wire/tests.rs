@@ -66,10 +66,11 @@ fn loaded_icon_packs_render_with_request_overlays_and_isolated_engines() {
     let prepared = super::prepare_source(
         &registered.0,
         "flowchart TD\nA@{ icon: \"fleet:rocket\", label: \"A\" }",
+        &registered.1,
     )
     .unwrap();
     assert!(
-        super::render_prepared_svg(&prepared, &registered.1, None, None)
+        super::render_prepared_svg(&prepared, None, None)
             .unwrap()
             .contains("node-registry")
     );
@@ -87,7 +88,7 @@ fn warmed_and_prepared_sources_reuse_defaults_and_apply_request_overlays() {
     .unwrap();
     super::warmup(&engine).unwrap();
     super::warmup(&engine).unwrap();
-    let prepared = super::prepare_source(&engine, COMPACT_SOURCE).unwrap();
+    let prepared = super::prepare_source(&engine, COMPACT_SOURCE, &services).unwrap();
     let compact = r#"{"version":4,"svg":{"diagram_id":"preview","profile":"compact"}}"#;
     for options in [None, Some(compact), None, Some(compact)] {
         let mut request = serde_json::json!({
@@ -111,11 +112,26 @@ fn warmed_and_prepared_sources_reuse_defaults_and_apply_request_overlays() {
             "baseline"
         }));
         assert_eq!(
-            super::render_prepared_svg(&prepared, &services, options, None).unwrap(),
+            super::render_prepared_svg(&prepared, options, None).unwrap(),
             expected
         );
     }
-    let expired = super::render_prepared_svg(&prepared, &services, None, Some(0)).unwrap_err();
+    #[cfg(feature = "transport-napi")]
+    for _ in 0..3 {
+        assert_eq!(
+            super::render_prepared_svg_typed(&prepared, Some("preview"), Some("compact"), None)
+                .unwrap(),
+            super::render_prepared_svg(&prepared, Some(compact), None).unwrap()
+        );
+    }
+    for options in [
+        r#"{"site_config":{}}"#,
+        r#"{"layout":{"backend":"dagre"}}"#,
+        r#"{"compatibility":"mermaid12"}"#,
+    ] {
+        assert!(super::render_prepared_svg(&prepared, Some(options), None).is_err());
+    }
+    let expired = super::render_prepared_svg(&prepared, None, Some(0)).unwrap_err();
     assert_eq!(
         expired.status(),
         merman_bindings_core::BindingStatus::Cancelled

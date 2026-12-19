@@ -52,7 +52,7 @@ pub(super) fn scalar_to_value(
         }
     }
 
-    if style != ScalarStyle::Plain {
+    if !matches!(style, ScalarStyle::Plain { .. }) {
         return yaml_string_value(raw, remaining);
     }
 

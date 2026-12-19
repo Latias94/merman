@@ -15,13 +15,19 @@ The fork therefore treats randomness as an explicit operation-owned contract:
 - `RoughJsSeed` preserves the JavaScript `Number` until Rough.js would coerce it through `Math.imul`, including the preceding `seed + 1` used by cloned curve strokes.
 - `RoughMathRandom` is a cloneable, caller-owned shared stream for branches where upstream Rough.js reads global `Math.random()`.
 - `RoughRandomness` combines both sources, and `OptionsBuilder::build()` rejects options that do not supply it.
-- Shape generation never reads ambient host randomness.
+- With the default features, shape generation uses only caller-supplied randomness.
 
 This lets one Merman render operation replay Rough.js decisions deterministically without silently changing upstream numeric semantics.
 
 ## Version Compatibility
 
 `roughr-merman` follows its own SemVer line because it is a maintained fork of rough-rs whose API and Rough.js parity work do not move in lockstep with Merman releases. Merman selects a compatible roughr minor line through an ordinary Cargo requirement. For `0.y.z` releases, patch versions preserve compatibility and breaking changes increment `y`.
+
+Version `0.13.0` has no default features. Pass `svgtypes` 0.16 segments to path helpers, or use the re-exported `roughr::PathParser` and `roughr::PathSegment`. Callers that still require `svgtypes` 0.11 can stay on the `0.12` line.
+
+Use `OptionsBuilder::randomness` for explicit control of both streams. The `OptionsBuilder::seed` convenience method now seeds the fallback stream deterministically by default. Enable `host-random` to use host randomness for that fallback.
+
+### Earlier releases
 
 Version `0.12.3` restores the `OptionsBuilder::seed` and `svgtypes` 0.11 call surface required by Merman 0.7 while retaining the explicit randomness and `svgtypes` 0.16 surface used by current Merman releases. The default `legacy-compat` feature carries the old path type and host-random fallback; current Merman disables default features and therefore keeps the smaller explicit-randomness dependency closure. New direct callers should use `OptionsBuilder::randomness`; the legacy entry points exist so already-published Merman versions remain buildable.
 

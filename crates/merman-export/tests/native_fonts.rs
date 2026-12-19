@@ -1467,22 +1467,29 @@ fn symbolic_unicode_fixture_covers_ascii_without_using_latin_glyphs() {
         ("MermanSymbolicTest.ttf", true, false),
         ("MermanPictorialTest.ttf", false, true),
     ] {
+        use read_fonts::{FontRef, TableProvider};
+
         let bytes = std::fs::read(font(fixture)).unwrap();
-        let face = rustybuzz::ttf_parser::Face::parse(&bytes, 0).unwrap();
-        assert!((b'a'..=b'z').all(|c| face.glyph_index(char::from(c)).is_some()));
+        let face = FontRef::from_index(&bytes, 0).unwrap();
+        let cmap = face.cmap().unwrap();
+        let post = face.post().unwrap();
+        assert!((b'a'..=b'z').all(|c| cmap.map_codepoint(char::from(c)).is_some()));
         assert_eq!(
-            face.glyph_name(face.glyph_index('a').unwrap()),
+            post.glyph_name(cmap.map_codepoint('a').unwrap().try_into().unwrap()),
             Some("alpha")
         );
-        assert_eq!(face.glyph_name(face.glyph_index('m').unwrap()), Some("mu"));
         assert_eq!(
-            face.glyph_name(face.glyph_index('A').unwrap()),
+            post.glyph_name(cmap.map_codepoint('m').unwrap().try_into().unwrap()),
+            Some("mu")
+        );
+        assert_eq!(
+            post.glyph_name(cmap.map_codepoint('A').unwrap().try_into().unwrap()),
             Some("Alpha")
         );
         let os2 = face
-            .raw_face()
-            .table(rustybuzz::ttf_parser::Tag::from_bytes(b"OS/2"))
-            .unwrap();
+            .table_data(read_fonts::types::Tag::new(b"OS/2"))
+            .unwrap()
+            .as_bytes();
         assert_eq!(os2[30] == 12, symbolic);
         assert_eq!(os2[32] == 5, pictorial);
     }
@@ -1624,35 +1631,39 @@ fn implicit_fonts_prefer_compatible_serif_sans_and_monospace_faces() {
     }
 }
 
-fn sfnt_table(bytes: &[u8], tag: &[u8; 4]) -> (usize, ttf_parser::TableRecord) {
-    ttf_parser::RawFace::parse(bytes, 0)
+fn sfnt_table(bytes: &[u8], tag: &[u8; 4]) -> (usize, read_fonts::TableRecord) {
+    let target = read_fonts::types::Tag::new(tag);
+    read_fonts::FontRef::from_index(bytes, 0)
         .unwrap()
-        .table_records
-        .into_iter()
+        .table_directory
+        .table_records()
+        .iter()
         .enumerate()
-        .find(|(_, record)| record.tag == ttf_parser::Tag::from_bytes(tag))
-        .map(|(index, record)| (12 + index * 16, record))
+        .find(|(_, record)| record.tag() == target)
+        .map(|(index, record)| (12 + index * 16, *record))
         .expect("controlled fixture has the requested table")
 }
 
 fn unmarked_monospace_font(remove_os2: bool) -> Vec<u8> {
+    use read_fonts::{FontRef, TableProvider};
+
     let mut bytes = include_bytes!("fonts/Cousine-Regular.ttf").to_vec();
     let (_, post) = sfnt_table(&bytes, b"post");
-    let fixed_pitch = post.offset as usize + 12;
+    let fixed_pitch = post.offset() as usize + 12;
     bytes[fixed_pitch..fixed_pitch + 4].fill(0);
     if remove_os2 {
         let (entry, _) = sfnt_table(&bytes, b"OS/2");
         bytes[entry..entry + 4].copy_from_slice(b"OS/3");
     }
-    let face = ttf_parser::Face::parse(&bytes, 0).unwrap();
-    assert!(!face.is_monospaced());
-    assert_eq!(face.tables().os2.is_none(), remove_os2);
+    let face = FontRef::from_index(&bytes, 0).unwrap();
+    assert_eq!(face.post().unwrap().is_fixed_pitch(), 0);
+    assert_eq!(face.os2().is_err(), remove_os2);
     bytes
 }
 
 fn last_resort_font(mut bytes: Vec<u8>) -> Vec<u8> {
     let (_, head) = sfnt_table(&bytes, b"head");
-    let offset = head.offset as usize + 16;
+    let offset = head.offset() as usize + 16;
     let flags = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]) | (1 << 14);
     bytes[offset..offset + 2].copy_from_slice(&flags.to_be_bytes());
     bytes
@@ -1711,12 +1722,14 @@ fn implicit_monospace_uses_fixed_latin_metrics_without_monospace_metadata() {
 
 #[test]
 fn implicit_proportional_fallback_prefers_unclassified_faces_over_known_monospace() {
+    use read_fonts::{FontRef, TableProvider};
+
     let mut proportional = include_bytes!("fonts/NotoSans-Latin-subset.ttf").to_vec();
     let (entry, _) = sfnt_table(&proportional, b"OS/2");
     proportional[entry..entry + 4].copy_from_slice(b"OS/3");
-    let face = ttf_parser::Face::parse(&proportional, 0).unwrap();
-    assert!(face.tables().os2.is_none());
-    assert!(!face.is_monospaced());
+    let face = FontRef::from_index(&proportional, 0).unwrap();
+    assert!(face.os2().is_err());
+    assert_eq!(face.post().unwrap().is_fixed_pitch(), 0);
     for metadata_monospace in [false, true] {
         let monospace = if metadata_monospace {
             include_bytes!("fonts/Cousine-Regular.ttf").to_vec()
@@ -1760,10 +1773,12 @@ fn implicit_monospace_requires_complete_nonzero_uniform_latin_metrics() {
             let (entry, _) = sfnt_table(&bytes, b"cmap");
             bytes[entry..entry + 4].copy_from_slice(b"cmaq");
         } else {
+            use read_fonts::{FontRef, TableProvider};
+
             let (_, metrics) = sfnt_table(&bytes, b"hmtx");
-            let face = ttf_parser::Face::parse(&bytes, 0).unwrap();
-            let metric_count = usize::from(face.tables().hhea.number_of_metrics);
-            let offset = metrics.offset as usize;
+            let face = FontRef::from_index(&bytes, 0).unwrap();
+            let metric_count = usize::from(face.hhea().unwrap().number_of_h_metrics());
+            let offset = metrics.offset() as usize;
             if invalid == "zero-advances" {
                 for metric in bytes[offset..offset + metric_count * 4]
                     .as_chunks_mut::<4>()
@@ -1772,9 +1787,9 @@ fn implicit_monospace_requires_complete_nonzero_uniform_latin_metrics() {
                     metric[..2].fill(0);
                 }
             } else {
-                let glyph = face.glyph_index('~').unwrap();
-                let advance = face.glyph_hor_advance(glyph).unwrap();
-                let offset = offset + usize::from(glyph.0).min(metric_count - 1) * 4;
+                let glyph = face.cmap().unwrap().map_codepoint('~').unwrap();
+                let advance = face.hmtx().unwrap().advance(glyph).unwrap();
+                let offset = offset + (glyph.to_u32() as usize).min(metric_count - 1) * 4;
                 bytes[offset..offset + 2].copy_from_slice(&(advance + 1).to_be_bytes());
             }
         }
@@ -1810,8 +1825,8 @@ fn fixed_latin_metrics_do_not_make_symbolic_faces_implicit_text_fonts() {
     for (family_class, panose) in [(12, 0), (0, 5)] {
         let mut symbolic = unmarked_monospace_font(false);
         let (_, os2) = sfnt_table(&symbolic, b"OS/2");
-        symbolic[os2.offset as usize + 30] = family_class;
-        symbolic[os2.offset as usize + 32] = panose;
+        symbolic[os2.offset() as usize + 30] = family_class;
+        symbolic[os2.offset() as usize + 32] = panose;
         for symbolic_first in [false, true] {
             let sources = if symbolic_first {
                 [symbolic.clone(), sans.clone()]

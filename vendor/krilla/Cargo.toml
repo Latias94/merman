@@ -2,7 +2,7 @@
 edition = "2021"
 rust-version = "1.92"
 name = "merman-krilla"
-version = "0.8.4"
+version = "0.8.5"
 authors = ["Laurenz Stampfl <laurenz.stampfl@gmail.com>"]
 description = "Merman's PDF writer, based on Krilla."
 documentation = "https://docs.rs/merman-krilla"
@@ -36,7 +36,7 @@ raster-images = [
     "dep:imagesize",
 ]
 rayon = ["dep:rayon"]
-simple-text = ["dep:rustybuzz"]
+simple-text = ["dep:harfrust"]
 
 [lib]
 name = "krilla"
@@ -93,8 +93,8 @@ optional = true
 [dependencies.rustc-hash]
 version = "2.1.1"
 
-[dependencies.rustybuzz]
-version = "0.20.1"
+[dependencies.harfrust]
+version = "0.15.0"
 optional = true
 
 [dependencies.siphasher]

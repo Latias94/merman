@@ -354,9 +354,12 @@ mod variable_pdf {
             &options,
         )
         .expect("shape both variable instances");
-        let fixture = ttf_parser::Face::parse(FIXTURE, 0).expect("fixture face");
+        use read_fonts::{FontRef, TableProvider};
+
+        let fixture = FontRef::from_index(FIXTURE, 0).expect("fixture face");
+        let cmap = fixture.cmap().expect("fixture cmap");
         let expected_glyphs =
-            ['A', 'V'].map(|ch| (font_id, u32::from(fixture.glyph_index(ch).unwrap().0)));
+            ['A', 'V'].map(|ch| (font_id, cmap.map_codepoint(ch).unwrap().to_u32()));
         for (id, weight) in INSTANCES {
             let [span] = painted_text(&tree, id).layouted() else {
                 panic!("expected one span for {id}");
@@ -430,24 +433,36 @@ mod variable_pdf {
             .collect();
         bounds.sort_by(|left, right| left[2].total_cmp(&right[2]));
 
+        use read_fonts::{FontRef, TableProvider};
+        use skrifa::MetadataProvider;
+
         let expected = INSTANCES.map(|(_, weight)| {
-            let mut fixture = ttf_parser::Face::parse(FIXTURE, 0).unwrap();
-            assert_eq!(fixture.units_per_em(), 1000);
-            fixture
-                .set_variation(ttf_parser::Tag::from_bytes(&WEIGHT), weight)
-                .unwrap();
-            let widest = fixture
-                .glyph_bounding_box(fixture.glyph_index('V').unwrap())
+            let fixture = FontRef::from_index(FIXTURE, 0).unwrap();
+            assert_eq!(fixture.head().unwrap().units_per_em(), 1000);
+            let cmap = fixture.cmap().unwrap();
+            let location = fixture
+                .axes()
+                .location([(skrifa::Tag::new(&WEIGHT), weight)]);
+            let metrics = fixture.glyph_metrics(skrifa::instance::Size::unscaled(), &location);
+            let widest = metrics
+                .bounds(cmap.map_codepoint('V').unwrap())
                 .expect("outline bounds at the selected weight");
-            let bounds = [widest.x_min, widest.y_min, widest.x_max, widest.y_max].map(f32::from);
+            let bounds = [
+                widest.x_min.round(),
+                widest.y_min.round(),
+                widest.x_max.round(),
+                widest.y_max.round(),
+            ];
             let advances = ['A', 'V'].map(|ch| {
-                f32::from(
-                    fixture
-                        .glyph_hor_advance(fixture.glyph_index(ch).unwrap())
-                        .unwrap(),
-                )
+                metrics
+                    .advance_width(cmap.map_codepoint(ch).unwrap())
+                    .unwrap()
+                    .round()
             });
-            let notdef = f32::from(fixture.glyph_hor_advance(ttf_parser::GlyphId(0)).unwrap());
+            let notdef = metrics
+                .advance_width(skrifa::GlyphId::NOTDEF)
+                .unwrap()
+                .round();
             (
                 bounds,
                 [

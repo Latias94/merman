@@ -20,14 +20,8 @@ use super::Renderer;
     feature = "lean-compact-svg"
 ))]
 use super::SvgEnvironment;
-#[cfg(any(
-    feature = "svg",
-    feature = "lean-draw-list",
-    feature = "lean-compact-svg"
-))]
-use super::environment::default_prefer_shoal_layout;
 #[cfg(feature = "svg")]
-use super::profile::SvgOutputProfileSelection;
+use super::profile::SvgProfilePreference;
 #[cfg(feature = "ascii")]
 use super::{AsciiOutput, AsciiRequest};
 #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -76,24 +70,28 @@ use std::panic::AssertUnwindSafe;
 ))]
 use std::sync::Arc;
 
-/// A default layout selection for families that accept a configurable backend.
+/// An explicit site layout. Mermaid 13 rejects unsupported family and backend combinations.
+/// Graph families below are AgentFlow, Class, ER, Flowchart, Mindmap, Requirement, State,
+/// and Usecase. The `flowchart-elk` keyword always selects ELK in Mermaid 13.
 ///
 /// The family still determines which backends it supports. Selection and capability admission
 /// use the same rules as the Mermaid site config, including source overrides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayoutBackend {
-    /// Mermaid's classic Dagre layered layout.
+    /// Dagre for graph families. Requires `layout-dagre`.
     Dagre,
-    /// Eclipse Layout Kernel (`elk`) hierarchical layout (requires `layout-elk`).
+    /// Eclipse Layout Kernel for graph families. Requires `layout-elk`.
     Elk,
-    /// Cytoscape CoSE-Bilkent force-directed layout (requires `layout-cytoscape`).
+    /// CoSE-Bilkent for Architecture and Mindmap. Requires `layout-cytoscape`.
+    /// Rootless graph models fail validation because this backend needs a root.
     Cytoscape,
-    /// Merman's native Shoal layered/orthogonal/grid layout (requires `layout-shoal`).
+    /// Shoal for graph families, Architecture, Block, C4, EventModeling, and Swimlane.
+    /// Enable `layout-shoal` for full coverage.
     Shoal,
-    /// Mermaid Grid for supported graph families with `layout-grid` enabled.
+    /// Mermaid Grid for graph families and Swimlane with `layout-grid` enabled.
     Grid,
-    /// Mermaid Layered for supported graph families with `layout-layered` enabled.
+    /// Mermaid Layered for graph families and Swimlane with `layout-layered` enabled.
     Layered,
 }
 
@@ -156,7 +154,7 @@ fn input_policy_is_unbounded(policy: InputResourcePolicy) -> bool {
 /// the configured target defaults. To keep the target defaults with `*_with`, start from the
 /// renderer's default request for that target. [`Renderer::render`] supports a per-operation
 /// input policy and takes target settings from the request.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 #[must_use]
 pub struct RendererBuilder {
     site_config: Option<MermaidConfig>,
@@ -186,13 +184,13 @@ pub struct RendererBuilder {
     ))]
     background: Option<merman_render::theme::Color>,
     #[cfg(feature = "svg")]
-    svg_output_profile: SvgOutputProfileSelection,
+    svg_output_profile: SvgProfilePreference,
     #[cfg(any(
         feature = "svg",
         feature = "lean-draw-list",
         feature = "lean-compact-svg"
     ))]
-    prefer_shoal_layout: bool,
+    prefer_shoal_layout: Option<bool>,
     #[cfg(any(
         feature = "svg",
         feature = "lean-draw-list",
@@ -213,76 +211,6 @@ pub struct RendererBuilder {
     ascii_resources: Option<AsciiResourcePolicy>,
 }
 
-#[cfg_attr(
-    not(any(
-        feature = "svg",
-        feature = "lean-draw-list",
-        feature = "lean-compact-svg"
-    )),
-    allow(
-        clippy::derivable_impls,
-        reason = "Graphical builds compute the default layout preference."
-    )
-)]
-impl Default for RendererBuilder {
-    fn default() -> Self {
-        Self {
-            site_config: None,
-            compatibility_policy: CompatibilityPolicy::default(),
-            default_layout: None,
-            #[cfg(any(
-                feature = "svg",
-                feature = "ascii",
-                feature = "lean-draw-list",
-                feature = "lean-compact-svg"
-            ))]
-            input_resources: None,
-            #[cfg(any(feature = "svg", feature = "ascii"))]
-            theme: None,
-            #[cfg(any(
-                feature = "svg",
-                feature = "lean-draw-list",
-                feature = "lean-compact-svg"
-            ))]
-            svg_environment: None,
-            #[cfg(feature = "svg")]
-            svg_pipeline: None,
-            #[cfg(any(
-                feature = "svg",
-                feature = "lean-draw-list",
-                feature = "lean-compact-svg"
-            ))]
-            background: None,
-            #[cfg(feature = "svg")]
-            svg_output_profile: SvgOutputProfileSelection::default(),
-            #[cfg(any(
-                feature = "svg",
-                feature = "lean-draw-list",
-                feature = "lean-compact-svg"
-            ))]
-            prefer_shoal_layout: default_prefer_shoal_layout(),
-            #[cfg(any(
-                feature = "svg",
-                feature = "lean-draw-list",
-                feature = "lean-compact-svg"
-            ))]
-            render_resources: None,
-            #[cfg(any(
-                feature = "svg",
-                feature = "lean-draw-list",
-                feature = "lean-compact-svg"
-            ))]
-            text_measurement: None,
-            #[cfg(feature = "ascii")]
-            ascii_options: None,
-            #[cfg(feature = "ascii")]
-            ascii_viewport: None,
-            #[cfg(feature = "ascii")]
-            ascii_resources: None,
-        }
-    }
-}
-
 #[cfg(any(
     feature = "svg",
     feature = "ascii",
@@ -301,13 +229,13 @@ pub(super) struct ErgonomicDefaults {
     #[cfg(feature = "svg")]
     svg_pipeline: Option<AssertUnwindSafe<SvgPipeline>>,
     #[cfg(feature = "svg")]
-    svg_output_profile: SvgOutputProfileSelection,
+    svg_output_profile: SvgProfilePreference,
     #[cfg(any(
         feature = "svg",
         feature = "lean-draw-list",
         feature = "lean-compact-svg"
     ))]
-    prefer_shoal_layout: bool,
+    prefer_shoal_layout: Option<bool>,
     #[cfg(feature = "ascii")]
     ascii: Option<Box<AsciiRequest>>,
 }
@@ -326,13 +254,12 @@ impl ErgonomicDefaults {
             feature = "lean-draw-list",
             feature = "lean-compact-svg"
         ))]
-        let configured = configured
-            || self.svg_environment.is_some()
-            || self.prefer_shoal_layout != default_prefer_shoal_layout();
+        let configured =
+            configured || self.svg_environment.is_some() || self.prefer_shoal_layout.is_some();
         #[cfg(feature = "svg")]
         let configured = configured
             || self.svg_pipeline.is_some()
-            || self.svg_output_profile != SvgOutputProfileSelection::default();
+            || self.svg_output_profile != SvgProfilePreference::default();
         #[cfg(feature = "ascii")]
         let configured = configured || self.ascii.is_some();
         configured.then(|| Arc::new(self))
@@ -352,7 +279,18 @@ impl RendererBuilder {
         self
     }
 
+    /// Sets an explicit root `layout` for every diagram, overriding the root value in
+    /// [`Self::with_site_config`] regardless of setter order. Equivalent to [`Self::with_default_layout`].
+    /// Family settings and allowed source overrides take precedence.
+    pub fn with_site_layout(self, backend: LayoutBackend) -> Self {
+        self.with_default_layout(backend)
+    }
+
     /// Sets the root `layout` in the host site config, independent of setter order.
+    ///
+    /// **Mixed-family hosts:** Mermaid 13 rejects an explicit layout for unsupported
+    /// diagrams such as Pie. Use [`Renderer::new`], `prefer_shoal_layout()`, or
+    /// `with_prefer_shoal_layout(true)` for a family-aware preference.
     ///
     /// A family-specific site setting or an allowed source setting can still override it.
     pub fn with_default_layout(mut self, backend: LayoutBackend) -> Self {
@@ -444,6 +382,23 @@ impl RendererBuilder {
         self
     }
 
+    /// Restores automatic SVG and export producer selection.
+    #[cfg(feature = "svg")]
+    pub fn with_auto_output_profile(mut self) -> Self {
+        self.svg_output_profile = SvgProfilePreference::Auto;
+        self
+    }
+
+    /// Prefer Shoal where supported and available, leaving other families on their own routes.
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
+    pub fn prefer_shoal_layout(self) -> Self {
+        self.with_prefer_shoal_layout(true)
+    }
+
     /// Controls whether supported families use Shoal in the renderer's default requests.
     /// Explicit site and source layouts still take precedence.
     #[cfg(any(
@@ -452,17 +407,26 @@ impl RendererBuilder {
         feature = "lean-compact-svg"
     ))]
     pub fn with_prefer_shoal_layout(mut self, prefer: bool) -> Self {
-        self.prefer_shoal_layout = prefer;
+        self.prefer_shoal_layout = Some(prefer);
         self
     }
 
     /// Selects automatic SVG and export producers, preferring the Shoal layout when supported.
-    /// Explicit site, source, and target settings continue to take precedence.
+    /// This preset overwrites earlier profile and Shoal preferences. Apply individual
+    /// overrides afterwards. Explicit site and source layouts take precedence.
     #[cfg(feature = "svg")]
-    pub fn fast_defaults(mut self) -> Self {
-        self.svg_output_profile = SvgOutputProfileSelection::Auto;
-        self.prefer_shoal_layout = true;
-        self
+    pub fn fast_defaults(self) -> Self {
+        self.with_auto_output_profile().prefer_shoal_layout()
+    }
+
+    /// Selects Mermaid 12 semantics, disables implicit Shoal, and requests Parity SVG.
+    /// Apply overrides after this preset. For full replay enable `parity-svg` and
+    /// `layout-mermaid-legacy`.
+    #[cfg(feature = "svg")]
+    pub fn parity_v12_defaults(self) -> Self {
+        self.with_compatibility_policy(CompatibilityPolicy::Mermaid12)
+            .with_prefer_shoal_layout(false)
+            .with_output_profile(SvgOutputProfile::MermaidV12Parity)
     }
 
     /// Overrides the SVG environment's resource profile and limits.
@@ -712,9 +676,7 @@ impl Renderer {
     #[cfg(feature = "svg")]
     pub fn parity_v12() -> Self {
         Self::builder()
-            .with_compatibility_policy(CompatibilityPolicy::Mermaid12)
-            .with_prefer_shoal_layout(false)
-            .with_output_profile(SvgOutputProfile::MermaidV12Parity)
+            .parity_v12_defaults()
             .build()
             .expect("parity defaults are bounded")
     }
@@ -806,11 +768,11 @@ impl Renderer {
             .map(|defaults| defaults.svg_output_profile)
             .unwrap_or_default()
         {
-            SvgOutputProfileSelection::Auto => request.with_auto_output_profile(),
-            SvgOutputProfileSelection::Parity => {
+            SvgProfilePreference::Auto => request.with_auto_output_profile(),
+            SvgProfilePreference::Parity => {
                 request.with_output_profile(SvgOutputProfile::MermaidV12Parity)
             }
-            SvgOutputProfileSelection::Compact => {
+            SvgProfilePreference::Compact => {
                 request.with_output_profile(SvgOutputProfile::NativeCompact)
             }
         }
@@ -841,9 +803,13 @@ impl Renderer {
             .and_then(|defaults| defaults.svg_environment.as_deref())
             .map(|environment| environment.0.clone())
             .unwrap_or_default();
-        if let Some(defaults) = defaults {
-            environment.prefer_shoal_layout = defaults.prefer_shoal_layout;
-        }
+        environment.prefer_shoal_layout = defaults
+            .and_then(|defaults| defaults.prefer_shoal_layout)
+            .or_else(|| {
+                self.graphical_compatibility_policy()
+                    .is_mermaid_12()
+                    .then_some(false)
+            });
         environment
     }
 

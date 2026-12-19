@@ -35,7 +35,7 @@ import {
   asciiSupportLabelKey,
   type AsciiCapability,
 } from "@/src/lib/ascii-support";
-import { useAppStore, type PreviewBacking } from "@/src/store";
+import { selectComparePresets, useAppStore, type PreviewBacking } from "@/src/store";
 import { currentWorkspaceRender } from "@/src/runtime/render-coordinator";
 import { ThemeRenderStatus } from "./ThemeRenderStatus";
 import { MERMAID_JS_VERSION } from "@/src/runtime/mermaid-requirements";
@@ -119,6 +119,38 @@ const EMPTY_DIAGNOSTICS: Record<DiagnosticKey, DiagnosticArtifact> = {
   parse: { json: null, error: null, errorDetail: null, elapsedMs: null },
   layout: { json: null, error: null, errorDetail: null, elapsedMs: null },
 };
+
+function CompareSettings({ styled }: { styled: boolean }) {
+  const { t } = useTranslation();
+  const compatibility = useAppStore((state) => state.compatibility);
+  const preferShoal = useAppStore((state) => state.preferShoal);
+  const presets = useAppStore(useShallow(selectComparePresets));
+  const applyComparePreset = useAppStore((state) => state.applyComparePreset);
+  const isMermaid13 = compatibility === "mermaid-13";
+  const shoalLabel = preferShoal === "auto" ? compatibility : preferShoal;
+  return (
+    <div className="shrink-0 space-y-1 border-b bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className={cn("font-medium", isMermaid13 && "text-foreground")}>
+          {t("preview.compareEngines", {
+            mode: t(`compatibility.${compatibility}`),
+            shoal: t(`preview.shoal.${shoalLabel}`),
+            version: MERMAID_JS_VERSION,
+          })}
+        </span>
+        {presets.map((preset) => (
+          <Button key={preset.compatibility} type="button" size="sm" variant="link" className="h-auto min-h-6 px-0 py-0.5 text-xs"
+            onClick={() => applyComparePreset(preset.compatibility)}>
+            {t(preset.compatibility === "mermaid-12" ? "preview.useParity" : "preview.restoreDefaults")}
+          </Button>
+        ))}
+      </div>
+      <p data-testid="compare-input-description">
+        {t(styled ? "workbench.tools.compareStyled" : "workbench.tools.compareInput")}
+      </p>
+    </div>
+  );
+}
 
 export function Preview({ active = true, className }: PreviewProps) {
   const { t } = useTranslation();
@@ -530,11 +562,9 @@ export function Preview({ active = true, className }: PreviewProps) {
     <div className={cn("flex flex-col h-full", className)}>
       {renderTabBar(toolbarActions)}
       {canvasMode && <ThemeRenderStatus />}
-      {previewMode === "compare" && <p data-testid="compare-input-description"
-        className="shrink-0 border-b bg-muted/20 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-        {t(visibleBatch?.merman.status === "success" && visibleBatch.merman.metadata?.theme_outcome?.mode === "merman_native"
-          ? "workbench.tools.compareStyled" : "workbench.tools.compareInput")}
-      </p>}
+      {previewMode === "compare" && <CompareSettings styled={
+        visibleBatch?.merman.status === "success" && visibleBatch.merman.metadata?.theme_outcome?.mode === "merman_native"
+      } />}
 
       <div
         id="preview-mode-panel"

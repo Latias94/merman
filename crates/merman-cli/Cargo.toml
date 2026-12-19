@@ -293,6 +293,7 @@ svg = [
     "dep:merman-fs-tx",
     "merman-fs-tx/atomic",
     "merman/svg",
+    "merman/editor-facts",
 ]
 draw-list = ["svg", "merman/draw-list"]
 native-fonts = ["svg", "merman/native-fonts"]

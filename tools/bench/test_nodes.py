@@ -16,7 +16,7 @@ from unittest.mock import patch
 from bench import main as bench_main
 from merman_bench.drawing import OBSERVER, audit_drawings
 from merman_bench.node import _variant_recipes, collect_node_matrix
-from merman_bench.reference import NODE_PRODUCTS, compare_reference
+from merman_bench.reference import NODE_PRODUCTS, compare_reference, same_svg_contract
 from merman_bench.report_node import load_matrix, load_rounds
 
 
@@ -290,6 +290,9 @@ class ProcessRoundTests(unittest.TestCase):
         if "--variant-label" in cmd:
             value = next((arg.removeprefix("--options-json=") for arg in cmd if arg.startswith("--options-json=")), None)
             raw["variant"] = dict(label=label, options_json=value)
+            for arg in cmd:
+                if arg.startswith("--engine-options-json="):
+                    raw["variant"]["engine_options_json"] = arg.partition("=")[2]
             if "--site-layout" in cmd:
                 raw["variant"]["site_layout"] = cmd[cmd.index("--site-layout") + 1]
         variant = raw.get("variant")
@@ -397,6 +400,69 @@ class ProcessRoundTests(unittest.TestCase):
         self.assertIn("2 warm batches", summary)
         with self.assertRaises(FileExistsError):
             collect_node_matrix(self.args)
+
+    def test_constructor_options_require_named_merman_and_disjoint_site_layout(self):
+        self.args.variant_engine_options = ["request={}"]
+        with self.assertRaisesRegex(ValueError, "--variant-engine-options requires --variant"):
+            collect_node_matrix(self.args)
+        for spec in ("peer={}", "request=null", "request=[]", "request={", 'request={"bad":NaN}',
+                     'request={"site_config":{"layout":"dagre"}}'):
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                _variant_recipes(["request=merman::{}", "peer=pele"], ["request=dagre"], engine_options=[spec])
+        self.assertEqual(self.calls, [])
+
+    def test_declared_equivalence_is_frozen_and_replayed_per_occurrence(self):
+        options = ' { "svg": {"profile": "auto"} } '
+        self.args.variant = ["constructor=merman::{}", "request=merman::" + options]
+        self.args.variant_engine_options = ["constructor=" + options]
+        self.args.variant_equivalent = ["constructor=request"]
+
+        def evidence(round_no, raw):
+            for row in raw["scenarios"]:
+                row["realized"] = [dict(status="recorded", svg_profile="compact", output_profile="native-compact",
+                                        layout="shoal") for _ in row["requests"]]
+                row["layout_plans"] = [dict(diagram_type="flowchart", required_capability_ids=["layout-shoal"])
+                                       for _ in row["requests"]]
+
+        self.edit = evidence
+        report = self.run_matrix()
+        self.assertEqual(report["equivalent_pairs"], ["constructor=request"])
+        folder = self.args.out_dir / "rounds" / "001"
+        compared = json.loads((folder / "constructor-vs-request.json").read_bytes())
+        self.assertFalse(same_svg_contract(compared["left"], compared["right"]))
+        self.assertEqual(compared["left"]["variant"]["engine_options_json"], options)
+        self.assertEqual(compared["scenarios"][0]["svg_equivalence"], "verified")
+        self.assertEqual(load_rounds(self.args.out_dir)["latency"][0]["eligible_pairs"], 2)
+        path = folder / "request.json"
+        right = json.loads(path.read_bytes())
+        left = json.loads((folder / "constructor.json").read_bytes())
+        for field, change in [("output_bytes", 123), ("output_sha256", "b" * 64), ("layout", "dagre"),
+                              ("svg_profile", "parity"), ("status", "unavailable")]:
+            altered = deepcopy(right)
+            row = altered["scenarios"][0]
+            if field.startswith("output_"):
+                row["warm_samples"][-1]["results"][1][field] = change
+            else:
+                row["realized"][1][field] = change
+                if field == "layout":
+                    row["layout_plans"][1]["required_capability_ids"] = ["layout-dagre"]
+                if field == "svg_profile":
+                    row["realized"][1]["output_profile"] = "mermaid-v12-parity"
+            result = compare_reference(left, altered, declared_equivalent=True)["scenarios"][0]
+            self.assertEqual(result["svg_equivalence"], "unverified")
+            self.assertIn("request 2", result["ratio_withheld_reason"])
+            self.assertIsNone(result["common_render_ms"]["right_over_left"])
+        # Changed producer evidence invalidates the entire cross-round series.
+        changed = deepcopy(right)
+        changed["scenarios"][0]["realized"][1].update(svg_profile="parity", output_profile="mermaid-v12-parity")
+        path.write_text(json.dumps(changed), encoding="utf-8")
+        replay = load_rounds(self.args.out_dir)["latency"][0]
+        self.assertEqual(replay["eligible_pairs"], 0)
+        self.assertIn("cross-round-output-drift", replay["reasons"])
+        # A single inconsistent warm sample disqualifies that worker's pair.
+        right["scenarios"][0]["warm_samples"][-1]["results"][1]["output_bytes"] += 1
+        path.write_text(json.dumps(right), encoding="utf-8")
+        self.assertEqual(load_rounds(self.args.out_dir)["latency"][0]["eligible_pairs"], 1)
 
     def test_named_variants_use_balanced_default_rounds_and_keep_exact_options(self):
         module = self.args.plan.parent / "candidate entry.mjs"
@@ -740,3 +806,27 @@ class ProcessRoundTests(unittest.TestCase):
                 collect_node_matrix(self.args)
         self.assertFalse(self.args.out_dir.exists())
         self.assertEqual(self.calls, [])
+
+    def test_same_svg_contract_normalizes_equal_numbers_and_distinct_booleans(self):
+        from merman_bench.reference import same_svg_contract, verify_svg_equivalence
+
+        base = dict(package="@mermanjs/node", version="0.13.0", backend="napi", variant=dict(
+            options_json='{"layout":{"container_width":640}}',
+        ))
+        float_same = deepcopy(base)
+        float_same["variant"]["options_json"] = '{"layout":{"container_width":640.0}}'
+        self.assertTrue(same_svg_contract(base, float_same))
+
+        bool_vs_int = deepcopy(base)
+        bool_vs_int["variant"]["options_json"] = '{"layout":{"prefer_shoal":true}}'
+        int_one = deepcopy(base)
+        int_one["variant"]["options_json"] = '{"layout":{"prefer_shoal":1}}'
+        self.assertFalse(same_svg_contract(bool_vs_int, int_one))
+
+        left = dict(requests=[dict(id="a")], layout_plans=[dict(diagram_type="flowchart", required_capability_ids=["layout-shoal"])],
+                    cold_batch=dict(results=[dict(status="ok", output_sha256="a" * 64, output_bytes=120, svg_profile="compact", layout="shoal", output_profile="native-compact")]))
+        right = deepcopy(left)
+        right["cold_batch"]["results"][0].pop("svg_profile")
+        code, message = verify_svg_equivalence(left, right, [[left["cold_batch"]], [right["cold_batch"]]])
+        self.assertEqual(code, "unverified-equivalence")
+        self.assertIn("Unverified SVG producer or layout", message)

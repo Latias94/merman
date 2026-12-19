@@ -103,6 +103,7 @@ test("freezes one configured input for detection, parse, layout, and render", ()
   assert.deepEqual(new TextEncoder().encode(input.source), new TextEncoder().encode(source));
   assert.deepEqual(input.bindingOptions, {
     version: BINDING_OPTIONS_SCHEMA_VERSION,
+    compatibility: "mermaid-13",
     theme: "studio",
     site_config: {
       layout: "elk",
@@ -118,6 +119,34 @@ test("freezes one configured input for detection, parse, layout, and render", ()
   });
   assert.deepEqual(JSON.parse(input.bindingOptionsJson).site_config, input.bindingOptions.site_config);
   assert.equal("host_theme" in (input.bindingOptions ?? {}), false);
+});
+
+test("v4 keeps implicit Shoal separate from site overrides for every version and SVG producer", () => {
+  const config = { layout: "dagre", flowchart: { layout: "elk", nodeSpacing: 42 } };
+  const layoutEnvironment = { containerWidth: 720, containerHeight: 480, screenAvailableWidth: 1440 };
+  for (const compatibility of ["mermaid-13", "mermaid-12"] as const) {
+    for (const preferShoal of ["auto", "on", "off"] as const) {
+      for (const svgProfile of ["parity", "auto"] as const) {
+        const settings = { compatibility, preferShoal, svgProfile };
+        const input = configuredMermanOperationInput("flowchart LR;A-->B", "auto", JSON.stringify(config), {
+          ...settings, layoutEnvironment,
+        });
+        const preference = preferShoal === "auto" ? {} : { prefer_shoal: preferShoal === "on" };
+        assert.equal(input.configurationError, null);
+        assert.equal(input.compatibility, compatibility);
+        assert.equal(input.preferShoal, preferShoal);
+        assert.deepEqual(JSON.parse(input.bindingOptionsJson), {
+          version: 4, compatibility, site_config: config, svg: { profile: svgProfile },
+          layout: { container_width: 720, container_height: 480, screen_available_width: 1440, ...preference },
+        });
+        const plain = configuredMermanOperationInput("flowchart LR;A-->B", "auto", "{}", settings);
+        assert.deepEqual(JSON.parse(plain.bindingOptionsJson), {
+          version: 4, compatibility, svg: { profile: svgProfile },
+          ...(preferShoal === "auto" ? {} : { layout: preference }),
+        });
+      }
+    }
+  }
 });
 
 test("captures the browser instant and its local offset when freezing a render", (context) => {
@@ -271,6 +300,8 @@ test("browser facade keeps each measured or headless SVG with its single executi
       const source = "\uFEFF---\r\ntitle: 雪😀\r\n---\r\nflowchart TD\r\nA";
       const input = configuredMermanOperationInput(source, "forest", '{"flowchart":{"curve":"linear"}}', {
         textMeasurementMode: mode,
+        compatibility: "mermaid-13",
+        preferShoal: "off",
         themeDocumentJson: recipe,
         svgProfile: "auto",
         runtimeSnapshot: { unixMillis: 1_794_633_825_678, localOffsetMinutes: 345 },
@@ -293,6 +324,8 @@ test("browser facade keeps each measured or headless SVG with its single executi
       if (result.status !== "success") return;
       assert.equal(result.artifact.svg, browserRenderFixture.result.svg);
       assert.equal(result.metadata, browserRenderFixture.result.metadata);
+      assert.equal(result.telemetry.compatibility, "mermaid-13");
+      assert.equal(result.telemetry.preferShoal, "off");
       assert.equal(result.telemetry.requestedSvgProfile, "auto");
       assert.equal(result.telemetry.effectiveSvgProfile, mode === "browser" ? "compact" : "parity");
       assert.equal(result.telemetry.svgBytes, Buffer.byteLength(svg));
@@ -316,6 +349,8 @@ test("browser facade keeps each measured or headless SVG with its single executi
     const input = configuredMermanOperationInput(source, "auto", '{"gantt":{"topPadding":40}}', {
       runtimeSnapshot: { unixMillis: 1_794_633_825_678, localOffsetMinutes: 345 },
       themeDocumentJson: '{"schema_version":2,"extends":"studio"}',
+      compatibility: "mermaid-12",
+      preferShoal: "on",
       svgPipeline: "resvg-safe",
     });
     const plainResult = browserSession.facade.renderAscii(input);
@@ -324,6 +359,7 @@ test("browser facade keeps each measured or headless SVG with its single executi
     assert.equal(calls[0].source, source);
     assert.deepEqual(JSON.parse(calls[0].optionsJson!), {
       version: BINDING_OPTIONS_SCHEMA_VERSION,
+      compatibility: "mermaid-12",
       site_config: { gantt: { topPadding: 40 } },
       fixed_unix_millis: 1_794_633_825_678,
       fixed_local_offset_minutes: 345,
@@ -339,6 +375,7 @@ test("browser facade keeps each measured or headless SVG with its single executi
     assert.equal(calls.length, 2);
     assert.deepEqual(JSON.parse(calls[1].optionsJson!), {
       version: BINDING_OPTIONS_SCHEMA_VERSION,
+      compatibility: "mermaid-12",
       site_config: { gantt: { topPadding: 40 } },
       fixed_unix_millis: 1_794_633_825_678,
       fixed_local_offset_minutes: 345,
@@ -641,6 +678,8 @@ test("identity covers every render-operation axis", (context) => {
     operation({ workspace: { themePresetId: "preset" } }),
     operation({ workspace: { svgPipeline: "readable" } }),
     operation({ workspace: { svgProfile: "auto" } }),
+    operation({ workspace: { compatibility: "mermaid-12" } }),
+    operation({ workspace: { preferShoal: "off" } }),
     operation({ workspace: { textMeasurementMode: "headless" } }),
     operation({
       layoutEnvironment: { containerWidth: 801, containerHeight: 600 },
@@ -670,8 +709,12 @@ test("identity covers every render-operation axis", (context) => {
 });
 
 test("replacing the SVG pipeline preserves Auto through non-default and default pipelines", () => {
-  const auto = operation({ workspace: { svgProfile: "auto", svgPipeline: "readable" } });
+  const auto = operation({
+    workspace: { svgProfile: "auto", svgPipeline: "readable", compatibility: "mermaid-12", preferShoal: "on" },
+  });
   const resvg = renderOperationWithSvgPipeline(auto, "resvg-safe");
+  assert.equal(JSON.parse(resvg.bindingOptionsJson).compatibility, "mermaid-12");
+  assert.equal(JSON.parse(resvg.bindingOptionsJson).layout.prefer_shoal, true);
   assert.deepEqual(JSON.parse(resvg.bindingOptionsJson).svg, { profile: "auto", pipeline: "resvg-safe" });
   assert.equal(resvg.svgProfile, "auto");
   const parityPipeline = renderOperationWithSvgPipeline(resvg, "parity");

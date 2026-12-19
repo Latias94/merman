@@ -384,3 +384,49 @@ class WorkerStateError extends Error {
     this.code = code;
   }
 }
+
+export interface WorkerMermanInitDependencies {
+  readonly initMerman: (input?: { readonly wasm?: Response }) => Promise<unknown>;
+  readonly fetchWasmNoStore: () => Promise<Response>;
+  readonly isRetryableError?: (error: unknown) => boolean;
+}
+
+function isRetryableWorkerWasmInitError(error: unknown): boolean {
+  return (
+    error instanceof WebAssembly.CompileError ||
+    error instanceof WebAssembly.LinkError ||
+    error instanceof TypeError
+  );
+}
+
+export async function initializeWorkerMerman(
+  dependencies: WorkerMermanInitDependencies,
+): Promise<unknown> {
+  const isRetryable =
+    dependencies.isRetryableError ?? isRetryableWorkerWasmInitError;
+  try {
+    return await dependencies.initMerman();
+  } catch (error) {
+    if (!isRetryable(error)) {
+      throw error;
+    }
+    // Chromium can abort a worker's streaming WASM fetch with
+    // net::ERR_CACHE_WRITE_FAILURE when the main thread is writing the same
+    // uncached WASM asset into the HTTP disk cache concurrently. Retry once
+    // bypassing the disk cache entirely.
+    const response = await dependencies.fetchWasmNoStore();
+    if (!response.ok) {
+      throw new Error(`WASM request failed with HTTP ${response.status}.`, {
+        cause: error,
+      });
+    }
+    const contentType = response.headers.get("content-type") ?? "";
+    if (!/^application\/wasm(?:\s*;|$)/i.test(contentType)) {
+      throw new Error(
+        `WASM response must use application/wasm, received ${contentType || "none"}.`,
+        { cause: error },
+      );
+    }
+    return await dependencies.initMerman({ wasm: response });
+  }
+}

@@ -286,6 +286,12 @@ on each output call to change the theme or appearance while reusing the same pre
 
 ## Progressive slim loading (`@mermanjs/web/slim`)
 
+For mixed families, use `svg: { profile: "auto" }` and omit `layout.backend`. Slim renders
+admitted diagrams with Compact. When it upgrades to Full, explicit `auto` and `parity` carry
+through. A Slim `compact` request or an omitted profile uses Full's default producer on
+fallback (Parity when available). Reserve explicit Shoal for supported families. Sequence
+with `layout.backend: "shoal"` goes directly to Full so Mermaid 13 can reject it.
+
 For latency-sensitive pages whose diagrams are predominantly flat Flowcharts or standard Sequence
 diagrams, import the lightweight `@mermanjs/web/slim` orchestrator (`~3.2 KB` gzipped JS, zero
 static dependency on `@mermanjs/web`). It deterministically classifies each source before loading

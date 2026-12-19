@@ -2102,7 +2102,7 @@ fn matches_post_script_name(face: &ResolvedFace, expected: &str) -> bool {
     face.metadata().post_script_name.as_deref() == Some(expected)
         || face
             .parser_face()
-            .and_then(|face| face.raw_face().table(ttf_parser::Tag::from_bytes(b"name")))
+            .and_then(|face| face.table(b"name"))
             .is_some_and(|table| crate::names::has_post_script_name(table, expected))
 }
 
@@ -2114,9 +2114,9 @@ fn matches_post_script_name(face: &ResolvedFace, expected: &str) -> bool {
     target_os = "android"
 ))]
 fn matches_family(face: &ResolvedFace, expected: &str) -> bool {
-    ttf_parser::RawFace::parse(face.bytes(), face.face_index())
+    crate::sfnt::RawFace::parse(face.bytes(), face.face_index())
         .ok()
-        .and_then(|raw| raw.table(ttf_parser::Tag::from_bytes(b"name")))
+        .and_then(|raw| raw.table(b"name"))
         .is_some_and(|table| crate::names::has_family_name(table, expected))
 }
 
@@ -2307,14 +2307,11 @@ fn macos_family_faces_populates_face_index_and_localized_families() {
             assert!(info.matches_family(probe_family));
             let path = info.path.as_ref().unwrap();
             let bytes = std::fs::read(path).unwrap();
-            let parsed = ttf_parser::Face::parse(&bytes, idx).unwrap_or_else(|err| {
-                panic!("Face::parse failed for {path:?}#{idx}: {err:?}");
+            let parsed = crate::sfnt::ParsedFace::parse(&bytes, idx).unwrap_or_else(|err| {
+                panic!("Face::parse failed for {path:?}#{idx}: {err}");
             });
             if let Some(ps) = info.post_script_name.as_deref() {
-                let raw_name = parsed
-                    .raw_face()
-                    .table(ttf_parser::Tag::from_bytes(b"name"))
-                    .unwrap();
+                let raw_name = parsed.table(b"name").unwrap();
                 assert!(
                     crate::names::has_post_script_name(raw_name, ps),
                     "face_index {idx} in {path:?} did not match PostScript name {ps}"

@@ -13,6 +13,7 @@ import {
 } from "./protocol.ts";
 import {
   createEditorWorkerRuntime,
+  initializeWorkerMerman,
   type EditorWorkerRuntimeBindings,
   type EditorWorkerRuntimePort,
 } from "./worker-runtime.ts";
@@ -374,3 +375,79 @@ function snapshot(version: number, source: string) {
 function position() {
   return { line: 0, character: 0 };
 }
+
+test("initializeWorkerMerman retries once with a no-store WASM response after a streaming cache abort", async () => {
+  const calls: string[] = [];
+  let attempts = 0;
+  const retryResponse = new Response(new Uint8Array([0, 97, 115, 109]), {
+    status: 200,
+    headers: { "content-type": "application/wasm" },
+  });
+
+  await initializeWorkerMerman({
+    async initMerman(input) {
+      attempts += 1;
+      calls.push(input?.wasm ? "init:wasm" : "init:default");
+      if (attempts === 1) {
+        throw new WebAssembly.CompileError(
+          "WebAssembly compilation aborted: Network error: Response body loading was aborted",
+        );
+      }
+      assert.equal(input?.wasm, retryResponse);
+    },
+    async fetchWasmNoStore() {
+      calls.push("fetch:no-store");
+      return retryResponse;
+    },
+  });
+
+  assert.deepEqual(calls, ["init:default", "fetch:no-store", "init:wasm"]);
+});
+
+test("initializeWorkerMerman does not retry non-retryable initialization errors", async () => {
+  let fetched = false;
+
+  await assert.rejects(
+    initializeWorkerMerman({
+      async initMerman() {
+        throw new Error("missing required exports");
+      },
+      async fetchWasmNoStore() {
+        fetched = true;
+        return new Response(null, { status: 200 });
+      },
+    }),
+    /missing required exports/,
+  );
+
+  assert.equal(fetched, false);
+});
+
+test("initializeWorkerMerman validates retry response status and content type", async () => {
+  await assert.rejects(
+    initializeWorkerMerman({
+      async initMerman() {
+        throw new TypeError("Failed to fetch");
+      },
+      async fetchWasmNoStore() {
+        return new Response("not wasm", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      },
+    }),
+    /must use application\/wasm/,
+  );
+
+  await assert.rejects(
+    initializeWorkerMerman({
+      async initMerman() {
+        throw new WebAssembly.CompileError("aborted");
+      },
+      async fetchWasmNoStore() {
+        return new Response(null, { status: 503 });
+      },
+    }),
+    /HTTP 503/,
+  );
+});

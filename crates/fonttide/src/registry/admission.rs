@@ -1783,7 +1783,7 @@ impl State {
         &self,
         catalog: &Catalog,
         path: &Path,
-        face: &ttf_parser::Face<'_>,
+        face: &crate::sfnt::ParsedFace<'_>,
         plan: &EvictionPlan,
         control: &dyn Checkpoint,
     ) -> Result<Arc<FaceMetadata>, Error> {
@@ -1793,14 +1793,10 @@ impl State {
             .saturating_sub(plan.freed_metadata_bytes);
         let limit = self.limits.max_metadata_bytes;
         if catalog.0.primary_names {
-            FaceMetadata::parse_primary(
-                face.raw_face(),
-                Some(face),
-                used,
-                limit,
-                control,
-                Stage::Load,
-            )
+            let Some(raw_face) = face.raw_face() else {
+                return Err(source_changed(path, "selected face has no table directory"));
+            };
+            FaceMetadata::parse_primary(raw_face, Some(face), used, limit, control, Stage::Load)
         } else {
             FaceMetadata::parse(face, used, limit, control, Stage::Load)
         }?
@@ -1811,7 +1807,7 @@ impl State {
     fn set_new_face_with_plan(
         &self,
         _catalog: &Catalog,
-        parsed: &ttf_parser::Face<'_>,
+        parsed: &crate::sfnt::ParsedFace<'_>,
         mut face: PhysicalFace,
         admission: &mut Admission,
         plan: &EvictionPlan,
@@ -2226,9 +2222,9 @@ impl State {
             if expected.post_script_alias_filter
                 && let Some(ps_name) = expected.post_script_name.as_deref()
             {
-                let has_ps = ttf_parser::RawFace::parse(data.as_bytes(), index)
+                let has_ps = crate::sfnt::RawFace::parse(data.as_bytes(), index)
                     .ok()
-                    .and_then(|raw| raw.table(ttf_parser::Tag::from_bytes(b"name")))
+                    .and_then(|raw| raw.table(b"name"))
                     .is_some_and(|table| crate::names::has_post_script_name(table, ps_name));
                 if !has_ps {
                     return Ok(None);
@@ -2295,7 +2291,7 @@ impl State {
                 Some((key.clone(), FileSnapshot::whole(data.clone(), stamp_before)));
             data
         };
-        let parsed = ttf_parser::Face::parse(data.as_bytes(), index)
+        let parsed = crate::sfnt::ParsedFace::parse(data.as_bytes(), index)
             .map_err(|error| source_changed(path, error))?;
         let axes = file_axes(expected, &parsed, path, control)?;
         if preflight.is_some_and(|preflight| preflight != axes) {
@@ -2306,7 +2302,10 @@ impl State {
         }
         #[cfg(windows)]
         if let Some(identity) = expected.dwrite_identity {
-            platform_file::validate_dwrite_metrics(identity, parsed.raw_face(), path)?;
+            let raw = parsed
+                .raw_face()
+                .ok_or_else(|| source_changed(path, "selected face has no table directory"))?;
+            platform_file::validate_dwrite_metrics(identity, raw, path)?;
         }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         if !platform_file::matches_fontconfig_coverage(expected, &parsed, request) {
@@ -2582,7 +2581,7 @@ impl State {
                 if let Some(known) = known {
                     known.resolve(provenance)
                 } else {
-                    let parsed = ttf_parser::Face::parse(data.as_bytes(), index)
+                    let parsed = crate::sfnt::ParsedFace::parse(data.as_bytes(), index)
                         .map_err(|error| source_changed(path, error))?;
                     let metadata =
                         self.read_metadata_with_plan(catalog, path, &parsed, &plan, control)?;
@@ -2708,13 +2707,13 @@ fn initial_face<'a>(catalog: &'a Catalog, path: &Path, key: FaceKey) -> Option<&
 ))]
 fn file_axes(
     expected: &PlatformFace,
-    face: &ttf_parser::Face<'_>,
+    face: &crate::sfnt::ParsedFace<'_>,
     path: &Path,
     control: &dyn Checkpoint,
 ) -> Result<Vec<Variation>, Error> {
     let table = expected
         .has_variations()
-        .then(|| face.raw_face().table(ttf_parser::Tag::from_bytes(b"fvar")))
+        .then(|| face.table(b"fvar"))
         .flatten();
     platform_file::axes(expected, table, path, control)
 }
@@ -2813,8 +2812,8 @@ mod tests {
             )
             .unwrap(),
         );
-        let parsed_a = ttf_parser::Face::parse(data_a.as_bytes(), 0).unwrap();
-        let parsed_b = ttf_parser::Face::parse(data_b.as_bytes(), 0).unwrap();
+        let parsed_a = crate::sfnt::ParsedFace::parse(data_a.as_bytes(), 0).unwrap();
+        let parsed_b = crate::sfnt::ParsedFace::parse(data_b.as_bytes(), 0).unwrap();
         let meta_a = Arc::new(
             FaceMetadata::parse(&parsed_a, 0, usize::MAX, &NoopCheckpoint, Stage::Load)
                 .unwrap()
@@ -2931,7 +2930,7 @@ mod tests {
         let content_digest = digest(&bytes, &NoopCheckpoint, Stage::Load).unwrap();
         let byte_len = bytes.len();
         let data = FontData::new(bytes, content_digest);
-        let parsed = ttf_parser::Face::parse(data.as_bytes(), 0).unwrap();
+        let parsed = crate::sfnt::ParsedFace::parse(data.as_bytes(), 0).unwrap();
         let metadata = Arc::new(
             FaceMetadata::parse(&parsed, 0, usize::MAX, &NoopCheckpoint, Stage::Load)
                 .unwrap()
@@ -3009,7 +3008,7 @@ mod tests {
             let digest_val = digest(&bytes, &NoopCheckpoint, Stage::Load).unwrap();
             let byte_len = bytes.len();
             let data = FontData::new(bytes, digest_val);
-            let parsed = ttf_parser::Face::parse(data.as_bytes(), 0).unwrap();
+            let parsed = crate::sfnt::ParsedFace::parse(data.as_bytes(), 0).unwrap();
             let metadata = Arc::new(
                 FaceMetadata::parse(&parsed, 0, usize::MAX, &NoopCheckpoint, Stage::Load)
                     .unwrap()

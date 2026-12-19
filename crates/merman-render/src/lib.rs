@@ -831,6 +831,9 @@ pub(crate) fn layout_flowchart_typed_with_render_labels_by_engine(
 }
 
 #[cfg(all(test, feature = "all-diagrams"))]
+mod layout_intent_contract_tests;
+
+#[cfg(all(test, feature = "all-diagrams"))]
 mod tests {
     use super::*;
     use merman_core::{MermaidEngine, ParseOptions};

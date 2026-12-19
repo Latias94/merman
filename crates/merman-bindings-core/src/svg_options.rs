@@ -286,6 +286,8 @@ pub(crate) struct SvgOverrides {
     // The outer option records presence. JSON null clears an inherited value.
     pub(crate) diagram_id: Option<Option<String>>,
     pub(crate) layout: Option<Option<LayoutBackendOption>>,
+    pub(crate) prefer_shoal: Option<Option<bool>>,
+    pub(crate) background: Option<Option<merman::theme::Color>>,
     pub(crate) profile: Option<SvgOutputProfileSelection>,
 }
 
@@ -301,6 +303,8 @@ impl SvgOverrides {
         Ok(ValidatedSvgOverrides {
             diagram_id: self.diagram_id,
             layout: self.layout,
+            prefer_shoal: self.prefer_shoal,
+            background: self.background,
             output_profile: self
                 .profile
                 .map(|profile| profile.resolve(artifact))
@@ -314,5 +318,7 @@ impl SvgOverrides {
 pub(crate) struct ValidatedSvgOverrides {
     pub(super) diagram_id: Option<Option<String>>,
     pub(super) layout: Option<Option<LayoutBackendOption>>,
+    pub(super) prefer_shoal: Option<Option<bool>>,
+    pub(super) background: Option<Option<merman::theme::Color>>,
     pub(super) output_profile: Option<SvgOutputProfileSelection>,
 }
