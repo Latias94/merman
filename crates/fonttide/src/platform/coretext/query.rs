@@ -796,7 +796,7 @@ pub(super) fn family_face_infos(
         // Mirror `NativeFace::from_font`: report the physical `name` ID 6 PostScript name
         // instead of a Core Text variable-instance synthesized name.
         let Some(post_script_name) =
-            records.find_name(ttf_parser::name_id::POST_SCRIPT_NAME, false, |name| {
+            records.find_name(crate::sfnt::name_id::POST_SCRIPT_NAME, false, |name| {
                 !is_last_resort(name)
             })
         else {
@@ -806,11 +806,11 @@ pub(super) fn family_face_infos(
             native_family
         } else {
             records
-                .find_name(ttf_parser::name_id::TYPOGRAPHIC_FAMILY, false, |name| {
+                .find_name(crate::sfnt::name_id::TYPOGRAPHIC_FAMILY, false, |name| {
                     !is_last_resort(name)
                 })
                 .or_else(|| {
-                    records.find_name(ttf_parser::name_id::FAMILY, false, |name| {
+                    records.find_name(crate::sfnt::name_id::FAMILY, false, |name| {
                         !is_last_resort(name)
                     })
                 })
@@ -1620,22 +1620,22 @@ fn table_attributes(
     let Some(table) = data
         .as_deref()
         .map(table_bytes)
-        .and_then(ttf_parser::os2::Table::parse)
+        .and_then(crate::sfnt::parse_os2)
     else {
         return Ok(None);
     };
     // Some families mark every face as normal width in OS/2, including the
     // condensed Sukhumvit Set Thin. Preserve an explicit non-normal table width.
-    let stretch = match table.width() {
-        ttf_parser::Width::Normal => native_stretch,
-        width => width.into(),
+    let stretch = match table.width {
+        Stretch::Normal => native_stretch,
+        width => width,
     };
-    let style = match table.style() {
+    let style = match table.style {
         // Some legacy fonts report italic only through native/post traits.
-        ttf_parser::Style::Normal => native_style,
-        style => style.into(),
+        Style::Normal => native_style,
+        style => style,
     };
-    Ok(Some((Weight(table.weight().to_number()), stretch, style)))
+    Ok(Some((table.weight, stretch, style)))
 }
 
 fn descriptor_attributes(descriptor: &CTFontDescriptor) -> Option<NativeStyle> {
@@ -1857,19 +1857,20 @@ mod tests {
                 continue;
             }
             let bytes = std::fs::read(&path).unwrap();
-            let physical = ttf_parser::Face::parse(&bytes, 0).unwrap();
+            let physical = crate::sfnt::ParsedFace::parse(&bytes, 0).unwrap();
             let Some(axis) = physical
-                .variation_axes()
-                .into_iter()
-                .find(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght"))
+                .table(b"fvar")
+                .and_then(crate::sfnt::FvarTable::parse)
+                .and_then(|table| table.iter().find(|axis| axis.tag == *b"wght"))
             else {
                 continue;
             };
             let expected = physical
-                .names()
-                .into_iter()
-                .filter(|name| name.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
-                .find_map(|name| name.to_string())
+                .table(b"name")
+                .and_then(crate::names::Records::parse)
+                .and_then(|records| {
+                    records.find_name(crate::sfnt::name_id::POST_SCRIPT_NAME, false, |_| true)
+                })
                 .expect("the physical STIX face has a PostScript name");
             for weight in [Weight::NORMAL, Weight::MEDIUM, Weight::BOLD] {
                 let face = named("STIX Two Text", weight, Stretch::Normal, style)
@@ -1879,13 +1880,13 @@ mod tests {
             }
 
             let base = named("STIX Two Text", Weight::NORMAL, Stretch::Normal, style).unwrap();
-            let non_default = if axis.max_value > axis.def_value {
+            let non_default = if axis.max_value > axis.default_value {
                 axis.max_value
             } else {
                 axis.min_value
             };
             let axis_id = CFNumber::new_i32(i32::from_be_bytes(*b"wght"));
-            for value in [axis.def_value, non_default] {
+            for value in [axis.default_value, non_default] {
                 // SAFETY: The live descriptor and axis identifier describe this variable font.
                 let descriptor = unsafe {
                     base.font
@@ -1914,7 +1915,7 @@ mod tests {
                         .variations
                         .iter()
                         .find(|coord| coord.tag == *b"wght")
-                        .map_or(axis.def_value, |coord| coord.value),
+                        .map_or(axis.default_value, |coord| coord.value),
                     value
                 );
                 assert!(instance.matches_data(&bytes, 0, &NoopCheckpoint).unwrap());
@@ -1984,7 +1985,7 @@ mod tests {
             |table: &[u8], pinned, variable: CssStyle, fixed: CssStyle, request: CssStyle| {
                 let (weight, stretch, _) = request;
                 let axes = MatchingAxes::from_fvar(
-                    ttf_parser::fvar::Table::parse(table).unwrap(),
+                    crate::sfnt::FvarTable::parse(table).unwrap(),
                     weight.0.into(),
                     css_width(stretch),
                     |_| (pinned, None),

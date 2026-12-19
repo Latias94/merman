@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use ttf_parser::{RawFace, Tag};
+use crate::sfnt::RawFace;
 
 use crate::catalog::CatalogBuilder;
 use crate::control::{Abort, CheckpointFn, NoopCheckpoint, Stage};
@@ -452,7 +452,7 @@ fn scan_coverage_reports_variation_and_symbol_constraints() {
             for family in ["Legacy Body", "Excluded Legacy"] {
                 let legacy = font(family, 400, &[('\u{f141}', 1)]);
                 let face = RawFace::parse(&legacy, 0).unwrap();
-                let mut os2 = face.table(Tag::from_bytes(b"OS/2")).unwrap()[..78].to_vec();
+                let mut os2 = face.table(b"OS/2").unwrap()[..78].to_vec();
                 os2[..2].fill(0);
                 os2[62] = 0xb2;
                 let legacy = with_table(&legacy, *b"OS/2", os2);
@@ -653,14 +653,12 @@ fn cmap(ch: char, encoding: u8, vs16_base: Option<char>) -> Vec<u8> {
 fn with_table(bytes: &[u8], tag: [u8; 4], table: Vec<u8>) -> Vec<u8> {
     let raw = RawFace::parse(bytes, 0).unwrap();
     let mut tables: Vec<_> = raw
-        .table_records
-        .into_iter()
-        .filter(|record| record.tag.to_bytes() != tag)
+        .table_records()
+        .iter()
+        .filter(|record| record.tag().to_be_bytes() != tag)
         .map(|record| {
-            (
-                record.tag.to_bytes(),
-                raw.table(record.tag).unwrap().to_vec(),
-            )
+            let rec_tag = record.tag().to_be_bytes();
+            (rec_tag, raw.table(&rec_tag).unwrap().to_vec())
         })
         .collect();
     tables.push((tag, table));
@@ -3082,7 +3080,7 @@ fn named_miss_cache_skips_repeat_fc_config_substitute_and_preserves_explicit_ran
 
     let explicit_face = |family: &str| {
         let bytes = font(family, 400, &[('A', 1)]);
-        let parsed = ttf_parser::Face::parse(&bytes, 0).unwrap();
+        let parsed = crate::sfnt::ParsedFace::parse(&bytes, 0).unwrap();
         let metadata =
             FaceMetadata::parse(&parsed, 0, usize::MAX, &NoopCheckpoint, Stage::Admission)
                 .unwrap()

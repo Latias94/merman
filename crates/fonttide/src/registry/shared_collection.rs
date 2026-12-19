@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use ttf_parser::{RawFace, Tag};
+use crate::sfnt::{RawFace, Tag};
 
 use crate::budget::{FontByteBudget, FontLimits, ResourceKind};
 use crate::control::{Checkpoint, Stage};
@@ -77,7 +77,7 @@ pub(super) fn shared_collection(
     {
         return Ok(None);
     }
-    let count = ttf_parser::fonts_in_collection(&data).unwrap_or(0);
+    let count = crate::sfnt::fonts_in_collection(&data).unwrap_or(0);
     if count < 2
         || count as usize > limits.max_faces
         || !all_faces_share_outline(&data, count, tag, length, control)?
@@ -129,7 +129,7 @@ fn probe_collection(
         let Some(directory) = probe.directory_from_header(offset, &header)? else {
             return Ok(None);
         };
-        let Some((offset, len)) = directory.entry(&tag.to_bytes()) else {
+        let Some((offset, len)) = directory.entry(&tag.to_be_bytes()) else {
             return Ok(None);
         };
         if len != length
@@ -150,7 +150,7 @@ fn all_faces_share_outline(
     length: usize,
     control: &dyn Checkpoint,
 ) -> Result<bool, Error> {
-    let outline = |index| RawFace::parse(data, index).ok()?.table(tag);
+    let outline = |index| RawFace::parse(data, index).ok()?.table_by_tag(tag);
     let Some(first) = outline(0).filter(|table| table.len() == length) else {
         return Ok(false);
     };
@@ -169,7 +169,7 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    use ttf_parser::{Face, RawFace, Tag};
+    use crate::sfnt::{ParsedFace as Face, RawFace, Tag};
 
     use crate::budget::{FontByteBudget, FontLimits, ResourceKind};
     use crate::control::{NoopCheckpoint, Stage};
@@ -188,14 +188,14 @@ mod tests {
 
     #[test]
     fn identical_outlines_must_refer_to_the_same_file_range() {
-        let tag = Tag::from_bytes(b"glyf");
+        let tag = Tag::new(b"glyf");
         let mut data = collection(&[
             sfnt(&[(*b"glyf", vec![1, 2, 3, 4])]),
             sfnt(&[(*b"glyf", vec![5, 6, 7, 8])]),
         ]);
         let offset = |index| {
             let raw = RawFace::parse(&data, index).unwrap();
-            raw.table(tag).unwrap().as_ptr() as usize - data.as_ptr() as usize
+            raw.table_by_tag(tag).unwrap().as_ptr() as usize - data.as_ptr() as usize
         };
         let (first, second) = (offset(0), offset(1));
         data.copy_within(first..first + 4, second);
@@ -212,7 +212,7 @@ mod tests {
     fn collection_preflight_bounds_whole_reads_and_skips_unshared_ranges() {
         let directory = TempDir::new();
         let path = directory.path().join("font.ttc");
-        let tag = Tag::from_bytes(b"glyf");
+        let tag = Tag::new(b"glyf");
         let length = 512;
         let mut bytes = collection(&[
             sfnt(&[(*b"glyf", vec![1; length])]),
@@ -333,7 +333,7 @@ mod tests {
         let mut bytes = admitted;
         let offset = RawFace::parse(&bytes, index)
             .unwrap()
-            .table(Tag::from_bytes(b"name"))
+            .table(b"name")
             .unwrap()
             .as_ptr() as usize
             - bytes.as_ptr() as usize;

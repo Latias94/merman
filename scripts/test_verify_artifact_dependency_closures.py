@@ -306,9 +306,9 @@ def write_descriptor(
 
 class VerificationCaseTests(unittest.TestCase):
     def test_fonttide_profiles_keep_exact_features_and_target_dependencies(self) -> None:
-        core = {"fonttide": (), "sha2": (), "ttf-parser": (), "unicase": ()}
+        core = {"fonttide": (), "read-fonts": (), "sha2": (), "unicase": ()}
         cluster = dict.fromkeys((
-            "harfrust", "read-fonts", "unicode-bidi-mirroring", "unicode-general-category",
+            "harfrust", "unicode-bidi-mirroring", "unicode-general-category",
             "unicode-normalization",
         ), ())
         backends = {
@@ -353,6 +353,7 @@ class VerificationCaseTests(unittest.TestCase):
                         "fontdb",
                         "resvg",
                         "krilla",
+                        "ttf-parser",
                         "write-fonts",
                     } | (optional - baseline.keys()):
                         self.assertIn(f"forbidden packages present: {package}", failures({**baseline, package: ()}))
@@ -372,11 +373,11 @@ class VerificationCaseTests(unittest.TestCase):
             current for current in load_verification_cases()
             if current.recipe.profile_id == "rust-fonttide-core"
         )
-        expected = ("sha2", "ttf-parser", "unicase")
+        expected = ("read-fonts", "sha2", "unicase")
         for direct, transitive in (
             (expected, ("digest",)),
             ((*expected, "tiny-skia"), ("digest",)),
-            (("sha2", "ttf-parser"), ("digest", "unicase")),
+            (("read-fonts", "sha2"), ("digest", "unicase")),
         ):
             with self.subTest(direct=direct):
                 packages = dict.fromkeys(("fonttide", *direct, *transitive, "build-helper"), ())

@@ -76,6 +76,23 @@ pub fn covers_scalar(face: &ResolvedFace, character: char) -> bool {
         .is_some_and(|face| covers_character(&face, character))
 }
 
+/// Checks for a direct, nonzero glyph mapping within a raw SFNT or collection slice.
+///
+/// The lookup considers every Unicode cmap subtable for `face_index` and returns `false`
+/// when the font bytes or face index cannot be parsed.
+pub fn covers_bytes(bytes: &[u8], face_index: u32, character: char) -> bool {
+    crate::sfnt::ParsedFace::parse(bytes, face_index)
+        .ok()
+        .is_some_and(|face| covers_character(&face, character))
+}
+
+/// Classifies a raw SFNT or collection face for implicit text selection.
+pub fn classify_bytes(bytes: &[u8], face_index: u32) -> Option<FontClassification> {
+    crate::sfnt::ParsedFace::parse(bytes, face_index)
+        .ok()
+        .map(|face| classify(&face))
+}
+
 /// Inspects OpenType `cmap` format 14 support for `(base, selector)` on `face`.
 ///
 /// Distinguishes dedicated non-default variant mappings (`ExactVariant`), explicit default
@@ -91,16 +108,12 @@ pub fn variation_coverage(face: &ResolvedFace, base: char, selector: char) -> Va
         let Some(parsed) = face.parser_face() else {
             return VariationCoverage::Unsupported;
         };
-        let Some(cmap_bytes) = parsed
-            .raw_face()
-            .table(ttf_parser::Tag::from_bytes(b"cmap"))
-        else {
+        let Some(cmap_bytes) = parsed.cmap_bytes() else {
             return VariationCoverage::Unsupported;
         };
         let glyph_count = parsed.number_of_glyphs();
         let has_nominal = parsed
-            .tables()
-            .cmap
+            .cmap()
             .is_some_and(|cmap| best_subtable_covers_character(cmap, glyph_count, base));
         cmap_format14_variation_coverage(cmap_bytes, glyph_count, base, selector, has_nominal)
     }
@@ -118,15 +131,10 @@ pub fn variation_coverage_in_direction(
     let Some(parsed) = face.parser_face() else {
         return VariationCoverage::Unsupported;
     };
-    let Some(cmap) = parsed
-        .raw_face()
-        .table(ttf_parser::Tag::from_bytes(b"cmap"))
-    else {
+    let Some(cmap) = parsed.table(b"cmap") else {
         return VariationCoverage::Unsupported;
     };
-    let os2 = parsed
-        .raw_face()
-        .table(ttf_parser::Tag::from_bytes(b"OS/2"));
+    let os2 = parsed.table(b"OS/2");
     let Some(platform_cmap) = PlatformCmap::parse_with_os2(cmap, os2, parsed.number_of_glyphs())
     else {
         return VariationCoverage::Unsupported;
@@ -154,53 +162,29 @@ pub fn cluster_variation_match(
 /// `variation_coverage` agrees regardless of whether `cluster-fallback` is enabled.
 #[cfg(not(feature = "cluster-fallback"))]
 fn best_subtable_covers_character(
-    cmap: ttf_parser::cmap::Table<'_>,
+    cmap: read_fonts::tables::cmap::Cmap<'_>,
     glyph_count: u16,
     character: char,
 ) -> bool {
-    use ttf_parser::PlatformId;
-    use ttf_parser::cmap::Format;
-
-    let find = |platform: PlatformId, encoding: u16| {
-        cmap.subtables.into_iter().find(|subtable| {
-            subtable.platform_id == platform
-                && subtable.encoding_id == encoding
-                && matches!(
-                    subtable.format,
-                    Format::ByteEncodingTable(_)
-                        | Format::SegmentMappingToDeltaValues(_)
-                        | Format::TrimmedTableMapping(_)
-                        | Format::TrimmedArray(_)
-                        | Format::SegmentedCoverage(_)
-                        | Format::ManyToOneRangeMappings(_)
-                )
-        })
-    };
-
-    let Some(subtable) = find(PlatformId::Windows, 0)
-        .or_else(|| find(PlatformId::Windows, 10))
-        .or_else(|| find(PlatformId::Unicode, 6))
-        .or_else(|| find(PlatformId::Unicode, 4))
-        .or_else(|| find(PlatformId::Windows, 1))
-        .or_else(|| find(PlatformId::Unicode, 3))
-        .or_else(|| find(PlatformId::Unicode, 2))
-        .or_else(|| find(PlatformId::Unicode, 1))
-        .or_else(|| find(PlatformId::Unicode, 0))
-        .or_else(|| find(PlatformId::Macintosh, 0))
-    else {
+    let Some((_, record, subtable)) = cmap.best_subtable() else {
         return false;
     };
-
+    let glyph_count = u32::from(glyph_count);
     let valid = |cp: u32| {
         subtable
-            .glyph_index(cp)
-            .is_some_and(|glyph| glyph.0 != 0 && glyph.0 < glyph_count)
+            .map_codepoint(cp)
+            .is_some_and(|glyph| glyph.to_u32() != 0 && glyph.to_u32() < glyph_count)
     };
-    let cp = u32::from(character);
-    if subtable.platform_id == PlatformId::Windows && subtable.encoding_id == 0 {
+    let cp = if record.is_mac_roman() && !character.is_ascii() {
+        let Some(encoded) = read_fonts::tables::name::MacRomanMapping.encode(character) else {
+            return false;
+        };
+        u32::from(encoded)
+    } else {
+        u32::from(character)
+    };
+    if record.is_symbol() {
         valid(cp) || (cp <= 0xff && valid(0xf000 + cp))
-    } else if subtable.platform_id == PlatformId::Macintosh && subtable.encoding_id == 0 {
-        cp <= 0x7f && valid(cp)
     } else {
         valid(cp)
     }
@@ -359,29 +343,29 @@ pub fn may_shape_cluster(face: &ResolvedFace, request: &crate::query::ClusterQue
 }
 
 /// Checks whether an already parsed face maps a scalar to a valid Unicode glyph.
-pub fn covers_character(face: &ttf_parser::Face<'_>, character: char) -> bool {
-    face.tables()
-        .cmap
-        .is_some_and(|cmap| cmap_covers_character(cmap, face.number_of_glyphs(), character))
+pub(crate) fn covers_character(face: &crate::sfnt::ParsedFace<'_>, character: char) -> bool {
+    face.cmap()
+        .is_some_and(|cmap| cmap_covers_character(&cmap, face.number_of_glyphs(), character))
 }
 
 pub(crate) fn cmap_covers_character(
-    cmap: ttf_parser::cmap::Table<'_>,
+    cmap: &read_fonts::tables::cmap::Cmap<'_>,
     glyph_count: u16,
     character: char,
 ) -> bool {
-    cmap.subtables.into_iter().any(|table| {
-        table.is_unicode()
+    let glyph_count = u32::from(glyph_count);
+    let cp = u32::from(character);
+    crate::sfnt::cmap_subtables(cmap).any(|(record, table)| {
+        crate::sfnt::cmap_subtable_is_unicode(&record, &table)
             && table
-                .glyph_index(u32::from(character))
-                .is_some_and(|glyph| (1..glyph_count).contains(&glyph.0))
+                .map_codepoint(cp)
+                .is_some_and(|glyph| (1..glyph_count).contains(&glyph.to_u32()))
     })
 }
 
 /// Classifies an already parsed face for implicit text selection.
-pub fn classify(face: &ttf_parser::Face<'_>) -> FontClassification {
-    let table = |tag| face.raw_face().table(ttf_parser::Tag::from_bytes(tag));
-    let class = classify_tables(table(b"head"), table(b"OS/2"), face.tables().cmap);
+pub(crate) fn classify(face: &crate::sfnt::ParsedFace<'_>) -> FontClassification {
+    let class = classify_tables(face.table(b"head"), face.table(b"OS/2"), face.cmap());
     if class.allows_implicit_text() && !face.is_monospaced() && has_fixed_latin_advances(face) {
         FontClassification::Monospace
     } else {
@@ -391,11 +375,11 @@ pub fn classify(face: &ttf_parser::Face<'_>) -> FontClassification {
 
 #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
 pub(crate) fn classify_probed(
-    face: &ttf_parser::Face<'_>,
+    face: &crate::sfnt::ParsedFace<'_>,
     head: &[u8],
     os2: Option<&[u8]>,
 ) -> FontClassification {
-    let class = classify_tables(Some(head), os2, face.tables().cmap);
+    let class = classify_tables(Some(head), os2, face.cmap());
     if class.allows_implicit_text() && !face.is_monospaced() && has_fixed_latin_advances(face) {
         FontClassification::Monospace
     } else {
@@ -403,13 +387,13 @@ pub(crate) fn classify_probed(
     }
 }
 
-fn has_fixed_latin_advances(face: &ttf_parser::Face<'_>) -> bool {
+fn has_fixed_latin_advances(face: &crate::sfnt::ParsedFace<'_>) -> bool {
     let glyph_count = face.number_of_glyphs();
     let mut expected = None;
     for character in b' '..=b'~' {
         let Some(advance) = face
             .glyph_index(char::from(character))
-            .filter(|glyph| (1..glyph_count).contains(&glyph.0))
+            .filter(|glyph| (1..glyph_count).contains(glyph))
             .and_then(|glyph| face.glyph_hor_advance(glyph))
             .filter(|advance| *advance != 0)
         else {
@@ -426,7 +410,7 @@ fn has_fixed_latin_advances(face: &ttf_parser::Face<'_>) -> bool {
 fn classify_tables(
     head: Option<&[u8]>,
     os2: Option<&[u8]>,
-    cmap: Option<ttf_parser::cmap::Table<'_>>,
+    cmap: Option<read_fonts::tables::cmap::Cmap<'_>>,
 ) -> FontClassification {
     // OpenType head.flags bit 14 marks generic code-point-range placeholders,
     // whose nonzero cmap glyphs do not establish readable character coverage.
@@ -435,12 +419,10 @@ fn classify_tables(
         return FontClassification::LastResort;
     }
     if cmap.is_some_and(|cmap| {
-        cmap.subtables.into_iter().any(|subtable| {
-            subtable.platform_id == ttf_parser::PlatformId::Windows && subtable.encoding_id == 0
-        }) && !cmap
-            .subtables
-            .into_iter()
-            .any(|subtable| subtable.is_unicode())
+        crate::sfnt::cmap_subtables(&cmap)
+            .any(|(record, _)| crate::sfnt::cmap_subtable_is_windows_symbol(&record))
+            && !crate::sfnt::cmap_subtables(&cmap)
+                .any(|(record, subtable)| crate::sfnt::cmap_subtable_is_unicode(&record, &subtable))
     }) {
         return FontClassification::SymbolEncoding;
     }
@@ -476,10 +458,9 @@ pub(crate) fn allows_font_tables(
     maxp: &[u8],
     fallback: Option<(&str, bool)>,
 ) -> bool {
-    use ttf_parser::{cmap, maxp};
     use unicode_general_category::{GeneralCategory, get_general_category};
 
-    let Some(cmap) = cmap::Table::parse(cmap_data) else {
+    let Some(cmap) = crate::sfnt::parse_cmap(cmap_data) else {
         return false;
     };
     if is_last_resort_head(head) {
@@ -487,36 +468,32 @@ pub(crate) fn allows_font_tables(
     }
     if os2.is_some_and(PlatformCmap::is_legacy_arabic_os2)
         && fallback.is_some_and(|(text, rtl)| {
-            let Some(glyphs) = maxp::Table::parse(maxp) else {
+            let Some(glyphs) = crate::sfnt::parse_maxp_glyph_count(maxp) else {
                 return false;
             };
-            PlatformCmap::parse_with_os2(cmap_data, os2, glyphs.number_of_glyphs.get()).is_some_and(
-                |cmap| {
-                    cmap.is_symbol()
-                        && text.chars().any(|ch| {
-                            PlatformCmap::may_use_arabic_symbol_page(ch)
-                                && cmap.maps_directional(ch, rtl)
-                        })
-                },
-            )
+            PlatformCmap::parse_with_os2(cmap_data, os2, glyphs.get()).is_some_and(|cmap| {
+                cmap.is_symbol()
+                    && text.chars().any(|ch| {
+                        PlatformCmap::may_use_arabic_symbol_page(ch)
+                            && cmap.maps_directional(ch, rtl)
+                    })
+            })
         })
     {
         return true;
     }
-    if !cmap
-        .subtables
-        .into_iter()
-        .any(|subtable| subtable.is_unicode())
+    if !crate::sfnt::cmap_subtables(&cmap)
+        .any(|(record, subtable)| crate::sfnt::cmap_subtable_is_unicode(&record, &subtable))
     {
         return false;
     }
     match classify_tables(Some(head), os2, Some(cmap)) {
         FontClassification::LastResort | FontClassification::SymbolEncoding => false,
         FontClassification::Symbolic => fallback.is_some_and(|(text, rtl)| {
-            let Some(maxp) = maxp::Table::parse(maxp) else {
+            let Some(glyphs) = crate::sfnt::parse_maxp_glyph_count(maxp) else {
                 return false;
             };
-            let Some(cmap) = PlatformCmap::parse(cmap_data, maxp.number_of_glyphs.get()) else {
+            let Some(cmap) = PlatformCmap::parse(cmap_data, glyphs.get()) else {
                 return false;
             };
             let maps_variant = cmap.maps_variation(rtl, false);

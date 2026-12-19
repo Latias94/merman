@@ -172,18 +172,24 @@ fn proportional_advance_preserves_pair_kerning_instead_of_summing_glyph_widths()
     let context = context(&["NotoSans-Latin-subset.ttf"]);
     let style = style("Noto Sans");
     let bytes = std::fs::read(font("NotoSans-Latin-subset.ttf")).unwrap();
-    let face = rustybuzz::Face::from_slice(&bytes, 0).unwrap();
-    let mut buffer = rustybuzz::UnicodeBuffer::new();
+    let hf_font = harfrust::Font::new(bytes, 0).unwrap();
+    let units_per_em = hf_font.units_per_em();
+    let mut buffer = harfrust::Buffer::new();
     buffer.push_str("AVA");
     buffer.guess_segment_properties();
-    let shaped = rustybuzz::shape(&face, &[], buffer);
-    let expected = shaped
+    harfrust::shape(
+        &harfrust::ShaperFont::new(&hf_font),
+        &mut buffer,
+        harfrust::ShapeOptions::new(),
+    )
+    .unwrap();
+    let expected = buffer
         .glyph_positions()
         .iter()
         .map(|glyph| f64::from(glyph.x_advance))
         .sum::<f64>()
         * style.font_size
-        / f64::from(face.units_per_em());
+        / f64::from(units_per_em);
     let actual = advance(&context, "AVA", &style);
     let unkerned = advance(&context, "A", &style) * 2.0 + advance(&context, "V", &style);
     assert!(
@@ -198,14 +204,19 @@ fn proportional_advance_preserves_pair_kerning_instead_of_summing_glyph_widths()
 
 #[test]
 fn variable_weight_uses_css_normal_for_advance_and_ink() {
+    use read_fonts::{FontRef, TableProvider};
+
     let fixture = include_bytes!("fonts/MermanVariableWeight.ttf");
-    let face = ttf_parser::Face::parse(fixture, 0).unwrap();
+    let face = FontRef::from_index(fixture, 0).unwrap();
     let axis = face
-        .variation_axes()
-        .into_iter()
-        .find(|axis| axis.tag == ttf_parser::Tag::from_bytes(b"wght"))
+        .fvar()
+        .unwrap()
+        .axes()
+        .unwrap()
+        .iter()
+        .find(|axis| axis.axis_tag() == read_fonts::types::Tag::new(b"wght"))
         .unwrap();
-    assert_eq!(axis.def_value, 100.0);
+    assert_eq!(axis.default_value().to_f32(), 100.0);
 
     let context = context(&["MermanVariableWeight.ttf"]);
     let mut style = style("Merman Variable Weight");

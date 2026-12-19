@@ -182,8 +182,10 @@ fn parse_installation(
 fn format_one_installation(face: &ResolvedFace) -> Option<FaceInfo> {
     use usvg::fontdb::{Language, Weight};
 
-    let raw = ttf_parser::RawFace::parse(face.bytes(), face.face_index()).ok()?;
-    let names = raw.table(ttf_parser::Tag::from_bytes(b"name"))?;
+    let raw = read_fonts::FontRef::from_index(face.bytes(), face.face_index()).ok()?;
+    let names = raw
+        .table_data(read_fonts::types::Tag::new(b"name"))?
+        .as_bytes();
     if !names.starts_with(&[0, 1]) {
         return None;
     }

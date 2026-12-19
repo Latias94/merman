@@ -1,6 +1,11 @@
 //! Bounded table checks for DirectWrite and Fontconfig file candidates.
 
 #[cfg(windows)]
+use crate::sfnt::RawFace;
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+use crate::sfnt::name_id;
+use crate::sfnt::{FvarTable, ParsedFace as Face};
+#[cfg(windows)]
 use sha2::{Digest, Sha256};
 use std::io::Seek;
 use std::path::Path;
@@ -9,9 +14,6 @@ use std::{
     io::{Read, SeekFrom},
     os::windows::fs::MetadataExt,
 };
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-use ttf_parser::Tag;
-use ttf_parser::{Face, RawFaceTables, fvar};
 
 use super::{Directory, OpenPlatformFont, Probe, be_u16, be_u32};
 use crate::{
@@ -103,12 +105,7 @@ impl OpenPlatformFont<'_> {
         let Some(maxp) = probe.prefix(&directory, b"maxp", 6)? else {
             return Ok(None);
         };
-        let Ok(headers) = Face::from_raw_tables(RawFaceTables {
-            head: &head,
-            hhea: &hhea,
-            maxp: &maxp,
-            ..Default::default()
-        }) else {
+        let Ok(headers) = Face::from_raw_tables(&head, &hhea, &maxp, None, None, None, None) else {
             return Ok(None);
         };
         // A named bitmap or unsupported format can fall through to the next family.
@@ -234,12 +231,12 @@ impl OpenPlatformFont<'_> {
 #[cfg(windows)]
 pub(in crate::registry) fn validate_dwrite_metrics(
     identity: platform::DwriteFileIdentity,
-    face: &ttf_parser::RawFace<'_>,
+    face: &RawFace<'_>,
     path: &Path,
 ) -> Result<(), Error> {
     let mut digest = Sha256::new();
     for (tag, expected_len) in identity.metric_tables() {
-        let table = face.table(ttf_parser::Tag::from_bytes(tag));
+        let table = face.table(tag);
         if table.map(<[u8]>::len) != expected_len {
             return Err(dwrite_metrics_changed(path));
         }
@@ -265,10 +262,10 @@ pub(in crate::registry) fn matches_fontconfig_coverage(
     face: &Face<'_>,
     request: &CandidateRequest<'_>,
 ) -> bool {
-    matches_symbol_page(expected, face.raw_face().table(Tag::from_bytes(b"OS/2")))
+    matches_symbol_page(expected, face.table(b"OS/2"))
         && required_variation_matches(
             expected,
-            face.raw_face().table(Tag::from_bytes(b"cmap")),
+            face.table(b"cmap"),
             face.number_of_glyphs(),
             request.fallback,
         )
@@ -598,7 +595,7 @@ impl Probe<'_, '_> {
             if idx % 64 == 0 {
                 self.source.control.check(Stage::Load)?;
             }
-            if be_u16(&record[6..8]) != ttf_parser::name_id::POST_SCRIPT_NAME {
+            if be_u16(&record[6..8]) != name_id::POST_SCRIPT_NAME {
                 continue;
             }
             let platform_id = be_u16(&record[0..2]);
@@ -688,7 +685,7 @@ pub(in crate::registry) fn axes(
     if named.is_none() && expected.variations.is_empty() {
         return Ok(Vec::new());
     }
-    let Some((data, table)) = table.and_then(|data| Some((data, fvar::Table::parse(data)?))) else {
+    let Some((data, table)) = table.and_then(|data| Some((data, FvarTable::parse(data)?))) else {
         return if named.is_some() {
             Err(changed("font has no valid named instance"))
         } else if cfg!(windows) {
@@ -702,7 +699,7 @@ pub(in crate::registry) fn axes(
     };
     let coordinates = match named {
         Some(index) => Some(
-            instance_coordinates(data, index, table.axes.len())
+            instance_coordinates(data, index, table.len())
                 .ok_or_else(|| changed("selected named instance is missing"))?,
         ),
         None => None,
@@ -717,18 +714,18 @@ pub(in crate::registry) fn axes(
 }
 
 fn selected_axes(
-    table: fvar::Table<'_>,
+    table: FvarTable<'_>,
     overrides: &[Variation],
     coordinates: Option<&[u8]>,
     path: &Path,
     control: &dyn Checkpoint,
 ) -> Result<Vec<Variation>, Error> {
     let mut axes = Vec::new();
-    for (index, axis) in table.axes.into_iter().enumerate() {
+    for (index, axis) in table.iter().enumerate() {
         if index % 64 == 0 {
             control.check(Stage::Load)?;
         }
-        let tag = axis.tag.to_bytes();
+        let tag = axis.tag;
         let value = overrides
             .iter()
             .rev()
@@ -778,7 +775,8 @@ fn fixed(bytes: &[u8]) -> f32 {
 mod tests {
     use std::{cell::Cell, path::Path};
 
-    use super::{Variation, fvar, selected_axes};
+    use super::{Variation, selected_axes};
+    use crate::sfnt::FvarTable;
     use crate::{Abort, CheckpointFn, ErrorKind, NoopCheckpoint, Stage};
 
     #[test]
@@ -802,7 +800,7 @@ mod tests {
         let selected = [Variation::new(*b"axjw", 0.5)];
         let axes = |control: &dyn crate::Checkpoint| {
             selected_axes(
-                fvar::Table::parse(&table).unwrap(),
+                FvarTable::parse(&table).unwrap(),
                 &selected,
                 None,
                 path,
@@ -813,7 +811,7 @@ mod tests {
         let all_coordinates = vec![0; usize::from(count) * 4];
         assert_eq!(
             selected_axes(
-                fvar::Table::parse(&table).unwrap(),
+                FvarTable::parse(&table).unwrap(),
                 &selected,
                 Some(&all_coordinates),
                 path,

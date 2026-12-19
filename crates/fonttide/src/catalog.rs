@@ -3330,8 +3330,8 @@ impl<'a> Loader<'a> {
         let mut local_published: HashSet<DescriptorDigest> = HashSet::new();
         for index in 0..count {
             self.control.check(Stage::Admission)?;
-            let parsed = ttf_parser::Face::parse(data.as_bytes(), index)
-                .map_err(|error| invalid(format!("invalid OpenType face {index}: {error:?}")))?;
+            let parsed = crate::sfnt::ParsedFace::parse(data.as_bytes(), index)
+                .map_err(|error| invalid(format!("invalid OpenType face {index}: {error}")))?;
             if !self.skip_explicit_cmap_preflight {
                 checked_cmap_bytes(
                     cmap_table(&parsed),
@@ -3341,9 +3341,10 @@ impl<'a> Loader<'a> {
                     self.limits,
                 )?;
             }
-            let Some(metadata) =
-                self.metadata(parsed.raw_face(), Some(&parsed), Stage::Admission)?
-            else {
+            let Some(raw_face) = parsed.raw_face() else {
+                continue;
+            };
+            let Some(metadata) = self.metadata(raw_face, Some(&parsed), Stage::Admission)? else {
                 continue;
             };
             usable = true;
@@ -3443,8 +3444,8 @@ impl<'a> Loader<'a> {
 
     pub(crate) fn metadata(
         &self,
-        raw: &ttf_parser::RawFace<'_>,
-        face: Option<&ttf_parser::Face<'_>>,
+        raw: &crate::sfnt::RawFace<'_>,
+        face: Option<&crate::sfnt::ParsedFace<'_>>,
         stage: Stage,
     ) -> Result<Option<FaceMetadata>, Error> {
         let used = self.stats.metadata_bytes;
@@ -3473,13 +3474,11 @@ pub(crate) fn canonicalize_or_parent(path: &std::path::Path) -> Option<std::path
 }
 
 pub(crate) fn face_count(bytes: &[u8]) -> u32 {
-    ttf_parser::fonts_in_collection(bytes).unwrap_or(1)
+    crate::sfnt::fonts_in_collection(bytes).unwrap_or(1)
 }
 
-pub(crate) fn cmap_table<'a>(face: &ttf_parser::Face<'a>) -> &'a [u8] {
-    face.raw_face()
-        .table(ttf_parser::Tag::from_bytes(b"cmap"))
-        .unwrap_or_default()
+pub(crate) fn cmap_table<'a>(face: &crate::sfnt::ParsedFace<'a>) -> &'a [u8] {
+    face.cmap_bytes().unwrap_or_default()
 }
 
 fn build_family_index(
@@ -3573,14 +3572,17 @@ fn parse_explicit_blob_into_catalog(
     let mut local_published: HashSet<DescriptorDigest> = HashSet::new();
     for index in 0..count {
         control.check(Stage::Admission)?;
-        let parsed = ttf_parser::Face::parse(bytes, index)
-            .map_err(|error| invalid(format!("invalid OpenType face {index}: {error:?}")))?;
+        let parsed = crate::sfnt::ParsedFace::parse(bytes, index)
+            .map_err(|error| invalid(format!("invalid OpenType face {index}: {error}")))?;
         if !skip_explicit_cmap_preflight {
             checked_cmap_bytes(cmap_table(&parsed), control, Stage::Admission, 0, limits)?;
         }
         let metadata = if primary_names {
+            let Some(raw_face) = parsed.raw_face() else {
+                continue;
+            };
             FaceMetadata::parse_primary(
-                parsed.raw_face(),
+                raw_face,
                 Some(&parsed),
                 stats.metadata_bytes,
                 limits.max_metadata_bytes,
@@ -4767,11 +4769,8 @@ fn build_post_script_index(
         if let Some(primary) = face.metadata().post_script_name.as_deref() {
             insert_name(&mut index, &mut used, limit, position, primary)?;
         }
-        if let Some(name_table) = face.parser_face().and_then(|parsed| {
-            parsed
-                .raw_face()
-                .table(ttf_parser::Tag::from_bytes(b"name"))
-        }) && let Some(records) = crate::names::Records::parse(name_table)
+        if let Some(name_table) = face.parser_face().and_then(|parsed| parsed.table(b"name"))
+            && let Some(records) = crate::names::Records::parse(name_table)
         {
             let mut scratch = 0usize;
             let extras = records.extra_post_script_names(

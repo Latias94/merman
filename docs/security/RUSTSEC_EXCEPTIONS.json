@@ -7,18 +7,8 @@
         "name": "ttf-parser",
         "version": "0.25.1"
       },
-      "reason": "Native font admission, Merman Krilla, and RaTeX still resolve ttf-parser 0.25.1. The Merman usvg runtime now uses Skrifa.",
+      "reason": "Optional math rendering via RaTeX still resolves ttf-parser 0.25.1. Fonttide, Merman export, Merman usvg, and Merman Krilla now use read-fonts, Skrifa, and HarfRust.",
       "dependency_paths": [
-        [
-          "merman-export@0.13.0",
-          "merman-krilla@0.8.4",
-          "rustybuzz@0.20.1",
-          "ttf-parser@0.25.1"
-        ],
-        [
-          "merman-export@0.13.0",
-          "ttf-parser@0.25.1"
-        ],
         [
           "merman-render@0.13.0",
           "merman-render-core@0.13.0",
@@ -46,65 +36,19 @@
         "python-uniffi-native",
         "rust-all",
         "rust-bindings-core-native-sdk",
-        "rust-export-jpeg",
-        "rust-export-native-sdk",
-        "rust-export-pdf",
-        "rust-export-png",
         "rust-native-sdk",
-        "rust-native-svg",
-        "rust-render-native-svg",
-        "rust-static-svg",
-        "rustdoc-static-svg",
-        "typst-wasm",
+        "sdk-native-full",
+        "sdk-native-math",
+        "sdk-wasi-full",
+        "sdk-wasi-math",
         "web-full",
         "web-render"
       ],
       "upstream_issue": "https://github.com/harfbuzz/ttf-parser/issues/217",
       "owner": "Latias94",
-      "reviewed_on": "2026-10-12",
-      "review_due": "2027-01-11",
-      "exit_condition": "Remove this exception when every affected artifact profile no longer resolves ttf-parser 0.25.1, either through maintained upstream releases or a verified migration to skrifa."
-    },
-    {
-      "id": "RUSTSEC-2026-0206",
-      "package": {
-        "name": "rustybuzz",
-        "version": "0.20.1"
-      },
-      "reason": "Native font coverage probes and Merman Krilla still resolve rustybuzz 0.20.1. The Merman usvg runtime now uses HarfRust.",
-      "dependency_paths": [
-        [
-          "merman-export@0.13.0",
-          "merman-krilla@0.8.4",
-          "rustybuzz@0.20.1"
-        ],
-        [
-          "merman-export@0.13.0",
-          "rustybuzz@0.20.1"
-        ]
-      ],
-      "affected_artifact_profiles": [
-        "android-native",
-        "apple-uniffi-native",
-        "c-abi-native",
-        "cli-release",
-        "flutter-android-native",
-        "flutter-desktop-native",
-        "flutter-ios-native",
-        "python-uniffi-native",
-        "rust-all",
-        "rust-bindings-core-native-sdk",
-        "rust-export-jpeg",
-        "rust-export-native-sdk",
-        "rust-export-pdf",
-        "rust-export-png",
-        "rust-native-sdk"
-      ],
-      "upstream_issue": "https://github.com/harfbuzz/rustybuzz/issues/166",
-      "owner": "Latias94",
-      "reviewed_on": "2026-10-12",
-      "review_due": "2027-01-11",
-      "exit_condition": "Remove this exception when every affected artifact profile no longer resolves rustybuzz 0.20.1, either through maintained upstream releases or a verified migration to harfrust."
+      "reviewed_on": "2026-12-19",
+      "review_due": "2027-03-19",
+      "exit_condition": "Remove this exception when every math-enabled artifact profile no longer resolves ttf-parser 0.25.1, either through maintained upstream RaTeX releases or a verified migration to skrifa."
     }
   ]
 }

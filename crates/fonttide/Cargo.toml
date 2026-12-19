@@ -1,6 +1,6 @@
 [package]
 name = "fonttide"
-version = "0.3.3"
+version = "0.4.0"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -22,7 +22,6 @@ fs = []
 system-scan = ["fs"]
 cluster-fallback = [
     "dep:harfrust",
-    "dep:read-fonts",
     "dep:unicode-bidi-mirroring",
     "dep:unicode-general-category",
     "dep:unicode-normalization",
@@ -38,11 +37,10 @@ platform-query = [
 ]
 
 [dependencies]
+read-fonts.workspace = true
 sha2.workspace = true
-ttf-parser.workspace = true
 unicase.workspace = true
-harfrust = { version = "0.15.0", optional = true }
-read-fonts = { version = "0.46.0", default-features = false, optional = true }
+harfrust = { workspace = true, optional = true }
 unicode-bidi-mirroring = { version = "0.4.0", optional = true }
 unicode-general-category = { workspace = true, optional = true }
 unicode-normalization = { workspace = true, optional = true }

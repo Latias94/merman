@@ -2572,10 +2572,9 @@ fn lazy_scan_dedup_respects_tight_cmap_system_faces_and_exact_metadata_limits() 
     let many_dups: Vec<Vec<u8>> = (0..8)
         .map(|i| font("LazyDupTtc", 400, &[('A', 1), (char::from(b'B' + i), 2)]))
         .collect();
-    let one_cmap_len = ttf_parser::Face::parse(&many_dups[0], 0)
+    let one_cmap_len = crate::sfnt::ParsedFace::parse(&many_dups[0], 0)
         .unwrap()
-        .raw_face()
-        .table(ttf_parser::Tag::from_bytes(b"cmap"))
+        .table(b"cmap")
         .unwrap()
         .len();
     std::fs::write(dir.path().join("dups.ttc"), collection(&many_dups)).unwrap();

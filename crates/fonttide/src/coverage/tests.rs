@@ -1,6 +1,6 @@
 use super::*;
+use crate::sfnt::{ParsedFace as Face, parse_cmap};
 use crate::test_font::sfnt;
-use ttf_parser::{Face, GlyphId};
 
 #[test]
 fn portable_coverage_uses_the_resolved_collection_index() {
@@ -43,8 +43,8 @@ fn scalar_coverage_rejects_notdef_and_out_of_range_glyphs() {
     let font = face_bytes(&cmap, &[500; 3], &[]);
     let face = Face::parse(&font, 0).unwrap();
 
-    assert_eq!(face.glyph_index('\u{ffff}'), Some(GlyphId(0)));
-    assert_eq!(face.glyph_index('z'), Some(GlyphId(3)));
+    assert_eq!(face.glyph_index('\u{ffff}'), Some(0));
+    assert_eq!(face.glyph_index('z'), Some(3));
     for (character, expected) in [
         ('A', true),
         ('中', true),
@@ -68,10 +68,10 @@ fn scalar_coverage_requires_unicode_and_searches_all_unicode_subtables() {
         (3, 0, symbol),
         (3, 10, format12(&[('C', 1)])),
     ]);
-    let cmap = ttf_parser::cmap::Table::parse(&cmap).unwrap();
-    assert!(!cmap_covers_character(cmap, 2, 'A'));
-    assert!(cmap_covers_character(cmap, 2, 'B'));
-    assert!(cmap_covers_character(cmap, 2, 'C'));
+    let cmap = parse_cmap(&cmap).unwrap();
+    assert!(!cmap_covers_character(&cmap, 2, 'A'));
+    assert!(cmap_covers_character(&cmap, 2, 'B'));
+    assert!(cmap_covers_character(&cmap, 2, 'C'));
 }
 
 #[test]
@@ -81,8 +81,8 @@ fn scalar_coverage_checks_a_wide_cmap_group_by_lookup() {
     for (format, character) in [(12_u16, 'A'), (13, '\u{10ffff}')] {
         group[..2].copy_from_slice(&format.to_be_bytes());
         let cmap = cmap(&[(0, 4, group.clone())]);
-        let cmap = ttf_parser::cmap::Table::parse(&cmap).unwrap();
-        assert!(cmap_covers_character(cmap, 128, character));
+        let cmap = parse_cmap(&cmap).unwrap();
+        assert!(cmap_covers_character(&cmap, 128, character));
     }
 }
 

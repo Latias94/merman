@@ -166,8 +166,11 @@ mod tests {
     fn explicit_matching_uses_fontdb_weight_cutoff_and_configured_generic() {
         let regular = include_bytes!("../../../tests/fonts/Cousine-Regular.ttf");
         let mut medium = regular.to_vec();
-        let raw = ttf_parser::RawFace::parse(regular, 0).unwrap();
-        let os2 = raw.table(ttf_parser::Tag::from_bytes(b"OS/2")).unwrap();
+        let raw = read_fonts::FontRef::from_index(regular, 0).unwrap();
+        let os2 = raw
+            .table_data(read_fonts::types::Tag::new(b"OS/2"))
+            .unwrap()
+            .as_bytes();
         let offset = os2.as_ptr() as usize - regular.as_ptr() as usize;
         medium[offset + 4..offset + 6].copy_from_slice(&500u16.to_be_bytes());
         let noto = include_bytes!("../../../tests/fonts/NotoSans-Latin-subset.ttf");

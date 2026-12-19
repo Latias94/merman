@@ -17,6 +17,7 @@ use crate::platform::{
 };
 use crate::preset::DisplayDensity;
 use crate::query::{FamilyName, FontMatch, GlyphFallback, missing_preferred_axes, style_rank};
+use crate::sfnt::{self, FvarTable, name_id};
 use sha2::{Digest, Sha256};
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
@@ -30,7 +31,6 @@ use std::{
     ptr,
     sync::{Arc, Mutex, OnceLock},
 };
-use ttf_parser::{cmap, fvar, maxp, name_id};
 use unicase::UniCase;
 use windows::Win32::Foundation::{
     DWRITE_E_FILEFORMAT, DWRITE_E_NOFONT, DWRITE_E_UNSUPPORTEDOPERATION, E_NOINTERFACE, E_NOTIMPL,
@@ -1691,7 +1691,7 @@ fn fvar_axis_tags(face: &IDWriteFontFace) -> Vec<crate::face::VariationAxis> {
     let Some(table) = FontTable::read(face, b"fvar") else {
         return Vec::new();
     };
-    let Some(parsed) = fvar::Table::parse(table.bytes()) else {
+    let Some(parsed) = FvarTable::parse(table.bytes()) else {
         return Vec::new();
     };
     crate::face::parse_fvar_table_axes(parsed)
@@ -1721,10 +1721,10 @@ fn rendered_style(face: &IDWriteFontFace, variations: &[FontVariation]) -> (f32,
     let os2 = FontTable::read(face, b"OS/2");
     let os2 = os2
         .as_ref()
-        .and_then(|table| ttf_parser::os2::Table::parse(table.bytes()));
-    let mut style = match os2.map(|table| table.style()) {
-        Some(ttf_parser::Style::Italic) => Style::Italic,
-        Some(ttf_parser::Style::Oblique) => Style::Oblique,
+        .and_then(|table| sfnt::parse_os2(table.bytes()));
+    let mut style = match os2.map(|table| table.style) {
+        Some(Style::Italic) => Style::Italic,
+        Some(Style::Oblique) => Style::Oblique,
         _ if FontTable::read(face, b"post")
             .is_some_and(|table| table.bytes().get(4..8).is_some_and(|angle| angle != [0; 4])) =>
         {
@@ -1755,9 +1755,9 @@ fn rendered_style(face: &IDWriteFontFace, variations: &[FontVariation]) -> (f32,
         };
     }
     let weight = coordinate(*b"wght")
-        .unwrap_or_else(|| os2.map_or(400.0, |table| f32::from(table.weight().to_number())));
+        .unwrap_or_else(|| os2.map_or(400.0, |table| f32::from(table.weight.0)));
     let width = coordinate(*b"wdth")
-        .unwrap_or_else(|| css_width(os2.map_or(Stretch::Normal, |table| table.width().into())));
+        .unwrap_or_else(|| css_width(os2.map_or(Stretch::Normal, |table| table.width)));
     (weight, width, style)
 }
 
@@ -2030,7 +2030,7 @@ fn variations(matched: &MatchedFace) -> Option<(Vec<FontVariation>, Option<[u8; 
     let Some((data, table)) = table
         .as_ref()
         .map(FontTable::bytes)
-        .and_then(|data| Some((data, fvar::Table::parse(data)?)))
+        .and_then(|data| Some((data, FvarTable::parse(data)?)))
     else {
         return instance
             // SAFETY: The query only borrows the live face.
@@ -2058,11 +2058,11 @@ fn variations(matched: &MatchedFace) -> Option<(Vec<FontVariation>, Option<[u8; 
 }
 
 fn physical_variations(
-    table: fvar::Table<'_>,
+    table: FvarTable<'_>,
     values: Option<&mut [DWRITE_FONT_AXIS_VALUE]>,
     axis_matched: bool,
 ) -> Option<Vec<FontVariation>> {
-    let mut axes: Vec<_> = table.axes.into_iter().collect();
+    let mut axes: Vec<_> = table.iter().collect();
     axes.sort_unstable_by_key(|axis| axis.tag);
     if axes.windows(2).any(|pair| pair[0].tag == pair[1].tag) {
         return None;
@@ -2077,18 +2077,18 @@ fn physical_variations(
     // DirectWrite also reports synthetic CSS axes. Only the physical fvar axes can
     // be instantiated by the renderer.
     for axis in axes {
-        let tag = axis.tag.to_bytes();
+        let tag = axis.tag;
         let value =
             match values.binary_search_by_key(&u32::from_le_bytes(tag), |value| value.axisTag.0) {
                 Ok(index) => values[index].value,
-                Err(_) if axis.min_value == axis.max_value => axis.def_value,
+                Err(_) if axis.min_value == axis.max_value => axis.default_value,
                 Err(_) => return None,
             };
         if !value.is_finite() {
             return None;
         }
         let value = value.clamp(axis.min_value, axis.max_value);
-        instantiated |= value != axis.def_value;
+        instantiated |= value != axis.default_value;
         variations.push(FontVariation {
             tag,
             value: value + 0.0,
@@ -2216,9 +2216,9 @@ impl FamilyCoverage {
         let cmap = FontTable::read(face, b"cmap")?;
         let bytes = cmap.bytes();
         let left = remaining.checked_sub(bytes.len())?;
-        cmap::Table::parse(bytes)?;
+        sfnt::parse_cmap(bytes)?;
         let maxp = FontTable::read(face, b"maxp")?;
-        let glyph_count = maxp::Table::parse(maxp.bytes())?.number_of_glyphs.get();
+        let glyph_count = sfnt::parse_maxp_glyph_count(maxp.bytes())?.get();
         *remaining = left;
         // A small owned table avoids retaining DirectWrite face handles or re-reading the file.
         Some(Self {
@@ -2254,11 +2254,11 @@ fn covers_cluster(face: &IDWriteFontFace, request: GlyphFallback<'_>) -> bool {
     ) {
         return false;
     }
-    maxp::Table::parse(maxp.bytes()).is_some_and(|maxp| {
+    sfnt::parse_maxp_glyph_count(maxp.bytes()).is_some_and(|maxp| {
         cluster::cmap_may_cover_with_os2(
             cmap.bytes(),
             os2,
-            maxp.number_of_glyphs.get(),
+            maxp.get(),
             request.text,
             request.rtl,
             request.require_exact_variation,

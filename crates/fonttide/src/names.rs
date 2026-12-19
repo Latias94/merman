@@ -6,7 +6,7 @@ use crate::budget::{ResourceKind, check_limit};
 use crate::control::{Checkpoint, Stage};
 use crate::error::Error;
 use crate::face::{FamilyNameKind, LocalizedFamilyName};
-use ttf_parser::name_id;
+use crate::sfnt::name_id;
 
 mod language_tags;
 #[cfg(test)]

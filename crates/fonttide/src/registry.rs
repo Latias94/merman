@@ -870,7 +870,7 @@ impl<'a> CandidateRequest<'a> {
     fn supports_parsed<'font>(
         &self,
         classification: &crate::FontClassification,
-        parse: impl FnOnce() -> Option<ttf_parser::Face<'font>>,
+        parse: impl FnOnce() -> Option<crate::sfnt::ParsedFace<'font>>,
     ) -> bool {
         #[cfg(not(feature = "cluster-fallback"))]
         {
@@ -888,7 +888,7 @@ impl<'a> CandidateRequest<'a> {
                 return true;
             }
             parse().is_some_and(|face| {
-                let table = |tag| face.raw_face().table(ttf_parser::Tag::from_bytes(tag));
+                let table = |tag| face.table(tag);
                 if self.implicit
                     && !crate::coverage::allows_font_tables(
                         table(b"head").unwrap_or_default(),

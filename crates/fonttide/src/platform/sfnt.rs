@@ -168,7 +168,8 @@ fn head_table_checksum(data: &[u8]) -> u32 {
 mod tests {
     use std::path::Path;
 
-    use ttf_parser::{Face, GlyphId, RawFace, Tag};
+    use crate::sfnt::{ParsedFace as Face, RawFace, Tag, fonts_in_collection};
+    use read_fonts::TableProvider;
 
     use crate::budget::{FontByteBudget, LimitExceeded, ResourceKind};
     use crate::control::{Abort, CancellationToken, CheckpointFn, NoopCheckpoint, Stage};
@@ -183,9 +184,15 @@ mod tests {
 
     fn face_tables(bytes: &[u8], index: u32) -> Vec<(u32, &[u8])> {
         let face = RawFace::parse(bytes, index).unwrap();
-        face.table_records
-            .into_iter()
-            .map(|record| (record.tag.0, face.table(record.tag).unwrap()))
+        face.table_records()
+            .iter()
+            .map(|record| {
+                let tag = record.tag();
+                (
+                    u32::from_be_bytes(tag.to_be_bytes()),
+                    face.table_by_tag(tag).unwrap(),
+                )
+            })
             .collect()
     }
 
@@ -196,6 +203,7 @@ mod tests {
         let ttc = collection(&[regular.clone(), bold]);
         for (source, index, glyph) in [(regular.as_slice(), 0, 1), (ttc.as_slice(), 1, 2)] {
             let original = Face::parse(source, index).unwrap();
+            let original_rf = read_fonts::FontRef::from_index(source, index).unwrap();
             let tables = face_tables(source, index);
             let bytes = from_tables(
                 tables.iter().copied(),
@@ -204,31 +212,36 @@ mod tests {
                 Path::new("selected-face"),
             )
             .unwrap();
-            assert_eq!(ttf_parser::fonts_in_collection(&bytes), None);
+            assert_eq!(fonts_in_collection(&bytes), None);
             assert!(Face::parse(&bytes, 1).is_err());
             let rebuilt = Face::parse(&bytes, 0).unwrap();
+            let rebuilt_rf = read_fonts::FontRef::from_index(&bytes, 0).unwrap();
             assert_eq!(rebuilt.number_of_glyphs(), original.number_of_glyphs());
-            assert_eq!(rebuilt.units_per_em(), original.units_per_em());
-            assert_eq!(rebuilt.ascender(), original.ascender());
-            assert_eq!(rebuilt.descender(), original.descender());
+            assert_eq!(
+                rebuilt_rf.head().unwrap().units_per_em(),
+                original_rf.head().unwrap().units_per_em()
+            );
+            assert_eq!(
+                rebuilt_rf.hhea().unwrap().ascender(),
+                original_rf.hhea().unwrap().ascender()
+            );
+            assert_eq!(
+                rebuilt_rf.hhea().unwrap().descender(),
+                original_rf.hhea().unwrap().descender()
+            );
             assert_eq!(rebuilt.weight(), original.weight());
-            let glyph = GlyphId(glyph);
             assert_eq!(rebuilt.glyph_index('A'), Some(glyph));
             assert_eq!(
                 rebuilt.glyph_hor_advance(glyph),
                 original.glyph_hor_advance(glyph)
             );
-            assert_eq!(
-                rebuilt.glyph_bounding_box(glyph),
-                original.glyph_bounding_box(glyph)
-            );
 
-            assert_eq!(
-                usize::from(rebuilt.raw_face().table_records.len()),
-                tables.len()
-            );
+            let rebuilt_raw = rebuilt.raw_face().unwrap();
+            assert_eq!(rebuilt_raw.table_records().len(), tables.len());
             for (tag, expected) in tables {
-                let actual = rebuilt.raw_face().table(Tag(tag)).unwrap();
+                let actual = rebuilt_raw
+                    .table_by_tag(Tag::from_be_bytes(tag.to_be_bytes()))
+                    .unwrap();
                 if tag == u32::from_be_bytes(*b"head") {
                     assert_eq!(&actual[..8], &expected[..8]);
                     assert_eq!(&actual[12..], &expected[12..]);
@@ -362,9 +375,9 @@ mod tests {
         let rebuilt = from_tables(tables, budget(unsigned.len()), &NoopCheckpoint, path).unwrap();
         assert_eq!(rebuilt, unsigned);
         let face = RawFace::parse(&rebuilt, 0).unwrap();
-        assert!(face.table(Tag(DSIG)).is_none());
+        assert!(face.table(&DSIG.to_be_bytes()).is_none());
         for (tag, bytes) in extras {
-            assert_eq!(face.table(Tag(tag)), Some(bytes));
+            assert_eq!(face.table(&tag.to_be_bytes()), Some(bytes));
         }
     }
 

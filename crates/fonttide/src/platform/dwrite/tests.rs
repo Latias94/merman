@@ -12,6 +12,7 @@ use crate::face::{
 use crate::platform::{FamilyQuery, FontCandidate, PlatformCatalog, PlatformFace};
 use crate::query::{ClusterQuery, FontQuery, GlyphFallback, MatchSource};
 use crate::registry::FontRegistry;
+use crate::sfnt::{FvarTable, ParsedFace as Face, RawFace};
 use crate::test_font::{TempDir, collection, font, names, put_u16, sfnt, tables};
 use sha2::{Digest, Sha256};
 use std::{
@@ -21,7 +22,6 @@ use std::{
     ptr, slice,
     sync::Arc,
 };
-use ttf_parser::{Face, RawFace, Tag, fvar};
 use windows::Win32::Foundation::{
     DWRITE_E_FILEFORMAT, DWRITE_E_NOFONT, DWRITE_E_UNSUPPORTEDOPERATION, E_NOINTERFACE, E_NOTIMPL,
     E_POINTER,
@@ -60,7 +60,7 @@ fn coordinate(axis: DWRITE_FONT_AXIS_TAG, value: f32) -> DWRITE_FONT_AXIS_VALUE 
 #[test]
 fn variation_values_keep_only_physical_finite_axes() {
     let bytes = fvar_table(&[(*b"wght", [100, 400, 900])]);
-    let table = fvar::Table::parse(&bytes).unwrap();
+    let table = FvarTable::parse(&bytes).unwrap();
     let synthetic = coordinate(DWRITE_FONT_AXIS_TAG_WIDTH, 100.0);
     let weight = |value| coordinate(DWRITE_FONT_AXIS_TAG_WEIGHT, value);
     for (requested, axis_matched, expected) in [
@@ -92,7 +92,7 @@ fn variation_values_keep_only_physical_finite_axes() {
 fn variation_values_use_fixed_axis_defaults_and_reject_duplicate_tags() {
     let weight = coordinate(DWRITE_FONT_AXIS_TAG_WEIGHT, 625.0);
     let bytes = fvar_table(&[(*b"wght", [100, 400, 900]), (*b"wdth", [100; 3])]);
-    let table = fvar::Table::parse(&bytes).unwrap();
+    let table = FvarTable::parse(&bytes).unwrap();
     assert_eq!(
         physical_variations(table, Some(&mut [weight]), true).unwrap(),
         [
@@ -108,7 +108,7 @@ fn variation_values_use_fixed_axis_defaults_and_reject_duplicate_tags() {
     );
 
     let bytes = fvar_table(&[(*b"wght", [100, 400, 900]); 2]);
-    let table = fvar::Table::parse(&bytes).unwrap();
+    let table = FvarTable::parse(&bytes).unwrap();
     assert!(physical_variations(table, Some(&mut [weight]), true).is_none());
     assert!(physical_variations(table, None, false).is_none());
 }
@@ -336,15 +336,13 @@ fn check_file_identity(path: &Path, face: &PlatformFace) {
     );
     let mut digest = Sha256::new();
     for (tag, expected_len) in identity.metric_tables() {
-        let bytes = raw.table(Tag::from_bytes(tag));
+        let bytes = raw.table(tag);
         assert_eq!(expected_len, bytes.map(<[u8]>::len), "{tag:?}");
         digest.update(bytes.unwrap_or_default());
     }
     let metrics: [u8; 32] = digest.finalize().into();
     assert_eq!(identity.metrics_digest, metrics);
-    let fvar: Option<[u8; 32]> = raw
-        .table(Tag::from_bytes(b"fvar"))
-        .map(|table| Sha256::digest(table).into());
+    let fvar: Option<[u8; 32]> = raw.table(b"fvar").map(|table| Sha256::digest(table).into());
     assert_eq!(face.fvar_digest, fvar);
 }
 
@@ -603,11 +601,11 @@ fn admission_rejects_same_stamp_replacements_with_changed_metrics() {
 
     let raw = RawFace::parse(&original, 0).unwrap();
     let tables: Vec<_> = raw
-        .table_records
-        .into_iter()
+        .table_records()
+        .iter()
         .map(|record| {
-            let tag = record.tag.to_bytes();
-            let mut bytes = raw.table(record.tag).unwrap().to_vec();
+            let tag = record.tag().to_be_bytes();
+            let mut bytes = raw.table(&tag).unwrap().to_vec();
             if &tag == b"hmtx" {
                 bytes[0] ^= 1;
             }

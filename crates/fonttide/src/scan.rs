@@ -221,8 +221,8 @@ impl ScannedFace {
     }
 
     pub(crate) fn covers_scalar(&self, character: char) -> bool {
-        ttf_parser::cmap::Table::parse(&self.cmap).is_some_and(|table| {
-            crate::coverage::cmap_covers_character(table, self.glyph_count, character)
+        crate::sfnt::parse_cmap(&self.cmap).is_some_and(|table| {
+            crate::coverage::cmap_covers_character(&table, self.glyph_count, character)
         })
     }
 }
@@ -551,8 +551,8 @@ pub(crate) fn apply_probed_file_summary(
 impl Scan<'_> {
     fn metadata(
         &self,
-        raw: &ttf_parser::RawFace<'_>,
-        face: Option<&ttf_parser::Face<'_>>,
+        raw: &crate::sfnt::RawFace<'_>,
+        face: Option<&crate::sfnt::ParsedFace<'_>>,
         stage: Stage,
     ) -> Result<Option<FaceMetadata>, Error> {
         let used = self.stats.metadata_bytes;
@@ -778,11 +778,11 @@ impl Scan<'_> {
         let mut local_published: HashSet<DescriptorDigest> = HashSet::new();
         for index in 0..count {
             self.control.check(Stage::Discovery)?;
-            let parsed = ttf_parser::Face::parse(bytes, index).ok();
+            let parsed = crate::sfnt::ParsedFace::parse(bytes, index).ok();
             let raw;
-            let raw = if let Some(face) = &parsed {
-                face.raw_face()
-            } else if let Ok(tables) = ttf_parser::RawFace::parse(bytes, index) {
+            let raw = if let Some(raw_face) = parsed.as_ref().and_then(|face| face.raw_face()) {
+                raw_face
+            } else if let Ok(tables) = crate::sfnt::RawFace::parse(bytes, index) {
                 raw = tables;
                 &raw
             } else {
@@ -831,7 +831,7 @@ impl Scan<'_> {
                 .saturating_add(size_of::<FaceMetadata>())
                 .saturating_add(metadata.heap_bytes());
             let extra_post_script_names = raw
-                .table(ttf_parser::Tag::from_bytes(b"name"))
+                .table(b"name")
                 .and_then(crate::names::Records::parse)
                 .map(|records| {
                     records.extra_post_script_names(
@@ -854,10 +854,10 @@ impl Scan<'_> {
                 cmap: Arc::from(cmap),
                 glyph_count: parsed
                     .as_ref()
-                    .map_or(0, ttf_parser::Face::number_of_glyphs),
+                    .map_or(0, crate::sfnt::ParsedFace::number_of_glyphs),
                 #[cfg(feature = "cluster-fallback")]
                 os2: raw
-                    .table(ttf_parser::Tag::from_bytes(b"OS/2"))
+                    .table(b"OS/2")
                     .and_then(|table| table.first_chunk::<78>())
                     .copied(),
             };
@@ -1217,20 +1217,16 @@ impl Scan<'_> {
                 hhea.as_ref().map(|(_, b)| b.as_slice()),
                 maxp.as_ref().map(|(_, b)| b.as_slice()),
             ) {
-                (Some(head), Some(hhea), Some(maxp)) => {
-                    ttf_parser::Face::from_raw_tables(ttf_parser::RawFaceTables {
-                        head,
-                        hhea,
-                        maxp,
-                        hmtx: hmtx.as_ref().map(|(_, b)| b.as_slice()),
-                        cmap: cmap_loaded,
-                        name: name.as_ref().map(|(_, b)| b.as_slice()),
-                        os2: os2.as_ref().map(|(_, b)| b.as_slice()),
-                        post: post.as_ref().map(|(_, b)| b.as_slice()),
-                        ..Default::default()
-                    })
-                    .ok()
-                }
+                (Some(head), Some(hhea), Some(maxp)) => crate::sfnt::ParsedFace::from_raw_tables(
+                    head,
+                    hhea,
+                    maxp,
+                    hmtx.as_ref().map(|(_, b)| b.as_slice()),
+                    cmap_loaded,
+                    os2.as_ref().map(|(_, b)| b.as_slice()),
+                    post.as_ref().map(|(_, b)| b.as_slice()),
+                )
+                .ok(),
                 _ => None,
             };
             // Bound transient metadata parsing cumulatively within this file (independent of
@@ -1301,7 +1297,7 @@ impl Scan<'_> {
             pending_metadata_bytes = meta_used;
             let glyph_count = parsed
                 .as_ref()
-                .map_or(0, ttf_parser::Face::number_of_glyphs);
+                .map_or(0, crate::sfnt::ParsedFace::number_of_glyphs);
             let has_parsed = parsed.is_some();
             let (cmap, cmap_exceeded) = if has_parsed {
                 match probed_cmap {

@@ -42,7 +42,7 @@ mod font_selection;
         all(feature = "system-fonts", not(target_family = "wasm"))
     ))
 ))]
-use {ttf_parser as _, unicase as _};
+use {read_fonts as _, unicase as _};
 
 #[cfg(any(
     feature = "native-fonts",

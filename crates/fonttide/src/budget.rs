@@ -219,10 +219,10 @@ pub(crate) fn checked_cmap_bytes(
         table.len(),
         limits.max_system_cmap_table_bytes,
     )?;
-    if let Some(parsed) = ttf_parser::cmap::Table::parse(table) {
+    if let Some(subtable_count) = crate::sfnt::cmap_subtable_count(table) {
         check_limit(
             ResourceKind::SystemCmapSubtables,
-            usize::from(parsed.subtables.len()),
+            subtable_count,
             limits.max_system_cmap_subtables,
         )?;
     }

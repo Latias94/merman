@@ -10,7 +10,7 @@ use std::ffi::{CStr, c_char};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use ttf_parser::{fvar, name_id};
+use crate::sfnt::{self, FvarTable, name_id};
 use unicase::UniCase;
 
 use crate::budget::{FontLimits, ResourceKind, check_limit};
@@ -1009,22 +1009,19 @@ fn probe_android_face_in_file(
         Err(error) if is_skippable_android_probe_error(&error) => None,
         Err(error) => return Err(error),
     };
-    let os2 = os2_bytes.and_then(|bytes| {
-        ttf_parser::os2::Table::parse(&bytes)
-            .map(|table| (table.weight(), table.width(), table.style()))
-    });
+    let os2 = os2_bytes.and_then(|bytes| sfnt::parse_os2(&bytes));
     let (weight, stretch, style) = match os2 {
-        Some((w, width, s)) => (
+        Some(os2) => (
             if entry.weight.0 != 0 {
                 entry.weight
             } else {
-                Weight(w.to_number())
+                os2.weight
             },
-            width.into(),
+            os2.width,
             if entry.style != Style::Normal {
                 entry.style
             } else {
-                s.into()
+                os2.style
             },
         ),
         None => (entry.weight, Stretch::Normal, entry.style),
@@ -1036,7 +1033,7 @@ fn probe_android_face_in_file(
     };
     let variation_axes = fvar_bytes
         .as_deref()
-        .and_then(fvar::Table::parse)
+        .and_then(FvarTable::parse)
         .map(crate::face::parse_fvar_table_axes)
         .unwrap_or_default();
     let face = IndexedAndroidFace {

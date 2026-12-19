@@ -1,6 +1,6 @@
 //! Renders Mermaid with measurements from an installed monospace font.
 //!
-//! The example selects a system monospace face, shapes every candidate string with Rustybuzz, and
+//! The example selects a system monospace face, shapes every candidate string with HarfRust, and
 //! emits the same family in the SVG. The SVG consumer must have that font installed too.
 
 use std::collections::HashMap;
@@ -23,21 +23,19 @@ flowchart TD
 "#;
 
 struct ShapedTextWidth {
-    font_data: Arc<[u8]>,
-    face_index: u32,
+    font: harfrust::Font,
     cache: Mutex<HashMap<String, f64>>,
 }
 
 impl ShapedTextWidth {
     fn new(font_data: Arc<[u8]>, face_index: u32) -> Result<Self, &'static str> {
-        let face = rustybuzz::Face::from_slice(&font_data, face_index)
+        let font = harfrust::Font::new(font_data.to_vec(), face_index)
             .ok_or("failed to parse selected font")?;
-        if face.units_per_em() == 0 {
+        if font.units_per_em() == 0 {
             return Err("selected font has zero units per em");
         }
         Ok(Self {
-            font_data,
-            face_index,
+            font,
             cache: Mutex::new(HashMap::new()),
         })
     }
@@ -60,13 +58,17 @@ impl ShapedTextWidth {
     }
 
     fn shape_advance_em(&self, text: &str) -> f64 {
-        let face = rustybuzz::Face::from_slice(&self.font_data, self.face_index)
-            .expect("font face was validated during construction");
-        let units_per_em = face.units_per_em();
-        let mut buffer = rustybuzz::UnicodeBuffer::new();
+        let units_per_em = self.font.units_per_em();
+        let mut buffer = harfrust::Buffer::new();
         buffer.push_str(text);
-        let shaped = rustybuzz::shape(&face, &[], buffer);
-        let advance = shaped
+        buffer.guess_segment_properties();
+        harfrust::shape(
+            &harfrust::ShaperFont::new(&self.font),
+            &mut buffer,
+            harfrust::ShapeOptions::new(),
+        )
+        .expect("font face was validated during construction");
+        let advance = buffer
             .glyph_positions()
             .iter()
             .map(|glyph| i64::from(glyph.x_advance))

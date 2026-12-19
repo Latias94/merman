@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.0
+
+- **Replace `ttf-parser` with internal `read-fonts` OpenType parsing (`RUSTSEC-2026-0192`):** Remove `ttf-parser` completely across all feature combinations (`--no-default-features` through `--all-features`) and parse SFNT directories, `head`, `hhea`, `maxp`, `OS/2`, `post`, `cmap`, `hmtx`, `fvar`, and `name` tables internally via `read-fonts` without exposing third-party parser types in `fonttide`'s public API.
+- **Breaking API notes (`0.3.x` -> `0.4.0`):** Removed `From<ttf_parser::Width>`, `From<ttf_parser::Style>`, `coverage::covers_character`, and `coverage::classify` from the public surface; use the parser-agnostic `coverage::covers_bytes(bytes, face_index, character)` and `coverage::classify_bytes(bytes, face_index)` helpers (or `coverage::covers_scalar(&ResolvedFace, character)`) instead.
+
 ## 0.3.3
 
 - **WASI single-threaded reactor compatibility (`poll_oneoff` removal):** Avoid compiling `std::sync::Condvar::wait_timeout` in `OperationLock` on single-threaded `wasm` targets (`all(target_family = "wasm", not(target_feature = "atomics"))`), eliminating the unintended `wasi_snapshot_preview1.poll_oneoff` import introduced in `0.3.1` while keeping re-entrancy rejection and native/multi-threaded cooperative cancellation intact.

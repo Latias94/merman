@@ -1,8 +1,8 @@
 //! Conservative cluster coverage using cmap and an isolated shaping probe.
 
+use crate::sfnt::ParsedFace as Face;
 use harfrust::unicode::{Decomposed, decompose};
 use harfrust::{Buffer, Direction, Feature, Script, ShapeOptions, ShaperFont, Tag};
-use ttf_parser::Face;
 use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 
@@ -284,22 +284,18 @@ pub(crate) fn variation_match_for_face(
         return None;
     }
     let parsed = face.parser_face()?;
-    let cmap = parsed
-        .raw_face()
-        .table(ttf_parser::Tag::from_bytes(b"cmap"))?;
-    let os2 = parsed
-        .raw_face()
-        .table(ttf_parser::Tag::from_bytes(b"OS/2"));
+    let cmap = parsed.table(b"cmap")?;
+    let os2 = parsed.table(b"OS/2");
     PlatformCmap::parse_with_os2(cmap, os2, parsed.number_of_glyphs())
         .and_then(|cmap| cmap.cluster_variation_match(request.text, request.rtl))
 }
 
 /// Check whether a cluster has enough coverage to try shaping with this face.
 pub(crate) fn may_shape(face: Face<'_>, request: GlyphFallback<'_>) -> bool {
-    let Some(cmap) = face.raw_face().table(ttf_parser::Tag::from_bytes(b"cmap")) else {
+    let Some(cmap) = face.table(b"cmap") else {
         return false;
     };
-    let os2 = face.raw_face().table(ttf_parser::Tag::from_bytes(b"OS/2"));
+    let os2 = face.table(b"OS/2");
     if !cmap_may_cover_with_os2(
         cmap,
         os2,
@@ -316,11 +312,7 @@ pub(crate) fn may_shape(face: Face<'_>, request: GlyphFallback<'_>) -> bool {
     let tables: Vec<_> = [b"head", b"maxp", b"cmap", b"OS/2"]
         .into_iter()
         .chain(SHAPING_TABLES)
-        .filter_map(|tag| {
-            face.raw_face()
-                .table(ttf_parser::Tag::from_bytes(tag))
-                .map(|table| (tag, table))
-        })
+        .filter_map(|tag| face.table(tag).map(|table| (tag, table)))
         .collect();
     may_shape_after_cmap(request, &tables)
 }
