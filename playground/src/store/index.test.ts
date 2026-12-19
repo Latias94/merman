@@ -22,6 +22,38 @@ test("defaults to Parity and changes the SVG producer independently of the pipel
   assert.equal(useAppStore.getState().svgProfile, "parity");
 });
 
+test("legacy snapshots reset version and Shoal overrides instead of inheriting local settings", () => {
+  const store = useAppStore.getState();
+  const { compatibility, preferShoal, ...legacy } = DEFAULT_WORKSPACE_SNAPSHOT;
+  assert.equal(compatibility, "mermaid-13");
+  assert.equal(preferShoal, "auto");
+  store.setCompatibility("mermaid-12");
+  store.setPreferShoal("on");
+  assert.deepEqual(selectWorkspaceSnapshot(useAppStore.getState()), {
+    ...legacy, compatibility: "mermaid-12", preferShoal: "on",
+  });
+  store.applyWorkspaceSnapshot(legacy);
+  assert.deepEqual(selectWorkspaceSnapshot(useAppStore.getState()), DEFAULT_WORKSPACE_SNAPSHOT);
+});
+
+test("Compare applies each preset in one transition and preserves other workspace settings", () => {
+  const store = useAppStore.getState();
+  const snapshot = { ...DEFAULT_WORKSPACE_SNAPSHOT, mermaidConfig: '{"layout":"elk"}', svgPipeline: "readable" as const };
+  store.applyWorkspaceSnapshot({ ...snapshot, svgProfile: "auto", preferShoal: "off" });
+  const changes: WorkspaceSnapshot[] = [];
+  const unsubscribe = useAppStore.subscribe((state) => changes.push(selectWorkspaceSnapshot(state)));
+  store.applyComparePreset("mermaid-12");
+  store.setPreferShoal("on");
+  store.applyComparePreset("mermaid-13");
+  unsubscribe();
+  assert.deepEqual(changes, [
+    { ...snapshot, compatibility: "mermaid-12", svgProfile: "parity" },
+    { ...snapshot, compatibility: "mermaid-12", svgProfile: "parity", preferShoal: "on" },
+    { ...snapshot, svgProfile: "auto" },
+  ]);
+  store.applyWorkspaceSnapshot(DEFAULT_WORKSPACE_SNAPSHOT);
+});
+
 test("native theme selection clears its legacy host base", () => {
   useAppStore.setState({
     diagramTheme: "forest",
@@ -59,6 +91,8 @@ test("applies one complete workspace snapshot with one coherent notification", (
     themePresetId: "future-theme",
     themeDocumentJson: null,
     svgPipeline: "readable",
+    compatibility: "mermaid-12",
+    preferShoal: "on",
     svgProfile: "auto",
     textMeasurementMode: "headless",
     diagramFont: "arial",
@@ -123,6 +157,8 @@ test("applies startup workspace, view preferences, and warning in one store tran
       themePresetId: "future-theme",
       themeDocumentJson: null,
       svgPipeline: "readable",
+      compatibility: "mermaid-12",
+      preferShoal: "off",
       svgProfile: "auto",
       textMeasurementMode: "headless",
     },

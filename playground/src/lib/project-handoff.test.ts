@@ -131,6 +131,7 @@ test("diagram handoff requires the current render and freezes its capture agains
   for (const edit of [
     { code: "flowchart LR\nC --> D" }, { mermaidConfig: "{}" }, { themeAppearance: "light" as const },
     { themeDocumentJson: `${raw}\n` }, { svgPipeline: "parity" as const },
+    { compatibility: "mermaid-12" as const }, { preferShoal: "off" as const },
   ]) {
     const next = { ...workspace, ...edit };
     assert.equal(projectHandoffMatchesWorkspace(snapshot, next), false);

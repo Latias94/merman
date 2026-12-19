@@ -120,6 +120,35 @@ const EMPTY_DIAGNOSTICS: Record<DiagnosticKey, DiagnosticArtifact> = {
   layout: { json: null, error: null, errorDetail: null, elapsedMs: null },
 };
 
+function CompareSettings({ styled }: { styled: boolean }) {
+  const { t } = useTranslation();
+  const compatibility = useAppStore((state) => state.compatibility);
+  const preferShoal = useAppStore((state) => state.preferShoal);
+  const applyComparePreset = useAppStore((state) => state.applyComparePreset);
+  const isMermaid13 = compatibility === "mermaid-13";
+  const shoalLabel = preferShoal === "auto" ? compatibility : preferShoal;
+  return (
+    <div className="shrink-0 space-y-1 border-b bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className={cn("font-medium", isMermaid13 && "text-foreground")}>
+          {t("preview.compareEngines", {
+            mode: t(`compatibility.${compatibility}`),
+            shoal: t(`preview.shoal.${shoalLabel}`),
+            version: MERMAID_JS_VERSION,
+          })}
+        </span>
+        <Button type="button" size="sm" variant="link" className="h-auto min-h-6 px-0 py-0.5 text-xs"
+          onClick={() => applyComparePreset(isMermaid13 ? "mermaid-12" : "mermaid-13")}>
+          {t(isMermaid13 ? "preview.useParity" : "preview.restoreDefaults")}
+        </Button>
+      </div>
+      <p data-testid="compare-input-description">
+        {t(styled ? "workbench.tools.compareStyled" : "workbench.tools.compareInput")}
+      </p>
+    </div>
+  );
+}
+
 export function Preview({ active = true, className }: PreviewProps) {
   const { t } = useTranslation();
   const resolvedTheme = useAppStore((state) => state.resolvedTheme);
@@ -530,11 +559,9 @@ export function Preview({ active = true, className }: PreviewProps) {
     <div className={cn("flex flex-col h-full", className)}>
       {renderTabBar(toolbarActions)}
       {canvasMode && <ThemeRenderStatus />}
-      {previewMode === "compare" && <p data-testid="compare-input-description"
-        className="shrink-0 border-b bg-muted/20 px-3 py-2 text-xs leading-relaxed text-muted-foreground">
-        {t(visibleBatch?.merman.status === "success" && visibleBatch.merman.metadata?.theme_outcome?.mode === "merman_native"
-          ? "workbench.tools.compareStyled" : "workbench.tools.compareInput")}
-      </p>}
+      {previewMode === "compare" && <CompareSettings styled={
+        visibleBatch?.merman.status === "success" && visibleBatch.merman.metadata?.theme_outcome?.mode === "merman_native"
+      } />}
 
       <div
         id="preview-mode-panel"

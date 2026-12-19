@@ -24,6 +24,8 @@ const WORKSPACE: WorkspaceSnapshot = {
   diagramFont: "arial",
   themePresetId: "future-theme",
   themeDocumentJson: null,
+  compatibility: "mermaid-12",
+  preferShoal: "off",
   svgPipeline: "readable",
   svgProfile: "auto",
   textMeasurementMode: "headless",
@@ -73,6 +75,8 @@ test("round-trips pane, editor, Preview mode, presentation, and SVG Bounds witho
     warning: null,
   });
   for (const key of [
+    "compatibility",
+    "preferShoal",
     "renderViewportMode",
     "hostWidth",
     "hostHeight",
@@ -166,6 +170,18 @@ test("hydrates workspace and current view through one pre-mount apply call", () 
       warning: null,
     },
   ]);
+});
+
+test("a pre-v0.13 Compare link restores current version defaults from the workspace hash", () => {
+  const { compatibility: _compatibility, preferShoal: _preferShoal, ...legacy } = WORKSPACE;
+  const location = new URL(createIssueShareUrl(legacy, VIEW, { origin: "https://example.test", pathname: "/" }));
+  const applied: StartupShareHydration[] = [];
+  hydrateStartupShareLocation(location, (hydration) => applied.push(hydration));
+  assert.deepEqual(applied, [{
+    workspace: { ...legacy, compatibility: "mermaid-13", preferShoal: "auto" },
+    view: VIEW,
+    warning: null,
+  }]);
 });
 
 test("hydrates a legacy Host issue link canonically without an avoidable warning", () => {

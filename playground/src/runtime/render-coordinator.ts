@@ -485,7 +485,9 @@ export function createRenderCoordinator({
     const identityChanged = currentInput?.documentRevision !== input.documentRevision ||
       currentInput?.facade !== input.facade;
     const previous = currentInput?.workspace;
-    if (identityChanged || currentInput?.shoalPreviewWidth !== shoalPreviewWidth) shoalPreview = null;
+    const layoutChanged = previous?.compatibility !== input.workspace.compatibility ||
+      previous.preferShoal !== input.workspace.preferShoal;
+    if (identityChanged || layoutChanged || currentInput?.shoalPreviewWidth !== shoalPreviewWidth) shoalPreview = null;
     currentInput = { ...input, shoalPreviewWidth };
     if (!enabled) {
       markCompletedInputStale();
@@ -777,6 +779,8 @@ function sameScheduledOperationInput(
     left.workspace.themeDocumentJson === right.workspace.themeDocumentJson &&
     (left.workspace.themeAppearance ?? "default") === (right.workspace.themeAppearance ?? "default") &&
     sameScheduledAppearance(left, right) &&
+    left.workspace.compatibility === right.workspace.compatibility &&
+    left.workspace.preferShoal === right.workspace.preferShoal &&
     left.workspace.svgPipeline === right.workspace.svgPipeline &&
     left.workspace.svgProfile === right.workspace.svgProfile &&
     left.workspace.textMeasurementMode ===

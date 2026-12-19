@@ -58,6 +58,8 @@ export function ThemeBrowserPreview({ facade, presetId, appearance }: {
       config: workspace.mermaidConfig,
       diagramFont: workspace.diagramFont,
       textMeasurementMode: workspace.textMeasurementMode,
+      compatibility: workspace.compatibility,
+      preferShoal: workspace.preferShoal,
       svgPipeline: workspace.svgPipeline,
       svgProfile: workspace.svgProfile,
     };
@@ -68,6 +70,8 @@ export function ThemeBrowserPreview({ facade, presetId, appearance }: {
       const input = configuredMermanOperationInput(settings.source, "auto", settings.config, {
         diagramFont: settings.diagramFont,
         textMeasurementMode: settings.textMeasurementMode,
+        compatibility: settings.compatibility,
+        preferShoal: settings.preferShoal,
         svgPipeline: settings.svgPipeline,
         svgProfile: settings.svgProfile,
         layoutEnvironment: captureRenderViewport().layoutEnvironment,
