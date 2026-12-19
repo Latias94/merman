@@ -121,7 +121,8 @@ test("the Playground selects Shoal from frontmatter or the workspace configurati
     { sourceLayout: null, config: '{ "layout": "shoal" }', label: "Workspace Shoal", fit: true },
     { sourceLayout: "dagre", config: null, label: "Frontmatter Dagre override", fit: false },
     { sourceLayout: "shoal", config: '{ "layout": "dagre" }', label: "Frontmatter Shoal override", fit: true },
-    { sourceLayout: null, config: "{}", label: "Default Dagre", fit: false },
+    { sourceLayout: null, config: '{ "layout": "dagre" }', label: "Workspace Dagre", fit: false },
+    { sourceLayout: null, config: "{}", label: "Default Mermaid 13 Shoal", fit: true },
   ]) {
     if (example.config !== null) {
       await replaceMermaidConfig(page, example.config);
