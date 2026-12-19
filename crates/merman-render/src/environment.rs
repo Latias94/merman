@@ -458,9 +458,54 @@ impl RenderSession {
     }
 
     #[cfg(any(
-        feature = "svg-runtime",
-        feature = "lean-flowchart",
-        feature = "lean-sequence"
+        feature = "parity-svg",
+        feature = "diagram-agentflow",
+        all(feature = "diagram-architecture", feature = "layout-shoal-flat"),
+        feature = "diagram-block",
+        feature = "diagram-c4",
+        feature = "diagram-class",
+        feature = "diagram-er",
+        feature = "diagram-flowchart",
+        feature = "diagram-gantt",
+        feature = "diagram-journey",
+        feature = "diagram-pie",
+        feature = "diagram-requirement",
+        feature = "diagram-sankey",
+        feature = "diagram-sequence",
+        feature = "diagram-state",
+        feature = "diagram-swimlane",
+        feature = "diagram-treemap",
+        feature = "diagram-usecase",
+        feature = "diagram-venn",
+        feature = "diagram-xychart",
+        feature = "diagram-zenuml",
+        all(
+            feature = "native-compact",
+            any(
+                feature = "diagram-cynefin",
+                feature = "diagram-event-modeling",
+                feature = "diagram-git-graph",
+                feature = "diagram-info",
+                feature = "diagram-ishikawa",
+                feature = "diagram-json",
+                feature = "diagram-kanban",
+                feature = "diagram-mindmap",
+                feature = "diagram-packet",
+                feature = "diagram-quadrant-chart",
+                feature = "diagram-radar",
+                feature = "diagram-railroad",
+                feature = "diagram-timeline",
+                feature = "diagram-tree-view",
+                feature = "diagram-wardley"
+            )
+        ),
+        all(
+            any(feature = "lean-draw-list", feature = "lean-compact-svg"),
+            any(
+                feature = "lean-sequence",
+                all(feature = "lean-flowchart", feature = "layout-shoal-flat")
+            )
+        )
     ))]
     pub(crate) fn canvas_background(&self) -> Option<crate::theme::Color> {
         self.canvas_background
