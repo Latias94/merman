@@ -56,6 +56,7 @@ pub(crate) struct PreparedSingleRender {
 
 #[cfg(feature = "ascii")]
 pub(super) struct PreparedTextRender {
+    pub(super) explain_label: Option<String>,
     pub(super) destination: ResolvedDestination,
     pub(super) renderer: Box<merman::Renderer>,
     pub(super) request: merman::AsciiRequest,
@@ -75,6 +76,7 @@ pub(super) enum PreparedSingleOutput {
 
 #[cfg(feature = "svg")]
 pub(crate) struct PreparedGraphicalRender {
+    pub(super) explain_label: Option<String>,
     pub(super) source: PreparedGraphicalSource,
     pub(super) pipeline: SvgPipeline,
     pub(super) implicit_pipeline: bool,
@@ -478,6 +480,7 @@ fn prepare_single(
                 source,
                 control,
                 output: PreparedSingleOutput::Text(Box::new(PreparedTextRender {
+                    explain_label: common.explain_label,
                     destination,
                     renderer: Box::new(renderer),
                     request,
@@ -814,7 +817,8 @@ pub(crate) fn prepare_graphical_output(
             source,
             pipeline,
             implicit_pipeline,
-            cli_layout: common.render.layout_backend.clone(),
+            explain_label: common.explain_label,
+            cli_layout: common.render.layout_backend,
             output,
             admission,
             quiet: common.quiet,
@@ -897,6 +901,7 @@ fn prepare_rustdoc_renderer(
         source: PreparedGraphicalSource::Mermaid(Box::new(renderer)),
         pipeline,
         implicit_pipeline: false,
+        explain_label: None,
         cli_layout: None,
         output: PreparedGraphicalOutput::Svg,
         admission,

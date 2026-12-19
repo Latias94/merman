@@ -1453,12 +1453,20 @@ fn workflow_completions() {
             .collect::<BTreeSet<_>>();
             assert_eq!(format_values, expected_formats);
 
-            assert!(render.contains("--layout"));
-            for flag in ["--prefer-shoal", "--no-prefer-shoal"] {
-                assert!(render.contains(flag));
-                assert!(!mmdc.contains(flag));
+            for command in ["render", "batch", "mmdc"] {
+                if commands.contains(command) {
+                    let options = bash_completion_options(&script, command);
+                    for flag in [
+                        "--layout",
+                        "--prefer-shoal",
+                        "--no-prefer-shoal",
+                        "--compat",
+                        "--explain-layout",
+                    ] {
+                        assert!(options.contains(flag), "{command} missing {flag}");
+                    }
+                }
             }
-            assert!(render.contains("--compat"));
             let layout_capabilities = capabilities.iter().copied().collect();
             assert_eq!(
                 bash_completion_values(&script, "render", "--layout"),

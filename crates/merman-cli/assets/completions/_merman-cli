@@ -314,6 +314,7 @@ unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining 
 '--draw-list-expand-markers[Bake endpoint markers and edge overlays into DrawList paths]' \
 '(--no-prefer-shoal)--prefer-shoal[Prefer Shoal where supported, including with --compat mermaid12. Explicit layouts win]' \
 '--no-prefer-shoal[Use family defaults unless --layout or the diagram selects a layout]' \
+'--explain-layout[Explain the layout backend, its source and SVG profile on stderr for each diagram]' \
 '--svg-outlines[Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis]' \
 '--fast[Compatibility shorthand for the default Auto preference. Explicit --svg-profile takes precedence]' \
 '-q[Suppress non-error log output]' \
@@ -413,6 +414,7 @@ unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining 
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
 '(--no-prefer-shoal)--prefer-shoal[Prefer Shoal where supported, including with --compat mermaid12. Explicit layouts win]' \
 '--no-prefer-shoal[Use family defaults unless --layout or the diagram selects a layout]' \
+'--explain-layout[Explain the layout backend, its source and SVG profile on stderr for each diagram]' \
 '--svg-outlines[Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis]' \
 '--fast[Compatibility shorthand for the default Auto preference. Explicit --svg-profile takes precedence]' \
 '-q[Suppress non-error log output]' \
@@ -538,6 +540,7 @@ unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining 
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
 '--pretty[Pretty-print JSON output]' \
 '--snapshot[Include compatibility semantics, metadata, and the full effective configuration]' \
+'--explain-layout[Explain the layout backend and its source on stderr]' \
 '--suppress-errors[Emit an error diagram instead of failing on parse errors]' \
 '--system-clock[Use the system clock while keeping other runtime sources deterministic]' \
 '--system-timezone[Use the system local timezone while keeping other runtime sources deterministic]' \
@@ -567,6 +570,8 @@ _arguments "${_arguments_options[@]}" : \
 static\:"Generates SVG for fixed markup, emitting only the container palette slots it uses"
 readable\:"Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates"
 resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
+'--layout=[Set an explicit site layout for every diagram, including every chart in batch. Unsupported families fail under Mermaid 13. tidy-tree is Mindmap-only]:BACKEND:(dagre elk shoal cose-bilkent tidy-tree)' \
+'--compat=[Input compatibility policy. Mermaid 12 selects Parity SVG and defaults to no Shoal preference]:POLICY:_default' \
 '--svg-profile=[Choose the producer. Auto (default) tries Compact with compatible defaults, then Parity. Explicit Compact requires compatible input such as classic SVG labels]:SVG_PROFILE:(parity compact auto)' \
 '--native-math-fallback=[Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it]:NATIVE_MATH_FALLBACK:(strict source-text drop)' \
 '-b+[Background color for the selected rendered output. \`mmdc\` defaults to white]:BACKGROUND_COLOR:_default' \
@@ -623,6 +628,9 @@ unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining 
 '*--resource-limit=[Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated]:STABLE_ID=POSITIVE_U64:_default' \
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
 '--svg-outlines[Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis]' \
+'(--no-prefer-shoal)--prefer-shoal[Prefer Shoal where supported, including with --compat mermaid12. Explicit layouts win]' \
+'--no-prefer-shoal[Use family defaults unless --layout or the diagram selects a layout]' \
+'--explain-layout[Explain the layout backend, its source and SVG profile on stderr for each diagram]' \
 '--fast[Compatibility shorthand for the default Auto preference. Explicit --svg-profile takes precedence]' \
 '-f[Scale PDF to fit chart. Accepted for mmdc compatibility]' \
 '--pdfFit[Scale PDF to fit chart. Accepted for mmdc compatibility]' \

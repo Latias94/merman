@@ -170,6 +170,7 @@ pub(super) fn normalize_render(
         )?
     };
     let common = resolve_native_common(
+        &input,
         graphical,
         args.operation,
         runtime_policy,
@@ -302,6 +303,7 @@ pub(super) fn normalize_batch(
         false,
     )?;
     let common = resolve_native_common(
+        &input,
         args.options.graphical,
         args.operation,
         runtime_policy,
@@ -435,22 +437,26 @@ pub(super) fn normalize_mmdc(
         1
     };
     let common = ResolvedRenderCommon {
+        explain_label: args.selection.explain_layout.then(|| input.explain_label()),
         cwd: working_directory(facts)?.to_path_buf(),
         operation_timeout: args.operation.timeout_ms.map(Duration::from_millis),
         parse: resolve_parse_options(parse, Some(theme.as_str().to_owned()), runtime_policy),
         theme: NativeThemeCliArgs::default(),
         render: ResolvedRenderOptions {
-            svg_profile: args.profile.selection(),
             explicit_svg_pipeline: args.svg_pipeline.is_some(),
             native_math_fallback: args
                 .native_math_fallback
                 .map(Into::into)
                 .unwrap_or_default(),
-            ..resolve_render_options(
-                render,
-                #[cfg(feature = "native-fonts")]
-                font_context,
-            )
+            ..resolve_layout_selection(
+                args.selection,
+                args.profile.selection(),
+                resolve_render_options(
+                    render,
+                    #[cfg(feature = "native-fonts")]
+                    font_context,
+                ),
+            )?
         },
         resources,
         mmdc_background: Some(
@@ -967,8 +973,34 @@ fn resolve_mmdc_pdf_fit_width(args: &MmdcArgs) -> Result<Option<f32>, CliError> 
     Ok(Some(width))
 }
 
+#[cfg(feature = "svg")]
+fn resolve_layout_selection(
+    selection: crate::cli::LayoutSelectionArgs,
+    profile: crate::cli::SvgProfileKind,
+    mut render: ResolvedRenderOptions,
+) -> Result<ResolvedRenderOptions, CliError> {
+    use crate::cli::SvgProfileKind;
+
+    render.compatibility_policy = selection.compat.unwrap_or_default();
+    render.svg_profile = if render.compatibility_policy.is_mermaid_12() {
+        if profile == SvgProfileKind::Compact {
+            return Err(CliError::InvalidInput(
+                "--compat mermaid12 cannot be combined with --svg-profile compact".to_owned(),
+            ));
+        }
+        SvgProfileKind::Parity
+    } else {
+        profile
+    };
+    render.layout_backend = selection.layout;
+    render.prefer_shoal =
+        (selection.prefer_shoal || selection.no_prefer_shoal).then_some(selection.prefer_shoal);
+    Ok(render)
+}
+
 #[cfg(any(feature = "svg", feature = "ascii"))]
 fn resolve_native_common(
+    input: &ResolvedInput,
     options: crate::cli::GraphicalRenderCliArgs,
     operation: crate::cli::OperationCliArgs,
     runtime_policy: RuntimePolicy,
@@ -977,14 +1009,7 @@ fn resolve_native_common(
     #[cfg(feature = "native-fonts")] font_context: ResolvedFontContext,
 ) -> Result<ResolvedRenderCommon, CliError> {
     let crate::cli::GraphicalRenderCliArgs {
-        #[cfg(feature = "svg")]
-        layout,
-        #[cfg(feature = "svg")]
-        prefer_shoal,
-        #[cfg(feature = "svg")]
-        no_prefer_shoal,
-        #[cfg(feature = "svg")]
-        compat,
+        selection,
         #[cfg(feature = "svg")]
         profile,
         #[cfg(feature = "svg")]
@@ -1020,36 +1045,25 @@ fn resolve_native_common(
         parse.theme = Some((*id).to_owned());
         parse.theme_precedence = Some(theme.theme_precedence);
     }
-    #[cfg(feature = "svg")]
-    if compat.is_some_and(merman::CompatibilityPolicy::is_mermaid_12)
-        && profile.selection() == crate::cli::SvgProfileKind::Compact
-    {
-        return Err(CliError::InvalidInput(
-            "--compat mermaid12 cannot be combined with --svg-profile compact".to_owned(),
-        ));
-    }
     Ok(ResolvedRenderCommon {
+        explain_label: selection.explain_layout.then(|| input.explain_label()),
         cwd: cwd.to_path_buf(),
         operation_timeout: operation.timeout_ms.map(Duration::from_millis),
         parse,
         theme,
         #[cfg(feature = "svg")]
         render: ResolvedRenderOptions {
-            svg_profile: if compat.is_some_and(merman::CompatibilityPolicy::is_mermaid_12) {
-                crate::cli::SvgProfileKind::Parity
-            } else {
-                profile.selection()
-            },
-            layout_backend: layout,
-            prefer_shoal: (prefer_shoal || no_prefer_shoal).then_some(prefer_shoal),
-            compatibility_policy: compat.unwrap_or_default(),
             explicit_svg_pipeline: svg_pipeline.is_some(),
             native_math_fallback: native_math_fallback.map(Into::into).unwrap_or_default(),
-            ..resolve_render_options(
-                render,
-                #[cfg(feature = "native-fonts")]
-                font_context,
-            )
+            ..resolve_layout_selection(
+                selection,
+                profile.selection(),
+                resolve_render_options(
+                    render,
+                    #[cfg(feature = "native-fonts")]
+                    font_context,
+                ),
+            )?
         },
         resources,
         #[cfg(feature = "svg")]
@@ -1402,7 +1416,9 @@ fn validate_graphical_output_options(
     options: &crate::cli::GraphicalRenderCliArgs,
 ) -> Result<(), CliError> {
     #[cfg(all(feature = "svg", feature = "ascii"))]
-    if format.is_text() && (options.layout.is_some() || options.compat.is_some()) {
+    if format.is_text()
+        && (options.selection.layout.is_some() || options.selection.compat.is_some())
+    {
         return Err(CliError::InvalidInput(
             "--layout and --compat require graphical output".to_owned(),
         ));
@@ -1504,8 +1520,8 @@ fn validate_graphical_output_options(
             ));
         }
         #[cfg(feature = "svg")]
-        if options.prefer_shoal
-            || options.no_prefer_shoal
+        if options.selection.prefer_shoal
+            || options.selection.no_prefer_shoal
             || options.profile.svg_profile.is_some()
             || options.profile.fast
             || options.render.math_renderer.is_some()
@@ -1545,10 +1561,10 @@ fn validate_graphical_output_options(
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 fn validate_raw_svg_options(options: &crate::cli::GraphicalRenderCliArgs) -> Result<(), CliError> {
     if options.parse.suppress_errors
-        || options.layout.is_some()
-        || options.prefer_shoal
-        || options.no_prefer_shoal
-        || options.compat.is_some()
+        || options.selection.layout.is_some()
+        || options.selection.prefer_shoal
+        || options.selection.no_prefer_shoal
+        || options.selection.compat.is_some()
         || options.parse.config_file.is_some()
         || runtime_options_are_configured(&options.parse.runtime)
     {
