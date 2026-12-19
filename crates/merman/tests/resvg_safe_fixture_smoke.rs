@@ -84,9 +84,15 @@ const FALLBACK_OWNER_REPRESENTATIVES: &[(&str, &str)] = &[
     ("requirement", "fixtures/requirement/basic.mmd"),
     ("sequence", "fixtures/sequence/activation_explicit.mmd"),
     ("state", "fixtures/state/basic.mmd"),
+    #[cfg(feature = "rough-svg")]
     (
         "venn",
         "fixtures/venn/upstream_cypress_venn_handdrawn_custom_styles_018.mmd",
+    ),
+    #[cfg(not(feature = "rough-svg"))]
+    (
+        "venn",
+        "fixtures/venn/upstream_docs_venn_text_nodes_and_style_003.mmd",
     ),
 ];
 

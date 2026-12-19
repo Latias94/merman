@@ -367,7 +367,9 @@ fn renderer_from_config(
     }
 
     let legacy = render.compatibility_policy.is_mermaid_12();
-    let prefer_shoal = !legacy && render.layout_backend.is_none() && cfg!(feature = "layout-shoal");
+    let prefer_shoal = render.prefer_shoal.unwrap_or(!legacy)
+        && render.layout_backend.is_none()
+        && cfg!(feature = "layout-shoal");
     let renderer = merman::Renderer::builder()
         .with_prefer_shoal_layout(prefer_shoal)
         .build()

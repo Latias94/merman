@@ -1,6 +1,19 @@
-# Upgrade from Merman 0.12.x to 0.13.0
+# Upgrade from Merman 0.12.x to 0.13.1
 
-Use these recipes for the upcoming release. [Published versions](PREBUILT_PRODUCTS.md) · [Mermaid 13 syntax](../migrations/mermaid-13-0.md) · [ADR-0107](../adr/0107-mermaid-13-alignment-and-shoal-default.md)
+[Published versions](PREBUILT_PRODUCTS.md) · [Mermaid 13 syntax](../migrations/mermaid-13-0.md) · [ADR-0107](../adr/0107-mermaid-13-alignment-and-shoal-default.md)
+
+## Eight call sites to check when upgrading to 0.13.1
+
+| If your 0.12.x code… | Use this in 0.13.1 |
+| --- | --- |
+| Sets one layout for mixed documents | Use `Renderer::new()`, `prefer_shoal_layout()` or `--prefer-shoal`. `with_site_layout`, `with_default_layout` and `--layout` set an explicit root layout. Pie rejects `shoal`. |
+| Installs a custom presentation engine | `with_presentation_engine` replaces inherited site settings for graphical operations. Configure the engine itself, scoping required layouts to a family such as `flowchart.layout`. |
+| Replays Mermaid 12 diagrams | Enable `parity-svg,layout-mermaid-legacy` and use `Renderer::parity_v12()` or `builder.parity_v12_defaults()`. Mermaid 12 defaults to no implicit Shoal across planning, geometry and SVG. |
+| Expects Mermaid DOM or HTML labels | Enable `parity-svg` and request `MermaidV12Parity` or `--svg-profile parity`. The default `parity` pipeline alone leaves producer selection at Auto. |
+| Forces Compact for bare Flowcharts | Use `with_auto_output_profile()` or `--svg-profile auto` for compatible defaults. Apply Rust overrides after `fast_defaults()`. CLI `--fast` yields to an explicit profile. |
+| Replaces services on a low-level request | Start with `renderer.default_svg_request()`. `with_environment` retains request preferences. `SvgRequest::from_environment` inherits them. Read `profile_preference()` to distinguish Auto from Parity. |
+| Treats a returned plan as approval | Check `plan.is_ready()` and `missing_capabilities()`. A ready backend can still reject the model, such as rootless CoSE-Bilkent. |
+| Enables `parity-svg` on `merman-rustdoc` for optional fallback | The macro selects Parity for every diagram when enabled. Use the default build for Auto and enable the layout features requested by includes. |
 
 ## Upgrade checklist
 
@@ -102,7 +115,8 @@ let no_shoal = Renderer::builder()
 ## CLI migration
 
 `merman-cli render` and `merman-cli batch` now prefer Shoal by default and accept `--layout` and
-`--compat`:
+`--compat`. Use `--no-prefer-shoal` to keep Mermaid 13 syntax and select family defaults.
+Explicit layouts still take precedence. `--prefer-shoal` also works with `--compat mermaid12`.
 
 ```sh
 # Keep Mermaid 13 semantics with v12 markup
@@ -138,7 +152,7 @@ omitted. Options JSON v4 preserves Parity when the artifact supports it and `svg
 }
 ```
 
-- `prefer_shoal` is a 4-state preference: an explicit `layout.backend` always wins; `true` requires
+- `prefer_shoal` is a 4-state preference: an explicit `layout.backend` overrides the preference and root `site_config.layout`; `true` requires
   the `layout-shoal` capability; `false` disables implicit Shoal while still honoring explicit
   `layout: shoal` authored inside diagram source; omitted/`null` uses the artifact's compiled
   availability.

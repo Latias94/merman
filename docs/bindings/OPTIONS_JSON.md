@@ -547,7 +547,7 @@ The terminal-grid budget is resource policy, not an ASCII presentation option. S
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `layout.backend` | string | family default | Site layout backend default: `"dagre"`, `"elk"`, `"cytoscape"` / `"cose-bilkent"`, `"shoal"`, `"grid"`, or `"layered"`. Source frontmatter or `site_config.layout` can still override it. |
+| `layout.backend` | string | family default | Site layout backend default: `"dagre"`, `"elk"`, `"cytoscape"` / `"cose-bilkent"`, `"shoal"`, `"grid"`, or `"layered"`. Root `layout.backend` overrides root `site_config.layout`. Family-scoped site settings such as `site_config.flowchart.layout` and allowed source frontmatter or directives still take precedence. |
 | `layout.adaptation` | `"none"` or `"fit-width"` | `"none"` | Explicit placement adaptation for Kanban and Shoal diagrams that support responsive placement. Query `supported_layout_adaptation_ids` on the SVG plan for the selected family and backend. |
 | `layout.container_width` | positive finite number | renderer default | Available width of the host layout container in CSS pixels. |
 | `layout.container_height` | positive finite number | renderer default | Available height of the host layout container in CSS pixels. |

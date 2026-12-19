@@ -485,6 +485,7 @@ pub(crate) struct ResolvedRenderOptions {
     pub(crate) explicit_svg_pipeline: bool,
     pub(crate) native_math_fallback: merman::svg::NativeMathFallbackPolicy,
     pub(crate) layout_backend: Option<String>,
+    pub(crate) prefer_shoal: Option<bool>,
     pub(crate) compatibility_policy: merman::CompatibilityPolicy,
     #[cfg(feature = "layout-shoal")]
     pub(crate) preview_frame_in: Option<PathBuf>,

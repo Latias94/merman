@@ -225,6 +225,12 @@ mod compact {
             "---\nconfig:\n  sankey:\n    linkColor: gradient\n---\nsankey-beta\nA,B,10\n",
             "---\nconfig:\n  look: handDrawn\n---\nishikawa-beta\n  Problem\n    Cause\n",
         ] {
+            if !cfg!(feature = "rough-svg") && fallback.contains("look: handDrawn") {
+                crate::native_compact_contracts::assert_missing_rough(
+                    renderer.render_svg(fallback).unwrap_err(),
+                );
+                continue;
+            }
             let automatic = render(&renderer, fallback, auto());
             let parity = render(&renderer, fallback, SvgRequest::default());
             assert_eq!(automatic.output_profile(), MermaidV12Parity);

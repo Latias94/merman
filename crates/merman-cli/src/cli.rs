@@ -347,7 +347,8 @@ pub(crate) struct NativeThemeCliArgs {
     #[arg(long, value_parser = theme_precedence_value_parser(), default_value = "host", help_heading = "Theme")]
     pub(crate) theme_precedence: ThemePrecedence,
 
-    /// Override the diagram canvas with a color or `transparent`.
+    /// Paint the diagram canvas with a color or use `transparent`. Native SVG paints
+    /// an opaque background as a rectangle behind the diagram.
     #[cfg(feature = "svg")]
     #[arg(short = 'b', long, value_name = "COLOR", value_parser = crate::theme::parse_background, help_heading = "Theme")]
     pub(crate) background: Option<Color>,

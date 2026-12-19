@@ -251,6 +251,7 @@ mod tests {
         };
         let renderer = PreparedGraphicalRender {
             implicit_pipeline: true,
+            cli_layout: false,
             source: PreparedGraphicalSource::Mermaid(Box::new(configured)),
             pipeline: merman::svg::SvgPipeline::parity(),
             output: PreparedGraphicalOutput::Svg,

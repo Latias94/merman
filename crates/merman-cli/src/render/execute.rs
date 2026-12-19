@@ -142,6 +142,7 @@ pub(crate) fn execute_graphical(
     )
     .map_err(CliError::with_graphical_limit_help)
     .map_err(CliError::with_native_math_fallback_help)
+    .map_err(|error| error.with_render_help(prepared.cli_layout))
 }
 
 #[cfg(feature = "rustdoc")]

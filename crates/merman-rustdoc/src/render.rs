@@ -189,7 +189,8 @@ fn render_mermaid_svg(
                     "; set a larger `max_layout_work_units` integer on `#[merman_rustdoc::merman(...)]`; `actual` reports where rendering stopped, not the total work required"
                 }
                 RenderError::Svg(error)
-                    if error.missing_capability() == Some(RenderCapability::Math) =>
+                    if matches!(origin, DiagramOrigin::Inline)
+                        && error.missing_capability() == Some(RenderCapability::Math) =>
                 {
                     "; enable the `math` feature on the `merman-rustdoc` dependency"
                 }
@@ -216,12 +217,41 @@ fn render_mermaid_svg(
 }
 
 fn include_render_diagnostic(error: &RenderError) -> String {
-    if let RenderError::Svg(error) = error
-        && let Some(capability) = error.missing_capability()
-    {
-        return format!("render session lacks capability `{capability}` for the included diagram");
-    }
+    use merman::model::family::diagram_type_family_kind;
+    use merman::svg::RenderError as SvgError;
+
+    // Include diagnostics may only interpolate catalog entries and known backend names.
     match error {
+        RenderError::Svg(SvgError::UnsupportedLayoutBackend {
+            backend,
+            diagram_type,
+        }) => {
+            let family = diagram_type_family_kind(diagram_type).unwrap_or("unknown");
+            let backend = match *backend {
+                "shoal" | "dagre" | "elk" | "cose-bilkent" | "grid" | "layered" | "tala"
+                | "tidy-tree" => *backend,
+                _ => "unknown",
+            };
+            format!(
+                "layout backend `{backend}` is unsupported for the included `{family}` diagram. Remove the layout from frontmatter or the init directive, or scope it to a supported family."
+            )
+        }
+        RenderError::Svg(SvgError::MissingCapability {
+            capability,
+            diagram_type,
+        }) => {
+            let family = diagram_type_family_kind(diagram_type).unwrap_or("unknown");
+            let backend = match capability {
+                RenderCapability::LayoutCytoscape => " (layout `cose-bilkent`)",
+                RenderCapability::LayoutDagre => " (layout `dagre`)",
+                RenderCapability::LayoutElk => " (layout `elk`)",
+                RenderCapability::LayoutShoal => " (layout `shoal`)",
+                _ => "",
+            };
+            format!(
+                "render session lacks capability `{capability}` for the included `{family}` diagram{backend}. Enable the `{capability}` feature on the `merman-rustdoc` dependency."
+            )
+        }
         RenderError::NoDiagram
         | RenderError::Cancelled(_)
         | RenderError::ResourceLimitExceeded(_) => error.to_string(),
@@ -385,6 +415,57 @@ pub(crate) fn stable_hash(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod include_tests {
     use super::*;
+
+    #[test]
+    #[cfg(feature = "diagram-pie")]
+    fn included_pie_reports_the_layout_without_quoting_the_source() {
+        let message = render_mermaid_diagram(
+            "---\nconfig:\n  layout: shoal\n---\npie\n\"private label\" : 1",
+            0,
+            &Options::default(),
+            "private-id",
+            DiagramOrigin::Include,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            message.contains("`shoal`") && message.contains("`pie`"),
+            "{message}"
+        );
+        assert!(!message.contains("private"), "{message}");
+    }
+
+    #[test]
+    fn include_layout_diagnostics_only_show_known_names() {
+        use merman::svg::RenderError as SvgError;
+        let diagnostic = |error| include_render_diagnostic(&RenderError::Svg(error));
+        let message = diagnostic(SvgError::UnsupportedLayoutBackend {
+            backend: "shoal",
+            diagram_type: "pie".into(),
+        });
+        for expected in ["`shoal`", "`pie`", "scope"] {
+            assert!(message.contains(expected), "{message}");
+        }
+        let message = diagnostic(SvgError::MissingCapability {
+            capability: RenderCapability::LayoutElk,
+            diagram_type: "flowchart-elk".into(),
+        });
+        for expected in ["`elk`", "`flowchart`", "`layout-elk`", "merman-rustdoc"] {
+            assert!(message.contains(expected), "{message}");
+        }
+        for error in [
+            SvgError::UnsupportedLayoutBackend {
+                backend: "private/source.mmd",
+                diagram_type: "private fragment".into(),
+            },
+            SvgError::MissingCapability {
+                capability: RenderCapability::LayoutDagre,
+                diagram_type: "private fragment".into(),
+            },
+        ] {
+            assert!(!diagnostic(error).contains("private"));
+        }
+    }
 
     #[test]
     fn rustdoc_include_paths_stay_relative_to_the_crate() {

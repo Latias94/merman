@@ -40,12 +40,48 @@ pub fn assert_standalone_compact_and_auto_supported(
     assert_eq!(auto.svg(), explicit.svg());
 }
 
+pub fn assert_missing_rough(error: RenderError) {
+    assert!(
+        matches!(
+            error,
+            RenderError::Svg(merman::svg::RenderError::MissingCapability {
+                capability: merman::svg::RenderCapability::RoughSvg,
+                ..
+            })
+        ),
+        "expected missing rough-svg, got {error:?}"
+    );
+}
+
 #[cfg(feature = "native-compact")]
 pub fn assert_standalone_explicit_rejects_and_auto_falls_back(
     renderer: &Renderer,
     source: &str,
     request: SvgRequest,
 ) {
+    if !cfg!(feature = "rough-svg") && source.contains("look: handDrawn") {
+        for profile in [
+            None,
+            Some(SvgOutputProfile::NativeCompact),
+            Some(SvgOutputProfile::MermaidV12Parity),
+        ] {
+            let svg = match profile {
+                Some(profile) => request.clone().with_output_profile(profile),
+                None => request.clone().with_auto_output_profile(),
+            };
+            assert_missing_rough(
+                renderer
+                    .render_svg_with(source, svg, OperationControl::new())
+                    .unwrap_err(),
+            );
+        }
+        assert_missing_rough(
+            renderer
+                .render_draw_list_with(source, request.into(), OperationControl::new())
+                .unwrap_err(),
+        );
+        return;
+    }
     let err = renderer
         .render_svg_with(
             source,
