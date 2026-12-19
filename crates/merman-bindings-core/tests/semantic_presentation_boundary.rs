@@ -52,13 +52,14 @@ fn binding_options_remain_eagerly_validated_before_source_work() {
             constructor_error.message().contains(field),
             "{constructor_error:?}",
         );
-        for operation in [
+        const OPERATIONS: &[&str] = &[
             "semantic-json",
             #[cfg(feature = "analysis")]
             "analysis-json",
             #[cfg(feature = "ascii")]
             "ascii",
-        ] {
+        ];
+        for &operation in OPERATIONS {
             let request =
                 BindingOperationRequest::new(operation, b"\xff").with_options_json(options);
             assert_eq!(
