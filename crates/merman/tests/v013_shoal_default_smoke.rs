@@ -112,6 +112,69 @@ const FAMILIES: &[(&str, &str)] = &[
 ];
 
 #[test]
+fn every_family_distinguishes_a_preference_from_an_explicit_site_layout() {
+    let preferred = Renderer::builder().prefer_shoal_layout().build().unwrap();
+    let strict = Renderer::builder()
+        .with_site_layout(merman::LayoutBackend::Shoal)
+        .build()
+        .unwrap();
+    for &(family, source) in FAMILIES {
+        let plan = |renderer: &Renderer| {
+            renderer.render(RenderRequest::svg_plan(
+                source,
+                OperationControl::new(),
+                renderer.default_svg_request(),
+            ))
+        };
+        let RenderOutput::SvgPlan(Some(implicit)) = plan(&preferred).unwrap() else {
+            panic!("missing plan for {family}");
+        };
+        let uses_shoal = matches!(
+            family,
+            "agentflow"
+                | "architecture"
+                | "block"
+                | "c4"
+                | "class"
+                | "er"
+                | "flowchart"
+                | "requirement"
+                | "state"
+                | "swimlane"
+                | "usecase"
+        );
+        assert_eq!(
+            implicit
+                .required_capabilities()
+                .contains(&RenderCapability::LayoutShoal),
+            uses_shoal,
+            "{family}"
+        );
+        if uses_shoal || matches!(family, "eventmodeling" | "mindmap") {
+            let RenderOutput::SvgPlan(Some(explicit)) = plan(&strict).unwrap() else {
+                panic!("missing explicit plan for {family}");
+            };
+            assert_eq!(
+                explicit.required_capabilities(),
+                [RenderCapability::LayoutShoal],
+                "{family}"
+            );
+        } else {
+            assert!(
+                matches!(
+                    plan(&strict),
+                    Err(RenderError::Svg(Error::UnsupportedLayoutBackend {
+                        backend: "shoal",
+                        ..
+                    }))
+                ),
+                "{family}"
+            );
+        }
+    }
+}
+
+#[test]
 fn default_svg_entry_points_render_every_family() {
     let covered: BTreeSet<_> = FAMILIES.iter().map(|(family, _)| *family).collect();
     assert_eq!(covered.len(), 35);

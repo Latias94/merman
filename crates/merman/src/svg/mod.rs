@@ -6,6 +6,7 @@
 //! orchestration path.
 
 pub use crate::SvgEnvironment;
+pub use crate::render::SvgProfilePreference;
 pub use merman_model::family::DiagramFamilyId;
 /// Session environment for postprocessing existing SVG.
 #[doc(hidden)]
@@ -19,6 +20,9 @@ pub use merman_render::environment::{
     TextMeasurementRoute, TextMeasurementSource, TextMeasurementSummary,
     validate_host_text_measurement,
 };
+/// The plan returned by `RenderOutput::SvgPlan`. `is_ready()` checks session capabilities
+/// only. It does not validate the model, SVG producer, or remaining work budget.
+#[doc(inline)]
 pub use merman_render::family::RenderCapabilityPlan;
 pub use merman_render::resources::{
     CLI_DEFAULT_RESOURCE_PROFILE, GENERAL_BINDING_DEFAULT_RESOURCE_PROFILE, RenderResourceLimitId,

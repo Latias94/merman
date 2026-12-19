@@ -630,6 +630,8 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
             ("ascii", "--ascii-charset"),
             ("draw-list", "--draw-list-expand-markers"),
             ("svg", "--layout <BACKEND>"),
+            ("svg", "--prefer-shoal"),
+            ("svg", "--no-prefer-shoal"),
             ("svg", "--compat <POLICY>"),
             ("icons", "--icon-pack-source"),
             ("network-icons", "--allow-network"),
@@ -682,6 +684,8 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
         assert!(!help.contains("draw-list-json"));
         assert!(!help.contains("--draw-list-expand-markers"));
         assert!(help.contains("--layout <BACKEND>"));
+        assert!(help.contains("--prefer-shoal"));
+        assert!(help.contains("--no-prefer-shoal"));
         assert!(help.contains("--compat <POLICY>"));
         assert_eq!(
             help.contains("--jobs"),
@@ -1450,6 +1454,10 @@ fn workflow_completions() {
             assert_eq!(format_values, expected_formats);
 
             assert!(render.contains("--layout"));
+            for flag in ["--prefer-shoal", "--no-prefer-shoal"] {
+                assert!(render.contains(flag));
+                assert!(!mmdc.contains(flag));
+            }
             assert!(render.contains("--compat"));
             let layout_capabilities = capabilities.iter().copied().collect();
             assert_eq!(

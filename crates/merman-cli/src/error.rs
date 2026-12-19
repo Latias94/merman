@@ -200,6 +200,12 @@ pub(crate) enum CliError {
     #[error("{0}")]
     Render(Box<merman::RenderError>),
     #[cfg(feature = "svg")]
+    #[error("{source}\nhelp: {hint}")]
+    RenderWithHelp {
+        source: Box<merman::RenderError>,
+        hint: String,
+    },
+    #[cfg(feature = "svg")]
     #[error(
         "{0}\nhelp: retry with --native-math-fallback source-text to show the formula source or --native-math-fallback drop to omit the formula."
     )]
@@ -780,6 +786,38 @@ impl CliError {
     }
 
     #[cfg(feature = "svg")]
+    pub(crate) fn with_render_help(self, cli_layout: bool) -> Self {
+        use merman::svg::{RenderError as SvgError, SvgOutputProfile};
+        let Self::Render(source) = self else {
+            return self;
+        };
+        let layout_hint = if cli_layout {
+            "--layout sets an explicit site layout for every diagram. For mixed-family Markdown or documents, omit --layout or use --prefer-shoal."
+        } else {
+            "Check the diagram's frontmatter or init directive and site config. Remove the layout or scope it to a supported family."
+        };
+        let merman::RenderError::Svg(error) = source.as_ref() else {
+            return Self::Render(source);
+        };
+        let hint = match error {
+            SvgError::UnsupportedLayoutBackend { .. } => layout_hint.to_owned(),
+            SvgError::UnsupportedSvgOutputProfile {
+                profile: SvgOutputProfile::NativeCompact, ..
+            } => "Try --svg-profile auto or use classic SVG labels (look: classic and htmlLabels: false).".to_owned(),
+            SvgError::MissingCapability { capability, .. } => {
+                let mut hint = format!("Use a CLI build with the `{capability}` feature enabled.");
+                if capability.id().starts_with("layout-") {
+                    hint.push(' ');
+                    hint.push_str(layout_hint);
+                }
+                hint
+            }
+            _ => return Self::Render(source),
+        };
+        Self::RenderWithHelp { source, hint }
+    }
+
+    #[cfg(feature = "svg")]
     pub(crate) fn with_native_math_fallback_help(self) -> Self {
         match self {
             Self::Render(error) if native_math_unavailable(&error) => {
@@ -1144,9 +1182,9 @@ impl CliError {
             }
             Self::Render(_) => ErrorCategory::Content,
             #[cfg(feature = "svg")]
-            Self::GraphicalResourceLimit { .. } | Self::NativeMathFallbackRequired(_) => {
-                ErrorCategory::Content
-            }
+            Self::GraphicalResourceLimit { .. }
+            | Self::NativeMathFallbackRequired(_)
+            | Self::RenderWithHelp { .. } => ErrorCategory::Content,
             #[cfg(feature = "native-fonts")]
             Self::NativeFontByteLimit {
                 activity: FontBudgetActivity::Load(_),
@@ -1208,6 +1246,29 @@ pub(crate) fn safe_path(path: impl AsRef<Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn missing_layout_help_preserves_the_diagnostic_and_uses_the_option_origin() {
+        for cli_layout in [false, true] {
+            let error = CliError::from(merman::RenderError::Svg(
+                merman::svg::RenderError::MissingCapability {
+                    capability: merman::svg::RenderCapability::LayoutElk,
+                    diagram_type: "flowchart-elk".into(),
+                },
+            ));
+            let original = error.to_string();
+            let code = error.exit_code();
+            let helped = error.with_render_help(cli_layout);
+            assert_eq!(code, helped.exit_code());
+            let message = helped.to_string();
+            let (diagnostic, hint) = message.split_once("\nhelp: ").unwrap();
+            assert_eq!(diagnostic, original);
+            assert!(hint.contains("`layout-elk`"));
+            assert_eq!(hint.contains("omit --layout"), cli_layout);
+            assert_eq!(hint.contains("frontmatter"), !cli_layout);
+        }
+    }
 
     #[cfg(feature = "svg")]
     #[test]

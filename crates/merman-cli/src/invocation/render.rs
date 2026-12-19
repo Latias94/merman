@@ -980,6 +980,10 @@ fn resolve_native_common(
         #[cfg(feature = "svg")]
         layout,
         #[cfg(feature = "svg")]
+        prefer_shoal,
+        #[cfg(feature = "svg")]
+        no_prefer_shoal,
+        #[cfg(feature = "svg")]
         compat,
         #[cfg(feature = "svg")]
         profile,
@@ -1037,6 +1041,7 @@ fn resolve_native_common(
                 profile.selection()
             },
             layout_backend: layout,
+            prefer_shoal: (prefer_shoal || no_prefer_shoal).then_some(prefer_shoal),
             compatibility_policy: compat.unwrap_or_default(),
             explicit_svg_pipeline: svg_pipeline.is_some(),
             native_math_fallback: native_math_fallback.map(Into::into).unwrap_or_default(),
@@ -1093,6 +1098,7 @@ pub(super) fn resolve_render_options(
         explicit_svg_pipeline: false,
         native_math_fallback: merman::svg::NativeMathFallbackPolicy::Strict,
         layout_backend: None,
+        prefer_shoal: None,
         compatibility_policy: Default::default(),
         #[cfg(feature = "layout-shoal")]
         preview_frame_in: None,
@@ -1498,7 +1504,9 @@ fn validate_graphical_output_options(
             ));
         }
         #[cfg(feature = "svg")]
-        if options.profile.svg_profile.is_some()
+        if options.prefer_shoal
+            || options.no_prefer_shoal
+            || options.profile.svg_profile.is_some()
             || options.profile.fast
             || options.render.math_renderer.is_some()
             || options.native_math_fallback.is_some()
@@ -1538,6 +1546,8 @@ fn validate_graphical_output_options(
 fn validate_raw_svg_options(options: &crate::cli::GraphicalRenderCliArgs) -> Result<(), CliError> {
     if options.parse.suppress_errors
         || options.layout.is_some()
+        || options.prefer_shoal
+        || options.no_prefer_shoal
         || options.compat.is_some()
         || options.parse.config_file.is_some()
         || runtime_options_are_configured(&options.parse.runtime)

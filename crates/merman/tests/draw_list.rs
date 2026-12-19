@@ -1065,6 +1065,12 @@ fn rejects_unadmitted_families_and_flowchart_constructs() {
         "---\nconfig:\n  layout: dagre\n  look: handDrawn\n  htmlLabels: false\n  flowchart:\n    curve: linear\n---\nflowchart LR\nA --> B",
     ];
     for source in sources {
+        if !cfg!(feature = "rough-svg") && source.contains("look: handDrawn") {
+            crate::native_compact_contracts::assert_missing_rough(
+                renderer.render_draw_list(source).unwrap_err(),
+            );
+            continue;
+        }
         assert!(matches!(
             renderer.render_draw_list(source),
             Err(merman::RenderError::Svg(

@@ -1,5 +1,20 @@
 # SVG Output Pipeline
 
+| Control | Rust | CLI | Effect |
+| --- | --- | --- | --- |
+| Profile | `with_auto_output_profile()` or `with_output_profile(…)` | `--svg-profile auto`, `compact` or `parity` | Chooses the producer. Auto supplies compatible defaults and can fall back to Parity. Explicit Compact rejects unsupported input. |
+| Pipeline | `SvgRequest::with_pipeline(…)` | `--svg-pipeline parity`, `static`, `readable` or `resvg-safe` | Controls markup generation and processing for the consumer. The default parity pipeline can carry Compact SVG. |
+| Background | `with_background(color)` | `--background white` or `transparent` | Changes the canvas paint. Native rendering paints an opaque canvas behind the diagram. Root CSS uses `SvgOutputPolicy.root_background_color`. |
+
+A bare Flowchart can use Auto even when explicit Compact rejects its inherited HTML labels.
+Use classic SVG labels (`look: classic` and `htmlLabels: false`) for explicit Compact.
+`--fast` selects the default Auto preference and an explicit `--svg-profile` wins.
+`--format draw-list-json` exports native drawing commands for compatible scenes.
+If a second command reads the SVG back with `--input-kind svg` for PNG export, generate
+the intermediate file with `--svg-pipeline resvg-safe` to prepare markers and labels for resvg.
+
+## Consumer choices
+
 | Output | Choose it for | Label behavior |
 | --- | --- | --- |
 | `parity` (default) | Browsers and WebViews that render Mermaid HTML labels | Preserves `<foreignObject>` and Mermaid CSS. |

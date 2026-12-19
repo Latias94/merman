@@ -489,12 +489,27 @@ pub(crate) struct SvgOutlineCliArgs {
 #[cfg(any(feature = "svg", feature = "ascii"))]
 #[derive(Debug, Clone, ClapArgs, Default)]
 pub(crate) struct GraphicalRenderCliArgs {
-    /// Set the default layout backend for graphical output.
+    /// Set an explicit site layout for every diagram, including every chart in batch.
+    /// Unsupported families fail under Mermaid 13. tidy-tree is Mindmap-only.
     #[cfg(feature = "svg")]
     #[arg(long, value_name = "BACKEND", value_parser = layout_value_parser(), help_heading = "Merman renderer controls")]
     pub(crate) layout: Option<String>,
 
-    /// Input compatibility policy. Mermaid 12 also selects parity SVG and disables Shoal preference.
+    /// Prefer Shoal where supported, including with --compat mermaid12. Explicit layouts win.
+    #[cfg(feature = "svg")]
+    #[arg(
+        long,
+        conflicts_with = "no_prefer_shoal",
+        help_heading = "Merman renderer controls"
+    )]
+    pub(crate) prefer_shoal: bool,
+
+    /// Use family defaults unless --layout or the diagram selects a layout.
+    #[cfg(feature = "svg")]
+    #[arg(long, help_heading = "Merman renderer controls")]
+    pub(crate) no_prefer_shoal: bool,
+
+    /// Input compatibility policy. Mermaid 12 selects Parity SVG and defaults to no Shoal preference.
     #[cfg(feature = "svg")]
     #[arg(long, value_name = "POLICY", value_parser = merman::CompatibilityPolicy::parse, help_heading = "Merman renderer controls")]
     pub(crate) compat: Option<merman::CompatibilityPolicy>,
@@ -504,7 +519,8 @@ pub(crate) struct GraphicalRenderCliArgs {
     pub(crate) outlines: SvgOutlineCliArgs,
 
     #[cfg(feature = "svg")]
-    /// SVG consumer: parity (default), static for fixed markup, or resvg-safe for resvg/usvg.
+    /// Select SVG processing for the consumer. The parity pipeline (default) preserves
+    /// browser markup. Use --svg-profile to choose the producer.
     ///
     /// Readable only adds text fallbacks for consumers that ignore HTML labels and can show
     /// duplicate text in browsers. PNG/JPEG/PDF use static generation and resvg-safe conversion.
@@ -1061,11 +1077,12 @@ pub(crate) enum MathRendererKind {
 #[cfg(feature = "svg")]
 #[derive(Debug, Clone, Default, ClapArgs)]
 pub(crate) struct SvgProfileCliArgs {
-    /// SVG producer and native export preference. Auto supplies compatible defaults.
+    /// Choose the producer. Auto (default) tries Compact with compatible defaults,
+    /// then Parity. Explicit Compact requires compatible input such as classic SVG labels.
     #[arg(long, value_enum, help_heading = "Merman renderer controls")]
     pub(crate) svg_profile: Option<SvgProfileKind>,
 
-    /// Prefer the auto SVG profile.
+    /// Compatibility shorthand for the default Auto preference. Explicit --svg-profile takes precedence.
     #[arg(long, help_heading = "Merman renderer controls")]
     pub(crate) fast: bool,
 }
@@ -1138,6 +1155,7 @@ pub(crate) enum RenderFormat {
     #[cfg(feature = "pdf")]
     Pdf,
     #[cfg(feature = "draw-list")]
+    /// Export native drawing commands as JSON. Requires a Compact-compatible scene.
     #[value(name = "draw-list-json", alias = "draw-list")]
     DrawListJson,
 }
