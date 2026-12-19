@@ -51,18 +51,28 @@ class RegistryDependentTests(unittest.TestCase):
                 release.parse_spec(value, option="--dependent")
 
     def test_render_manifest_patches_only_candidate_dependency(self) -> None:
-        manifest = release.render_manifest(
+        legacy_manifest = release.render_manifest(
             release.PackageSpec("roughr-merman", "0.12.3"),
-            release.PackageSpec("merman-render", "0.8.0-alpha.5"),
+            release.PackageSpec("merman-render", "0.10.0-alpha.2"),
             candidate_path=Path("/tmp/candidate"),
         )
-        self.assertIn('"merman-render" = { version = "=0.8.0-alpha.5", features = ["rough-svg"] }', manifest)
-        self.assertNotIn('"roughr-merman" = { version = "=0.12.3" }', manifest)
-        self.assertIn('[patch.crates-io]', manifest)
+        self.assertIn('"merman-render" = { version = "=0.10.0-alpha.2" }', legacy_manifest)
+        self.assertNotIn("rough-svg", legacy_manifest)
+        self.assertNotIn('"roughr-merman" = { version = "=0.12.3" }', legacy_manifest)
+        self.assertIn('[patch.crates-io]', legacy_manifest)
         candidate_path = release.toml_string(str(Path("/tmp/candidate")))
         self.assertIn(
             f'"roughr-merman" = {{ path = {candidate_path} }}',
-            manifest,
+            legacy_manifest,
+        )
+        modern_manifest = release.render_manifest(
+            release.PackageSpec("roughr-merman", "0.13.0"),
+            release.PackageSpec("merman-render", "0.13.0"),
+            candidate_path=Path("/tmp/candidate"),
+        )
+        self.assertIn(
+            '"merman-render" = { version = "=0.13.0", features = ["rough-svg"] }',
+            modern_manifest,
         )
 
     def test_verify_runs_both_lanes_without_reusing_a_lockfile(self) -> None:
@@ -99,8 +109,8 @@ class RegistryDependentTests(unittest.TestCase):
             release.verify(
                 release.PackageSpec("roughr-merman", "0.12.3"),
                 (
-                    release.PackageSpec("merman-render", "0.7.0"),
-                    release.PackageSpec("merman-render", "0.8.0-alpha.5"),
+                    release.PackageSpec("merman-render", "0.13.0"),
+                    release.PackageSpec("merman-render", "0.10.0-alpha.2"),
                 ),
                 candidate_path=candidate,
                 target_directory=Path(temp_dir) / "shared-target",
@@ -112,14 +122,14 @@ class RegistryDependentTests(unittest.TestCase):
         self.assertEqual(sum("[patch.crates-io]" not in text for _, _, text, _ in calls), 2)
         self.assertEqual(
             sum(
-                '"merman-render" = { version = "=0.7.0", features = ["rough-svg"] }' in text
+                '"merman-render" = { version = "=0.13.0", features = ["rough-svg"] }' in text
                 for _, _, text, _ in calls
             ),
             2,
         )
         self.assertEqual(
             sum(
-                '"merman-render" = { version = "=0.8.0-alpha.5", features = ["rough-svg"] }' in text
+                '"merman-render" = { version = "=0.10.0-alpha.2" }' in text
                 for _, _, text, _ in calls
             ),
             2,
