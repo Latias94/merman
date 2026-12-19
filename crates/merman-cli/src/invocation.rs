@@ -198,6 +198,7 @@ pub(crate) struct ResolvedParse {
 #[cfg(feature = "svg")]
 #[derive(Debug)]
 pub(crate) struct ResolvedLayout {
+    pub(crate) explain_layout: bool,
     pub(crate) input: ResolvedInput,
     pub(crate) pretty: bool,
     pub(crate) snapshot: bool,
@@ -272,6 +273,22 @@ pub(crate) enum ResolvedInput {
 }
 
 impl ResolvedInput {
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    pub(crate) fn explain_label(&self) -> String {
+        match self.file() {
+            None => "<stdin>".to_owned(),
+            Some(path) => path
+                .file_name()
+                .map(|name| {
+                    name.to_string_lossy()
+                        .escape_debug()
+                        .to_string()
+                        .replace(']', "\\]")
+                })
+                .unwrap_or_else(|| "<input>".to_owned()),
+        }
+    }
+
     pub(crate) fn file(&self) -> Option<&Path> {
         match self {
             Self::File(path) => Some(path),
@@ -443,6 +460,7 @@ pub(crate) struct ResolvedEmbeddedImageOptions {
 #[cfg(any(feature = "svg", feature = "ascii"))]
 #[derive(Debug)]
 pub(crate) struct ResolvedRenderCommon {
+    pub(crate) explain_label: Option<String>,
     pub(crate) cwd: PathBuf,
     pub(crate) operation_timeout: Option<Duration>,
     pub(crate) parse: ResolvedParseOptions,

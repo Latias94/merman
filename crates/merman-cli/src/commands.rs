@@ -264,6 +264,16 @@ fn run_layout(args: ResolvedLayout, context: &mut RunContext) -> Result<(), CliE
         &args.resources,
         &operation_control,
     )?;
+    if args.explain_layout {
+        crate::render::explain::report_plan(
+            &configured,
+            &text,
+            &args.input.explain_label(),
+            None,
+            &operation_control,
+            &context.stderr,
+        );
+    }
     let target = if args.snapshot {
         merman::RenderTarget::LayoutSnapshot(configured.svg.clone())
     } else {

@@ -247,6 +247,7 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l fit-wid
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l draw-list-expand-markers -d 'Bake endpoint markers and edge overlays into DrawList paths'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l prefer-shoal -d 'Prefer Shoal where supported, including with --compat mermaid12. Explicit layouts win'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l no-prefer-shoal -d 'Use family defaults unless --layout or the diagram selects a layout'
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l explain-layout -d 'Explain the layout backend, its source and SVG profile on stderr for each diagram'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l svg-outlines -d 'Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l fast -d 'Compatibility shorthand for the default Auto preference. Explicit --svg-profile takes precedence'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -s q -l quiet -d 'Suppress non-error log output'
@@ -341,6 +342,7 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l resource
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l operation-timeout-ms -d 'Cancel the complete command operation after this many milliseconds' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l prefer-shoal -d 'Prefer Shoal where supported, including with --compat mermaid12. Explicit layouts win'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l no-prefer-shoal -d 'Use family defaults unless --layout or the diagram selects a layout'
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l explain-layout -d 'Explain the layout backend, its source and SVG profile on stderr for each diagram'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l svg-outlines -d 'Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l fast -d 'Compatibility shorthand for the default Auto preference. Explicit --svg-profile takes precedence'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -s q -l quiet -d 'Suppress non-error log output'
@@ -443,6 +445,7 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand layout" -l resourc
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand layout" -l operation-timeout-ms -d 'Cancel the complete command operation after this many milliseconds' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand layout" -l pretty -d 'Pretty-print JSON output'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand layout" -l snapshot -d 'Include compatibility semantics, metadata, and the full effective configuration'
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand layout" -l explain-layout -d 'Explain the layout backend and its source on stderr'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand layout" -l suppress-errors -d 'Emit an error diagram instead of failing on parse errors'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand layout" -l system-clock -d 'Use the system clock while keeping other runtime sources deterministic'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand layout" -l system-timezone -d 'Use the system local timezone while keeping other runtime sources deterministic'
@@ -461,6 +464,12 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l svg-pipel
 static\t'Generates SVG for fixed markup, emitting only the container palette slots it uses'
 readable\t'Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates'
 resvg-safe\t'Converts HTML labels and cleans SVG for resvg/usvg consumers'"
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l layout -d 'Set an explicit site layout for every diagram, including every chart in batch. Unsupported families fail under Mermaid 13. tidy-tree is Mindmap-only' -r -f -a "dagre\t''
+elk\t''
+shoal\t''
+cose-bilkent\t''
+tidy-tree\t''"
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l compat -d 'Input compatibility policy. Mermaid 12 selects Parity SVG and defaults to no Shoal preference' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l svg-profile -d 'Choose the producer. Auto (default) tries Compact with compatible defaults, then Parity. Explicit Compact requires compatible input such as classic SVG labels' -r -f -a "parity\t''
 compact\t''
 auto\t''"
@@ -517,6 +526,9 @@ unbounded-for-trusted-input\t'Explicitly disable policy budgets while retaining 
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l resource-limit -d 'Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l operation-timeout-ms -d 'Cancel the complete command operation after this many milliseconds' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l svg-outlines -d 'Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis'
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l prefer-shoal -d 'Prefer Shoal where supported, including with --compat mermaid12. Explicit layouts win'
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l no-prefer-shoal -d 'Use family defaults unless --layout or the diagram selects a layout'
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l explain-layout -d 'Explain the layout backend, its source and SVG profile on stderr for each diagram'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l fast -d 'Compatibility shorthand for the default Auto preference. Explicit --svg-profile takes precedence'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -s f -l pdfFit -d 'Scale PDF to fit chart. Accepted for mmdc compatibility'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -s q -l quiet -d 'Suppress non-error log output'

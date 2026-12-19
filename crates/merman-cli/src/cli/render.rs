@@ -488,7 +488,7 @@ pub(crate) struct SvgOutlineCliArgs {
 
 #[cfg(any(feature = "svg", feature = "ascii"))]
 #[derive(Debug, Clone, ClapArgs, Default)]
-pub(crate) struct GraphicalRenderCliArgs {
+pub(crate) struct LayoutSelectionArgs {
     /// Set an explicit site layout for every diagram, including every chart in batch.
     /// Unsupported families fail under Mermaid 13. tidy-tree is Mindmap-only.
     #[cfg(feature = "svg")]
@@ -509,10 +509,21 @@ pub(crate) struct GraphicalRenderCliArgs {
     #[arg(long, help_heading = "Merman renderer controls")]
     pub(crate) no_prefer_shoal: bool,
 
+    /// Explain the layout backend, its source and SVG profile on stderr for each diagram.
+    #[arg(long, help_heading = "Merman renderer controls")]
+    pub(crate) explain_layout: bool,
+
     /// Input compatibility policy. Mermaid 12 selects Parity SVG and defaults to no Shoal preference.
     #[cfg(feature = "svg")]
     #[arg(long, value_name = "POLICY", value_parser = merman::CompatibilityPolicy::parse, help_heading = "Merman renderer controls")]
     pub(crate) compat: Option<merman::CompatibilityPolicy>,
+}
+
+#[cfg(any(feature = "svg", feature = "ascii"))]
+#[derive(Debug, Clone, ClapArgs, Default)]
+pub(crate) struct GraphicalRenderCliArgs {
+    #[command(flatten)]
+    pub(crate) selection: LayoutSelectionArgs,
 
     #[cfg(feature = "outlined-svg")]
     #[command(flatten)]
