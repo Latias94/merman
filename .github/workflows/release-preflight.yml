@@ -229,6 +229,7 @@ jobs:
           python3 scripts/release_registry_dependents.py \
             --dependency "roughr-merman=$roughr_version" \
             --candidate-path crates/roughr \
+            --allow-incompatible-published-dependents \
             --dependent "merman-render=${stable_tag#v}" \
             --dependent "merman-render=${prerelease_tag#v}"
 
