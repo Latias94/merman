@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Add `MermanSvgOptions.mixedFamily({preferShoal, compatibility})` and `MermanSvgOptions.configured({profile, layoutBackend, preferShoal, compatibility})` constructors while preserving the default constructor, Options JSON v4, and Native C / Flutter ABI 4.
+- Emit structured `merman.render.unsupported_layout_backend` and `merman.render.unsupported_layout_construct` diagnostic details on rejected explicit layouts.
+
+### Changed
+
+- Upgrade bundled Flutter native asset dependencies to `fonttide 0.4.0` (`read-fonts`), `merman-krilla 0.8.5` (`harfrust`), and `granit-parser 3.1.1`, removing `rustybuzz` (`RUSTSEC-2026-0206`) and non-math `ttf-parser` (`RUSTSEC-2026-0192`).
+
+### Fixed
+
+- Honor explicit `preferShoal: true` under `compatibility: 'mermaid-12'` while keeping `MermanSvgProfile.auto` on Parity and defaulting omitted or `null` `prefer_shoal` to legacy layout.
+
 ## [0.13.0] - 2026-12-18
 
 ### Added

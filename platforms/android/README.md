@@ -151,8 +151,10 @@ layout selection to each family. Both `mixedFamily` and `configured` accept `pre
 and `compatibility` (for example, `"mermaid-12"`). Use `configured` with an explicit
 `layoutBackend` only when the diagram family supports it.
 
-The profile choices are `PARITY`, `COMPACT`, and `AUTO`. The standard AAR uses Parity with `AUTO`.
-Compact and Shoal require builds with `native-compact` and `layout-shoal`, respectively.
+The profile choices are `PARITY`, `COMPACT`, and `AUTO`. Omitting `svg.profile` keeps Mermaid
+12.4.1 Parity on the standard AAR. `AUTO` selects Compact for plain diagrams and falls back to
+Parity for explicit HTML labels, Sankey gradients, hand-drawn looks, or `"compatibility":"mermaid-12"`.
+Pass `PARITY` explicitly when you need fixed Mermaid 12.4.1 markup across every diagram.
 
 The default AAR is deterministic and does not bundle native clock, time-zone, or random adapters. A source build may enable the atomic `native-runtime` feature and then select `"runtime_policy":"native"`; requesting native policy from the default AAR fails with a typed unsupported-operation error. Runtime discovery reports concrete adapter IDs only when the loaded artifact contains them.
 

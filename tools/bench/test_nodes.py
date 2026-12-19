@@ -806,3 +806,27 @@ class ProcessRoundTests(unittest.TestCase):
                 collect_node_matrix(self.args)
         self.assertFalse(self.args.out_dir.exists())
         self.assertEqual(self.calls, [])
+
+    def test_same_svg_contract_normalizes_equal_numbers_and_distinct_booleans(self):
+        from merman_bench.reference import same_svg_contract, verify_svg_equivalence
+
+        base = dict(package="@mermanjs/node", version="0.13.0", backend="napi", variant=dict(
+            options_json='{"layout":{"container_width":640}}',
+        ))
+        float_same = deepcopy(base)
+        float_same["variant"]["options_json"] = '{"layout":{"container_width":640.0}}'
+        self.assertTrue(same_svg_contract(base, float_same))
+
+        bool_vs_int = deepcopy(base)
+        bool_vs_int["variant"]["options_json"] = '{"layout":{"prefer_shoal":true}}'
+        int_one = deepcopy(base)
+        int_one["variant"]["options_json"] = '{"layout":{"prefer_shoal":1}}'
+        self.assertFalse(same_svg_contract(bool_vs_int, int_one))
+
+        left = dict(requests=[dict(id="a")], layout_plans=[dict(diagram_type="flowchart", required_capability_ids=["layout-shoal"])],
+                    cold_batch=dict(results=[dict(status="ok", output_sha256="a" * 64, output_bytes=120, svg_profile="compact", layout="shoal", output_profile="native-compact")]))
+        right = deepcopy(left)
+        right["cold_batch"]["results"][0].pop("svg_profile")
+        code, message = verify_svg_equivalence(left, right, [[left["cold_batch"]], [right["cold_batch"]]])
+        self.assertEqual(code, "unverified-equivalence")
+        self.assertIn("Unverified SVG producer or layout", message)

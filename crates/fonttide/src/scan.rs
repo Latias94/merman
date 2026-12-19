@@ -936,7 +936,59 @@ impl Scan<'_> {
         probe_hasher.update(LAZY_PROBE_DOMAIN);
         probe_hasher.update(len.to_be_bytes());
         let face_offsets: Vec<u64> = if &header[..4] == b"ttcf" {
-            let count = be_u32(&header[8..12]);
+            let major = u16::from_be_bytes([header[4], header[5]]);
+            let minor = u16::from_be_bytes([header[6], header[7]]);
+            let legacy_count = be_u32(&header[8..12]);
+            let (count, offsets_start) = if matches!(major, 1 | 2) && minor >= 1 {
+                let Some(legacy_end) = u64::from(legacy_count)
+                    .checked_mul(4)
+                    .and_then(|size| size.checked_add(12))
+                else {
+                    return Ok(ScannedFileEntry {
+                        canonical_path: path.to_owned(),
+                        oversized: false,
+                        digest: None,
+                        digest_is_full: false,
+                        file_len: Some(len),
+                        stamp: stamp_before,
+                        published_faces: Vec::new(),
+                        shadowed_descriptors: Vec::new(),
+                        skipped_as_duplicate_digest: false,
+                    });
+                };
+                let Some(count_pos) = legacy_end.checked_add(if major == 2 { 12 } else { 0 })
+                else {
+                    return Ok(ScannedFileEntry {
+                        canonical_path: path.to_owned(),
+                        oversized: false,
+                        digest: None,
+                        digest_is_full: false,
+                        file_len: Some(len),
+                        stamp: stamp_before,
+                        published_faces: Vec::new(),
+                        shadowed_descriptors: Vec::new(),
+                        skipped_as_duplicate_digest: false,
+                    });
+                };
+                if count_pos.saturating_add(4) > len {
+                    return Ok(ScannedFileEntry {
+                        canonical_path: path.to_owned(),
+                        oversized: false,
+                        digest: None,
+                        digest_is_full: false,
+                        file_len: Some(len),
+                        stamp: stamp_before,
+                        published_faces: Vec::new(),
+                        shadowed_descriptors: Vec::new(),
+                        skipped_as_duplicate_digest: false,
+                    });
+                }
+                let mut ext_count_bytes = [0u8; 4];
+                reader.read_at(count_pos, &mut ext_count_bytes)?;
+                (be_u32(&ext_count_bytes), count_pos + 4)
+            } else {
+                (legacy_count, 12u64)
+            };
             if count == 0 {
                 return Ok(ScannedFileEntry {
                     canonical_path: path.to_owned(),
@@ -979,7 +1031,7 @@ impl Scan<'_> {
                 )?;
             }
             let offsets_len = (count as usize).saturating_mul(4);
-            if 12 + offsets_len as u64 > len {
+            if offsets_start.saturating_add(offsets_len as u64) > len {
                 return Ok(ScannedFileEntry {
                     canonical_path: path.to_owned(),
                     oversized: false,
@@ -992,7 +1044,7 @@ impl Scan<'_> {
                     skipped_as_duplicate_digest: false,
                 });
             }
-            let offset_bytes = reader.read_vec(12, offsets_len)?;
+            let offset_bytes = reader.read_vec(offsets_start, offsets_len)?;
             probe_hasher.update(b"ttcf");
             probe_hasher.update(count.to_be_bytes());
             let mut offsets = Vec::with_capacity(count as usize);
@@ -1639,14 +1691,39 @@ pub(crate) fn compute_probe_digest_from_bytes(
     hasher.update(LAZY_PROBE_DOMAIN);
     hasher.update(len.to_be_bytes());
     let face_offsets: Vec<u64> = if &header[..4] == b"ttcf" {
-        let count = be_u32(&header[8..12]);
+        let major = u16::from_be_bytes([header[4], header[5]]);
+        let minor = u16::from_be_bytes([header[6], header[7]]);
+        let legacy_count = be_u32(&header[8..12]);
+        let (count, offsets_start) = if matches!(major, 1 | 2) && minor >= 1 {
+            let Some(legacy_end) = (legacy_count as usize)
+                .checked_mul(4)
+                .and_then(|size| size.checked_add(12))
+            else {
+                return Ok(None);
+            };
+            let Some(count_pos) = legacy_end.checked_add(if major == 2 { 12 } else { 0 }) else {
+                return Ok(None);
+            };
+            let Some(ext_count_bytes) = count_pos
+                .checked_add(4)
+                .and_then(|end| bytes.get(count_pos..end))
+            else {
+                return Ok(None);
+            };
+            (be_u32(ext_count_bytes), count_pos + 4)
+        } else {
+            (legacy_count, 12usize)
+        };
         if count == 0 {
             return Ok(None);
         }
         let Some(offsets_len) = (count as usize).checked_mul(4) else {
             return Ok(None);
         };
-        let Some(offset_bytes) = bytes.get(12..12 + offsets_len) else {
+        let Some(offsets_end) = offsets_start.checked_add(offsets_len) else {
+            return Ok(None);
+        };
+        let Some(offset_bytes) = bytes.get(offsets_start..offsets_end) else {
             return Ok(None);
         };
         hasher.update(b"ttcf");

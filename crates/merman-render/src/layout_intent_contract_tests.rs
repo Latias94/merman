@@ -183,3 +183,47 @@ fn layout_precedence_includes_source_scope_and_forced_elk() {
         assert_eq!(plan.required_capabilities(), [expected], "{body}");
     }
 }
+
+#[test]
+fn explicit_tidy_tree_is_mindmap_only_under_mermaid13() {
+    for requested in ["tidy-tree", "tree"] {
+        let eng = engine(json!({"layout": requested}));
+        let mindmap = eng
+            .parse_diagram_for_render_model_sync(
+                "mindmap\n  root((Plan))\n    Task",
+                ParseOptions::strict(),
+            )
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let plan = family::plan_render(&mindmap, &session).unwrap();
+        assert!(plan.required_capabilities().is_empty(), "{requested}");
+        assert!(family::prepare(&mindmap, &LayoutOptions::default(), session).is_ok());
+
+        for (name, source) in [("pie", "pie\n\"A\" : 1"), ("flowchart", FLOW)] {
+            let parsed = eng
+                .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+                .unwrap()
+                .unwrap()
+                .into_presentation();
+            let session = RenderEnvironment::deterministic().begin_session().unwrap();
+            let plan_err = family::plan_render(&parsed, &session).unwrap_err();
+            let prep_err = family::prepare(&parsed, &LayoutOptions::default(), session)
+                .err()
+                .expect("prepare must reject unsupported tidy-tree");
+            for err in [plan_err, prep_err] {
+                assert!(
+                    matches!(
+                        err,
+                        Error::UnsupportedLayoutBackend {
+                            backend: "tidy-tree",
+                            ..
+                        }
+                    ),
+                    "{requested} on {name}: {err:?}"
+                );
+            }
+        }
+    }
+}

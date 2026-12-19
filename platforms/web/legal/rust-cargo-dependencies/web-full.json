@@ -86,13 +86,13 @@
     "version": "0.9.3",
     "command_profile": "artifact-profile-runtime",
     "offline": true,
-    "third_party_cargo_lock_sha256": "d9f852167d28f37208101b8c5b9dbc2681767e2fe77a10b6826b76dd6cee769f",
+    "third_party_cargo_lock_sha256": "5a611c96664f15838c5a3d12801308413854271983826eb68aca607932dbf053",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4",
     "artifact_profile_sha256": "f013702e505ab7fbc447550e9a512d230e1570ad9c457654b588a443622c1692"
   },
   "dependency_closure": {
     "package_count": 156,
-    "packages_sha256": "32ceca0a5844c44ae630fc8f3b83c9dfd1c5245d9200676ae402e6e78d62e3fa"
+    "packages_sha256": "e3b447f66a4bded462490c084d31a9c43b04a1099ad4c7b548b34d5e801dcd41"
   },
   "licenses": [
     {
@@ -123,7 +123,7 @@
       "packages": [
         {
           "name": "ab_glyph",
-          "version": "0.2.32",
+          "version": "0.2.33",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "Apache-2.0",
           "authors": [

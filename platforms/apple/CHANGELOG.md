@@ -4,6 +4,21 @@ All notable changes to the Apple Swift package will be documented in this file.
 
 The format is based on Keep a Changelog, and this package follows the merman workspace version.
 
+## [Unreleased]
+
+### Added
+
+- Add `MermanSvgOptions.mixedFamily(preferShoal:compatibility:)` and `MermanSvgOptions.configured(profile:layoutBackend:preferShoal:compatibility:)` helpers while preserving existing initializers, Options JSON v4, and UniFFI 8.
+- Emit structured `merman.render.unsupported_layout_backend` and `merman.render.unsupported_layout_construct` diagnostic details on rejected explicit layouts.
+
+### Changed
+
+- Upgrade bundled Apple XCFramework dependencies to `fonttide 0.4.0` (`read-fonts`), `merman-krilla 0.8.5` (`harfrust`), and `granit-parser 3.1.1`, removing `rustybuzz` (`RUSTSEC-2026-0206`) and non-math `ttf-parser` (`RUSTSEC-2026-0192`).
+
+### Fixed
+
+- Honor explicit `preferShoal: true` under `compatibility: "mermaid-12"` while keeping `.auto` on Parity and defaulting omitted or `null` `prefer_shoal` to legacy layout.
+
 ## [0.13.0] - 2026-12-18
 
 ### Added

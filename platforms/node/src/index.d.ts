@@ -456,7 +456,7 @@ export type MermanSvgBuffer = typeof globalThis extends {
 export type PreparedLayoutOptions = Omit<NonNullable<MermanBindingOptions["layout"]>, "backend"> & { backend?: never };
 export type PreparedOutputOptions = Pick<MermanBindingOptions,
   "version" | "theme" | "environment" | "resources" | "background" | "svg" | "draw_list"
-> & { layout?: PreparedLayoutOptions };
+> & { compatibility?: never; layout?: PreparedLayoutOptions };
 
 type PreparedSvgRequest = Omit<RenderSvgOptions, "signal" | "options" | "layout"> & {
   options?: PreparedOutputOptions;
@@ -465,11 +465,12 @@ type PreparedSvgRequest = Omit<RenderSvgOptions, "signal" | "options" | "layout"
 
 /**
  * Retains a parsed diagram and its output defaults independently of its parent engine.
- * Source and parse-time settings, including `layout.backend`, are fixed at preparation.
+ * Source and parse-time settings, including `compatibility` and `layout.backend`, are fixed at preparation.
  */
 export interface MermanPreparedSource {
   renderSvgSync(options?: PreparedSvgRequest): string;
   renderSvgBufferSync(options?: PreparedSvgRequest): MermanSvgBuffer;
+  // Wide overloads retained for 0.13.x source compatibility; parse-time options are rejected at runtime.
   renderSvgSync(options?: Omit<RenderSvgOptions, "signal" | "layout">): string;
   renderSvgBufferSync(options?: Omit<RenderSvgOptions, "signal" | "layout">): MermanSvgBuffer;
   dispose(): void;

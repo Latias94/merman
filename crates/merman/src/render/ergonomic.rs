@@ -805,7 +805,11 @@ impl Renderer {
             .unwrap_or_default();
         environment.prefer_shoal_layout = defaults
             .and_then(|defaults| defaults.prefer_shoal_layout)
-            .or_else(|| self.compatibility_policy().is_mermaid_12().then_some(false));
+            .or_else(|| {
+                self.graphical_compatibility_policy()
+                    .is_mermaid_12()
+                    .then_some(false)
+            });
         environment
     }
 

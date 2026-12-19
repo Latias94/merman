@@ -41,6 +41,7 @@ use crate::svg_options::{SvgOutputProfileSelection, ValidatedSvgOverrides};
 pub(super) struct RenderRequestPlan {
     renderer: Renderer,
     site_layout: Option<LayoutBackendOption>,
+    family_site_layouts: Vec<String>,
     background: Option<merman::theme::Color>,
     layout_backend: Option<LayoutBackendOption>,
     shoal_preference: ShoalPreference,
@@ -120,6 +121,7 @@ pub(super) struct RenderOperationConfig {
     theme: Option<merman::theme::ThemeSelection>,
     background: Option<merman::theme::Color>,
     site_config: Option<merman::MermaidConfig>,
+    family_site_layouts: Vec<String>,
     layout_backend: Option<LayoutBackendOption>,
     layout: LayoutOptions,
     svg: merman::svg::SvgRenderOptions,
@@ -260,6 +262,10 @@ impl RenderRequestPlan {
                 RenderInput::Source(source),
             ) if !source.contains("---")
                 && !source.contains("%%")
+                && !self
+                    .family_site_layouts
+                    .iter()
+                    .any(|value| value == *actual)
                 && backend
                     .or(self.site_layout)
                     .is_some_and(|value| value.config_value() == *actual) =>
@@ -860,6 +866,23 @@ impl RenderOperationConfig {
             .unwrap_or(false);
         let mut output = merman::svg::SvgOutputPolicy::default();
         let site_config = binding_site_config(options)?;
+        let family_site_layouts: Vec<String> = options
+            .analysis
+            .site_config
+            .as_ref()
+            .and_then(serde_json::Value::as_object)
+            .map(|map| {
+                map.values()
+                    .filter_map(|value| value.as_object()?.get("layout")?.as_str())
+                    .map(|value| {
+                        LayoutBackendOption::from_id(value).map_or_else(
+                            |_| value.trim().to_ascii_lowercase(),
+                            |backend| backend.config_value().to_owned(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let layout_backend = options
             .layout
             .as_ref()
@@ -1072,6 +1095,7 @@ impl RenderOperationConfig {
             theme,
             background: options.background,
             site_config,
+            family_site_layouts,
             layout_backend,
             layout,
             svg: svg_options,
@@ -1162,6 +1186,7 @@ impl RenderOperationConfig {
         }
         RenderRequestPlan {
             site_layout,
+            family_site_layouts: self.family_site_layouts,
             background: self.background,
             runtime_policy,
             renderer: Renderer::builder()

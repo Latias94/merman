@@ -261,8 +261,10 @@ layout selection to each family. Both `mixedFamily` and `configured` accept `pre
 and `compatibility` (for example, `"mermaid-12"`). Use `configured` with an explicit
 `layoutBackend` only when the diagram family supports it.
 
-The profile choices are `parity`, `compact`, and `auto`. The standard Flutter binaries use Parity
-with `auto`. Compact and Shoal require builds with `native-compact` and `layout-shoal`, respectively.
+The profile choices are `parity`, `compact`, and `auto`. Omitting `svg.profile` keeps Mermaid
+12.4.1 Parity on the standard Flutter binaries. `auto` selects Compact for plain diagrams and falls
+back to Parity for explicit HTML labels, Sankey gradients, hand-drawn looks, or `"compatibility":"mermaid-12"`.
+Pass `parity` explicitly when you need fixed Mermaid 12.4.1 markup across every diagram.
 
 One-shot `Merman` methods accept the complete schema-4 options document for that operation,
 including `runtime_policy`. `MermanEngine` accepts constructor options as a reusable baseline.

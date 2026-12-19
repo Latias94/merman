@@ -107,41 +107,62 @@ def realized_svg(row, index):
     return profile, layout, diagram
 
 
+def _json_values_equal(left, right):
+    """Compare decoded JSON values: keep bools distinct from numbers, compare finite numbers by value."""
+    if type(left) is bool or type(right) is bool:
+        return type(left) is type(right) and left == right
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return isfinite(left) and isfinite(right) and left == right
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, list):
+        return len(left) == len(right) and all(_json_values_equal(a, b) for a, b in zip(left, right))
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(_json_values_equal(left[k], right[k]) for k in left)
+    return left == right
+
+
 def verify_svg_equivalence(left, right, observed):
-    """Verify each planned occurrence across both cold runs and every warm sample."""
+    """Verify each planned occurrence across both cold runs and every warm sample.
+
+    Returns `(reason_code, message)` when equivalence fails, or `(None, None)` when verified.
+    """
     for index in range(len(left["requests"])):
         actual = realized_svg(left, index)
-        if not actual or actual != realized_svg(right, index):
-            return f"Unverified or different SVG producer or layout at request {index + 1}."
+        other = realized_svg(right, index)
+        if not actual or not other:
+            return "unverified-equivalence", f"Unverified SVG producer or layout at request {index + 1}."
+        if actual != other:
+            return "producer-or-layout-mismatch", f"Different SVG producer or layout at request {index + 1}."
         signature = None
         for batches in observed:
             if not batches:
-                return f"Missing SVG measurements at request {index + 1}."
+                return "missing-evidence", f"Missing SVG measurements at request {index + 1}."
             for batch in batches:
                 result = batch["results"][index]
                 digest, size = result.get("output_sha256"), result.get("output_bytes")
                 if (result["status"] != "ok" or type(size) is not int or size <= 0
                         or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)):
-                    return f"Unverified SVG bytes at request {index + 1}."
+                    return "unverified-equivalence", f"Unverified SVG bytes at request {index + 1}."
                 if signature is not None and signature != (digest, size):
-                    return f"Declared equivalent variants returned different SVG bytes at request {index + 1}."
+                    return "different-svg", f"Declared equivalent variants returned different SVG bytes at request {index + 1}."
                 signature = digest, size
-    return None
+    return None, None
 
 
 def same_svg_contract(left, right):
     """Bridge, buffer and preparation costs can differ with identical rendering settings."""
-    def settings(report):
+    def parts(report):
         variant = report.get("variant", {})
         options = json.loads(variant.get("options_json") or "{}")
         engine_options = json.loads(variant["engine_options_json"]) if "engine_options_json" in variant else None
-        # Keep constructor and request settings separate. JSON booleans and numbers
-        # are distinct even though Python compares True equal to 1.
-        settings_json = json.dumps([engine_options, options], sort_keys=True, allow_nan=False)
         omitted = bool(variant and variant.get("options_json") is None and not variant.get("direct_id") and not variant.get("api"))
-        return (report["package"], report["version"], report["backend"], variant.get("site_layout"),
-                settings_json, omitted, report.get("mermaid_output_mode"))
-    return settings(left) == settings(right)
+        key = (report["package"], report["version"], report["backend"], variant.get("site_layout"),
+               omitted, report.get("mermaid_output_mode"))
+        return key, [engine_options, options]
+    left_key, left_settings = parts(left)
+    right_key, right_settings = parts(right)
+    return left_key == right_key and _json_values_equal(left_settings, right_settings)
 
 
 def matching_protocol(products, collectors):
@@ -451,17 +472,20 @@ def _scenario(left, right, node, png, samples, allow_ratio, drawings, *, identic
         complete_batch_ms=None,
     )
     if declared_equivalent:
-        reason = verify_svg_equivalence(left, right, observed)
+        reason_code, reason = verify_svg_equivalence(left, right, observed)
         result["svg_equivalence"] = "unverified" if reason else "verified"
         if reason:
+            result["ratio_withheld_code"] = reason_code
             result["ratio_withheld_reason"] = reason
             allow_ratio = False
     if worker_failures:
         result["worker_failures"] = worker_failures
     if topology_issue:
+        result["ratio_withheld_code"] = "topology-mismatch"
         result["ratio_withheld_reason"] = "SVG topology unavailable or different."
         allow_ratio = False
     if different_svg:
+        result["ratio_withheld_code"] = "different-svg"
         result["ratio_withheld_reason"] = "Equivalent rendering settings returned different SVG bytes."
         allow_ratio = False
     if any(r.get("drawing_required") for r in requests):

@@ -105,7 +105,7 @@ resvg\-safe: Converts HTML labels and cleans SVG for resvg/usvg consumers
 .RE
 .TP
 \fB\-\-svg\-profile\fR \fI<SVG_PROFILE>\fR
-SVG producer and native export preference. Auto supplies compatible defaults
+Choose the producer. Auto (default) tries Compact with compatible defaults, then Parity. Explicit Compact requires compatible input such as classic SVG labels
 .sp
 \fIPossible values:\fR
 .RS 14
@@ -118,7 +118,7 @@ auto
 .RE
 .TP
 \fB\-\-fast\fR
-Prefer the auto SVG profile
+Compatibility shorthand for the default Auto preference. Explicit \-\-svg\-profile takes precedence
 .TP
 \fB\-\-native\-math\-fallback\fR \fI<NATIVE_MATH_FALLBACK>\fR
 Use strict (default) to reject unavailable math, source\-text to show its source, or drop to omit it

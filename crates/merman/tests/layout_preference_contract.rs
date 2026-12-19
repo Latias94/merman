@@ -177,3 +177,51 @@ fn mermaid12_layout_preference_is_shared_by_graphical_targets() {
         }
     }
 }
+
+#[test]
+fn presentation_engine_compatibility_drives_default_shoal_preference() {
+    let v13_engine =
+        merman::MermaidEngine::new().with_compatibility_policy(CompatibilityPolicy::Mermaid13);
+    let renderer = Renderer::builder()
+        .with_compatibility_policy(CompatibilityPolicy::Mermaid12)
+        .build()
+        .unwrap()
+        .with_presentation_engine(v13_engine);
+    assert!(renderer.default_svg_request().prefers_shoal_layout());
+
+    let v12_engine =
+        merman::MermaidEngine::new().with_compatibility_policy(CompatibilityPolicy::Mermaid12);
+    let renderer = Renderer::builder()
+        .with_compatibility_policy(CompatibilityPolicy::Mermaid13)
+        .build()
+        .unwrap()
+        .with_presentation_engine(v12_engine);
+    assert!(!renderer.default_svg_request().prefers_shoal_layout());
+}
+
+#[test]
+fn mermaid12_native_draw_list_does_not_require_parity_svg() {
+    let renderer = Renderer::builder()
+        .with_compatibility_policy(CompatibilityPolicy::Mermaid12)
+        .prefer_shoal_layout()
+        .build()
+        .unwrap();
+    for source in [
+        "---\nconfig:\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\nflowchart LR\nA --> B\nA --> C",
+        PIE,
+    ] {
+        let mut request = renderer.default_draw_list_request();
+        request.environment = request.environment.with_capability_policy(
+            merman::svg::RenderCapabilityPolicy::unrestricted()
+                .with_denied(RenderCapability::ParitySvg),
+        );
+        let output = renderer
+            .render(RenderRequest::new(
+                source,
+                RenderTarget::DrawListJson(request),
+                OperationControl::new(),
+            ))
+            .unwrap();
+        assert!(matches!(output, RenderOutput::DrawListJson(Some(_))));
+    }
+}

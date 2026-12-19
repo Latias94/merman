@@ -115,6 +115,7 @@ mod prepared_render;
     feature = "diagram-pie",
     feature = "native-compact"
 ))]
+#[path = "layout_preference_contract.rs"]
 mod layout_preference_contract;
 
 #[path = "renderer_ergonomics.rs"]

@@ -1754,15 +1754,21 @@ fn lightweight_overrides_match_full_projection_and_reuse_bound_renderer() {
     feature = "layout-shoal"
 ))]
 #[test]
-fn mermaid_12_suppresses_preference_during_execution() {
+fn mermaid_12_honors_explicit_prefer_shoal_while_keeping_parity_profile() {
     let source = b"flowchart LR\nA --> B & C\nB & C --> D";
     let legacy = crate::render_svg(source, br#"{"compatibility":"mermaid-12"}"#).unwrap();
+    let explicit_shoal = crate::render_svg(
+        source,
+        br#"{"compatibility":"mermaid-12","layout":{"backend":"shoal"}}"#,
+    )
+    .unwrap();
     let preferred = crate::render_svg(
         source,
         br#"{"compatibility":"mermaid-12","layout":{"prefer_shoal":true}}"#,
     )
     .unwrap();
-    assert_eq!(legacy, preferred);
+    assert_eq!(preferred, explicit_shoal);
+    assert_ne!(legacy, preferred);
     let legacy_engine = BindingEngine::new(br#"{"compatibility":"mermaid-12"}"#).unwrap();
     let result = legacy_engine
         .execute(
@@ -1771,5 +1777,31 @@ fn mermaid_12_suppresses_preference_during_execution() {
         )
         .unwrap();
     assert_eq!(result.metadata().svg_profile(), Some("parity"));
-    assert_eq!(result.data(), legacy);
+    assert_eq!(result.data(), preferred);
+    let cleared = legacy_engine
+        .execute(
+            crate::BindingOperationRequest::new("svg", source)
+                .with_options_json(br#"{"layout":{"prefer_shoal":null}}"#),
+        )
+        .unwrap();
+    assert_eq!(cleared.metadata().svg_profile(), Some("parity"));
+    assert_eq!(cleared.data(), legacy);
+}
+
+#[cfg(all(
+    feature = "svg-slim",
+    feature = "diagram-sequence",
+    feature = "layout-shoal"
+))]
+#[test]
+fn family_scoped_site_layout_does_not_blame_root_layout_field() {
+    let err = crate::render_svg(
+        b"sequenceDiagram\nA->>B: hi",
+        br#"{"layout":{"backend":"shoal"},"site_config":{"sequence":{"layout":"shoal"}}}"#,
+    )
+    .unwrap_err();
+    assert_eq!(err.status(), crate::BindingStatus::UnsupportedOperation);
+    let details = err.diagnostic_details().expect("structured layout details");
+    assert_eq!(details.code, "merman.render.unsupported_layout_backend");
+    assert_eq!(details.field, None);
 }

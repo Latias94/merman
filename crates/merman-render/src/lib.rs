@@ -831,8 +831,7 @@ pub(crate) fn layout_flowchart_typed_with_render_labels_by_engine(
 }
 
 #[cfg(all(test, feature = "all-diagrams"))]
-#[path = "../tests/layout_intent_contract.rs"]
-mod layout_intent_contract;
+mod layout_intent_contract_tests;
 
 #[cfg(all(test, feature = "all-diagrams"))]
 mod tests {

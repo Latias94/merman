@@ -152,10 +152,7 @@ omitted. Options JSON v4 preserves Parity when the artifact supports it and `svg
 }
 ```
 
-- `prefer_shoal` is a 4-state preference: an explicit `layout.backend` overrides the preference and root `site_config.layout`; `true` requires
-  the `layout-shoal` capability; `false` disables implicit Shoal while still honoring explicit
-  `layout: shoal` authored inside diagram source; omitted/`null` uses the artifact's compiled
-  availability.
+- `layout.prefer_shoal` distinguishes omitted, `null`, `true`, and `false`: an explicit `layout.backend` takes precedence over `layout.prefer_shoal` and root `site_config.layout`; `true` requires the `layout-shoal` capability (and applies even under `mermaid-12`); `false` disables implicit Shoal while still honoring explicit `layout: shoal` authored inside diagram source; omitting the field inherits the engine baseline, whereas explicit `null` clears an inherited preference and restores the active `compatibility` default (`true` under `mermaid-13` when `layout-shoal` is compiled, `false` under `mermaid-12`).
 - In `@mermanjs/node` and `@mermanjs/web/slim`, pass `layout.prefer_shoal = false`
   (or `layout: { prefer_shoal: false }` in Options JSON) to keep the family's non-Shoal default.
 - Host-side `CompatibilityPolicy::Mermaid12` selection is exposed in Rust, `merman-cli`

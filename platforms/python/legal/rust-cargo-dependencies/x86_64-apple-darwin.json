@@ -102,7 +102,7 @@
     "version": "0.9.3",
     "command_profile": "artifact-profile-target",
     "offline": true,
-    "third_party_cargo_lock_sha256": "d9f852167d28f37208101b8c5b9dbc2681767e2fe77a10b6826b76dd6cee769f",
+    "third_party_cargo_lock_sha256": "5a611c96664f15838c5a3d12801308413854271983826eb68aca607932dbf053",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4",
     "artifact_bundle_sha256": "8e137bcb35acc47287dc4e395a58cb7598925b3bbf514a1d293c39ae8d56fdb9"
   },
@@ -111,12 +111,12 @@
       "artifact_profile_id": "python-uniffi-native",
       "target": "x86_64-apple-darwin",
       "package_count": 167,
-      "packages_sha256": "1952e83a41c7c244fe85bb376bb8e0f6999cf0bcd9b5b8f1313089777de124bb"
+      "packages_sha256": "bb242083746d2c38594bf45246b8d0480d3aa9c057ccf8f8b3dcec5a45982fa6"
     }
   ],
   "dependency_closure": {
     "package_count": 167,
-    "packages_sha256": "1952e83a41c7c244fe85bb376bb8e0f6999cf0bcd9b5b8f1313089777de124bb"
+    "packages_sha256": "bb242083746d2c38594bf45246b8d0480d3aa9c057ccf8f8b3dcec5a45982fa6"
   },
   "licenses": [
     {
@@ -147,7 +147,7 @@
       "packages": [
         {
           "name": "ab_glyph",
-          "version": "0.2.32",
+          "version": "0.2.33",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "Apache-2.0",
           "authors": [

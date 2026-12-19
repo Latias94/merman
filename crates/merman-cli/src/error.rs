@@ -786,21 +786,52 @@ impl CliError {
     }
 
     #[cfg(feature = "svg")]
-    pub(crate) fn with_render_help(self, cli_layout: bool) -> Self {
+    pub(crate) fn with_render_help(self, cli_layout: Option<&str>, source: &str) -> Self {
         use merman::svg::{RenderError as SvgError, SvgOutputProfile};
-        let Self::Render(source) = self else {
+        let Self::Render(source_err) = self else {
             return self;
         };
-        let layout_hint = if cli_layout {
-            "--layout sets an explicit site layout for every diagram. For mixed-family Markdown or documents, omit --layout or use --prefer-shoal."
-        } else {
-            "Check the diagram's frontmatter or init directive and site config. Remove the layout or scope it to a supported family."
+        let merman::RenderError::Svg(error) = source_err.as_ref() else {
+            return Self::Render(source_err);
         };
-        let merman::RenderError::Svg(error) = source.as_ref() else {
-            return Self::Render(source);
+        let normalized_cli = cli_layout.map(|value| value.trim().to_ascii_lowercase());
+        let may_have_source_config = source.contains("---") || source.contains("%%");
+        let cli_only_hint = "--layout sets an explicit site layout for every diagram. For mixed-family Markdown or documents, omit --layout or use --prefer-shoal.";
+        let source_hint = "Check the diagram's frontmatter or init directive and site config. Remove the layout or scope it to a supported family.";
+        let combined_hint = "--layout sets an explicit site layout for every diagram (omit --layout or use --prefer-shoal for mixed-family documents); also check the diagram's frontmatter or init directive and site config.";
+        let cli_matches_backend = |actual: &str| {
+            let actual = actual.trim().to_ascii_lowercase();
+            normalized_cli.as_deref().is_some_and(|cli| {
+                cli == actual
+                    || (cli == "cytoscape" && actual == "cose-bilkent")
+                    || (cli == "tree" && actual == "tidy-tree")
+                    || (actual == "elk" && (cli == "flowchart-elk" || cli.starts_with("elk.")))
+            })
+        };
+        let cli_matches_capability = |cap_id: &str| {
+            let Some(cli) = normalized_cli.as_deref() else {
+                return false;
+            };
+            match cap_id {
+                "layout-shoal" => cli == "shoal",
+                "layout-dagre" => cli == "dagre",
+                "layout-elk" => cli == "elk" || cli == "flowchart-elk" || cli.starts_with("elk."),
+                "layout-cytoscape" => cli == "cose-bilkent" || cli == "cytoscape",
+                "layout-grid" => cli == "grid",
+                "layout-layered" => cli == "layered",
+                _ => false,
+            }
         };
         let hint = match error {
-            SvgError::UnsupportedLayoutBackend { .. } => layout_hint.to_owned(),
+            SvgError::UnsupportedLayoutBackend { backend, .. } => {
+                if !cli_matches_backend(backend) {
+                    source_hint.to_owned()
+                } else if may_have_source_config {
+                    combined_hint.to_owned()
+                } else {
+                    cli_only_hint.to_owned()
+                }
+            }
             SvgError::UnsupportedSvgOutputProfile {
                 profile: SvgOutputProfile::NativeCompact, ..
             } => "Try --svg-profile auto or use classic SVG labels (look: classic and htmlLabels: false).".to_owned(),
@@ -808,13 +839,22 @@ impl CliError {
                 let mut hint = format!("Use a CLI build with the `{capability}` feature enabled.");
                 if capability.id().starts_with("layout-") {
                     hint.push(' ');
-                    hint.push_str(layout_hint);
+                    if !cli_matches_capability(capability.id()) {
+                        hint.push_str(source_hint);
+                    } else if may_have_source_config {
+                        hint.push_str(combined_hint);
+                    } else {
+                        hint.push_str(cli_only_hint);
+                    }
                 }
                 hint
             }
-            _ => return Self::Render(source),
+            _ => return Self::Render(source_err),
         };
-        Self::RenderWithHelp { source, hint }
+        Self::RenderWithHelp {
+            source: source_err,
+            hint,
+        }
     }
 
     #[cfg(feature = "svg")]
@@ -1250,7 +1290,22 @@ mod tests {
     #[cfg(feature = "svg")]
     #[test]
     fn missing_layout_help_preserves_the_diagnostic_and_uses_the_option_origin() {
-        for cli_layout in [false, true] {
+        for (cli_layout, source, expect_cli, expect_source) in [
+            (None, "flowchart-elk\nA-->B", false, true),
+            (Some("elk"), "flowchart TD\nA-->B", true, false),
+            (
+                Some("dagre"),
+                "---\nconfig:\n  layout: elk\n---\nflowchart TD\nA-->B",
+                false,
+                true,
+            ),
+            (
+                Some("elk"),
+                "---\nconfig:\n  layout: elk\n---\nflowchart TD\nA-->B",
+                true,
+                true,
+            ),
+        ] {
             let error = CliError::from(merman::RenderError::Svg(
                 merman::svg::RenderError::MissingCapability {
                     capability: merman::svg::RenderCapability::LayoutElk,
@@ -1259,14 +1314,14 @@ mod tests {
             ));
             let original = error.to_string();
             let code = error.exit_code();
-            let helped = error.with_render_help(cli_layout);
+            let helped = error.with_render_help(cli_layout, source);
             assert_eq!(code, helped.exit_code());
             let message = helped.to_string();
             let (diagnostic, hint) = message.split_once("\nhelp: ").unwrap();
             assert_eq!(diagnostic, original);
             assert!(hint.contains("`layout-elk`"));
-            assert_eq!(hint.contains("omit --layout"), cli_layout);
-            assert_eq!(hint.contains("frontmatter"), !cli_layout);
+            assert_eq!(hint.contains("omit --layout"), expect_cli);
+            assert_eq!(hint.contains("frontmatter"), expect_source);
         }
     }
 

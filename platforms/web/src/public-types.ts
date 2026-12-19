@@ -523,14 +523,29 @@ export type HostTextMeasurerPreparedSourceDrawListOptions = HostTextMeasurerPrep
 
 /** Layout settings that can change after parsing. */
 export type PreparedLayoutOptions = Omit<LayoutOptions, "backend"> & { backend?: never };
-export type PreparedOutputOptions = Omit<PreparedSourceOutputOptions, "layout"> & { layout?: PreparedLayoutOptions };
+export type PreparedOutputOptions = Omit<PreparedSourceOutputOptions, "layout" | "compatibility"> & {
+  compatibility?: never;
+  layout?: PreparedLayoutOptions;
+};
+export type PreparedHostTextMeasurerOutputOptions = Omit<PreparedOutputOptions, "environment"> & {
+  environment?: Omit<RenderEnvironmentOptions, "text_measurement">;
+};
+export type PreparedDrawListOptions = PreparedOutputOptions & DrawListOptionFields;
+export type PreparedHostTextMeasurerDrawListOptions = PreparedHostTextMeasurerOutputOptions & DrawListOptionFields;
 
 export interface BrowserPreparedSource {
   renderSvg(options?: PreparedOutputOptions | string): string;
   renderSvgResult(options?: PreparedOutputOptions | string): SvgRenderResult;
   layoutJson(options?: PreparedOutputOptions | string): string;
-  drawListJson(options?: PreparedOutputOptions & DrawListOptionFields | string): string;
+  drawListJson(options?: PreparedDrawListOptions | string): string;
   edgeGeometryJson(options?: PreparedOutputOptions | string): string;
+  renderSvgWithTextMeasurer(measurer: HostTextMeasurer, options?: PreparedHostTextMeasurerOutputOptions | string): string;
+  renderSvgResultWithTextMeasurer(measurer: HostTextMeasurer, options?: PreparedHostTextMeasurerOutputOptions | string): SvgRenderResult;
+  layoutJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: PreparedHostTextMeasurerOutputOptions | string): string;
+  drawListJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: PreparedHostTextMeasurerDrawListOptions | string): string;
+  edgeGeometryJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: PreparedHostTextMeasurerOutputOptions | string): string;
+  // Wide overloads retained for 0.13.x source compatibility; parse-time options such as
+  // `compatibility` and `layout.backend` are still rejected at runtime.
   renderSvg(options?: PreparedSourceOutputOptions | string): string;
   renderSvgResult(options?: PreparedSourceOutputOptions | string): SvgRenderResult;
   layoutJson(options?: PreparedSourceOutputOptions | string): string;

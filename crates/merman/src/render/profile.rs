@@ -64,6 +64,30 @@ impl SvgRequest {
     }
 }
 
+/// Projects layout defaults and rough-capability checks for native DrawList output without
+/// requiring an SVG Parity producer under Mermaid 12.
+#[cfg(feature = "native-compact")]
+pub(super) fn admit_draw_list_request(
+    semantic: &PresentationArtifact,
+    request: &mut SvgRequest,
+) -> Result<(), RenderError> {
+    let metadata = semantic.metadata();
+    if merman_render::requests_rough_rendering(
+        metadata.effective_config.get_str("look"),
+        metadata.effective_config.get_str("theme"),
+        false,
+    ) && (!cfg!(feature = "rough-svg")
+        || !request
+            .environment
+            .capability_policy()
+            .allows(RenderCapability::RoughSvg))
+    {
+        return Err(merman_render::missing_rough_svg_capability(&metadata.diagram_type).into());
+    }
+    crate::operation_runner::checkpoint(semantic.control(), OperationPhase::Layout)?;
+    project_graphical_defaults(semantic, &mut request.environment, false)
+}
+
 /// Projects layout defaults for graphical preparation and admits SVG producers where applicable.
 pub(super) fn admit_graphical_target(
     semantic: &PresentationArtifact,

@@ -353,13 +353,11 @@ pub(crate) fn cmap_covers_character(
     glyph_count: u16,
     character: char,
 ) -> bool {
-    let glyph_count = u32::from(glyph_count);
     let cp = u32::from(character);
     crate::sfnt::cmap_subtables(cmap).any(|(record, table)| {
         crate::sfnt::cmap_subtable_is_unicode(&record, &table)
-            && table
-                .map_codepoint(cp)
-                .is_some_and(|glyph| (1..glyph_count).contains(&glyph.to_u32()))
+            && crate::sfnt::map_cmap_subtable_codepoint(&table, cp)
+                .is_some_and(|glyph| (1..glyph_count).contains(&glyph))
     })
 }
 

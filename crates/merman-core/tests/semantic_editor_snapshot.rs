@@ -190,7 +190,7 @@ fn failed_class_capture_preserves_recovery_facts_and_original_source_spans() {
 fn comment_heavy_frontmatter_has_the_same_semantics_in_strict_and_snapshot_parsing() {
     let source = format!(
         "---\ntitle: # first comment\n{}config:\n  theme: forest\n---\nclassDiagram\nclass User\n",
-        "# buffered comment\n".repeat(128)
+        "#\n".repeat(1056)
     );
     let parser = SemanticParser::new();
     let strict = parser.parse_diagram_sync(&source).expect("valid source");

@@ -3620,7 +3620,25 @@ test("nested typed SVG requests observe mutations and bypass JSON on native hand
   engine.renderSvgSync(source, { options: { svg: proxy } });
   assert.equal(reads, 1);
   const invalid = { get profile() { assert.fail("getter invoked"); } };
-  assert.throws(() => engine.renderSvgSync(source, { get options() { assert.fail("getter invoked"); } }), TypeError);
+  let topLevelReads = 0;
+  assert.equal(engine.renderSvgSync(source, {
+    get options() {
+      topLevelReads += 1;
+      return { version: 4, svg: { profile: "auto" } };
+    },
+  }), "<svg />");
+  assert.equal(topLevelReads, 1);
+  let fallbackReads = 0;
+  engine.renderSvgSync(source, {
+    get options() {
+      fallbackReads += 1;
+      return { svg: { future: true } };
+    },
+  });
+  assert.equal(fallbackReads, 1);
+  assert.throws(() => engine.renderSvgSync(source, {
+    layout: { get prefer_shoal() { assert.fail("shorthand getter invoked"); } },
+  }), TypeError);
   const before = calls.length;
   for (const options of [{ version: "4" }, { version: 3 }, { svg: { profile: null } },
     { layout: { backend: "unknown" } }, { svg: { diagram_id: null } }, { svg: { future: true } }]) {

@@ -310,7 +310,6 @@ const FONTTIDE_FEATURE_MEMBERS: &[(&str, &[&str])] = &[
         "cluster-fallback",
         &[
             "dep:harfrust",
-            "dep:read-fonts",
             "dep:unicode-bidi-mirroring",
             "dep:unicode-general-category",
             "dep:unicode-normalization",

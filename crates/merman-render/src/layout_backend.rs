@@ -229,6 +229,8 @@ fn resolve_explicit_v13(
         "cose-bilkent" => return Err(unsupported("cose-bilkent")),
         "shoal" if supports_shoal(family, diagram_type) => Backend::Shoal,
         "shoal" => return Err(unsupported("shoal")),
+        "tidy-tree" | "tree" if family == DiagramFamilyId::MINDMAP => Backend::TidyTree,
+        "tidy-tree" | "tree" => return Err(unsupported("tidy-tree")),
         "grid" => return Err(unsupported("grid")),
         "layered" => return Err(unsupported("layered")),
         "tala" => return Err(unsupported("tala")),

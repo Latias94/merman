@@ -1629,6 +1629,21 @@ impl Renderer {
         self.parser.compatibility_policy()
     }
 
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
+    pub(super) fn graphical_compatibility_policy(
+        &self,
+    ) -> merman_model::config::CompatibilityPolicy {
+        #[cfg(feature = "lean-presentation")]
+        if let PresentationEngineSource::Explicit(engine) = &self.presentation_engine {
+            return engine.compatibility_policy();
+        }
+        self.parser.compatibility_policy()
+    }
+
     pub fn with_parse_options(mut self, parse_options: ParseOptions) -> Self {
         self.parse_options = parse_options;
         self
@@ -2474,10 +2489,8 @@ fn render_draw_list_target<T>(
 ) -> Result<T, RenderError> {
     let draw_list_options = request.environment.draw_list_options;
     let fallback = request.native_math_fallback();
-    let target = RenderTarget::Svg(request.into_compact_request());
-    let RenderTarget::Svg(mut request) = semantic.admit_target(target)? else {
-        unreachable!("admission retains the compact preparation options");
-    };
+    let mut request = request.into_compact_request();
+    profile::admit_draw_list_request(&semantic, &mut request)?;
     crate::operation_runner::checkpoint(semantic.control(), OperationPhase::Layout)?;
     if request.environment.theme_portability_requirement()
         == ThemePortabilityRequirement::RequirePortable

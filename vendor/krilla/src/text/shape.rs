@@ -6,7 +6,7 @@ use harfrust::{Buffer, Direction, ShapeOptions, ShaperFont, Tag};
 /// Naively shape some text with a single font.
 pub(crate) fn naive_shape(text: &str, font: Font, direction: TextDirection) -> Vec<KrillaGlyph> {
     let data = font.font_data();
-    let base = harfrust::Font::new(data.as_ref().to_vec(), font.index()).unwrap();
+    let base = harfrust::Font::new(data.0.clone(), font.index()).unwrap();
     let variations = font.variation_coordinates();
     let hf_font =
         if variations.is_empty() {

@@ -105,8 +105,10 @@ For mixed families, leave the backend unset. To disable the Shoal preference or 
 legacy behavior, use `svg_options_json(profile="auto", prefer_shoal=False, compatibility="mermaid-12")`.
 Reserve `layout_backend="shoal"` for families that support it.
 
-The helper accepts `"parity"`, `"compact"`, and `"auto"`. The standard wheel uses Parity with
-`"auto"`. Compact and Shoal require builds with `native-compact` and `layout-shoal`, respectively.
+The helper accepts `"parity"`, `"compact"`, and `"auto"`. Omitting `svg.profile` keeps Mermaid
+12.4.1 Parity on the standard wheel. `"auto"` selects Compact for plain diagrams and falls back to
+Parity for explicit HTML labels, Sankey gradients, hand-drawn looks, or `"compatibility":"mermaid-12"`.
+Pass `profile="parity"` explicitly when you need fixed Mermaid 12.4.1 markup across every diagram.
 
 Release wheels use deterministic runtime state and do not bundle native clock, time-zone, or random adapters. A custom source build may enable the atomic `native-runtime` feature and then select `{"runtime_policy":"native"}`. The default wheel raises the generated unsupported-operation error when native policy is requested, and runtime discovery reports concrete adapter IDs only when they are present.
 

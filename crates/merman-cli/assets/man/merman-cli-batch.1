@@ -4,7 +4,7 @@
 .SH NAME
 merman\-cli\-batch \- Render every Mermaid diagram in one Markdown document
 .SH SYNOPSIS
-\fBmerman\-cli batch\fR [\fB\-\-stdin\-file\-name\fR] [\fB\-o\fR|\fB\-\-output\-dir\fR] [\fB\-j\fR|\fB\-\-jobs\fR] [\fB\-f\fR|\fB\-\-format\fR] [\fB\-\-layout\fR] [\fB\-\-compat\fR] [\fB\-\-svg\-outlines\fR] [\fB\-\-svg\-pipeline\fR] [\fB\-\-svg\-profile\fR] [\fB\-\-fast\fR] [\fB\-\-native\-math\-fallback\fR] [\fB\-C\fR|\fB\-\-css\-file\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-s\fR|\fB\-\-scale\fR] [\fB\-\-raster\-fit\-width\fR] [\fB\-\-raster\-fit\-height\fR] [\fB\-\-raster\-max\-width\fR] [\fB\-\-raster\-max\-height\fR] [\fB\-\-raster\-max\-pixels\fR] [\fB\-\-raster\-unbounded\fR] [\fB\-\-jpeg\-quality\fR] [\fB\-\-pdf\-filter\-scale\fR] [\fB\-\-pdf\-max\-filter\-image\-pixels\fR] [\fB\-\-pdf\-filter\-images\-unbounded\fR] [\fB\-\-embedded\-image\-max\-bytes\fR] [\fB\-\-embedded\-image\-max\-total\-bytes\fR] [\fB\-\-embedded\-image\-max\-pixels\fR] [\fB\-\-embedded\-image\-max\-total\-pixels\fR] [\fB\-\-embedded\-images\-unbounded\fR] [\fB\-\-allow\-network\fR] [\fB\-\-allow\-private\-network\fR] [\fB\-\-icon\-pack\fR] [\fB\-\-icon\-pack\-source\fR] [\fB\-\-suppress\-errors\fR] [\fB\-c\fR|\fB\-\-config\-file\fR] [\fB\-\-runtime\fR] [\fB\-\-system\-clock\fR] [\fB\-\-system\-timezone\fR] [\fB\-\-system\-random\fR] [\fB\-\-system\-timing\fR] [\fB\-\-fixed\-today\fR] [\fB\-\-fixed\-unix\-millis\fR] [\fB\-\-fixed\-local\-offset\-minutes\fR] [\fB\-t\fR|\fB\-\-theme\fR] [\fB\-\-appearance\fR] [\fB\-\-theme\-precedence\fR] [\fB\-b\fR|\fB\-\-background\fR] [\fB\-\-font\-file\fR] [\fB\-\-font\-dir\fR] [\fB\-\-font\-measurement\fR] [\fB\-\-font\-system\fR] [\fB\-\-font\-max\-bytes\fR] [\fB\-\-font\-max\-measurements\fR] [\fB\-\-font\-family\fR] [\fB\-\-math\-renderer\fR] [\fB\-w\fR|\fB\-\-width\fR] [\fB\-H\fR|\fB\-\-height\fR] [\fB\-I\fR|\fB\-\-svg\-id\fR] [\fB\-\-hand\-drawn\-seed\fR] [\fB\-\-resource\-profile\fR] [\fB\-\-resource\-limit\fR] [\fB\-\-operation\-timeout\-ms\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIINPUT\fR]
+\fBmerman\-cli batch\fR [\fB\-\-stdin\-file\-name\fR] [\fB\-o\fR|\fB\-\-output\-dir\fR] [\fB\-j\fR|\fB\-\-jobs\fR] [\fB\-f\fR|\fB\-\-format\fR] [\fB\-\-layout\fR] [\fB\-\-prefer\-shoal\fR] [\fB\-\-no\-prefer\-shoal\fR] [\fB\-\-compat\fR] [\fB\-\-svg\-outlines\fR] [\fB\-\-svg\-pipeline\fR] [\fB\-\-svg\-profile\fR] [\fB\-\-fast\fR] [\fB\-\-native\-math\-fallback\fR] [\fB\-C\fR|\fB\-\-css\-file\fR] [\fB\-q\fR|\fB\-\-quiet\fR] [\fB\-s\fR|\fB\-\-scale\fR] [\fB\-\-raster\-fit\-width\fR] [\fB\-\-raster\-fit\-height\fR] [\fB\-\-raster\-max\-width\fR] [\fB\-\-raster\-max\-height\fR] [\fB\-\-raster\-max\-pixels\fR] [\fB\-\-raster\-unbounded\fR] [\fB\-\-jpeg\-quality\fR] [\fB\-\-pdf\-filter\-scale\fR] [\fB\-\-pdf\-max\-filter\-image\-pixels\fR] [\fB\-\-pdf\-filter\-images\-unbounded\fR] [\fB\-\-embedded\-image\-max\-bytes\fR] [\fB\-\-embedded\-image\-max\-total\-bytes\fR] [\fB\-\-embedded\-image\-max\-pixels\fR] [\fB\-\-embedded\-image\-max\-total\-pixels\fR] [\fB\-\-embedded\-images\-unbounded\fR] [\fB\-\-allow\-network\fR] [\fB\-\-allow\-private\-network\fR] [\fB\-\-icon\-pack\fR] [\fB\-\-icon\-pack\-source\fR] [\fB\-\-suppress\-errors\fR] [\fB\-c\fR|\fB\-\-config\-file\fR] [\fB\-\-runtime\fR] [\fB\-\-system\-clock\fR] [\fB\-\-system\-timezone\fR] [\fB\-\-system\-random\fR] [\fB\-\-system\-timing\fR] [\fB\-\-fixed\-today\fR] [\fB\-\-fixed\-unix\-millis\fR] [\fB\-\-fixed\-local\-offset\-minutes\fR] [\fB\-t\fR|\fB\-\-theme\fR] [\fB\-\-appearance\fR] [\fB\-\-theme\-precedence\fR] [\fB\-b\fR|\fB\-\-background\fR] [\fB\-\-font\-file\fR] [\fB\-\-font\-dir\fR] [\fB\-\-font\-measurement\fR] [\fB\-\-font\-system\fR] [\fB\-\-font\-max\-bytes\fR] [\fB\-\-font\-max\-measurements\fR] [\fB\-\-font\-family\fR] [\fB\-\-math\-renderer\fR] [\fB\-w\fR|\fB\-\-width\fR] [\fB\-H\fR|\fB\-\-height\fR] [\fB\-I\fR|\fB\-\-svg\-id\fR] [\fB\-\-hand\-drawn\-seed\fR] [\fB\-\-resource\-profile\fR] [\fB\-\-resource\-limit\fR] [\fB\-\-operation\-timeout\-ms\fR] [\fB\-h\fR|\fB\-\-help\fR] [\fB\-V\fR|\fB\-\-version\fR] [\fIINPUT\fR]
 .SH DESCRIPTION
 Render every Mermaid diagram in one Markdown document
 .SH OPTIONS
@@ -46,7 +46,7 @@ pdf
 .SH "MERMAN RENDERER CONTROLS"
 .TP
 \fB\-\-layout\fR \fI<BACKEND>\fR
-Set the default layout backend for graphical output
+Set an explicit site layout for every diagram, including every chart in batch. Unsupported families fail under Mermaid 13. tidy\-tree is Mindmap\-only
 .sp
 \fIPossible values:\fR
 .RS 14
@@ -62,11 +62,17 @@ cose\-bilkent
 tidy\-tree
 .RE
 .TP
+\fB\-\-prefer\-shoal\fR
+Prefer Shoal where supported, including with \-\-compat mermaid12. Explicit layouts win
+.TP
+\fB\-\-no\-prefer\-shoal\fR
+Use family defaults unless \-\-layout or the diagram selects a layout
+.TP
 \fB\-\-compat\fR \fI<POLICY>\fR
-Input compatibility policy. Mermaid 12 also selects parity SVG and disables Shoal preference
+Input compatibility policy. Mermaid 12 selects Parity SVG and defaults to no Shoal preference
 .TP
 \fB\-\-svg\-pipeline\fR \fI<SVG_PIPELINE>\fR
-SVG consumer: parity (default), static for fixed markup, or resvg\-safe for resvg/usvg.
+Select SVG processing for the consumer. The parity pipeline (default) preserves browser markup. Use \-\-svg\-profile to choose the producer.
 
 Readable only adds text fallbacks for consumers that ignore HTML labels and can show duplicate text in browsers. PNG/JPEG/PDF use static generation and resvg\-safe conversion.
 .sp
@@ -83,7 +89,7 @@ resvg\-safe: Converts HTML labels and cleans SVG for resvg/usvg consumers
 .RE
 .TP
 \fB\-\-svg\-profile\fR \fI<SVG_PROFILE>\fR
-SVG producer and native export preference. Auto supplies compatible defaults
+Choose the producer. Auto (default) tries Compact with compatible defaults, then Parity. Explicit Compact requires compatible input such as classic SVG labels
 .sp
 \fIPossible values:\fR
 .RS 14
@@ -96,7 +102,7 @@ auto
 .RE
 .TP
 \fB\-\-fast\fR
-Prefer the auto SVG profile
+Compatibility shorthand for the default Auto preference. Explicit \-\-svg\-profile takes precedence
 .TP
 \fB\-\-native\-math\-fallback\fR \fI<NATIVE_MATH_FALLBACK>\fR
 Use strict (default) to reject unavailable math, source\-text to show its source, or drop to omit it
@@ -273,7 +279,7 @@ source
 .RE
 .TP
 \fB\-b\fR, \fB\-\-background\fR \fI<COLOR>\fR
-Override the diagram canvas with a color or `transparent`
+Paint the diagram canvas with a color or use `transparent`. Native SVG paints an opaque background as a rectangle behind the diagram
 .SH "NATIVE FONTS"
 .TP
 \fB\-\-font\-file\fR \fI<PATH>\fR

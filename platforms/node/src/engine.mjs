@@ -869,23 +869,8 @@ const LAYOUT_FIELDS = { backend: SVG_LAYOUT_BACKENDS, prefer_shoal: new Set([tru
 const EMPTY_FIELDS = Object.freeze(Object.create(null));
 
 function readSvgRequestOptions(value, typedMethod, asyncRequest = false) {
-  let typed = typeof typedMethod === "function" && isPlainObject(value);
-  if (typed) {
-    const snapshot = Object.create(null);
-    for (const key of Reflect.ownKeys(value)) {
-      if (!SVG_TYPED_REQUEST_FIELDS.has(key)) {
-        typed = false;
-        continue;
-      }
-      const descriptor = Object.getOwnPropertyDescriptor(value, key);
-      if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value")) {
-        throw new TypeError(key + " must be an enumerable data property.");
-      }
-      snapshot[key] = descriptor.value;
-    }
-    value = snapshot;
-  }
-  const { options, optionsJson, diagramId, svg, layout } = value;
+  const { options, optionsJson, diagramId, svg, layout, timeoutMs } = value;
+  const signal = asyncRequest ? value.signal : undefined;
   const { profile } = readSvgShorthand(svg, "svg", SVG_FIELDS);
   const { backend: selectedBackend, prefer_shoal } = readSvgShorthand(layout, "layout", LAYOUT_FIELDS);
   const backend = selectedBackend === "cytoscape" ? "cose-bilkent" : selectedBackend;
@@ -893,11 +878,16 @@ function readSvgRequestOptions(value, typedMethod, asyncRequest = false) {
       (options !== undefined || optionsJson !== undefined)) {
     throw new TypeError("SVG shorthand cannot be used together with options or optionsJson.");
   }
+  const typed = typeof typedMethod === "function" &&
+    optionsJson === undefined &&
+    prefer_shoal === undefined &&
+    !types.isProxy(value) &&
+    Object.keys(value).every((key) => SVG_TYPED_REQUEST_FIELDS.has(key));
   return {
     options, optionsJson, diagramId, profile, backend, prefer_shoal,
-    signal: asyncRequest ? value.signal : undefined,
-    timeoutMs: value.timeoutMs,
-    typed: typed && optionsJson === undefined && prefer_shoal === undefined,
+    signal,
+    timeoutMs,
+    typed,
   };
 }
 
@@ -1054,8 +1044,8 @@ function prepareSvgBatch(requests) {
       const item = Object.getOwnPropertyDescriptor(requests, String(index))?.value;
       if (!isPlainObject(item)) throw new TypeError(`SVG batch request ${index} must be a plain object.`);
       const { source, options = {} } = item;
-      if (options.signal != null) throw new TypeError("Pass the AbortSignal to renderBatch(), not to a request.");
-      const requestOptions = readSvgRequestOptions(options);
+      const requestOptions = readSvgRequestOptions(options, undefined, true);
+      if (requestOptions.signal != null) throw new TypeError("Pass the AbortSignal to renderBatch(), not to a request.");
       timeoutMs = requestOptions.timeoutMs;
       const { optionsJson, diagramId } = encodeSvgRequestOptions(requestOptions);
       const request = { operationId: "svg", source, optionsJson };

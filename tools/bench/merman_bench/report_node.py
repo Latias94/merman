@@ -266,7 +266,15 @@ def _case(scenario, observation, compared, issue, failures, audit_issue):
         elif compared.get("common_stable") != scenario["requests"] or observation["common_stable"]["requests"] != scenario["requests"]:
             issue = "output-not-stable"
         elif compared.get("ratio_withheld_reason"):
-            issue = "topology-mismatch" if "topology" in compared["ratio_withheld_reason"] else "different-svg"
+            reason_code = compared.get("ratio_withheld_code")
+            if isinstance(reason_code, str) and reason_code:
+                issue = reason_code
+            elif "topology" in compared["ratio_withheld_reason"]:
+                issue = "topology-mismatch"
+            elif "different SVG bytes" in compared["ratio_withheld_reason"]:
+                issue = "different-svg"
+            else:
+                issue = "unverified-equivalence"
         elif batch.get("right_over_left") is None:
             issue = "collector-withheld"
         elif not all(_positive(batch.get(k)) for k in ("left", "right", "right_over_left")):

@@ -2,6 +2,21 @@
 
 All notable changes to the `@mermanjs/node` package group will be documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Add `layout: { prefer_shoal }` request shorthand alongside `layout.backend`, narrower `PreparedLayoutOptions` / `PreparedOutputOptions` TypeScript types for `MermanPreparedSource`, and structured `merman.render.unsupported_layout_backend` / `merman.render.unsupported_layout_construct` error details (Options JSON v4 and Node transport API 3 carry forward).
+
+### Changed
+
+- Route nested `{ options: { svg: { profile, diagram_id }, layout: { backend } } }` calls through the typed N-API fast path, avoid redundant JSON re-parsing, reuse bound renderers across repeated `MermanPreparedSource` calls, and enforce uniform own-enumerable-data-property checks across native, WASM, fallback, and batch entry points.
+- Upgrade the bundled Rust runtime to `fonttide 0.4.0` and `granit-parser 3.1.1`, removing `rustybuzz` (`RUSTSEC-2026-0206`) and non-math `ttf-parser` (`RUSTSEC-2026-0192`).
+
+### Fixed
+
+- Honor explicit `layout.prefer_shoal: true` under `compatibility: "mermaid-12"` while keeping `svg.profile: "auto"` on Parity and defaulting omitted or `null` `prefer_shoal` to legacy layout.
+
 ## [0.13.0] - 2026-12-18
 
 ### Added

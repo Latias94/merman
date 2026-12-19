@@ -33,9 +33,10 @@ try {
 
 For mixed families, `preset: "fast"` selects automatic SVG production. You can also use
 `engine.renderSvg(source, { options: { svg: { profile: "auto" } } })` per request.
-Leave the backend unset so each family can select a supported layout. Use
-`{ layout: { prefer_shoal: false } }` to opt out of the preference. An explicit
-`layout.backend` is a site default and can fail for unsupported families such as Sequence.
+Leave the backend unset so each family can select a supported layout. To opt out of implicit Shoal
+(on 0.13.0+), pass `{ options: { layout: { prefer_shoal: false } } }` (current source builds also
+accept the request shorthand `{ layout: { prefer_shoal: false } }`). An explicit `layout.backend`
+is a site default and can fail for unsupported families such as Sequence.
 A prepared source fixes the backend, site configuration and compatibility at parse time.
 
 ## Diagram themes
