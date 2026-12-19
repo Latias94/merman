@@ -2,7 +2,7 @@
 
 All notable changes to the `@mermanjs/node` package group will be documented in this file.
 
-## [Unreleased]
+## [0.13.1] - 2026-12-19
 
 ### Added
 

@@ -4,7 +4,9 @@ All notable changes to this project will be documented in this file.
 
 The format is based on *Keep a Changelog*, and this project adheres to *Semantic Versioning*.
 
-## [Unreleased]
+## [0.13.1] - 2026-12-19
+
+Merman 0.13.1 improves mixed-family layout ergonomics, adds `fonttide 0.4.0` lazy face location and outline-free SFNT materialization, removes `rustybuzz` and non-math `ttf-parser` workspace-wide, and adds CLI layout explainability and Playground compatibility controls. All 0.13.0 wire, schema, and ABI contracts carry forward unchanged.
 
 ### Added
 
@@ -15,10 +17,10 @@ The format is based on *Keep a Changelog*, and this project adheres to *Semantic
 
 ### Changed
 
-- **Eliminate `ttf-parser`, `rustybuzz`, and legacy `svgtypes 0.11` duplicates:** Upgrade `fonttide` to `0.4.0` (internal `read-fonts` OpenType parsing with parser-agnostic `covers_bytes` / `classify_bytes`), migrate `merman-krilla` (`0.8.5`) to zero-copy `harfrust`, drop unused `simple-text` from `merman-krilla-svg` (`0.8.2`), bump `roughr-merman` to `0.13.0` (`default = []`, removing `legacy-compat` / `svgtypes 0.11` / `kurbo 0.9.5`), and remove `rustybuzz` (`RUSTSEC-2026-0206`) workspace-wide while narrowing `ttf-parser` (`RUSTSEC-2026-0192`) strictly to optional `math` (`ratex-svg`).
+- **Eliminate `ttf-parser`, `rustybuzz`, and legacy `svgtypes 0.11` duplicates:** Upgrade `fonttide` to `0.4.0` (internal `read-fonts` OpenType parsing with parser-agnostic `covers_bytes` / `classify_bytes`, plus lazy `LocatedFace` discovery and table-filtered outline-free SFNT materialization), migrate `merman-krilla` (`0.8.5`) to zero-copy `harfrust`, drop unused `simple-text` from `merman-krilla-svg` (`0.8.2`), bump `roughr-merman` to `0.13.0` (`default = []`, removing `legacy-compat` / `svgtypes 0.11` / `kurbo 0.9.5`), and remove `rustybuzz` (`RUSTSEC-2026-0206`) workspace-wide while narrowing `ttf-parser` (`RUSTSEC-2026-0192`) strictly to optional `math` (`ratex-svg`).
 - **YAML and schema parser upgrades:** Upgrade `granit-parser` to `3.1.1`, `serde-saphyr` to `3.1.0`, `jsonschema` to `0.66.1`, and `ab_glyph` / `owned_ttf_parser` to `0.2.33` / `0.25.3`.
 - **Node hot-path and prepared-source optimization:** Route nested `{ options: { svg, layout } }` requests through the typed N-API fast path without redundant JSON re-parsing, extend lightweight request overlays to `prefer_shoal` and safe solid backgrounds, and reuse bound renderers across repeated prepared-source outputs.
-- **Warning-free minimal feature subsets:** Tighten `#[cfg(...)]` gating across `merman-render` so all 79 `xtask verify-feature-matrix` combinations compile with zero compiler warnings.
+- **Warning-free minimal feature subsets:** Tighten `#[cfg(...)]` gating across `merman-render` so minimal diagram, layout, and SVG feature subsets compile without compiler warnings.
 
 ### Fixed
 
