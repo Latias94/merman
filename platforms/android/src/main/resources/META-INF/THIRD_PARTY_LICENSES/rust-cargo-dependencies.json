@@ -99,7 +99,7 @@
     "version": "0.9.3",
     "command_profile": "artifact-profile-target-union",
     "offline": true,
-    "third_party_cargo_lock_sha256": "91073fc558cae2b667bc98a0971afdef30a88b923eea18d6ee7b40d1c33d5e58",
+    "third_party_cargo_lock_sha256": "d9f852167d28f37208101b8c5b9dbc2681767e2fe77a10b6826b76dd6cee769f",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4",
     "artifact_bundle_sha256": "5bf64e0eec79a0a258e6330a65d8cf5d6807dd68800a4f2df053a2203c65edd5"
   },
@@ -107,19 +107,19 @@
     {
       "artifact_profile_id": "android-native",
       "target": "aarch64-linux-android",
-      "package_count": 153,
-      "packages_sha256": "cc397e6eda94f08c016ba68e5f75e340ca2b1c9266669d858a0cf9e0994c1d2c"
+      "package_count": 152,
+      "packages_sha256": "4e365ed8e16909412177381dddc8f43bac26b50c820ea601b3ee41df85ddba11"
     },
     {
       "artifact_profile_id": "android-native",
       "target": "x86_64-linux-android",
-      "package_count": 153,
-      "packages_sha256": "cc397e6eda94f08c016ba68e5f75e340ca2b1c9266669d858a0cf9e0994c1d2c"
+      "package_count": 152,
+      "packages_sha256": "4e365ed8e16909412177381dddc8f43bac26b50c820ea601b3ee41df85ddba11"
     }
   ],
   "dependency_closure": {
-    "package_count": 153,
-    "packages_sha256": "cc397e6eda94f08c016ba68e5f75e340ca2b1c9266669d858a0cf9e0994c1d2c"
+    "package_count": 152,
+    "packages_sha256": "4e365ed8e16909412177381dddc8f43bac26b50c820ea601b3ee41df85ddba11"
   },
   "licenses": [
     {
@@ -169,16 +169,6 @@
           "repository": "https://github.com/alexheretic/ab-glyph"
         },
         {
-          "name": "arraydeque",
-          "version": "0.5.1",
-          "source": "registry+https://github.com/rust-lang/crates.io-index",
-          "license_expression": "MIT OR Apache-2.0",
-          "authors": [
-            "andylokandy"
-          ],
-          "repository": "https://github.com/andylokandy/arraydeque"
-        },
-        {
           "name": "dtoa",
           "version": "1.0.11",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -190,7 +180,7 @@
         },
         {
           "name": "granit-parser",
-          "version": "2.2.0",
+          "version": "3.1.1",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -249,7 +239,7 @@
         },
         {
           "name": "owned_ttf_parser",
-          "version": "0.25.1",
+          "version": "0.25.3",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "Apache-2.0",
           "authors": [

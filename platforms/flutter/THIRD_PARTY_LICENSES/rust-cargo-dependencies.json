@@ -310,7 +310,7 @@
     "version": "0.9.3",
     "command_profile": "artifact-profile-target-union",
     "offline": true,
-    "third_party_cargo_lock_sha256": "91073fc558cae2b667bc98a0971afdef30a88b923eea18d6ee7b40d1c33d5e58",
+    "third_party_cargo_lock_sha256": "d9f852167d28f37208101b8c5b9dbc2681767e2fe77a10b6826b76dd6cee769f",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4",
     "artifact_bundle_sha256": "381ec7137bb117aee7fde6d6ac3eb43eeb08f50ecef681d94bff96e83781d7f6"
   },
@@ -318,73 +318,73 @@
     {
       "artifact_profile_id": "flutter-android-native",
       "target": "aarch64-linux-android",
-      "package_count": 145,
-      "packages_sha256": "ea1ff6d8b4d483084ec2b4b5d80282b36ed3ebe400162c29e825cec9706b24a9"
+      "package_count": 144,
+      "packages_sha256": "21545b8eed08c752451ed4b5f1731a9d991249a9f0d6e60f183a2f78bffe38ad"
     },
     {
       "artifact_profile_id": "flutter-android-native",
       "target": "armv7-linux-androideabi",
-      "package_count": 144,
-      "packages_sha256": "9c8f59d47aa9f4fd5a675e84bd7935f50bdd7519bd3b640ed544034543413211"
+      "package_count": 143,
+      "packages_sha256": "d444f1d668c99da760859418714383f00a3d40d5b6ef40c9501396895c1490df"
     },
     {
       "artifact_profile_id": "flutter-android-native",
       "target": "x86_64-linux-android",
-      "package_count": 145,
-      "packages_sha256": "ea1ff6d8b4d483084ec2b4b5d80282b36ed3ebe400162c29e825cec9706b24a9"
+      "package_count": 144,
+      "packages_sha256": "21545b8eed08c752451ed4b5f1731a9d991249a9f0d6e60f183a2f78bffe38ad"
     },
     {
       "artifact_profile_id": "flutter-desktop-native",
       "target": "aarch64-apple-darwin",
-      "package_count": 145,
-      "packages_sha256": "ea1ff6d8b4d483084ec2b4b5d80282b36ed3ebe400162c29e825cec9706b24a9"
+      "package_count": 144,
+      "packages_sha256": "21545b8eed08c752451ed4b5f1731a9d991249a9f0d6e60f183a2f78bffe38ad"
     },
     {
       "artifact_profile_id": "flutter-desktop-native",
       "target": "aarch64-unknown-linux-gnu",
-      "package_count": 146,
-      "packages_sha256": "95534ab7ce46a6fc6ed1723bfad4934196c1f0bae4a13ba0175c9bb04cce94aa"
+      "package_count": 145,
+      "packages_sha256": "436d68166deed2f697f649c13c5565d7a2a98f2d2352531727f5e8639a3ff2f5"
     },
     {
       "artifact_profile_id": "flutter-desktop-native",
       "target": "x86_64-apple-darwin",
-      "package_count": 145,
-      "packages_sha256": "ea1ff6d8b4d483084ec2b4b5d80282b36ed3ebe400162c29e825cec9706b24a9"
+      "package_count": 144,
+      "packages_sha256": "21545b8eed08c752451ed4b5f1731a9d991249a9f0d6e60f183a2f78bffe38ad"
     },
     {
       "artifact_profile_id": "flutter-desktop-native",
       "target": "x86_64-pc-windows-gnu",
-      "package_count": 145,
-      "packages_sha256": "2f8b204fac24252a7212ec0d922e9069d72c5442933d0fe7d8370c9f381560cc"
+      "package_count": 144,
+      "packages_sha256": "795211086f0e952a0f72cb2e1b30631fb4d24b29b5e2ce3856b8b99e9acc9080"
     },
     {
       "artifact_profile_id": "flutter-desktop-native",
       "target": "x86_64-unknown-linux-gnu",
-      "package_count": 146,
-      "packages_sha256": "95534ab7ce46a6fc6ed1723bfad4934196c1f0bae4a13ba0175c9bb04cce94aa"
+      "package_count": 145,
+      "packages_sha256": "436d68166deed2f697f649c13c5565d7a2a98f2d2352531727f5e8639a3ff2f5"
     },
     {
       "artifact_profile_id": "flutter-ios-native",
       "target": "aarch64-apple-ios",
-      "package_count": 146,
-      "packages_sha256": "95534ab7ce46a6fc6ed1723bfad4934196c1f0bae4a13ba0175c9bb04cce94aa"
+      "package_count": 145,
+      "packages_sha256": "436d68166deed2f697f649c13c5565d7a2a98f2d2352531727f5e8639a3ff2f5"
     },
     {
       "artifact_profile_id": "flutter-ios-native",
       "target": "aarch64-apple-ios-sim",
-      "package_count": 146,
-      "packages_sha256": "95534ab7ce46a6fc6ed1723bfad4934196c1f0bae4a13ba0175c9bb04cce94aa"
+      "package_count": 145,
+      "packages_sha256": "436d68166deed2f697f649c13c5565d7a2a98f2d2352531727f5e8639a3ff2f5"
     },
     {
       "artifact_profile_id": "flutter-ios-native",
       "target": "x86_64-apple-ios",
-      "package_count": 146,
-      "packages_sha256": "95534ab7ce46a6fc6ed1723bfad4934196c1f0bae4a13ba0175c9bb04cce94aa"
+      "package_count": 145,
+      "packages_sha256": "436d68166deed2f697f649c13c5565d7a2a98f2d2352531727f5e8639a3ff2f5"
     }
   ],
   "dependency_closure": {
-    "package_count": 147,
-    "packages_sha256": "a542bd59828ba2d27d7d2f6d8d5d88bec2cc2ef375b492d81e4daf4c1363e755"
+    "package_count": 146,
+    "packages_sha256": "11c7e70b0995b8e82d735b7547c66482c4c9463750e448292566e4b60e37a071"
   },
   "licenses": [
     {
@@ -434,16 +434,6 @@
           "repository": "https://github.com/alexheretic/ab-glyph"
         },
         {
-          "name": "arraydeque",
-          "version": "0.5.1",
-          "source": "registry+https://github.com/rust-lang/crates.io-index",
-          "license_expression": "MIT OR Apache-2.0",
-          "authors": [
-            "andylokandy"
-          ],
-          "repository": "https://github.com/andylokandy/arraydeque"
-        },
-        {
           "name": "dtoa",
           "version": "1.0.11",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -455,7 +445,7 @@
         },
         {
           "name": "granit-parser",
-          "version": "2.2.0",
+          "version": "3.1.1",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -486,7 +476,7 @@
         },
         {
           "name": "owned_ttf_parser",
-          "version": "0.25.1",
+          "version": "0.25.3",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "Apache-2.0",
           "authors": [
