@@ -295,11 +295,10 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "legacy-compat")]
-    fn legacy_svgtypes_segments_remain_renderable() {
+    fn normalized_svgtypes_segments_are_renderable() {
         use super::normalized_segments;
         use crate::core::OptionsBuilder;
-        use svgtypes_0_11::{PathParser, PathSegment};
+        use svgtypes::{PathParser, PathSegment};
 
         let segments: Vec<PathSegment> = PathParser::from("M 1 2 l 3 4 z")
             .collect::<Result<_, _>>()

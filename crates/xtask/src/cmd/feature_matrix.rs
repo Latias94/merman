@@ -258,7 +258,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "svg-slim",
         ],
     ),
-    ("roughr-merman", &["host-random", "legacy-compat"]),
+    ("roughr-merman", &["host-random"]),
 ];
 const SVG_ENGINE_FEATURES: &[&str] = &[
     "layout-cytoscape",
@@ -754,7 +754,7 @@ const PUBLISHED_DEFAULT_CONTRACTS: &[PublishedDefaultContract] = &[
     },
     PublishedDefaultContract {
         package: "roughr-merman",
-        expected_defaults: &["legacy-compat"],
+        expected_defaults: &[],
     },
     PublishedDefaultContract {
         package: "merman-render",
@@ -3920,18 +3920,14 @@ path = '../local crate'
     }
 
     #[test]
-    fn published_default_contract_requires_legacy_compat() {
+    fn roughr_published_defaults_exclude_host_random() {
         let mut roughr = package(
             "roughr-merman",
-            &[
-                ("default", &["legacy-compat"]),
-                ("legacy-compat", &["host-random", "dep:svgtypes_0_11"]),
-                ("host-random", &["dep:rand"]),
-            ],
+            &[("default", &[]), ("host-random", &["dep:rand"])],
         );
         let contract = PublishedDefaultContract {
             package: "roughr-merman",
-            expected_defaults: &["legacy-compat"],
+            expected_defaults: &[],
         };
         assert_eq!(
             graph(vec![roughr.clone()])
@@ -3940,7 +3936,9 @@ path = '../local crate'
             1
         );
 
-        roughr.features.insert("default".to_string(), Vec::new());
+        roughr
+            .features
+            .insert("default".to_string(), vec!["host-random".to_string()]);
         let error = graph(vec![roughr])
             .validate_published_default_contracts(&[contract])
             .unwrap_err();

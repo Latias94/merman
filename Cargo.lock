@@ -673,7 +673,7 @@ dependencies = [
  "comemo-macros",
  "parking_lot",
  "rustc-hash 2.1.4",
- "siphasher 1.0.4",
+ "siphasher",
  "slab",
 ]
 
@@ -2126,15 +2126,6 @@ dependencies = [
 
 [[package]]
 name = "kurbo"
-version = "0.9.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd85a5776cd9500c2e2059c8c76c3b01528566b7fcbaf8098b55a33fc298849b"
-dependencies = [
- "arrayvec",
-]
-
-[[package]]
-name = "kurbo"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4b60dfc32f652b926df6192e55525b16d186c69d47876c3ead4da5cc9f8450e2"
@@ -2581,7 +2572,7 @@ dependencies = [
  "read-fonts 0.46.0",
  "sha2",
  "skrifa 0.49.0",
- "svgtypes 0.16.2",
+ "svgtypes",
  "tempfile",
  "thiserror 2.0.21",
  "tiny-skia",
@@ -2660,7 +2651,7 @@ dependencies = [
  "png",
  "rayon",
  "rustc-hash 2.1.4",
- "siphasher 1.0.4",
+ "siphasher",
  "skrifa 0.42.1",
  "smallvec",
  "subsetter",
@@ -2768,7 +2759,7 @@ dependencies = [
  "dugong",
  "futures",
  "indexmap",
- "kurbo 0.13.1",
+ "kurbo",
  "manatee",
  "merman-core",
  "merman-fixture-render-context",
@@ -2790,7 +2781,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "svgtypes 0.16.2",
+ "svgtypes",
  "thiserror 2.0.21",
 ]
 
@@ -2800,7 +2791,7 @@ version = "0.13.0"
 dependencies = [
  "cssparser",
  "indexmap",
- "kurbo 0.13.1",
+ "kurbo",
  "libm",
  "merman-markup",
  "merman-model",
@@ -2812,7 +2803,7 @@ dependencies = [
  "ryu-js",
  "serde",
  "serde_json",
- "svgtypes 0.16.2",
+ "svgtypes",
  "thiserror 2.0.21",
 ]
 
@@ -2826,7 +2817,7 @@ dependencies = [
  "euclid",
  "imagesize 0.15.0",
  "indexmap",
- "kurbo 0.13.1",
+ "kurbo",
  "manatee",
  "memchr",
  "merman-core",
@@ -2849,7 +2840,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "svgtypes 0.16.2",
+ "svgtypes",
  "thiserror 2.0.21",
  "unicode-segmentation",
  "unicode-width",
@@ -2863,7 +2854,7 @@ dependencies = [
  "cssparser",
  "dugong",
  "indexmap",
- "kurbo 0.13.1",
+ "kurbo",
  "memchr",
  "merman-layout-elk",
  "merman-layout-shoal",
@@ -2877,7 +2868,7 @@ dependencies = [
  "ryu-js",
  "serde",
  "serde_json",
- "svgtypes 0.16.2",
+ "svgtypes",
  "unicode-segmentation",
 ]
 
@@ -2890,7 +2881,7 @@ dependencies = [
  "dugong",
  "euclid",
  "indexmap",
- "kurbo 0.13.1",
+ "kurbo",
  "manatee",
  "merman-core",
  "merman-layout-elk",
@@ -2913,7 +2904,7 @@ name = "merman-render-sequence"
 version = "0.13.0"
 dependencies = [
  "cssparser",
- "kurbo 0.13.1",
+ "kurbo",
  "merman-core",
  "merman-markup",
  "merman-model",
@@ -2934,7 +2925,7 @@ dependencies = [
  "base64 0.23.1",
  "cssparser",
  "indexmap",
- "kurbo 0.13.1",
+ "kurbo",
  "merman-core",
  "merman-markup",
  "merman-model",
@@ -2946,7 +2937,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "svgtypes 0.16.2",
+ "svgtypes",
 ]
 
 [[package]]
@@ -2959,7 +2950,7 @@ dependencies = [
  "log",
  "merman-usvg",
  "rgb",
- "svgtypes 0.16.2",
+ "svgtypes",
  "tiny-skia",
  "zune-jpeg",
 ]
@@ -3025,15 +3016,15 @@ dependencies = [
  "fontdb 0.24.0",
  "harfrust",
  "imagesize 0.15.0",
- "kurbo 0.13.1",
+ "kurbo",
  "log",
  "once_cell",
  "roxmltree",
  "simplecss",
- "siphasher 1.0.4",
+ "siphasher",
  "skrifa 0.49.0",
  "strict-num",
- "svgtypes 0.16.2",
+ "svgtypes",
  "tiny-skia-path",
  "unicode-bidi",
  "unicode-script",
@@ -3564,7 +3555,7 @@ version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e57fef6bc5981e38c2ce2d63bfa546861309f875b8a75f092d1d54ae2d64f266"
 dependencies = [
- "siphasher 1.0.4",
+ "siphasher",
 ]
 
 [[package]]
@@ -3573,7 +3564,7 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6fd9027e2d9319be6349febd1db4e8d02aa544921200c9b777720ac34a3aa89"
 dependencies = [
- "siphasher 1.0.4",
+ "siphasher",
 ]
 
 [[package]]
@@ -4180,7 +4171,7 @@ dependencies = [
 
 [[package]]
 name = "roughr-merman"
-version = "0.12.8"
+version = "0.13.0"
 dependencies = [
  "euclid",
  "getrandom 0.4.4",
@@ -4188,8 +4179,7 @@ dependencies = [
  "palette",
  "rand",
  "ryu-js",
- "svgtypes 0.11.0",
- "svgtypes 0.16.2",
+ "svgtypes",
 ]
 
 [[package]]
@@ -4568,12 +4558,6 @@ dependencies = [
 
 [[package]]
 name = "siphasher"
-version = "0.3.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38b58827f4464d87d377d175e90bf58eb00fd8716ff0a62f80356b5e61555d0d"
-
-[[package]]
-name = "siphasher"
 version = "1.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
@@ -4734,7 +4718,7 @@ version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "38803281d1c23166c5ebcb455439a5d2afe711cc909cf88af72448c297756ad6"
 dependencies = [
- "kurbo 0.13.1",
+ "kurbo",
  "rustc-hash 2.1.4",
  "skrifa 0.42.1",
  "write-fonts",
@@ -4748,22 +4732,12 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "svgtypes"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ed4b0611e7f3277f68c0fa18e385d9e2d26923691379690039548f867cef02a7"
-dependencies = [
- "kurbo 0.9.5",
- "siphasher 0.3.11",
-]
-
-[[package]]
-name = "svgtypes"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f12b12995e3638c70618c1facb1ce65302f6a6f706b675f07c58a5d7391120e"
 dependencies = [
- "kurbo 0.13.1",
- "siphasher 1.0.4",
+ "kurbo",
+ "siphasher",
 ]
 
 [[package]]
@@ -5420,7 +5394,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af0c88664a9cb9559856f5a250283c9708923b303170e2e5c7db8f4ad65e9459"
 dependencies = [
  "anyhow",
- "siphasher 1.0.4",
+ "siphasher",
  "uniffi_internal_macros",
  "uniffi_pipeline",
 ]
@@ -6006,7 +5980,7 @@ checksum = "cb731d4c4d93eacc69a1ad2f270f905788a98e4a3438267bcafbe08d3431c8d8"
 dependencies = [
  "font-types 0.11.3",
  "indexmap",
- "kurbo 0.13.1",
+ "kurbo",
  "log",
  "read-fonts 0.39.2",
 ]
@@ -6053,7 +6027,7 @@ dependencies = [
  "serde-saphyr",
  "serde_json",
  "sha2",
- "svgtypes 0.16.2",
+ "svgtypes",
  "tempfile",
  "thiserror 2.0.21",
  "toml",
