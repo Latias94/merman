@@ -1,4 +1,4 @@
-use merman_model::families::flowchart::FlowNode;
+use merman_model::families::flowchart::render_graph::RenderNode as FlowNode;
 use merman_render_core::svg_security::{
     MermaidNavigationSecurity, ResolvedMermaidNavigationHref, resolve_mermaid_navigation_href,
 };

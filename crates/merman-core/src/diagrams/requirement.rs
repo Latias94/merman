@@ -656,6 +656,7 @@ mod tests {
             .selection
     }
 
+    #[cfg(feature = "editor-facts")]
     fn statement_occurrences(source: &str, statement: &str, needle: &str) -> Vec<SourceSpan> {
         let statement_start = source
             .find(statement)

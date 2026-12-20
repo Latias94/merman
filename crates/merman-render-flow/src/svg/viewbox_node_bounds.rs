@@ -48,7 +48,7 @@ fn measure_flowchart_layout_node_label(
     ctx: &FlowchartRenderCtx<'_>,
     n: &LayoutNode,
 ) -> Option<merman_render_core::text::TextMetrics> {
-    let flow_node = ctx.nodes_by_id.get(n.id.as_str())?;
+    let flow_node = ctx.node_by_id(n.id.as_str())?;
     let label = ctx.model.node_label_for_render(flow_node).unwrap_or("");
     let label_type = flow_node
         .label_type
@@ -161,7 +161,7 @@ where
             continue;
         }
         if n.is_cluster
-            || ctx.node_dom_index.contains_key(n.id.as_str())
+            || ctx.dom_ordinal(n.id.as_str()).is_some()
             || is_empty_subgraph_node
             || ctx.is_subgraph_collapsed(n.id.as_str())
         {
@@ -171,8 +171,7 @@ where
             let mut bottom_hh = top_hh;
             if !n.is_cluster
                 && let Some(shape) = ctx
-                    .nodes_by_id
-                    .get(n.id.as_str())
+                    .node_by_id(n.id.as_str())
                     .and_then(|node| node.layout_shape.as_deref())
             {
                 #[cfg(feature = "rough-svg")]

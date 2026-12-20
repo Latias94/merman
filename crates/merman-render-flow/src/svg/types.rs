@@ -298,7 +298,7 @@ pub struct FlowchartRenderCtx<'a> {
     pub(in crate::svg) edge_order: Vec<FlowchartRenderEdgeRef<'a>>,
     pub(in crate::svg) edge_slots: FlowchartEdgeSlots,
     pub(in crate::svg) nodes_by_id:
-        FxHashMap<&'a str, &'a merman_model::families::flowchart::FlowNode>,
+        FxHashMap<&'a str, &'a merman_model::families::flowchart::render_graph::RenderNode>,
     pub(in crate::svg) subgraphs_by_id:
         FxHashMap<&'a str, &'a merman_model::families::flowchart::FlowSubgraph>,
     pub(in crate::svg) subgraph_indices_by_id: FxHashMap<&'a str, usize>,
@@ -340,7 +340,7 @@ impl<'a> FlowchartRenderCtx<'a> {
     pub(super) fn marker_metrics(
         &self,
         key: crate::projection::FlowchartEdgeKey,
-        edge: &merman_model::families::flowchart::FlowEdge,
+        edge: &merman_model::families::flowchart::render_graph::RenderEdge,
     ) -> merman_render_core::Result<(
         merman_render_core::route_types::Marker,
         merman_render_core::route_types::Marker,
@@ -410,8 +410,7 @@ impl<'a> FlowchartRenderCtx<'a> {
     pub(in crate::svg) fn node_label_min_width(&self, id: &str, text: &str) -> f64 {
         use crate::node_geometry::LabelMinimum;
 
-        self.nodes_by_id
-            .get(id)
+        self.node_by_id(id)
             .filter(|_| !self.subgraphs_by_id.contains_key(id))
             .map_or(0.0, |node| {
                 crate::node_geometry::label_min_width_with_value(
@@ -464,6 +463,24 @@ impl<'a> FlowchartRenderCtx<'a> {
         })
     }
 
+    #[inline]
+    pub(in crate::svg) fn node_by_id(
+        &self,
+        id: &str,
+    ) -> Option<&'a merman_model::families::flowchart::render_graph::RenderNode> {
+        self.model
+            .indexed_node(id)
+            .or_else(|| self.nodes_by_id.get(id).copied())
+    }
+
+    #[inline]
+    pub(in crate::svg) fn dom_ordinal(&self, id: &str) -> Option<usize> {
+        match crate::hierarchy::frozen_dom_index(self.model.semantic, self.model.render_context) {
+            Some(index) => index.dom_ordinal(id).copied(),
+            None => self.node_dom_index.get(id).copied(),
+        }
+    }
+
     pub fn document_ids(&self) -> super::document_ids::FlowchartDocumentIdView<'_> {
         use super::document_ids::{FlowchartDocumentIdRequest, FlowchartDocumentIds};
 
@@ -476,10 +493,12 @@ impl<'a> FlowchartRenderCtx<'a> {
             swimlane_nodes: self.swimlane_layout.map(|layout| layout.nodes),
             swimlane_lanes: self.swimlane_layout.map(|layout| layout.lanes),
         };
+        let frozen =
+            crate::hierarchy::frozen_dom_index(self.model.semantic, self.model.render_context);
         let ids = self
             .document_ids
-            .get_or_init(|| FlowchartDocumentIds::prepare(request));
-        request.view(ids)
+            .get_or_init(|| FlowchartDocumentIds::prepare_with_index(request, frozen));
+        request.view_with_index(ids, frozen)
     }
 
     pub(in crate::svg) fn subgraph_has_children(&self, id: &str) -> bool {

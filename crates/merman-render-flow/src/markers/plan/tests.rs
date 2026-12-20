@@ -164,13 +164,13 @@ fn meter_with_limits(svg_bytes: usize, work_units: usize) -> OperationWorkMeter 
 
 fn edge(id: &str, edge_type: &str) -> FlowEdge {
     FlowEdge {
-        id: id.to_string(),
-        from: "A".to_string(),
-        to: "B".to_string(),
+        id: id.into(),
+        from: "A".into(),
+        to: "B".into(),
         label: None,
         label_type: None,
-        edge_type: Some(edge_type.to_string()),
-        arrow: String::new(),
+        edge_type: Some(edge_type.into()),
+        arrow: String::new().into(),
         start_marker: Default::default(),
         end_marker: Default::default(),
         is_user_defined_id: true,

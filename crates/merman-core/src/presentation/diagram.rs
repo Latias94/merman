@@ -184,7 +184,7 @@ impl DiagramRegistry {
             .clone()
     }
 
-    #[cfg(all(test, feature = "all-diagrams"))]
+    #[cfg(all(test, feature = "all-diagrams", feature = "editor-facts"))]
     pub(crate) fn parser_ids(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.builtins
             .keys()
@@ -367,14 +367,14 @@ use merman_model::presentation::{CustomJsonRenderModel, PresentationContext, Ren
 
 #[derive(Debug, Clone)]
 pub(crate) struct RenderSemanticParseOutput {
-    model: RenderSemanticModel,
+    model: ParsedRenderModel,
     context: PresentationContext,
 }
 
 impl RenderSemanticParseOutput {
     pub(crate) fn new(model: RenderSemanticModel) -> Self {
         Self {
-            model,
+            model: ParsedRenderModel::Full(model),
             context: PresentationContext::default(),
         }
     }
@@ -385,7 +385,7 @@ impl RenderSemanticParseOutput {
         context: crate::diagrams::flowchart::FlowchartRenderContext,
     ) -> Self {
         Self {
-            model: RenderSemanticModel::Flowchart(model),
+            model: ParsedRenderModel::Full(RenderSemanticModel::Flowchart(model)),
             context: PresentationContext::Flowchart(context),
         }
     }
@@ -403,7 +403,7 @@ impl RenderSemanticParseOutput {
         style_precedence_facts: merman_model::families::class::ClassStylePrecedenceFacts,
     ) -> Self {
         Self {
-            model: RenderSemanticModel::Class(model),
+            model: ParsedRenderModel::Full(RenderSemanticModel::Class(model)),
             context: PresentationContext::Class(style_precedence_facts),
         }
     }
@@ -414,7 +414,7 @@ impl RenderSemanticParseOutput {
         rows: merman_model::families::c4::C4RowPreferences,
     ) -> Self {
         Self {
-            model: RenderSemanticModel::C4(model),
+            model: ParsedRenderModel::Full(RenderSemanticModel::C4(model)),
             context: PresentationContext::C4(rows),
         }
     }
@@ -425,7 +425,7 @@ impl RenderSemanticParseOutput {
         topology: Option<merman_model::families::er::ErRenderTopology>,
     ) -> Self {
         Self {
-            model: RenderSemanticModel::Er(model),
+            model: ParsedRenderModel::Full(RenderSemanticModel::Er(model)),
             context: topology.map_or(PresentationContext::None, PresentationContext::Er),
         }
     }
@@ -436,7 +436,7 @@ impl RenderSemanticParseOutput {
         output_data: merman_model::families::info::InfoOutputData,
     ) -> Self {
         Self {
-            model: RenderSemanticModel::Info(model),
+            model: ParsedRenderModel::Full(RenderSemanticModel::Info(model)),
             context: PresentationContext::Info(output_data),
         }
     }
@@ -447,7 +447,7 @@ impl RenderSemanticParseOutput {
         output_data: merman_model::families::pie::PieOutputData,
     ) -> Self {
         Self {
-            model: RenderSemanticModel::Pie(model),
+            model: ParsedRenderModel::Full(RenderSemanticModel::Pie(model)),
             context: PresentationContext::Pie(output_data),
         }
     }
@@ -458,7 +458,7 @@ impl RenderSemanticParseOutput {
         output_data: merman_model::families::journey::JourneyOutputData,
     ) -> Self {
         Self {
-            model: RenderSemanticModel::Journey(model),
+            model: ParsedRenderModel::Full(RenderSemanticModel::Journey(model)),
             context: PresentationContext::Journey(output_data),
         }
     }
@@ -469,7 +469,7 @@ impl RenderSemanticParseOutput {
         output_data: merman_model::families::timeline::TimelineOutputData,
     ) -> Self {
         Self {
-            model: RenderSemanticModel::Timeline(model),
+            model: ParsedRenderModel::Full(RenderSemanticModel::Timeline(model)),
             context: PresentationContext::Timeline(output_data),
         }
     }
@@ -480,7 +480,7 @@ impl RenderSemanticParseOutput {
         output_data: merman_model::families::packet::PacketOutputData,
     ) -> Self {
         Self {
-            model: RenderSemanticModel::Packet(model),
+            model: ParsedRenderModel::Full(RenderSemanticModel::Packet(model)),
             context: PresentationContext::Packet(output_data),
         }
     }
@@ -491,22 +491,65 @@ impl RenderSemanticParseOutput {
         output_data: merman_model::families::radar::RadarOutputData,
     ) -> Self {
         Self {
-            model: RenderSemanticModel::Radar(model),
+            model: ParsedRenderModel::Full(RenderSemanticModel::Radar(model)),
             context: PresentationContext::Radar(output_data),
         }
     }
 
-    pub(crate) fn model(&self) -> &RenderSemanticModel {
-        &self.model
+    #[cfg(feature = "lean-flowchart")]
+    pub(crate) fn indexed(
+        graph: merman_model::families::flowchart::render_graph::RenderGraph,
+        context: merman_model::families::flowchart::FlowchartRenderContext,
+    ) -> Self {
+        Self {
+            model: ParsedRenderModel::Indexed(Box::new(graph)),
+            context: PresentationContext::Flowchart(context),
+        }
     }
-
-    pub(crate) fn model_mut(&mut self) -> &mut RenderSemanticModel {
-        &mut self.model
+    pub(crate) fn kind(&self) -> &'static str {
+        match &self.model {
+            ParsedRenderModel::Full(model) => model.kind(),
+            #[cfg(feature = "lean-flowchart")]
+            ParsedRenderModel::Indexed(_) => "flowchart",
+        }
     }
-
-    fn into_parts(self) -> (RenderSemanticModel, PresentationContext) {
-        (self.model, self.context)
+    pub(crate) fn sanitize(&mut self, config: &MermaidConfig) {
+        match &mut self.model {
+            ParsedRenderModel::Full(model) => sanitize_common_db_fields(model, config),
+            #[cfg(feature = "lean-flowchart")]
+            ParsedRenderModel::Indexed(graph) => {
+                crate::common_db::sanitize_optional_acc_title(&mut graph.acc_title, config);
+                crate::common_db::sanitize_optional_acc_descr(&mut graph.acc_descr, config);
+            }
+        }
     }
+    pub(crate) fn remap(
+        &mut self,
+        source: &PreprocessedSource<'_>,
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
+        match &mut self.model {
+            ParsedRenderModel::Full(model) => {
+                let (line, column) = source.parser_position_offset();
+                offset_parser_diagnostic_positions(model, line, column);
+                remap_warning_fact_spans_controlled(model, source, control)
+            }
+            #[cfg(feature = "lean-flowchart")]
+            ParsedRenderModel::Indexed(graph) => {
+                source.remap_warning_facts_controlled(&mut graph.warning_facts, control)
+            }
+        }
+    }
+}
+#[derive(Debug, Clone)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "The full parser result already stores other families inline."
+)]
+enum ParsedRenderModel {
+    Full(RenderSemanticModel),
+    #[cfg(feature = "lean-flowchart")]
+    Indexed(Box<merman_model::families::flowchart::render_graph::RenderGraph>),
 }
 
 /// Applies Mermaid common DB sanitization to family-owned typed fields.
@@ -738,7 +781,7 @@ impl RenderDiagramRegistry {
             .map(ResolvedRenderParser::BuiltIn)
     }
 
-    #[cfg(all(test, feature = "lean-flowchart"))]
+    #[cfg(all(test, feature = "lean-flowchart", feature = "editor-facts"))]
     pub(crate) fn remove(&mut self, diagram_type: &str) -> bool {
         Arc::make_mut(&mut self.overlays)
             .remove(diagram_type)
@@ -764,7 +807,7 @@ impl RenderDiagramRegistry {
             .clone()
     }
 
-    #[cfg(all(test, feature = "all-diagrams"))]
+    #[cfg(all(test, feature = "all-diagrams", feature = "editor-facts"))]
     pub(crate) fn parser_ids(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.builtins
             .keys()
@@ -793,19 +836,25 @@ impl ParsedDiagramRender {
         output: RenderSemanticParseOutput,
         control: &OperationControl,
     ) -> OperationControlResult<Result<Self>> {
-        let (model, context) = output.into_parts();
         let diagram_type = meta.diagram_type.clone();
-        Ok(PresentationDiagram::try_from_frozen(
-            meta,
-            model,
-            context,
-            &crate::config::presentation::source_config_construction_policy(),
-            control,
-        )?
-        .map(|presentation| Self {
-            presentation: Box::new(presentation),
-        })
-        .map_err(|error| crate::Error::diagram_parse_fallback(diagram_type, error.to_string())))
+        let policy = crate::config::presentation::source_config_construction_policy();
+        let result = match output.model {
+            ParsedRenderModel::Full(model) => {
+                PresentationDiagram::try_from_frozen(meta, model, output.context, &policy, control)?
+            }
+            #[cfg(feature = "lean-flowchart")]
+            ParsedRenderModel::Indexed(graph) => {
+                let PresentationContext::Flowchart(context) = output.context else {
+                    unreachable!("indexed context")
+                };
+                PresentationDiagram::try_from_render_graph(meta, *graph, context, &policy, control)?
+            }
+        };
+        Ok(result
+            .map(|presentation| Self {
+                presentation: Box::new(presentation),
+            })
+            .map_err(|error| crate::Error::diagram_parse_fallback(diagram_type, error.to_string())))
     }
 
     /// Borrows the complete immutable input accepted by output consumers.
@@ -935,7 +984,7 @@ mod registry_clone_tests {
         )))
     }
 
-    #[cfg(feature = "compat-json")]
+    #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
     fn cancelling_semantic_parser(
         _code: &str,
         _meta: &SourcePresentationMetadata,

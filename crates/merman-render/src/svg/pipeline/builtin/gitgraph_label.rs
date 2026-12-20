@@ -305,6 +305,7 @@ fn fmt_number(value: f64) -> String {
     out
 }
 
+#[cfg(feature = "parity-svg")]
 #[cfg(test)]
 mod tests {
     use super::*;

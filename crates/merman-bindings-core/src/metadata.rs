@@ -1527,18 +1527,20 @@ mod tests {
     #[test]
     fn supported_diagrams_exposes_binding_surface() {
         assert_eq!(supported_diagrams(), merman::supported_diagrams());
-        assert_eq!(
-            supported_diagrams().contains(&"flowchart"),
-            cfg!(feature = "diagram-flowchart")
-        );
-        assert_eq!(
-            supported_diagrams().contains(&"sequence"),
-            cfg!(feature = "diagram-sequence")
-        );
-        assert_eq!(
-            supported_diagrams().contains(&"requirement"),
-            cfg!(feature = "diagram-requirement")
-        );
+        // Workspace builds unify merman-core features across all selected packages.
+        // Each binding selector must enable its parser, and the exposed list must
+        // also include parsers selected by another dependency in the same build.
+        for (id, selected) in [
+            ("flowchart", cfg!(feature = "diagram-flowchart")),
+            ("sequence", cfg!(feature = "diagram-sequence")),
+            ("requirement", cfg!(feature = "diagram-requirement")),
+        ] {
+            let compiled = merman::diagram_family_capabilities()
+                .iter()
+                .any(|family| family.metadata_id == Some(id) && family.has_semantic_parser);
+            assert!(!selected || compiled, "missing parser for {id}");
+            assert_eq!(supported_diagrams().contains(&id), compiled, "{id}");
+        }
     }
 
     #[test]
@@ -1975,11 +1977,11 @@ mod tests {
         assert_eq!(flowchart["has_detector"], false);
         assert_eq!(
             flowchart["has_editor_parser"],
-            cfg!(feature = "diagram-flowchart")
+            supported_diagrams().contains(&"flowchart")
         );
         assert_eq!(
             flowchart["has_combined_parser"],
-            cfg!(feature = "diagram-flowchart")
+            supported_diagrams().contains(&"flowchart")
         );
         assert_eq!(flowchart["has_header"], false);
         assert_eq!(flowchart["config_namespace"], "flowchart");

@@ -410,9 +410,7 @@ impl SemanticOperationEngine {
                 .map_err(BindingError::cancelled)?;
 
             self.resources
-                .check_model_complexity(
-                    merman::model::resources::model_complexity_from_render_model(parsed.model()),
-                )
+                .check_model_complexity(parsed.presentation().model_complexity())
                 .map_err(common::input_resource_limit_error)?;
 
             let model = parsed

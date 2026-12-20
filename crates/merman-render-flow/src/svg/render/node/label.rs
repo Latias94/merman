@@ -177,8 +177,7 @@ fn render_flowchart_node_label_with_wrapper(
                 && ctx.swimlane_layout.is_none()
                 && !ctx.subgraphs_by_id.contains_key(common.node_id)
                 && ctx
-                    .nodes_by_id
-                    .get(common.node_id)
+                    .node_by_id(common.node_id)
                     .is_some_and(|node| !node.is_subgraph_anchor()),
             common.shape,
         );

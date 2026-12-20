@@ -1117,7 +1117,15 @@ impl FlowchartSvgLabelSidecar {
         }
     }
 
-    #[cfg(feature = "native-compact")]
+    #[cfg(all(
+        feature = "native-compact",
+        any(
+            feature = "diagram-swimlane",
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal-flat"
+        )
+    ))]
     pub(crate) fn compact_math(
         &self,
         owner: FlowchartSvgLabelOwner,

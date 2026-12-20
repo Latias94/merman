@@ -19,7 +19,9 @@ use crate::LayoutExecution;
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 use crate::{Result, model::SwimlaneLayout};
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-use merman_model::families::flowchart::{FlowchartModel, FlowchartRenderContext};
+use merman_model::families::flowchart::{
+    FlowchartRenderContext, render_graph::RenderGraph as FlowchartModel,
+};
 #[cfg(all(
     feature = "layout-shoal-flat",
     any(feature = "diagram-flowchart", feature = "diagram-swimlane")

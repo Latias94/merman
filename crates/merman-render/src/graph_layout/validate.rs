@@ -956,21 +956,27 @@ pub(crate) fn validate(scene: &Scene<'_>) -> Report {
     report
 }
 
+#[cfg(feature = "parity-svg")]
 #[cfg(all(test, feature = "diagram-class", feature = "layout-shoal"))]
 mod class;
 
+#[cfg(feature = "parity-svg")]
 #[cfg(all(test, feature = "diagram-er", feature = "layout-shoal"))]
 mod er;
 
+#[cfg(feature = "parity-svg")]
 #[cfg(all(test, feature = "diagram-requirement", feature = "layout-shoal"))]
 mod requirement;
 
+#[cfg(feature = "parity-svg")]
 #[cfg(all(test, feature = "diagram-state", feature = "layout-shoal"))]
 mod state;
 
+#[cfg(feature = "parity-svg")]
 #[cfg(all(test, feature = "diagram-usecase", feature = "layout-shoal"))]
 mod usecase;
 
+#[cfg(feature = "parity-svg")]
 #[cfg(all(
     feature = "layout-shoal-flat",
     any(
@@ -997,6 +1003,7 @@ fn svg_group_transform(node: roxmltree::Node<'_, '_>) -> Affine {
         })
 }
 
+#[cfg(feature = "parity-svg")]
 #[cfg(all(
     feature = "layout-shoal-flat",
     any(
@@ -1019,6 +1026,7 @@ fn rect_face_normal(bounds: Rect, port: Point) -> Vec2 {
     .1
 }
 
+#[cfg(feature = "parity-svg")]
 #[cfg(all(
     feature = "layout-shoal-flat",
     any(
@@ -1035,6 +1043,7 @@ fn svg_box(node: roxmltree::Node<'_, '_>) -> Rect {
     ))
 }
 
+#[cfg(feature = "parity-svg")]
 #[cfg(all(
     feature = "layout-shoal-flat",
     any(
@@ -1048,6 +1057,7 @@ fn svg_number(node: roxmltree::Node<'_, '_>, attribute: &str) -> f64 {
     node.attribute(attribute).unwrap_or("0").parse().unwrap()
 }
 
+#[cfg(feature = "parity-svg")]
 #[cfg(all(
     feature = "layout-shoal-flat",
     any(
@@ -1064,6 +1074,7 @@ fn svg_label_text(node: roxmltree::Node<'_, '_>) -> String {
         .collect()
 }
 
+#[cfg(feature = "parity-svg")]
 #[cfg(all(
     feature = "layout-shoal-flat",
     any(
@@ -1077,6 +1088,7 @@ fn svg_has_class(node: roxmltree::Node<'_, '_>, name: &str) -> bool {
         .is_some_and(|classes| classes.split_ascii_whitespace().any(|class| class == name))
 }
 
+#[cfg(feature = "parity-svg")]
 #[cfg(all(
     feature = "layout-shoal-flat",
     any(feature = "diagram-requirement", feature = "diagram-usecase")
@@ -1092,6 +1104,7 @@ fn svg_marker_scale(marker: roxmltree::Node<'_, '_>) -> f64 {
     })
 }
 
+#[cfg(feature = "parity-svg")]
 #[cfg(all(
     feature = "layout-shoal-flat",
     any(

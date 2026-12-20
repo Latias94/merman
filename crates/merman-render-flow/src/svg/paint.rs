@@ -139,13 +139,13 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
     let node_stroke_width = render_config.node_stroke_width;
     let edge_corner_radius = render_config.edge_corner_radius;
 
-    let mut nodes_by_id: FxHashMap<&str, &merman_model::families::flowchart::FlowNode> =
-        FxHashMap::with_capacity_and_hasher(
-            model.nodes.len() + extra_nodes.len(),
-            Default::default(),
-        );
-    for n in &model.nodes {
-        nodes_by_id.insert(n.id.as_str(), n);
+    // The frozen index covers semantic nodes. Dagre can also supply helper nodes.
+    let mut nodes_by_id = FxHashMap::default();
+    if model.indexed_endpoints().is_none() {
+        nodes_by_id.reserve(model.nodes.len() + extra_nodes.len());
+        for node in &model.nodes {
+            nodes_by_id.insert(node.id.as_str(), node);
+        }
     }
     for n in &extra_nodes {
         let _ = nodes_by_id.entry(n.id.as_str()).or_insert(n);
@@ -266,12 +266,7 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
     let tx = 0.0;
     let ty = 0.0;
 
-    let mut node_dom_index = flowchart_node_dom_indices(model);
-    for node in &model.nodes {
-        if let Some(index) = render_context.node_dom_index(&node.id) {
-            node_dom_index.insert(node.id.as_str(), index);
-        }
-    }
+    let node_dom_index = flowchart_inventory_dom_indices(model, render_context);
     let flowchart_edge_trace = services.edge_trace;
     let mut palette = super::agentflow::ContainerPalette::new(effective_config);
     palette.has_swimlane_shells = swimlane_layout.is_some();
@@ -746,7 +741,10 @@ pub(super) fn prepare_rough_edge_paths(
 #[cfg(any(
     feature = "rough-svg",
     feature = "layout-shoal-flat",
-    feature = "native-compact"
+    all(
+        feature = "native-compact",
+        any(feature = "layout-dagre", feature = "layout-elk")
+    )
 ))]
 pub(super) fn uses_theme_sketch(ctx: &FlowchartRenderCtx<'_>) -> bool {
     use merman_theme_contract::v2::EdgeStyle;
@@ -765,7 +763,10 @@ pub(super) fn uses_theme_sketch(ctx: &FlowchartRenderCtx<'_>) -> bool {
 #[cfg(any(
     feature = "rough-svg",
     feature = "layout-shoal-flat",
-    feature = "native-compact"
+    all(
+        feature = "native-compact",
+        any(feature = "layout-dagre", feature = "layout-elk")
+    )
 ))]
 pub(super) fn has_authored_curve(
     ctx: &FlowchartRenderCtx<'_>,
@@ -1091,7 +1092,7 @@ pub fn edge_geometry(
             ctx.work_meter
                 .checkpoint(merman_model::OperationPhase::Emit)?;
             result.push(merman_render_core::EdgePaintGeometry {
-                id: edge.edge.id.clone(),
+                id: edge.edge.id.to_string(),
                 points,
                 label_position: labels.position(edge.key),
             });

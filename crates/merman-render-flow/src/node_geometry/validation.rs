@@ -1,4 +1,6 @@
-use merman_model::families::flowchart::{FlowNode, FlowchartModel};
+use merman_model::families::flowchart::{
+    render_graph::RenderGraph as FlowchartModel, render_graph::RenderNode as FlowNode,
+};
 use merman_render_core::{Error, Result};
 
 use crate::{

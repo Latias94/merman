@@ -157,6 +157,7 @@ fn with_configured_fixture(
     };
     configure(&mut model, &mut nodes, &mut edges, &mut axis);
     let context = FlowchartRenderContext::from_model(&model);
+    let model = merman_model::families::flowchart::render_graph::RenderGraph::from(model);
     let order = HashMap::from([(
         String::new(),
         nodes

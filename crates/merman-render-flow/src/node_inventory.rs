@@ -7,7 +7,10 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use merman_model::{
     OperationPhase,
-    families::flowchart::{FlowNode, FlowSubgraph, FlowchartModel, FlowchartRenderContext},
+    families::flowchart::{
+        FlowSubgraph, FlowchartRenderContext, render_graph::RenderGraph as FlowchartModel,
+        render_graph::RenderNode as FlowNode,
+    },
     presentation::PresentationConfig,
 };
 use merman_render_core::{
@@ -132,6 +135,7 @@ pub(super) struct FlowchartNodeInventoryInput<'a> {
     pub(super) dom_node_order_by_root:
         std::borrow::Cow<'a, std::collections::HashMap<String, Vec<String>>>,
     node_dom_indices: FxHashMap<&'a str, usize>,
+    frozen_dom: Option<&'a merman_model::families::flowchart::render_graph::RenderNodeIndex>,
     pub(super) uses_flat_adapter_dom: bool,
     subgraph_ids_with_children: FxHashSet<&'a str>,
     pub(super) work_meter: &'a OperationWorkMeter,
@@ -268,7 +272,7 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
                                 !render_context.is_subgraph_collapsed(&node.id)
                                     && render_context.collapsed_replacement(&node.id).is_none()
                             })
-                            .map(|node| node.id.clone()),
+                            .map(|node| node.id.to_string()),
                     )
                     .chain(
                         nodes
@@ -301,14 +305,17 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
                 )
             }
         };
-        let node_dom_indices = if dom_node_order_by_root
+        let (node_dom_indices, frozen_dom) = if dom_node_order_by_root
             .get("")
             .is_some_and(|order| !order.is_empty())
             && (uses_flat_adapter_dom || model.subgraphs.is_empty())
         {
-            FxHashMap::default()
+            (FxHashMap::default(), None)
         } else {
-            flowchart_inventory_dom_indices(model, render_context)
+            (
+                flowchart_inventory_dom_indices(model, render_context),
+                crate::hierarchy::frozen_dom_index(model, render_context),
+            )
         };
         Ok(Self {
             model_nodes: &model.nodes,
@@ -321,6 +328,7 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
             layout_clusters_by_id,
             dom_node_order_by_root,
             node_dom_indices,
+            frozen_dom,
             uses_flat_adapter_dom,
             subgraph_ids_with_children,
             work_meter,
@@ -328,7 +336,10 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
     }
 
     pub(super) fn node_dom_index(&self, id: &str) -> Option<usize> {
-        self.node_dom_indices.get(id).copied()
+        match self.frozen_dom {
+            Some(index) => index.dom_ordinal(id).copied(),
+            None => self.node_dom_indices.get(id).copied(),
+        }
     }
 
     pub(super) fn subgraph_has_children(&self, id: &str) -> bool {
@@ -1194,7 +1205,7 @@ mod tests {
 
     fn node(id: &str) -> FlowNode {
         FlowNode {
-            id: id.to_string(),
+            id: id.into(),
             provenance: Default::default(),
             label: None,
             label_type: None,

@@ -10,6 +10,7 @@ use merman_render::family;
     feature = "diagram-swimlane",
     feature = "diagram-mindmap"
 ))]
+#[cfg(any(feature = "parity-svg", feature = "layout-dagre"))]
 use merman_render::family::RenderFamilyKind;
 #[cfg(any(
     feature = "diagram-agentflow",
@@ -43,6 +44,7 @@ fn parse(source: &str) -> merman_model::presentation::PresentationDiagram {
     feature = "diagram-swimlane",
     feature = "diagram-mindmap"
 ))]
+#[cfg(any(feature = "parity-svg", feature = "layout-dagre"))]
 fn render(source: &str) -> (RenderFamilyKind, String) {
     let parsed = parse(source);
     let session = RenderEnvironment::deterministic().begin_session().unwrap();

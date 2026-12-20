@@ -1,6 +1,6 @@
 //! Edge paint on geometry supplied by the Flow layout adapter.
 
-use merman_model::{OperationPhase, families::flowchart::FlowEdge};
+use merman_model::{OperationPhase, families::flowchart::render_graph::RenderEdge as FlowEdge};
 use merman_render_core::{
     Error, LayoutPoint, Result, resources::OperationWorkMeter,
     svg_edge_parity::svg_path_length_from_d, svg_output::SvgOutput,

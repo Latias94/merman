@@ -1,3 +1,4 @@
+use super::render_graph::RenderText;
 use super::{FlowEdge, FlowNode, FlowSubgraph, FlowchartModel};
 use crate::{OperationControl, OperationControlResult};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -30,8 +31,8 @@ impl FlowchartModel {
 
 #[derive(Debug, Clone, Default, Serialize)]
 struct LabelSources {
-    nodes: FxHashMap<String, String>,
-    edges: Vec<(usize, String)>,
+    nodes: FxHashMap<String, RenderText>,
+    edges: Vec<(usize, RenderText)>,
     subgraphs: Vec<Option<SubgraphLabelSource>>,
 }
 
@@ -89,7 +90,7 @@ pub enum FlowchartLabelSourceOwner<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct SubgraphLabelSource {
     id: String,
-    source: String,
+    source: RenderText,
 }
 
 /// Explicit source-table projection for consumers that retain labels beyond canonical JSON.
@@ -172,11 +173,13 @@ impl FlowchartRenderLabelSources {
     }
 
     pub fn insert_node(&mut self, id: String, source: String) {
-        Self::table_mut(&mut self.sources).nodes.insert(id, source);
+        Self::table_mut(&mut self.sources)
+            .nodes
+            .insert(id, source.into());
     }
 
     pub fn insert_edge(&mut self, semantic_index: usize, source: String) {
-        Self::table_mut(&mut self.sources).insert_edge(semantic_index, source);
+        Self::table_mut(&mut self.sources).insert_edge(semantic_index, source.into());
     }
 
     pub fn insert_subgraph(
@@ -186,13 +189,30 @@ impl FlowchartRenderLabelSources {
         source: Option<String>,
     ) {
         if let Some(source) = source {
-            Self::table_mut(&mut self.sources).insert_subgraph(id, declaration_ordinal, source);
+            Self::table_mut(&mut self.sources).insert_subgraph(
+                id,
+                declaration_ordinal,
+                source.into(),
+            );
         }
     }
 
     #[doc(hidden)]
     pub fn insert_svg_text(&mut self, owner: FlowchartLabelSourceOwner<'_>, source: String) {
-        let table = Self::table_mut(&mut self.svg_text);
+        self.insert_text(owner, source.into(), true);
+    }
+
+    pub(super) fn insert_text(
+        &mut self,
+        owner: FlowchartLabelSourceOwner<'_>,
+        source: RenderText,
+        svg: bool,
+    ) {
+        let table = Self::table_mut(if svg {
+            &mut self.svg_text
+        } else {
+            &mut self.sources
+        });
         match owner {
             FlowchartLabelSourceOwner::Node(id) => {
                 table.nodes.insert(id.to_owned(), source);
@@ -271,18 +291,21 @@ impl FlowchartRenderLabelSources {
                 node_ids.insert(node.id.as_str());
             }
         }
-        self.validate_with_node_ids(model, &node_ids, control)
+        self.validate_with_node_ids(model.edges.len(), &model.subgraphs, &node_ids, control)
     }
 
     pub(super) fn validate_with_node_ids(
         &self,
-        model: &FlowchartModel,
+        edge_count: usize,
+        subgraphs: &[FlowSubgraph],
         node_ids: &FxHashSet<&str>,
         control: &OperationControl,
     ) -> OperationControlResult<Result<(), &'static str>> {
         control.checkpoint()?;
         for sources in [&self.sources, &self.svg_text].into_iter().flatten() {
-            if let Err(message) = sources.validate_with_node_ids(model, node_ids, control)? {
+            if let Err(message) =
+                sources.validate_with_node_ids(edge_count, subgraphs, node_ids, control)?
+            {
                 return Ok(Err(message));
             }
         }
@@ -332,7 +355,7 @@ impl FlowchartRenderLabelSources {
 impl LabelSources {
     fn get(&self, owner: FlowchartLabelSourceOwner<'_>) -> Option<&str> {
         match owner {
-            FlowchartLabelSourceOwner::Node(id) => self.nodes.get(id).map(String::as_str),
+            FlowchartLabelSourceOwner::Node(id) => self.nodes.get(id).map(RenderText::as_str),
             FlowchartLabelSourceOwner::Edge(index) => self
                 .edges
                 .binary_search_by_key(&index, |(index, _)| *index)
@@ -347,7 +370,7 @@ impl LabelSources {
         }
     }
 
-    fn insert_edge(&mut self, semantic_index: usize, source: String) {
+    fn insert_edge(&mut self, semantic_index: usize, source: RenderText) {
         let edges = &mut self.edges;
         if edges
             .last()
@@ -362,7 +385,7 @@ impl LabelSources {
         }
     }
 
-    fn insert_subgraph(&mut self, id: String, ordinal: usize, source: String) {
+    fn insert_subgraph(&mut self, id: String, ordinal: usize, source: RenderText) {
         if self.subgraphs.len() <= ordinal {
             self.subgraphs.resize_with(ordinal + 1, || None);
         }
@@ -429,7 +452,8 @@ impl LabelSources {
 
     fn validate_with_node_ids(
         &self,
-        model: &FlowchartModel,
+        edge_count: usize,
+        subgraphs: &[FlowSubgraph],
         node_ids: &FxHashSet<&str>,
         control: &OperationControl,
     ) -> OperationControlResult<Result<(), &'static str>> {
@@ -443,7 +467,7 @@ impl LabelSources {
         let mut previous_edge_index = None;
         for (index, _) in &self.edges {
             control.checkpoint()?;
-            if *index >= model.edges.len() {
+            if *index >= edge_count {
                 return Ok(Err("flowchart edge label semantic index is out of range"));
             }
             if previous_edge_index.is_some_and(|previous| previous >= *index) {
@@ -453,7 +477,7 @@ impl LabelSources {
             }
             previous_edge_index = Some(*index);
         }
-        if self.subgraphs.len() > model.subgraphs.len() {
+        if self.subgraphs.len() > subgraphs.len() {
             return Ok(Err(
                 "flowchart subgraph label declaration ordinal is out of range",
             ));
@@ -461,7 +485,7 @@ impl LabelSources {
         for (ordinal, source) in self.subgraphs.iter().enumerate() {
             control.checkpoint()?;
             if let Some(source) = source
-                && model.subgraphs[ordinal].id != source.id
+                && subgraphs[ordinal].id != source.id
             {
                 return Ok(Err(
                     "flowchart subgraph label ID does not match its declaration ordinal",

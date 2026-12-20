@@ -25,7 +25,7 @@ pub struct FlowchartSvgModelRequest<'a> {
     pub prepared_theme: &'a crate::theme::FlowchartPreparedTheme,
     pub layout: FlowchartSvgLayout<'a>,
     pub swimlane_layout: Option<SwimlaneSvgLayout<'a>>,
-    pub model: &'a merman_model::families::flowchart::FlowchartModel,
+    pub model: &'a merman_model::families::flowchart::render_graph::RenderGraph,
     pub render_context: &'a merman_model::families::flowchart::FlowchartRenderContext,
     pub effective_config: &'a merman_model::presentation::PresentationConfig,
     pub diagram_type: &'a str,

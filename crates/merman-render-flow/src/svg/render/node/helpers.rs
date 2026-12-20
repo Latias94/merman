@@ -507,7 +507,7 @@ pub(in crate::svg) fn resolve_node_render_info<'a>(
         });
     }
 
-    if let Some(node) = ctx.nodes_by_id.get(node_id) {
+    if let Some(node) = ctx.node_by_id(node_id) {
         let shape = node.layout_shape.as_deref().unwrap_or("squareRect");
 
         let class_attr_base = crate::style::node::node_wrapper_class_base(shape);
@@ -674,7 +674,7 @@ fn prepared_node_label_metrics(
 fn node_wrapping_width(ctx: &FlowchartRenderCtx<'_>, node_id: Option<&str>) -> f64 {
     crate::bpmn::wrapping_width(
         node_id
-            .and_then(|id| ctx.nodes_by_id.get(id))
+            .and_then(|id| ctx.node_by_id(id))
             .and_then(|node| node.layout_shape.as_deref()),
         ctx.wrapping_width,
     )

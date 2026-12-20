@@ -1,4 +1,7 @@
-use merman_model::{families::flowchart::FlowchartModel, presentation::PresentationConfig};
+use merman_model::{
+    families::flowchart::render_graph::RenderGraph as FlowchartModel,
+    presentation::PresentationConfig,
+};
 use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption;
 use merman_render_core::{mermaid_style::font_family_css, text::TextStyle};
 use merman_theme_contract::v2::{

@@ -4329,34 +4329,45 @@ fn preparation_borrows_the_canonical_models_metadata_and_flowchart_context() {
         for _ in 0..2 {
             let artifact = prepare(&parsed, &LayoutOptions::default(), session()).unwrap();
             assert!(std::ptr::eq(artifact.metadata(), parsed.metadata()));
-            match (&artifact.family, parsed.model()) {
-                (BuiltinFamilyArtifact::Flowchart(flow), RenderSemanticModel::Flowchart(model)) => {
-                    assert!(std::ptr::eq(flow.pair().semantic(), model));
+            match &artifact.family {
+                BuiltinFamilyArtifact::Flowchart(flow) => {
+                    assert!(std::ptr::eq(
+                        flow.pair().semantic(),
+                        parsed.render_graph().unwrap()
+                    ));
                     assert!(std::ptr::eq(
                         flow.render_context(),
                         parsed.render_context().flowchart_render_context().unwrap()
                     ));
                 }
-                (BuiltinFamilyArtifact::State(value), RenderSemanticModel::State(model)) => {
-                    assert!(std::ptr::eq(value.pair().semantic(), model))
-                }
-                (BuiltinFamilyArtifact::Block(value), RenderSemanticModel::Block(model)) => {
-                    assert!(std::ptr::eq(value.pair().semantic(), model))
-                }
-                (BuiltinFamilyArtifact::Treemap(value), RenderSemanticModel::Treemap(model)) => {
-                    assert!(std::ptr::eq(value.pair().semantic(), model))
-                }
-                (BuiltinFamilyArtifact::Ishikawa(value), RenderSemanticModel::Ishikawa(model)) => {
-                    assert!(std::ptr::eq(value.pair().semantic(), model))
-                }
-                (
-                    BuiltinFamilyArtifact::Agentflow { semantic, flow, .. },
-                    RenderSemanticModel::Agentflow(model),
-                ) => {
-                    assert!(std::ptr::eq(*semantic, model));
-                    assert!(matches!(flow.pair.semantic, std::borrow::Cow::Owned(_)));
-                }
-                _ => panic!("unexpected family for {source}"),
+                family => match (family, parsed.model()) {
+                    (BuiltinFamilyArtifact::State(value), RenderSemanticModel::State(model)) => {
+                        assert!(std::ptr::eq(value.pair().semantic(), model))
+                    }
+                    (BuiltinFamilyArtifact::Block(value), RenderSemanticModel::Block(model)) => {
+                        assert!(std::ptr::eq(value.pair().semantic(), model))
+                    }
+                    (
+                        BuiltinFamilyArtifact::Treemap(value),
+                        RenderSemanticModel::Treemap(model),
+                    ) => {
+                        assert!(std::ptr::eq(value.pair().semantic(), model))
+                    }
+                    (
+                        BuiltinFamilyArtifact::Ishikawa(value),
+                        RenderSemanticModel::Ishikawa(model),
+                    ) => {
+                        assert!(std::ptr::eq(value.pair().semantic(), model))
+                    }
+                    (
+                        BuiltinFamilyArtifact::Agentflow { semantic, flow, .. },
+                        RenderSemanticModel::Agentflow(model),
+                    ) => {
+                        assert!(std::ptr::eq(*semantic, model));
+                        assert!(matches!(flow.pair.semantic, std::borrow::Cow::Owned(_)));
+                    }
+                    _ => panic!("unexpected family for {source}"),
+                },
             }
         }
     }

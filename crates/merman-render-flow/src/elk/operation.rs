@@ -2,7 +2,10 @@ use std::{collections::hash_map::Entry, sync::Arc};
 
 use merman_layout_elk as elk;
 use merman_model::{
-    families::flowchart::{FlowEdge, FlowEdgeVisibility, FlowchartModel, FlowchartRenderContext},
+    families::flowchart::{
+        FlowEdgeVisibility, FlowchartRenderContext, render_graph::RenderEdge as FlowEdge,
+        render_graph::RenderGraph as FlowchartModel,
+    },
     presentation::PresentationConfig,
 };
 use merman_render_core::{
@@ -192,7 +195,7 @@ fn prepare_provider_graph<'a>(
             .map(|(key, edge)| (*key, edge.semantic)),
     );
     for (transport, (key, projected)) in graph.edges.iter_mut().zip(projected_edges.iter()) {
-        if transport.id != projected.semantic.id
+        if transport.id != projected.semantic.id.as_str()
             || transport.source != projected.from
             || transport.target != projected.to
         {

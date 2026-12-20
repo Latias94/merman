@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 use merman_model::families::flowchart::{
-    FlowEdge, FlowNode, FlowSubgraph, FlowchartModel, FlowchartRenderContext,
+    FlowSubgraph, FlowchartRenderContext, render_graph::RenderEdge as FlowEdge,
+    render_graph::RenderGraph as FlowchartModel, render_graph::RenderNode as FlowNode,
 };
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
@@ -309,15 +310,16 @@ fn measure_content_node(
 
     validate_measured_node_dimensions(&node.id, width, height)?;
     Ok(WorkingNode {
-        id: node.id.clone(),
+        id: node.id.to_string(),
         // Geometry follows the parser-owned render spelling, while the public layout projection
         // remains a projection of the semantic model.
         label: semantic_label.to_string(),
         label_type: label_type.to_string(),
         shape: node
             .layout_shape
-            .clone()
-            .unwrap_or_else(|| "squareRect".to_string()),
+            .as_deref()
+            .unwrap_or("squareRect")
+            .to_owned(),
         kind: WorkingNodeKind::Content,
         producer_lane_role: None,
         parent_id: None,
@@ -423,11 +425,11 @@ fn working_edge(edge: &ProjectedFlowchartEdge<'_>, transport_id: &str) -> Workin
 
 pub fn synthetic_node(id: &str, label: &str, label_type: Option<&str>, shape: &str) -> FlowNode {
     FlowNode {
-        id: id.to_owned(),
+        id: id.into(),
         provenance: Default::default(),
-        label: Some(label.to_owned()),
-        label_type: label_type.map(str::to_owned),
-        layout_shape: Some(shape.to_owned()),
+        label: Some(label.into()),
+        label_type: label_type.map(Into::into),
+        layout_shape: Some(shape.into()),
         shape: None,
         icon: None,
         form: None,
@@ -603,7 +605,7 @@ pub(super) fn prepare_working_layout(
             let mut measured =
                 measure_content_node(&node, render_title, Some(owner), false, &measure_ctx)?;
             measured.parent_id = parent_id(&subgraph.id);
-            nodes.insert(node.id, measured);
+            nodes.insert(node.id.into(), measured);
             continue;
         }
         let producer_lane_role = match subgraph
@@ -668,16 +670,16 @@ pub(super) fn prepare_working_layout(
             &measure_ctx,
         )?;
         measured.parent_id = parent_id(&node.id);
-        nodes.insert(node.id.clone(), measured);
+        nodes.insert(node.id.to_string(), measured);
     }
     for id in &model.vertex_calls {
-        if nodes.contains_key(id) || model.collapsed_replacement(id).is_some() {
+        if nodes.contains_key(id.as_str()) || model.collapsed_replacement(id).is_some() {
             continue;
         }
         let synthetic = synthetic_node(id, id, Some("text"), "squareRect");
         let mut measured = measure_content_node(&synthetic, id, None, true, &measure_ctx)?;
         measured.parent_id = parent_id(id);
-        nodes.insert(id.clone(), measured);
+        nodes.insert(id.to_string(), measured);
     }
 
     let lane_model = LaneModel::new(&nodes);

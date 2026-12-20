@@ -88,7 +88,7 @@ pub(super) struct ClippedEdgeRoute {
 pub(in crate::svg) struct FlowchartEdgePathGeomRequest<'a> {
     pub(super) ctx: &'a FlowchartRenderCtx<'a>,
     pub(super) key: crate::projection::FlowchartEdgeKey,
-    pub(super) edge: &'a merman_model::families::flowchart::FlowEdge,
+    pub(super) edge: &'a merman_model::families::flowchart::render_graph::RenderEdge,
     pub(super) origin_x: f64,
     pub(super) origin_y: f64,
     pub(super) trace_enabled: bool,

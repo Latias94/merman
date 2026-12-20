@@ -2,7 +2,7 @@
 
 use indexmap::IndexMap;
 use merman_model::{
-    families::flowchart::{FlowNode, FlowSubgraph},
+    families::flowchart::{FlowSubgraph, render_graph::RenderNode as FlowNode},
     presentation::PresentationConfig,
 };
 use merman_render_core::{
@@ -838,7 +838,10 @@ fn compute_node_label_metrics_for_intersection(
     ctx: &FlowchartEndpointContext<'_>,
     node_id: &str,
 ) -> Option<TextMetrics> {
-    let flow_node = ctx.nodes_by_id.get(node_id)?;
+    let flow_node = ctx
+        .model
+        .indexed_node(node_id)
+        .or_else(|| ctx.nodes_by_id.get(node_id).copied())?;
     let label_text = ctx
         .model
         .node_label_for_render(flow_node)

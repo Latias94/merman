@@ -753,7 +753,7 @@ fn admit_node<'a>(
                 styles,
             )
         } else {
-            let node = *ctx.nodes_by_id.get(id).ok_or_else(rejected)?;
+            let node = ctx.node_by_id(id).ok_or_else(rejected)?;
             if node.is_subgraph_anchor()
                 || !has_interaction && (node.link.is_some() || node.link_target.is_some())
                 || node.have_callback
@@ -785,7 +785,7 @@ fn admit_node<'a>(
     }
     let style = stylesheet.node(shape, classes, styles)?;
     let wrapped_in_a = !ctx.is_subgraph_collapsed(id)
-        && ctx.nodes_by_id.get(id).is_some_and(|node| {
+        && ctx.node_by_id(id).is_some_and(|node| {
             crate::svg::navigation::resolve_node_navigation(node, ctx.root.navigation_security())
                 .is_some()
         });

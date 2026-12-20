@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use merman_model::families::flowchart::FlowEdge;
+use merman_model::families::flowchart::render_graph::RenderEdge as FlowEdge;
 
 use merman_render_core::svg_edge_parity::edge_path::neo_marker_mask_offset;
 use merman_render_core::{

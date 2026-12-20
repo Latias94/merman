@@ -34,7 +34,7 @@ pub(crate) struct CanonicalSilhouette<'a> {
     pub(crate) compatibility: &'a FlowchartCompatibilityBinding,
     pub(crate) label_size: Size,
     pub(crate) padding: f64,
-    pub(crate) source: Option<&'a merman_model::families::flowchart::FlowNode>,
+    pub(crate) source: Option<&'a merman_model::families::flowchart::render_graph::RenderNode>,
 }
 
 pub(crate) fn native_node_silhouette(

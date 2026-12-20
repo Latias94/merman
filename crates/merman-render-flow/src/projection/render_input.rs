@@ -4,7 +4,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
 
 use merman_model::families::flowchart::{
-    FlowEdge, FlowNode, FlowchartModel, FlowchartRenderContext,
+    FlowchartRenderContext, render_graph::RenderEdge as FlowEdge,
+    render_graph::RenderGraph as FlowchartModel, render_graph::RenderNode as FlowNode,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -117,8 +118,8 @@ pub fn prepare_flowchart_render_inputs<'a>(
         if !merge_self_loops && edge.edge.from == edge.edge.to {
             let mut helpers = flowchart_self_loop_helper_edges(&edge.edge);
             helpers.edge_mid.label = render_context
-                .edge_label_for_render(edge.key.semantic_index(), &edge.edge)
-                .map(str::to_owned);
+                .render_edge_label(edge.key.semantic_index(), &edge.edge)
+                .map(Into::into);
             // Graphlib overwrites an existing helper triple for parallel self-loops while
             // retaining its first insertion position. Keep each segment's semantic owner too.
             for (order, helper) in [helpers.edge1, helpers.edge_mid, helpers.edge2]
@@ -133,7 +134,7 @@ pub fn prepare_flowchart_render_inputs<'a>(
                         edge: Cow::Owned(helper),
                     };
                 } else {
-                    helper_indexes.insert(helper.id.clone(), render_edges.len());
+                    helper_indexes.insert(helper.id.to_string(), render_edges.len());
                     render_edges.push(FlowchartRenderEdge {
                         key,
                         edge: Cow::Owned(helper),
@@ -197,9 +198,9 @@ pub fn prepare_flowchart_render_inputs<'a>(
     let mut extra_nodes: Vec<FlowNode> = Vec::with_capacity(self_loop_label_node_ids.len());
     for id in &self_loop_label_node_ids {
         extra_nodes.push(FlowNode {
-            id: id.clone(),
+            id: id.clone().into(),
             provenance: Default::default(),
-            label: Some(String::new()),
+            label: Some(String::new().into()),
             label_type: None,
             layout_shape: None,
             shape: None,

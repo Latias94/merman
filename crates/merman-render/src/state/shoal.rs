@@ -753,6 +753,7 @@ fn project(
     })
 }
 
+#[cfg(feature = "parity-svg")]
 #[cfg(test)]
 mod tests {
     use super::*;

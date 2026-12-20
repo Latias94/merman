@@ -2,7 +2,9 @@
 
 use merman_model::{
     OperationPhase, css_color,
-    families::flowchart::{FlowEdge, FlowchartModel},
+    families::flowchart::{
+        render_graph::RenderEdge as FlowEdge, render_graph::RenderGraph as FlowchartModel,
+    },
 };
 use merman_render_core::{
     Error, Result,

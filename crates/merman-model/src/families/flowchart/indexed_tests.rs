@@ -2,6 +2,30 @@ use super::*;
 use crate::families::flowchart::FlowchartGraphView;
 use serde_json::json;
 
+fn assert_render_projection(graph: &IndexedFlowchart, model: &FlowchartModel) {
+    let frozen = graph
+        .clone()
+        .into_render_graph(&OperationControl::new())
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(model).unwrap(),
+        serde_json::to_vec(&frozen).unwrap()
+    );
+    let projected: FlowchartModel = frozen.into();
+    assert_eq!(
+        serde_json::to_vec(model).unwrap(),
+        serde_json::to_vec(&projected).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&model.label_sources).unwrap(),
+        serde_json::to_value(&projected.label_sources).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&model.subgraph_vertex_styles).unwrap(),
+        serde_json::to_value(&projected.subgraph_vertex_styles).unwrap()
+    );
+}
+
 #[test]
 fn arena_captures_input_spans_and_preserves_derived_refs() {
     let input = String::from("flowchart 東京 &amp;");
@@ -59,8 +83,7 @@ fn chart() -> IndexedFlowchart {
     IndexedFlowchart::new(text, keyword)
 }
 
-#[test]
-fn projection_preserves_generated_collisions_dangling_names_and_replay() {
+fn edge_fixture() -> IndexedFlowchart {
     let mut graph = chart();
     for (id, ordinal) in [("a_b", 0), ("c", 1), ("a", 3), ("b_c", 4)] {
         graph.nodes.push(node(graph.text.push(id), ordinal));
@@ -121,7 +144,46 @@ fn projection_preserves_generated_collisions_dangling_names_and_replay() {
         });
     }
 
+    graph
+}
+
+#[test]
+fn generated_names_reject_oversized_arenas_before_allocation() {
+    let mut graph = edge_fixture();
+    // A small arena can produce over 4 GiB of expanded edge names.
+    graph.nodes[0].id = graph.text.push(&"x".repeat(1 << 20));
+    graph.edges = vec![graph.edges[0].clone(); 4096];
+    assert!(matches!(
+        graph.into_render_graph(&OperationControl::new()),
+        Err(OperationLedgerError::ArithmeticOverflow {
+            id: "max_model_text_bytes",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn generated_names_respect_the_text_limit_and_cancellation_during_emission() {
+    let policy = crate::resources::InputResourcePolicy::default()
+        .with_limit(InputResourceLimitId::MaxModelTextBytes, 1)
+        .unwrap();
+    let control = OperationControl::new().with_input_resource_policy(policy);
+    assert!(matches!(edge_fixture().into_render_graph(&control),
+        Err(OperationLedgerError::ResourceLimitExceeded(error)) if error.limit == 1 && error.requested == 34));
+    let graph = edge_fixture();
+    let control = OperationControl::new();
+    control.cancel_after_checkpoints(graph.edges.len() + 1);
+    assert!(matches!(
+        graph.into_render_graph(&control),
+        Err(OperationLedgerError::Cancelled(_))
+    ));
+}
+
+#[test]
+fn projection_preserves_generated_collisions_dangling_names_and_replay() {
+    let graph = edge_fixture();
     let model = graph.to_flowchart_model();
+    assert_render_projection(&graph, &model);
     assert_eq!(model.nodes.len(), 4);
     assert_eq!(model.vertex_calls, ["a_b", "c", "a_b", "a", "b_c"]);
     assert_eq!(
@@ -237,6 +299,7 @@ fn projection_keeps_subgraph_overlays_and_nonserialized_label_facts() {
     graph.tooltips.push((id, render));
 
     let model = graph.to_flowchart_model();
+    assert_render_projection(&graph, &model);
     assert_eq!(model.nodes[0].link, None);
     assert_eq!(model.nodes[0].link_target.as_deref(), Some("_blank"));
     assert!(model.nodes[0].have_callback);

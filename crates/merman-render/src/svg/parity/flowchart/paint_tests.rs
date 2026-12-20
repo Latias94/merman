@@ -27,7 +27,7 @@ fn with_layout<T>(
         .unwrap()
         .into_presentation();
     let environment = crate::environment::RenderEnvironment::deterministic();
-    let merman_model::presentation::RenderSemanticModel::Flowchart(model) = parsed.model() else {
+    let Some(model) = parsed.render_graph() else {
         panic!("Flowchart model")
     };
     let context = parsed.render_context().flowchart_render_context().unwrap();
@@ -453,7 +453,8 @@ fn geometry_frontier_preserves_the_actual_rough_paths_after_nested_prefixes() {
                             continue;
                         };
                         assert_eq!(
-                            rough, &actual[&edge.edge.id],
+                            rough,
+                            &actual[edge.edge.id.as_str()],
                             "seed {seed}, edge {}",
                             edge.edge.id
                         );

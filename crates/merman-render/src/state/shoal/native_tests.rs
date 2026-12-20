@@ -1,12 +1,15 @@
 use super::StateDiagramLayout;
+#[cfg(feature = "parity-svg")]
+use crate::ShoalLayoutFrame;
 use crate::environment::RenderEnvironment;
 use crate::family::{self, FamilyRenderArtifact};
 use crate::theme::NativeTheme;
-use crate::{LayoutAdaptation, LayoutOptions, ShoalLayoutFrame};
+use crate::{LayoutAdaptation, LayoutOptions};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::presentation::{PresentationDiagram, RenderSemanticModel};
 use merman_model::{OperationControl, resources::InputResourcePolicy};
 use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+#[cfg(feature = "parity-svg")]
 use std::sync::Arc;
 
 fn parse(config: &str, body: &str) -> PresentationDiagram {

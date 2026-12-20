@@ -225,7 +225,7 @@ fn html_typography_admission_uses_cumulative_work_and_svg_byte_limits() {
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub fn unsupported_flowchart_html_style(
-    model: &merman_model::families::flowchart::FlowchartModel,
+    model: &merman_model::families::flowchart::render_graph::RenderGraph,
     context: &merman_model::families::flowchart::FlowchartRenderContext,
     config: &PresentationConfig,
     swimlane: bool,
@@ -238,7 +238,7 @@ pub fn unsupported_flowchart_html_style(
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub fn unsupported_flowchart_html_style_with_meter(
-    model: &merman_model::families::flowchart::FlowchartModel,
+    model: &merman_model::families::flowchart::render_graph::RenderGraph,
     context: &merman_model::families::flowchart::FlowchartRenderContext,
     config: &PresentationConfig,
     swimlane: bool,
@@ -260,7 +260,7 @@ pub fn unsupported_flowchart_html_style_with_meter(
         for node in &model.nodes {
             charge_admission(meter, 1)?;
             if let Some(property) = inspect(
-                context.node_label_for_render(node).unwrap_or(&node.id),
+                context.render_node_label(node).unwrap_or(&node.id),
                 node.label_type.as_deref(),
             )? {
                 return Ok(Some(property));
@@ -279,7 +279,7 @@ pub fn unsupported_flowchart_html_style_with_meter(
             } else {
                 edge.label_type.as_deref()
             };
-            if let Some(label) = context.edge_label_for_render(semantic_index, edge)
+            if let Some(label) = context.render_edge_label(semantic_index, edge)
                 && let Some(property) = inspect(label, kind)?
             {
                 return Ok(Some(property));

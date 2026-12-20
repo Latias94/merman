@@ -338,7 +338,9 @@ impl<'a> FlowGridInput<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use merman_model::families::flowchart::{FlowchartModel, FlowchartRenderContext};
+    use merman_model::families::flowchart::{
+        FlowchartRenderContext, render_graph::RenderGraph as FlowchartModel,
+    };
     use merman_model::grid::{GridCoordinate, GridInlinePlacement, GridInlinePlacements};
     use merman_render_core::{resources::RenderResourcePolicy, text::DeterministicTextMeasurer};
     use serde_json::json;
@@ -358,7 +360,7 @@ mod tests {
                 .enumerate()
                 .map(|(slot, column)| GridInlinePlacement {
                     owner: GridPlacementOwner::Vertex(slot),
-                    id: model.nodes[slot].id.clone(),
+                    id: model.nodes[slot].id.to_string(),
                     placement: GridPlacementSpec {
                         row: GridCoordinate::new(0),
                         column: GridCoordinate::new(column),
@@ -402,7 +404,7 @@ mod tests {
             .unwrap();
         assert_eq!(layout.dom_node_order_by_root[""], ["A", "B"]);
         assert_eq!(layout.nodes[0].x, a.center().x);
-        assert_eq!(layout.edges[0].id, model.edges[0].id);
+        assert_eq!(layout.edges[0].id, model.edges[0].id.as_str());
         assert_eq!(layout.edges[0].points[0].x, a.x);
         assert_eq!(layout.edge_keys, projected.edge_keys);
         assert_eq!(layout.paint.curve, "rounded");

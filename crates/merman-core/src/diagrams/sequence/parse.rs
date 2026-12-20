@@ -727,10 +727,10 @@ mod tests {
     #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
     use crate::EditorSemanticRole;
     use crate::MermaidConfig;
-    #[cfg(feature = "compat-json")]
+    #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
     use crate::SourcePresentationMetadata;
 
-    #[cfg(feature = "compat-json")]
+    #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
     fn meta() -> SourcePresentationMetadata {
         SourcePresentationMetadata {
             diagram_type: "sequence".to_string(),

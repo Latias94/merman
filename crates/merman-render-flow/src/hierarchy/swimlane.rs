@@ -219,7 +219,9 @@ impl FlowSwimlaneHierarchy {
 mod tests {
     use super::*;
     use crate::projection::FlowchartEdgeOwners;
-    use merman_model::families::flowchart::{FlowchartModel, FlowchartRenderContext};
+    use merman_model::families::flowchart::{
+        FlowchartRenderContext, render_graph::RenderGraph as FlowchartModel,
+    };
     use merman_render_core::{
         Error,
         resources::{RenderResourcePolicy, ResourceLimitId},

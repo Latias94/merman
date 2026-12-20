@@ -27,7 +27,7 @@ pub(crate) fn presentation_config_from_config(config: MermaidConfig) -> Presenta
     ),
 ))]
 pub(crate) fn prepare_flowchart_edge_style_plan(
-    model: &merman_model::families::flowchart::FlowchartModel,
+    model: &merman_model::families::flowchart::render_graph::RenderGraph,
     config: &PresentationConfig,
     swimlane: bool,
     meter: &crate::resources::OperationWorkMeter,

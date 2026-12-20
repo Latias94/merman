@@ -21,9 +21,9 @@ struct FlowchartSelfLoopEdgeSpec {
     id: String,
     from: String,
     to: String,
-    label: Option<String>,
-    label_type: Option<String>,
-    edge_type: Option<String>,
+    label: Option<merman_model::families::flowchart::render_graph::RenderText>,
+    label_type: Option<merman_model::families::flowchart::render_graph::RenderText>,
+    edge_type: Option<merman_model::families::flowchart::render_graph::RenderText>,
     start_marker: FlowEdgeMarker,
     end_marker: FlowEdgeMarker,
 }
@@ -32,7 +32,7 @@ pub fn flowchart_self_loop_helper_edges(base: &FlowEdge) -> FlowchartSelfLoopHel
     let node_id = base.from.as_str();
     let special_id_1 = format!("{node_id}---{node_id}---1");
     let special_id_2 = format!("{node_id}---{node_id}---2");
-    let endpoint_label = Some(String::new());
+    let endpoint_label = Some(String::new().into());
 
     let edge1 = flowchart_self_loop_edge_from_base(
         base,
@@ -42,7 +42,7 @@ pub fn flowchart_self_loop_helper_edges(base: &FlowEdge) -> FlowchartSelfLoopHel
             to: special_id_1.clone(),
             label: endpoint_label.clone(),
             label_type: None,
-            edge_type: Some("arrow_open".to_string()),
+            edge_type: Some("arrow_open".into()),
             start_marker: base.start_marker,
             end_marker: FlowEdgeMarker::None,
         },
@@ -55,7 +55,7 @@ pub fn flowchart_self_loop_helper_edges(base: &FlowEdge) -> FlowchartSelfLoopHel
             to: special_id_2.clone(),
             label: base.label.clone(),
             label_type: base.label_type.clone(),
-            edge_type: Some("arrow_open".to_string()),
+            edge_type: Some("arrow_open".into()),
             start_marker: FlowEdgeMarker::None,
             end_marker: FlowEdgeMarker::None,
         },
@@ -90,9 +90,9 @@ fn flowchart_self_loop_edge_from_base(
     spec: FlowchartSelfLoopEdgeSpec,
 ) -> FlowEdge {
     FlowEdge {
-        id: spec.id,
-        from: spec.from,
-        to: spec.to,
+        id: spec.id.into(),
+        from: spec.from.into(),
+        to: spec.to.into(),
         label: spec.label,
         label_type: spec.label_type,
         edge_type: spec.edge_type,
@@ -120,17 +120,17 @@ mod tests {
 
     fn self_loop(start_marker: FlowEdgeMarker, end_marker: FlowEdgeMarker) -> FlowEdge {
         FlowEdge {
-            id: "L_A_A_0".to_string(),
-            from: "A".to_string(),
-            to: "A".to_string(),
-            label: Some("loop".to_string()),
-            label_type: Some("text".to_string()),
-            edge_type: Some("arrow_cross".to_string()),
-            arrow: "o--x".to_string(),
+            id: "L_A_A_0".into(),
+            from: "A".into(),
+            to: "A".into(),
+            label: Some("loop".into()),
+            label_type: Some("text".into()),
+            edge_type: Some("arrow_cross".into()),
+            arrow: "o--x".into(),
             start_marker,
             end_marker,
             is_user_defined_id: false,
-            stroke: Some("normal".to_string()),
+            stroke: Some("normal".into()),
             stroke_kind: FlowEdgeStroke::Normal,
             visibility: FlowEdgeVisibility::Visible,
             interpolate: None,

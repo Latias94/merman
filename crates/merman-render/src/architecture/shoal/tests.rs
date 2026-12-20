@@ -1,15 +1,22 @@
 use super::*;
+#[cfg(feature = "parity-svg")]
 use crate::environment::RenderEnvironment;
+#[cfg(feature = "parity-svg")]
 use crate::svg::SvgRenderOptions;
+#[cfg(feature = "parity-svg")]
 use crate::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
+#[cfg(feature = "parity-svg")]
 use crate::{LayoutOptions, family};
+#[cfg(feature = "parity-svg")]
 use merman_core::{MermaidEngine, ParseOptions};
 
+#[cfg(feature = "parity-svg")]
 fn render(source: &str, options: &LayoutOptions) -> (ArchitectureDiagramLayout, String) {
     let source = format!("---\nconfig:\n  layout: shoal\n---\n{source}");
     render_with_theme(&source, options, None)
 }
 
+#[cfg(feature = "parity-svg")]
 fn render_with_theme(
     source: &str,
     options: &LayoutOptions,
@@ -35,6 +42,7 @@ fn render_with_theme(
     (layout, svg.svg().to_owned())
 }
 
+#[cfg(feature = "parity-svg")]
 fn view_box(svg: &str) -> svgtypes::ViewBox {
     roxmltree::Document::parse(svg)
         .unwrap()
@@ -580,6 +588,7 @@ fn stacked_opposite_side_self_loops_stay_inside_group_with_vertical_chain() {
     assert_stacked_vertical_loop_backplates_inside_ancestors('B');
 }
 
+#[cfg(feature = "parity-svg")]
 fn assert_stacked_vertical_loop_backplates_inside_ancestors(second_side: char) {
     let long_label = vec!["wrapped label words"; 20].join(" ");
     let source = format!(

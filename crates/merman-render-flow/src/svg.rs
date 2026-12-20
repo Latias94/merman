@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 #[cfg(any(feature = "canonical-edge-paint", feature = "rough-svg", test))]
-use merman_model::families::flowchart::FlowEdge;
+use merman_model::families::flowchart::render_graph::RenderEdge as FlowEdge;
 use merman_model::runtime::OperationContext;
 #[cfg(any(feature = "canonical-edge-paint", feature = "rough-svg", test))]
 use merman_render_core::svg_edge_parity::edge_path;

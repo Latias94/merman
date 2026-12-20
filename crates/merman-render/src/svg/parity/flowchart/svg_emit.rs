@@ -145,12 +145,13 @@ mod integration_tests {
             .unwrap()
             .clone();
         let (_, semantic, _) = parsed.into_parts();
-        let RenderSemanticModel::Flowchart(mut model) = semantic else {
+        let RenderSemanticModel::Flowchart(model) = semantic else {
             panic!("expected Flowchart model");
         };
+        let mut model = merman_model::families::flowchart::render_graph::RenderGraph::from(model);
         model.keyword = "agentflow-beta".to_owned();
         // Authored ids may overlap generated helper spellings without sharing an owner.
-        model.edges[1].id = "A-cyclic-special-1".to_owned();
+        model.edges[1].id = "A-cyclic-special-1".into();
         let owners = crate::flowchart::FlowchartEdgeOwners::new(vec![
             FlowchartEdgeKey::self_loop_segment(2, 0),
             FlowchartEdgeKey::self_loop_segment(2, 1),
@@ -211,9 +212,10 @@ mod integration_tests {
             .expect("Flowchart render context")
             .clone();
         let (metadata, semantic, _) = parsed.into_parts();
-        let RenderSemanticModel::Flowchart(mut model) = semantic else {
+        let RenderSemanticModel::Flowchart(model) = semantic else {
             panic!("expected Flowchart model");
         };
+        let mut model = merman_model::families::flowchart::render_graph::RenderGraph::from(model);
         let node = model.nodes.first_mut().expect("fixture node");
         assert_eq!(node.layout_shape.as_deref(), Some("imageSquare"));
         node.img = None;
@@ -221,7 +223,7 @@ mod integration_tests {
         let layout = FlowchartLayout {
             shape_geometries: Vec::new(),
             nodes: vec![LayoutNode {
-                id: node.id.clone(),
+                id: node.id.to_string(),
                 x: 40.0,
                 y: 30.0,
                 width: 80.0,
@@ -236,7 +238,7 @@ mod integration_tests {
             bounds: None,
             dom_node_order_by_root: std::collections::HashMap::from([(
                 String::new(),
-                vec![node.id.clone()],
+                vec![node.id.to_string()],
             )]),
             route_contract: crate::graph_layout::RouteContract::DagreParity,
             placement: Default::default(),
@@ -353,6 +355,7 @@ mod integration_tests {
             let RenderSemanticModel::Flowchart(model) = semantic else {
                 panic!("Flowchart");
             };
+            let model = merman_model::families::flowchart::render_graph::RenderGraph::from(model);
             let edge_id = model.edges[0].id.clone();
             let layout = FlowchartLayout {
                 shape_geometries: Vec::new(),
@@ -370,7 +373,7 @@ mod integration_tests {
                     })
                     .collect(),
                 edges: vec![LayoutEdge {
-                    id: edge_id.clone(),
+                    id: edge_id.to_string(),
                     from: "A".into(),
                     to: "B".into(),
                     from_cluster: None,

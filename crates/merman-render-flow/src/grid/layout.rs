@@ -123,7 +123,7 @@ impl FlowGridInput<'_> {
                 _ => return Err(invalid_projection("label geometry does not match its edge")),
             };
             edges.push(LayoutEdge {
-                id: semantic.id.clone(),
+                id: semantic.id.to_string(),
                 from: source.id.clone(),
                 to: target.id.clone(),
                 from_cluster: source.is_cluster.then(|| source.id.clone()),

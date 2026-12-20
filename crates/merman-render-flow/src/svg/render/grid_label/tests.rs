@@ -5,7 +5,7 @@ use std::{
 
 use merman_model::{
     MermaidConfig, OperationControl,
-    families::flowchart::{FlowchartModel, FlowchartRenderContext},
+    families::flowchart::{FlowchartRenderContext, render_graph::RenderGraph as FlowchartModel},
     family::DiagramFamilyId,
     presentation::PresentationConfig,
     resources::{InputResourcePolicy, ResourceProfile},
@@ -169,7 +169,7 @@ fn with_render_fixture<T>(
         title_margin_bottom: 0.0,
     }];
     let edge = |index: usize, y, label| LayoutEdge {
-        id: model.edges[index].id.clone(),
+        id: model.edges[index].id.to_string(),
         from: "A".into(),
         to: "B".into(),
         points: vec![LayoutPoint { x: 50.0, y }, LayoutPoint { x: 200.0, y }],
@@ -215,7 +215,7 @@ fn with_render_fixture<T>(
         uses_projected_edges: route.uses_projected_edges(),
         canonical: false,
     };
-    let context = FlowchartRenderContext::from_model(&model);
+    let context = FlowchartRenderContext::from_render_graph(&model);
     let class_defs = FlowchartClassDefinitions::new(&model.class_defs);
     let theme = FlowchartPreparedTheme::resolve(&config, None, None);
     let render = prepare_flowchart_render_config(
@@ -463,9 +463,9 @@ fn flowchart_paint_context_keeps_effective_settings_and_prepared_look_distinct()
         "color:#304050",
         |request, services| {
             let mut model = request.model.clone();
-            model.nodes[0].link = Some("https://example.test/guide".to_owned());
-            model.nodes[0].link_target = Some(" _blank ".to_owned());
-            let render_context = FlowchartRenderContext::from_model(&model);
+            model.nodes[0].link = Some("https://example.test/guide".into());
+            model.nodes[0].link_target = Some(" _blank ".into());
+            let render_context = FlowchartRenderContext::from_render_graph(&model);
             for (overrides, neo, css, loose, canvas) in [
                 (
                     json!({"look": " neo ", "themeCSS": " \t ", "securityLevel": "loose",
@@ -629,7 +629,7 @@ mod typography {
                 "label":"alpha beta gamma delta", "style":inline.into_iter().collect::<Vec<_>>() }],
         }))
         .unwrap();
-        let context = FlowchartRenderContext::from_model(&model);
+        let context = FlowchartRenderContext::from_render_graph(&model);
         let class_defs = FlowchartClassDefinitions::new(&model.class_defs);
         let work = Arc::new(OperationWorkMeter::new(
             RenderResourcePolicy::unbounded_for_trusted_input(),

@@ -4,6 +4,7 @@
 //! as generated DOM identifiers because nodes, clusters, lanes, edges, accessibility metadata,
 //! filters, markers, root-theme resources, and prepared-text labels all share one SVG namespace.
 
+use merman_model::families::flowchart::render_graph::RenderNodeIndex;
 use merman_render_core::{LayoutNode, SwimlaneLaneLayout, SwimlaneNodeLayout, svg_css::SvgId};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -34,14 +35,24 @@ pub struct FlowchartDocumentIdRequest<'plan, 'data> {
 #[derive(Clone, Copy)]
 pub struct FlowchartDocumentIdView<'a> {
     ids: &'a FlowchartDocumentIds,
+    frozen: Option<&'a RenderNodeIndex>,
     node_dom_index: &'a FxHashMap<&'a str, usize>,
     subgraph_index_by_id: &'a FxHashMap<&'a str, usize>,
 }
 
 impl<'plan> FlowchartDocumentIdRequest<'plan, '_> {
     pub fn view(self, ids: &'plan FlowchartDocumentIds) -> FlowchartDocumentIdView<'plan> {
+        self.view_with_index(ids, None)
+    }
+
+    pub(crate) fn view_with_index(
+        self,
+        ids: &'plan FlowchartDocumentIds,
+        frozen: Option<&'plan RenderNodeIndex>,
+    ) -> FlowchartDocumentIdView<'plan> {
         FlowchartDocumentIdView {
             ids,
+            frozen,
             node_dom_index: self.node_dom_index,
             subgraph_index_by_id: self.subgraph_index_by_id,
         }
@@ -50,6 +61,13 @@ impl<'plan> FlowchartDocumentIdRequest<'plan, '_> {
 
 impl FlowchartDocumentIds {
     pub fn prepare(request: FlowchartDocumentIdRequest<'_, '_>) -> Self {
+        Self::prepare_with_index(request, None)
+    }
+
+    pub(crate) fn prepare_with_index(
+        request: FlowchartDocumentIdRequest<'_, '_>,
+        frozen: Option<&RenderNodeIndex>,
+    ) -> Self {
         let scope = FlowchartDocumentScope::new(request.diagram_id);
 
         let edge_ids = request.edge_order.iter().map(|edge| edge.key).collect();
@@ -74,7 +92,8 @@ impl FlowchartDocumentIds {
             let Some(id) = id else {
                 continue;
             };
-            if request.node_dom_index.contains_key(id.as_str())
+            if frozen.is_some_and(|index| index.dom_ordinal(id).is_some())
+                || request.node_dom_index.contains_key(id.as_str())
                 || request.subgraph_index_by_id.contains_key(id.as_str())
             {
                 continue;
@@ -125,8 +144,9 @@ impl<'a> FlowchartDocumentIdView<'a> {
         if let Some(&ordinal) = self.subgraph_index_by_id.get(raw_id) {
             return Some(self.ids.scope.subgraph_node(ordinal));
         }
-        self.node_dom_index
-            .get(raw_id)
+        self.frozen
+            .and_then(|index| index.dom_ordinal(raw_id))
+            .or_else(|| self.node_dom_index.get(raw_id))
             .map(|&ordinal| self.ids.scope.node(ordinal))
     }
 
@@ -159,7 +179,7 @@ impl<'a> FlowchartDocumentIdView<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use merman_model::families::flowchart::FlowEdge;
+    use merman_model::families::flowchart::render_graph::RenderEdge as FlowEdge;
 
     const DOCUMENT_NAMESPACE: &str = "merman-flowchart-document";
 
@@ -252,13 +272,13 @@ mod tests {
 
     fn edge(id: String) -> FlowEdge {
         FlowEdge {
-            id,
-            from: "A".to_string(),
-            to: "B".to_string(),
+            id: id.into(),
+            from: "A".into(),
+            to: "B".into(),
             label: None,
             label_type: None,
             edge_type: None,
-            arrow: "arrow_point".to_string(),
+            arrow: "arrow_point".into(),
             start_marker: Default::default(),
             end_marker: Default::default(),
             is_user_defined_id: false,

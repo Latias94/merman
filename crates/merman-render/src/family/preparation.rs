@@ -74,7 +74,7 @@ impl From<FlowchartLayoutFailure> for Error {
     reason = "Family preparation forwards the operation-owned environment, layout, and diagnostics."
 )]
 fn prepare_flowchart_artifact<'parsed, L>(
-    semantic: std::borrow::Cow<'parsed, diagrams::flowchart::FlowchartModel>,
+    semantic: std::borrow::Cow<'parsed, diagrams::flowchart::render_graph::RenderGraph>,
     render_context: std::borrow::Cow<'parsed, diagrams::flowchart::FlowchartRenderContext>,
     execution: &LayoutExecution<'_>,
     effective_config: &merman_model::presentation::PresentationConfig,
@@ -132,7 +132,7 @@ fn prepare_flowchart_artifact<'parsed, L>(
     feature = "diagram-agentflow"
 ))]
 fn prepare_projected_flowchart<'parsed>(
-    model: std::borrow::Cow<'parsed, diagrams::flowchart::FlowchartModel>,
+    model: std::borrow::Cow<'parsed, diagrams::flowchart::render_graph::RenderGraph>,
     render_context: std::borrow::Cow<'parsed, diagrams::flowchart::FlowchartRenderContext>,
     metadata: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
@@ -440,7 +440,7 @@ fn prepare_state_family<'parsed>(
 #[inline(never)]
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 fn prepare_flowchart_family<'parsed>(
-    model: &'parsed diagrams::flowchart::FlowchartModel,
+    model: &'parsed diagrams::flowchart::render_graph::RenderGraph,
     render_context: std::borrow::Cow<'parsed, diagrams::flowchart::FlowchartRenderContext>,
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
@@ -1156,11 +1156,22 @@ pub(super) fn prepare_non_class_render<'parsed>(
     preparation: FamilyPreparation,
 ) -> Result<FamilyRenderArtifact<'parsed>> {
     let meta = context.render_metadata(parsed.metadata());
-    let model = parsed.model();
+
     let diagram_type = meta.diagram_type.as_str();
     let execution =
         LayoutExecution::new(options, context.execution(), Some(&meta.effective_config));
-    let family = match model {
+    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    if let Some(model) = parsed.render_graph() {
+        let family = prepare_flowchart_family(
+            model,
+            crate::flowchart::presentation_context(parsed, model),
+            meta,
+            &execution,
+            preparation,
+        )?;
+        return FamilyRenderArtifact::new(parsed, family, context);
+    }
+    let family = match parsed.model() {
         RenderSemanticModel::Error(model) => prepare_error_family(model, meta, &execution)?,
         #[cfg(feature = "diagram-mindmap")]
         RenderSemanticModel::Mindmap(model) => prepare_mindmap_family(model, meta, &execution)?,
@@ -1190,13 +1201,7 @@ pub(super) fn prepare_non_class_render<'parsed>(
         #[cfg(feature = "diagram-zenuml")]
         RenderSemanticModel::Zenuml(model) => prepare_zenuml_family(model, meta, &execution)?,
         #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-        RenderSemanticModel::Flowchart(model) => prepare_flowchart_family(
-            model,
-            crate::flowchart::presentation_context(parsed, model),
-            meta,
-            &execution,
-            preparation,
-        )?,
+        RenderSemanticModel::Flowchart(_) => unreachable!("handled by the flowchart provider"),
         #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal-flat"))]
         #[cfg(feature = "diagram-architecture")]
         RenderSemanticModel::Architecture(_) => {
@@ -1312,7 +1317,7 @@ pub(super) fn prepare_non_class_render<'parsed>(
                 execution.work_meter_ref().control(),
             )?;
             let flow = prepare_projected_flowchart(
-                std::borrow::Cow::Owned(flowchart),
+                std::borrow::Cow::Owned(flowchart.into()),
                 std::borrow::Cow::Owned(render_context),
                 &projected_metadata,
                 &execution,

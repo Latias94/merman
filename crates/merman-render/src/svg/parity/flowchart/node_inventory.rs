@@ -59,6 +59,7 @@ mod source_typography_tests {
         let merman_model::presentation::RenderSemanticModel::Flowchart(model) = semantic else {
             panic!("Flowchart model");
         };
+        let model = merman_model::families::flowchart::render_graph::RenderGraph::from(model);
         assert_eq!(model.subgraphs.len(), 1);
         assert_eq!(model.subgraphs[0].title, "First");
         assert_eq!(
@@ -171,6 +172,7 @@ mod source_typography_tests {
         let merman_model::presentation::RenderSemanticModel::Flowchart(model) = semantic else {
             panic!("Flowchart model");
         };
+        let model = merman_model::families::flowchart::render_graph::RenderGraph::from(model);
         let measurer = crate::text::DeterministicTextMeasurer::default();
         let layout_work = std::sync::Arc::new(OperationWorkMeter::new(
             RenderResourcePolicy::unbounded_for_trusted_input(),

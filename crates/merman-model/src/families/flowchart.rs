@@ -6,6 +6,8 @@ pub mod compat;
 pub mod shapes;
 
 mod indexed;
+#[doc(hidden)]
+pub mod render_graph;
 mod view;
 #[doc(hidden)]
 pub use indexed::{
@@ -166,12 +168,18 @@ impl FlowchartSubgraphStyles {
         model: &FlowchartModel,
         control: &crate::OperationControl,
     ) -> crate::OperationControlResult<Result<(), &'static str>> {
+        self.validate_subgraphs_controlled(&model.subgraphs, control)
+    }
+    fn validate_subgraphs_controlled(
+        &self,
+        subgraphs: &[FlowSubgraph],
+        control: &crate::OperationControl,
+    ) -> crate::OperationControlResult<Result<(), &'static str>> {
         control.checkpoint()?;
         if let Some(sources) = &self.sources {
             for (id, source) in sources.iter() {
                 control.checkpoint()?;
-                if model
-                    .subgraphs
+                if subgraphs
                     .get(source.declaration_ordinal)
                     .is_none_or(|subgraph| subgraph.id != *id)
                 {

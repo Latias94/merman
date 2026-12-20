@@ -52,7 +52,7 @@ impl PreparedSourceState {
     }
 
     pub(crate) fn semantic_kind(&self) -> &'static str {
-        self.parsed.model().kind()
+        self.parsed().model_kind()
     }
 
     pub(crate) fn family_id(&self) -> Option<merman_model::family::DiagramFamilyId> {
@@ -118,33 +118,16 @@ impl OperationPreparedSource {
         config: Option<&merman_model::presentation::PresentationConfig>,
         control: &OperationControl,
     ) -> Result<GraphicalInput, RenderError> {
-        use merman_model::resources::ResourceProfile;
-
         let Some(config) = config else {
             return Ok(GraphicalInput::Unmodified(self));
         };
-        let (mut metadata, model, context) = match self {
-            Self::Fresh(state) => state.parsed.into_presentation().into_parts(),
-            Self::Retained(source) => {
-                let parsed = source.state.parsed();
-                (
-                    parsed.metadata().clone(),
-                    parsed.model().clone(),
-                    parsed.render_context().clone(),
-                )
-            }
+        control.checkpoint()?;
+        let parsed = match self {
+            Self::Fresh(state) => state.parsed.into_presentation(),
+            Self::Retained(source) => source.state.parsed().clone(),
         };
-        metadata.effective_config = config.clone();
-        let projected = PresentationDiagram::try_from_frozen(
-            metadata,
-            model,
-            context,
-            &InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput),
-            control,
-        )?
-        .map_err(|error| merman_render::Error::InvalidModel {
-            message: error.to_string(),
-        })?;
+        let projected = parsed.with_effective_config(config.clone());
+        control.checkpoint()?;
         Ok(GraphicalInput::Projected(Box::new(projected)))
     }
 }

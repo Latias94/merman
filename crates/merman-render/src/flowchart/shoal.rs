@@ -23,7 +23,8 @@ use crate::model::{Bounds, FlowchartLayout, LayoutEdge, LayoutLabel, LayoutNode,
 use crate::{Error, LayoutAdaptation, LayoutExecution, Result};
 use merman_layout_shoal::{PORT_INK_GAP, RankConstraint};
 use merman_model::families::flowchart::{
-    FlowEdgeStroke, FlowEdgeVisibility, FlowNode, FlowchartModel, FlowchartRenderContext,
+    FlowEdgeStroke, FlowEdgeVisibility, FlowchartRenderContext,
+    render_graph::RenderGraph as FlowchartModel, render_graph::RenderNode as FlowNode,
 };
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::graph_layout::ResolvedMetric;
@@ -450,8 +451,21 @@ fn measure(
         groups: Vec::new(),
         edges: work.try_vec_with_capacity(view.edges.len())?,
     };
-    let mut endpoints =
-        work.try_hash_map(work.checked_add(view.nodes.len(), view.subgraphs.len())?)?;
+    // Indexed vertex slots survive unchanged in flat graphs. Compound layout can
+    // skip anchors and hidden leaves, so record only that ordinal translation.
+    // Groups and redirected endpoints still have a separate name domain.
+    let indexed = view.indexed_endpoints();
+    let capacity = work.checked_add(view.nodes.len(), view.subgraphs.len())?;
+    let mut endpoints = work.try_hash_map(if indexed.is_some() {
+        view.subgraphs.len()
+    } else {
+        capacity
+    })?;
+    let mut visible = if indexed.is_some() && !view.subgraphs.is_empty() {
+        work.try_filled(view.nodes.len(), None)?
+    } else {
+        Vec::new()
+    };
     let groups = groups::measure(
         view,
         measurement,
@@ -482,13 +496,11 @@ fn measure(
         }
         work.charge_adapter(node.id.len())?;
         let seq = index(ordinal, work)?;
-        if endpoints
-            .insert(
-                node.id.as_str(),
-                Endpoint::Node(index(graph.nodes.len(), work)?),
-            )
-            .is_some()
-        {
+        let endpoint = Endpoint::Node(index(graph.nodes.len(), work)?);
+        if let Some(slot) = visible.get_mut(ordinal) {
+            *slot = Some(endpoint);
+        }
+        if indexed.is_none() && endpoints.insert(node.id.as_str(), endpoint).is_some() {
             return Err(Error::InvalidModel {
                 message: format!("Duplicate Shoal Flowchart node `{}`", node.id),
             });
@@ -616,10 +628,17 @@ fn measure(
     let port_pitch = merman_layout_shoal::Spacing::default().port_pitch;
     let mut has_wide_shaft = false;
     for (key, projected) in view.projected_edges() {
-        let endpoint = |id: &str| {
-            endpoints
-                .get(id)
-                .copied()
+        let endpoint = |side: usize, id: &str| {
+            let direct = indexed.and_then(|pairs| {
+                let slot = pairs[key.semantic_index()][side];
+                if visible.is_empty() {
+                    ((slot as usize) < view.nodes.len()).then_some(Endpoint::Node(slot))
+                } else {
+                    visible.get(slot as usize).copied().flatten()
+                }
+            });
+            direct
+                .or_else(|| endpoints.get(id).copied())
                 .ok_or_else(|| Error::InvalidModel {
                     message: format!(
                         "Missing endpoint `{id}` for Shoal Flowchart edge `{}`",
@@ -629,8 +648,8 @@ fn measure(
         };
         work.charge_adapter(1)?;
         let edge = projected.semantic;
-        let source = endpoint(projected.from)?;
-        let target = endpoint(projected.to)?;
+        let source = endpoint(0, projected.from)?;
+        let target = endpoint(1, projected.to)?;
         let min_rank_span = index(edge.length.max(1), work)?;
         if edge.visibility == FlowEdgeVisibility::Invisible {
             bindings.rank_constraints.push(RankConstraint::new(
@@ -1131,7 +1150,7 @@ fn layout_edge(
     label: Option<LayoutLabel>,
 ) -> LayoutEdge {
     LayoutEdge {
-        id: edge.semantic.id.clone(),
+        id: edge.semantic.id.to_string(),
         from: edge.from.to_owned(),
         to: edge.to.to_owned(),
         from_cluster: None,
@@ -1246,7 +1265,7 @@ mod tests {
     use super::*;
     use crate::{LayoutOptions, environment::RenderEnvironment, family};
     use merman_core::{MermaidEngine, ParseOptions};
-    use merman_model::presentation::RenderSemanticModel;
+
     use std::fmt::Write as _;
 
     #[test]
@@ -1259,11 +1278,11 @@ mod tests {
             .unwrap()
             .unwrap()
             .into_presentation();
-        let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+        let Some(model) = parsed.render_graph() else {
             panic!("expected Flowchart model");
         };
         let config = &parsed.metadata().effective_config;
-        let context = FlowchartRenderContext::from_model(model);
+        let context = FlowchartRenderContext::from_render_graph(model);
         let view = FlowchartRenderModelRef::new(model, &context);
         let class_defs = super::super::FlowchartClassDefinitions::new(&model.class_defs);
         let session = RenderEnvironment::deterministic().begin_session().unwrap();

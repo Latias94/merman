@@ -2,9 +2,7 @@ use super::{FlowchartRenderModelRef, build_flowchart_elk_graph};
 use crate::text::DeterministicTextMeasurer;
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_layout_elk as elk;
-use merman_model::{
-    families::flowchart::FlowchartRenderContext, presentation::RenderSemanticModel,
-};
+use merman_model::families::flowchart::FlowchartRenderContext;
 use serde::Deserialize;
 use std::path::Path;
 
@@ -97,7 +95,7 @@ fn flowchart_elk_routes_with_captured_browser_dimensions() {
             edge.label = measured.label_size.map(label);
         }
 
-        let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+        let Some(model) = parsed.render_graph() else {
             unreachable!("the measured fixture already produced a Flowchart graph");
         };
         let empty_sources = FlowchartRenderContext::default();

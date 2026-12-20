@@ -5,6 +5,7 @@ use crate::resources::{RenderResourcePolicy, ResourceLimitId};
 use kurbo::{BezPath, Line, ParamCurve, ParamCurveArclen, PathSeg, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::{OperationControl, OperationPhase, presentation::RenderSemanticModel};
+#[cfg(feature = "parity-svg")]
 use merman_render_core::number_format::canonical_number;
 use merman_render_core::route_paint::CurveTerminals;
 use merman_render_core::text::DeterministicTextMeasurer;

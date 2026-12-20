@@ -437,7 +437,7 @@ impl<'a> BoundedSvgOutput<'a> {
         }
     }
 
-    #[cfg(feature = "lean-paint-scene")]
+    #[cfg(feature = "scene-svg-writer")]
     #[inline]
     pub(crate) fn try_write_within_credit(&mut self, value: &str) -> bool {
         let len = value.len();

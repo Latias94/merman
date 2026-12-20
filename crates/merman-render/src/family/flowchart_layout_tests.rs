@@ -2,6 +2,174 @@ use super::*;
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render_flow::node_inventory::FlowchartPreparedNodes;
 
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn flowchart_indexed_and_authored_inputs_share_layout_and_admission() {
+    use merman_model::resources::{InputResourcePolicy, model_complexity_from_presentation};
+
+    let engine = MermaidEngine::new().with_site_config(
+        merman_core::presentation::SourcePresentationConfig::from_value(
+            serde_json::json!({"layout": "shoal", "htmlLabels": false}),
+        ),
+    );
+    for source in [
+        "flowchart LR
+A_B --> C
+A --> B_C
+A e1@--> B
+A --> B",
+        "flowchart TD
+subgraph S[Group]
+A --> B
+end
+S@{ view: collapsed }
+B --> C",
+        "flowchart LR
+subgraph S[Group]
+A[Read]:::ok -->|go| B[Check]
+end
+B --> C
+classDef ok fill:#ccc",
+    ] {
+        let indexed = engine
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let (metadata, model, context) = indexed.clone().into_parts();
+        let pure = merman_model::resources::model_complexity_from_render_model(&model);
+        assert_eq!(indexed.model_complexity(), pure);
+        if source.contains("view: collapsed") {
+            assert!(indexed.retained_render_context_bytes() > 0);
+            assert_eq!(
+                model_complexity_from_presentation(&indexed).text_bytes,
+                pure.text_bytes + indexed.retained_render_context_bytes()
+            );
+        }
+        let authored = PresentationDiagram::try_from_frozen(
+            metadata,
+            model,
+            context,
+            &InputResourcePolicy::default(),
+            &merman_model::OperationControl::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            indexed
+                .render_graph()
+                .unwrap()
+                .indexed_endpoints()
+                .is_some()
+        );
+        assert!(
+            authored
+                .render_graph()
+                .unwrap()
+                .indexed_endpoints()
+                .is_none()
+        );
+        let capture = |parsed: &PresentationDiagram| {
+            let session = crate::environment::RenderEnvironment::deterministic()
+                .begin_session()
+                .unwrap();
+            let work = Arc::clone(session.work_meter());
+            let artifact = prepare(parsed, &LayoutOptions::default(), session).unwrap();
+            (
+                model_complexity_from_presentation(parsed),
+                work.used(),
+                work.prepared_text_retained_bytes_peak(),
+                artifact.layout_json().unwrap(),
+                artifact.layout_geometry_json().unwrap(),
+                #[cfg(feature = "parity-svg")]
+                artifact
+                    .render_svg(&Default::default(), &Default::default())
+                    .unwrap()
+                    .svg()
+                    .to_owned(),
+            )
+        };
+        assert_eq!(capture(&indexed), capture(&authored), "{source}");
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn mutated_flowchart_rows_fall_back_to_authored_endpoint_resolution() {
+    use merman_model::resources::InputResourcePolicy;
+    let parsed = MermaidEngine::new()
+        .with_site_config(
+            merman_core::presentation::SourcePresentationConfig::from_value(
+                serde_json::json!({"layout": "shoal", "htmlLabels": false}),
+            ),
+        )
+        .parse_diagram_for_render_model_sync("flowchart LR\nA --> B --> C", ParseOptions::strict())
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let policy = InputResourcePolicy::default();
+    let control = merman_model::OperationControl::new();
+    let capture = |diagram: &PresentationDiagram| {
+        let session = crate::environment::RenderEnvironment::deterministic()
+            .begin_session()
+            .unwrap();
+        let artifact = prepare(diagram, &LayoutOptions::default(), session).unwrap();
+        (
+            artifact.layout_json().unwrap(),
+            artifact.layout_geometry_json().unwrap(),
+        )
+    };
+    let source = parsed.render_graph().unwrap();
+    assert!(source.indexed_endpoints().is_some());
+    for case in ["reordered", "appended", "out of bounds"] {
+        let mut graph = source.clone();
+        assert!(graph.indexed_endpoints().is_none());
+        match case {
+            "reordered" => graph.nodes.swap(0, 1),
+            "appended" => {
+                let mut edge = graph.edges[0].clone();
+                edge.id = "extra".into();
+                graph.edges.push(edge);
+            }
+            _ => {
+                graph.nodes.pop();
+                graph.vertex_calls.pop();
+                graph.edges[1].to = "A".into();
+            }
+        }
+        let checked = PresentationDiagram::try_from_render_graph(
+            parsed.metadata().clone(),
+            graph.clone(),
+            parsed
+                .render_context()
+                .flowchart_render_context()
+                .unwrap()
+                .clone(),
+            &policy,
+            &control,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            checked
+                .render_graph()
+                .unwrap()
+                .indexed_endpoints()
+                .is_none()
+        );
+        let authored = PresentationDiagram::try_from_frozen(
+            parsed.metadata().clone(),
+            RenderSemanticModel::Flowchart(graph.into()),
+            parsed.render_context().clone(),
+            &policy,
+            &control,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(capture(&checked), capture(&authored), "{case}");
+    }
+}
+
 #[test]
 fn flowchart_layout_only_preserves_geometry_and_preparation_admission() {
     use crate::resources::{RenderResourcePolicy, ResourceLimitId};
@@ -150,9 +318,11 @@ One@{ view: collapsed }
 }
 
 #[cfg(feature = "layout-shoal")]
+#[cfg(feature = "parity-svg")]
 mod title_fixtures;
 
 #[cfg(feature = "layout-shoal")]
+#[cfg(feature = "parity-svg")]
 fn render_struck_title(
     source: &str,
     group: &str,
@@ -200,6 +370,7 @@ fn render_struck_title(
 }
 
 #[cfg(feature = "layout-shoal")]
+#[cfg(feature = "parity-svg")]
 fn assert_struck_title_overlay<'a>(
     doc: &'a roxmltree::Document<'a>,
     fill: &str,

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use merman_model::families::flowchart::{FlowNode, FlowSubgraph};
+use merman_model::families::flowchart::{FlowSubgraph, render_graph::RenderNode as FlowNode};
 use merman_render_core::Error;
 use merman_render_core::graph_layout::{
     Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredGroup, MeasuredNode, Size,
@@ -79,11 +79,12 @@ impl<'a> Visible<'a> {
         let mut leaves = reserve(capacity, work)?;
         let mut groups = reserve(view.subgraphs.len(), work)?;
         let mut order = reserve(capacity, work)?;
+        let dense = view.indexed_endpoints().is_some() && view.subgraphs.is_empty();
         let mut endpoints = HashMap::new();
         let mut parents = HashMap::new();
         work.charge(capacity)?;
         endpoints
-            .try_reserve(capacity)
+            .try_reserve(if dense { 0 } else { capacity })
             .map_err(|_| allocation_error())?;
         work.charge(capacity)?;
         parents
@@ -114,7 +115,9 @@ impl<'a> Visible<'a> {
             work.charge(id.len().max(1))?;
             if view.collapsed_replacement(id).is_none() && !endpoints.contains_key(id) {
                 let endpoint = Endpoint::Node(slot(leaves.len(), work)?);
-                endpoints.insert(id, endpoint);
+                if !dense {
+                    endpoints.insert(id, endpoint);
+                }
                 order.push(endpoint);
                 leaves.push(Leaf::Node(index, node));
             }
@@ -316,11 +319,22 @@ impl<'a> FlowLayeredInput<'a> {
             if edge.from.is_empty() || edge.to.is_empty() {
                 continue;
             }
-            let (Some(&source), Some(&target)) = (
-                visible.endpoints.get(edge.from),
-                visible.endpoints.get(edge.to),
-            ) else {
-                continue;
+            let (source, target) = if let Some(slots) = view.indexed_endpoints()
+                && view.subgraphs.is_empty()
+            {
+                let [a, b] = slots[key.semantic_index()];
+                if a as usize >= visible.leaves.len() || b as usize >= visible.leaves.len() {
+                    continue;
+                }
+                (Endpoint::Node(a), Endpoint::Node(b))
+            } else {
+                let (Some(&source), Some(&target)) = (
+                    visible.endpoints.get(edge.from),
+                    visible.endpoints.get(edge.to),
+                ) else {
+                    continue;
+                };
+                (source, target)
             };
             let label = measure
                 .check_measurement(measure.layered_edge_label(edge.semantic, key))?

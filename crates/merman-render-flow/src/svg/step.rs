@@ -48,11 +48,9 @@ pub(super) fn prepare_step_badges<'a>(
     }
     for edge in hierarchy.ordered_edges() {
         ctx.work_meter.charge(1)?;
-        let Some(step) = edge
-            .edge
-            .step
-            .filter(|step| merman_model::families::flowchart::FlowEdge::is_valid_step(*step))
-        else {
+        let Some(step) = edge.edge.step.filter(|step| {
+            merman_model::families::flowchart::render_graph::RenderEdge::is_valid_step(*step)
+        }) else {
             continue;
         };
         let Some(entry) = cache.get(&edge.key) else {

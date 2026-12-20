@@ -11,7 +11,7 @@ use dugong::graphlib::{Graph, GraphOptions};
 use dugong::{EdgeLabel, GraphLabel, NodeLabel, RankDir};
 use merman_core::{MermaidEngine, ParseOptions, presentation::SourcePresentationConfig};
 use merman_layout_elk as elk;
-use merman_model::presentation::RenderSemanticModel;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -100,7 +100,7 @@ impl Frozen {
             .unwrap()
             .expect("nonempty flowchart")
             .into_presentation();
-        let RenderSemanticModel::Flowchart(model) = diagram.model() else {
+        let Some(model) = diagram.render_graph() else {
             panic!("{}: expected a Flowchart model", case.id);
         };
         let session = RenderEnvironment::deterministic()
@@ -144,7 +144,7 @@ impl Frozen {
                 );
                 assert!(node.parent.is_none());
                 elk::Node {
-                    id: semantic.id.clone(),
+                    id: semantic.id.to_string(),
                     kind: elk::NodeKind::Leaf,
                     width: node.size.width,
                     height: node.size.height,
@@ -182,9 +182,9 @@ impl Frozen {
                 assert!(edge.start_label.is_none() && edge.end_label.is_none());
                 assert_eq!(edge.weight, 1.0, "ELK has no edge weight input");
                 elk::Edge {
-                    id: semantic.id.clone(),
-                    source: source.clone(),
-                    target: target.clone(),
+                    id: semantic.id.to_string(),
+                    source: source.to_string(),
+                    target: target.to_string(),
                     label: edge.label.map(|size| elk::Label {
                         width: size.width,
                         height: size.height,

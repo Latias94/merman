@@ -8,7 +8,7 @@ use crate::{flowchart::FlowchartEdgeOwners, model::FlowchartLayout};
 use merman_layout_elk as elk;
 #[cfg(test)]
 use merman_model::{
-    families::flowchart::{FlowchartModel, FlowchartRenderContext},
+    families::flowchart::{FlowchartRenderContext, render_graph::RenderGraph as FlowchartModel},
     presentation::PresentationConfig,
 };
 #[cfg(test)]

@@ -53,7 +53,7 @@ impl<'a> FlowchartFitWidthNodeStrokes<'a> {
 
     pub fn authored_pen(
         &mut self,
-        node: &merman_model::families::flowchart::FlowNode,
+        node: &merman_model::families::flowchart::render_graph::RenderNode,
         shape: crate::shapes::FlowchartShape,
         mut charge: impl FnMut(usize) -> merman_render_core::Result<()>,
     ) -> merman_render_core::Result<Option<kurbo::Stroke>> {

@@ -1022,6 +1022,23 @@ fn semantic_parse_enforces_model_text_budget() {
     assert_semantic_model_limit("max_model_text_bytes", b"flowchart TD\nA[Long label]");
 }
 
+#[cfg(all(feature = "compat-json", feature = "diagram-flowchart"))]
+#[test]
+fn semantic_parse_admits_generated_names_before_expanding_the_model() {
+    let engine = BindingEngine::new(
+        br#"{"resources":{"profile":"constrained","limits":{"max_model_text_bytes":8}}}"#,
+    )
+    .unwrap();
+    let error = engine.parse_json(b"flowchart LR\nABC --> D").unwrap_err();
+    assert_eq!(error.status(), crate::BindingStatus::ResourceLimitExceeded);
+    let details = error.resource_details().unwrap();
+    assert_eq!(details.limit_id, "max_model_text_bytes");
+    assert_eq!(details.actual, "L_ABC_D_0".len() as u64);
+    assert_eq!(details.max, 8);
+    assert_eq!(details.phase, "layout_model");
+    assert_eq!(details.profile, "constrained");
+}
+
 #[cfg(all(feature = "compat-json", feature = "diagram-packet"))]
 #[test]
 fn semantic_json_preserves_packet_resource_details_and_request_profile() {

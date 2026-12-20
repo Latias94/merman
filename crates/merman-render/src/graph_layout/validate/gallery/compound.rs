@@ -19,9 +19,12 @@ mod corpus;
 mod ink;
 mod stitches;
 
+#[cfg(feature = "parity-svg")]
 const EMPTY_OWN: &str = include_str!("../../../../tests/fixtures/shoal-compound/empty-own.mmd");
+#[cfg(feature = "parity-svg")]
 const AGENT_REFERENCE: &str =
     include_str!("../../../../tests/fixtures/shoal-compound/collapsed-reference.mmd");
+#[cfg(feature = "parity-svg")]
 const SIBLING_CROSS_EDGES: &str = include_str!(
     "../../../../../../fixtures/flowchart/stress_flowchart_subgraph_cross_edges_between_siblings_048.mmd"
 );
@@ -108,10 +111,12 @@ fn prepare_with_theme(
     })
 }
 
+#[cfg(feature = "parity-svg")]
 fn draw(source: &str) -> Drawing {
     draw_with(&MermaidEngine::new(), source)
 }
 
+#[cfg(feature = "parity-svg")]
 fn draw_with(engine: &MermaidEngine, source: &str) -> Drawing {
     let parsed = engine
         .parse_diagram_for_render_model_sync(&shoal_source(source), ParseOptions::strict())
@@ -608,10 +613,12 @@ fn sibling_crossings_stay_in_their_separate_aligned_lanes_between_faces() {
     );
 }
 
+#[cfg(feature = "parity-svg")]
 pub(super) fn assert_studio_compound_fork(source: &str) {
     assert_studio_compound_aesthetics("studio-compound-fork", source, 3.5, None, Some(3.05));
 }
 
+#[cfg(feature = "parity-svg")]
 pub(super) fn assert_studio_compound_aesthetics(
     case: &str,
     source: &str,
@@ -685,6 +692,7 @@ pub(super) fn assert_studio_compound_aesthetics(
     }
 }
 
+#[cfg(feature = "parity-svg")]
 pub(super) fn aesthetic_witnesses() {
     use super::super::aesthetic::{Landmark, Seam, emit};
 
@@ -997,7 +1005,8 @@ impl Drawing {
             .descendants()
             .find(|n| has_class(*n, "root"))
             .map_or(frame, |n| to_viewport(n, frame));
-        let view = FlowchartRenderModelRef::new(&self.model, &self.context);
+        let graph = self.model.clone().into();
+        let view = FlowchartRenderModelRef::new(&graph, &self.context);
         let mut bodies = BTreeMap::new();
         let mut paths = Vec::new();
         let mut labels = Vec::new();

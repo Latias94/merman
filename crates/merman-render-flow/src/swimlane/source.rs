@@ -21,7 +21,9 @@ use crate::{
     svg_label::FlowchartSvgLabelSidecarBuilder,
 };
 use merman_model::{
-    families::flowchart::{FlowEdgeVisibility, FlowchartModel, FlowchartRenderContext},
+    families::flowchart::{
+        FlowEdgeVisibility, FlowchartRenderContext, render_graph::RenderGraph as FlowchartModel,
+    },
     presentation::PresentationConfig,
 };
 use merman_render_core::{
@@ -308,8 +310,8 @@ impl<'a> PreparedFlowSwimlane<'a> {
             if self.canonical && curve_by_id.get(edge.id.as_str()) == Some(&"basis") {
                 edge.curve = "basis".to_owned();
             }
-            if edge.id != source.semantic.id {
-                edge.id.clone_from(&source.semantic.id);
+            if edge.id != source.semantic.id.as_str() {
+                source.semantic.id.as_str().clone_into(&mut edge.id);
             }
         }
         let edge_owners =
@@ -339,7 +341,7 @@ mod tests {
                 {"id": "BC", "from": "B", "to": "C", "length": 1}]
         }))
         .unwrap();
-        let context = FlowchartRenderContext::from_model(&model);
+        let context = FlowchartRenderContext::from_render_graph(&model);
         let classes = FlowchartClassDefinitions::new(&model.class_defs);
         let measurer = DeterministicTextMeasurer::default();
         let labels =

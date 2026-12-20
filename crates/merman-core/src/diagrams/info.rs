@@ -1,4 +1,4 @@
-#[cfg(any(feature = "editor-facts", test))]
+#[cfg(feature = "editor-facts")]
 use crate::SourceSpan;
 #[cfg(feature = "editor-facts")]
 use crate::diagrams::langium_common::{
@@ -303,7 +303,7 @@ mod tests {
     use crate::{EditorSemanticCompleteness, EditorSemanticDiagnosticKind};
     #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
     use crate::{MermaidEngine, ParseDiagnosticSpanKind, ParseOptions};
-    #[cfg(feature = "compat-json")]
+    #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
     use serde_json::json;
 
     #[cfg(feature = "lean-presentation")]

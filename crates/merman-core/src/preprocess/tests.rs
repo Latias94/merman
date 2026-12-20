@@ -25,6 +25,7 @@ fn preprocess_builtin<'source>(
     )
 }
 
+#[cfg(feature = "editor-facts")]
 fn preprocess_policy(recovery: DirectiveRecoveryMode) -> PreprocessPolicy {
     PreprocessPolicy::new(
         CompatibilityPolicy::default(),

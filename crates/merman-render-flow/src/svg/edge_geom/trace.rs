@@ -11,7 +11,7 @@ pub(in crate::svg) fn tp(p: &merman_render_core::LayoutPoint) -> FlowchartEdgeTr
 
 pub(in crate::svg) struct FlowchartEdgeTraceInput<'a> {
     pub(in crate::svg) ctx: &'a FlowchartRenderCtx<'a>,
-    pub(in crate::svg) edge: &'a merman_model::families::flowchart::FlowEdge,
+    pub(in crate::svg) edge: &'a merman_model::families::flowchart::render_graph::RenderEdge,
     pub(in crate::svg) layout_edge: Option<&'a merman_render_core::LayoutEdge>,
     pub(in crate::svg) origin_x: f64,
     pub(in crate::svg) origin_y: f64,
@@ -37,13 +37,15 @@ pub(in crate::svg) fn record_flowchart_edge_trace(input: FlowchartEdgeTraceInput
 
     let trace = FlowchartEdgeTrace {
         fixture_diagram_id: ctx.diagram_id.semantic_str().to_string(),
-        edge_id: edge.id.clone(),
-        from: edge.from.clone(),
-        to: edge.to.clone(),
+        edge_id: edge.id.to_string(),
+        from: edge.from.to_string(),
+        to: edge.to.to_string(),
         layout_from: layout_edge
-            .map_or(&edge.from, |layout| &layout.from)
-            .clone(),
-        layout_to: layout_edge.map_or(&edge.to, |layout| &layout.to).clone(),
+            .map_or(edge.from.as_str(), |layout| layout.from.as_str())
+            .to_owned(),
+        layout_to: layout_edge
+            .map_or(edge.to.as_str(), |layout| layout.to.as_str())
+            .to_owned(),
         from_cluster: layout_edge.and_then(|layout| layout.from_cluster.clone()),
         to_cluster: layout_edge.and_then(|layout| layout.to_cluster.clone()),
         origin_x,

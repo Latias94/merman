@@ -37,7 +37,7 @@ pub(crate) use merman_model::families::architecture::ArchitectureDiagramModel;
 use merman_model::families::architecture::ArchitectureLayoutDirection;
 #[cfg(feature = "compat-json")]
 use serde_json::Value;
-#[cfg(all(test, feature = "compat-json"))]
+#[cfg(all(test, feature = "compat-json", feature = "editor-facts"))]
 use serde_json::json;
 
 fn architecture_error(diagram_type: &str, issue: ArchitectureIssue) -> Error {

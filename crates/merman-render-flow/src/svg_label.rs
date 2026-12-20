@@ -9,7 +9,15 @@ pub use occurrence::{
     FlowchartSvgLabelRenderPlan, FlowchartSvgLabelSidecar, PendingFlowchartSvgLabels,
     PreparedFlowchartHtmlLabel, PreparedFlowchartMathLabel,
 };
-#[cfg(feature = "native-compact")]
+#[cfg(all(
+    feature = "native-compact",
+    any(
+        feature = "diagram-swimlane",
+        feature = "layout-dagre",
+        feature = "layout-elk",
+        feature = "layout-shoal-flat"
+    )
+))]
 pub(crate) use preparation::markdown_matches_non_markdown_svg_source;
 #[cfg(any(
     feature = "layout-elk",

@@ -5,7 +5,10 @@ use dugong::graphlib::{EdgeIx, EdgeName, Graph, GraphOptions, NodeIx, is_javascr
 use dugong::{EdgeLabel, GraphLabel, LabelPos, NodeLabel};
 use indexmap::IndexMap;
 use merman_model::{
-    families::flowchart::{FlowEdge, FlowSubgraph, FlowchartModel, FlowchartRenderContext},
+    families::flowchart::{
+        FlowSubgraph, FlowchartRenderContext, render_graph::RenderEdge as FlowEdge,
+        render_graph::RenderGraph as FlowchartModel,
+    },
     presentation::PresentationConfig,
 };
 use merman_render_core::{
@@ -488,9 +491,9 @@ fn merge_flowchart_self_loop_segments<'model>(
             owner_index,
             self_loop: None,
             edge: LayoutEdge {
-                id: original.id.clone(),
-                from: original.from.clone(),
-                to: original.to.clone(),
+                id: original.id.to_string(),
+                from: original.from.to_string(),
+                to: original.to.to_string(),
                 from_cluster: first
                     .from_cluster
                     .clone()
@@ -636,7 +639,7 @@ fn layout_flowchart_with_model(
         let mut helper_edges = flowchart_self_loop_helper_edges(edge);
         helper_edges.edge_mid.label = model
             .edge_label_for_render(edge_index, edge)
-            .map(str::to_owned);
+            .map(Into::into);
         if self_loop_label_node_id_set.insert(helper_edges.special_id_1.clone()) {
             self_loop_label_node_ids.push(helper_edges.special_id_1.clone());
         }
@@ -1176,7 +1179,7 @@ fn layout_flowchart_with_model(
         .nodes
         .iter()
         .map(|node| node.id.as_str())
-        .chain(model.vertex_calls.iter().map(String::as_str));
+        .chain(model.vertex_calls.iter().map(|id| id.as_str()));
 
     let mut existing_parent_count = 0usize;
     if has_subgraphs {
@@ -2109,7 +2112,7 @@ fn layout_flowchart_with_model(
         let (width, height) = (placed.rect.width(), placed.rect.height());
         let label = label_metrics(&n.id);
         out_nodes.push(LayoutNode {
-            id: n.id.clone(),
+            id: n.id.to_string(),
             x,
             y,
             width,
@@ -2778,18 +2781,18 @@ fn layout_flowchart_with_model(
         if cluster_subgraph_ids.contains(edge.from.as_str())
             && actual_self_loop_meta.is_some_and(|meta| meta.order == 0)
         {
-            from_cluster = Some(edge.from.clone());
+            from_cluster = Some(edge.from.to_string());
         }
         if cluster_subgraph_ids.contains(edge.to.as_str())
             && actual_self_loop_meta.is_some_and(|meta| meta.order == 2)
         {
-            to_cluster = Some(edge.to.clone());
+            to_cluster = Some(edge.to.to_string());
         }
 
         out_edge_candidates.push(FlowchartLayoutEdgeCandidate {
             owner_index: expected_occurrence.owner_index,
             edge: LayoutEdge {
-                id: edge.id.clone(),
+                id: edge.id.to_string(),
                 from: layout_from.to_owned(),
                 to: layout_to.to_owned(),
                 from_cluster,
@@ -2953,7 +2956,7 @@ fn dagre_measures_large_default_class_with_a_shared_work_budget() {
         .collect::<Vec<_>>();
     declarations.push("font-size:20px,width:80px,padding:0.5em".to_owned());
     model.class_defs.insert("default".to_owned(), declarations);
-    let render_context = FlowchartRenderContext::from_model(&model);
+    let render_context = FlowchartRenderContext::from_render_graph(&model);
     let config = PresentationConfig::default();
     let class_defs = FlowchartClassDefinitions::new(&model.class_defs);
     let policy = RenderResourcePolicy::interactive();
@@ -3009,7 +3012,7 @@ fn dagre_rejects_non_finite_shape_dimensions_from_finite_box_metrics() {
         "classDefs": { "default": ["padding-left:1e308px"] },
     }))
     .unwrap();
-    let render_context = FlowchartRenderContext::from_model(&model);
+    let render_context = FlowchartRenderContext::from_render_graph(&model);
     let config = PresentationConfig::default();
     let class_defs = FlowchartClassDefinitions::new(&model.class_defs);
     let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::interactive()));

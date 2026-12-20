@@ -11,8 +11,8 @@ use merman_layout_shoal as shoal;
 use merman_model::{
     OperationPhase,
     families::flowchart::{
-        FlowEdge, FlowEdgeMarker, FlowEdgeVisibility, FlowchartLabelSourceOwner, FlowchartModel,
-        FlowchartRenderContext,
+        FlowEdgeMarker, FlowEdgeVisibility, FlowchartLabelSourceOwner, FlowchartRenderContext,
+        render_graph::RenderEdge as FlowEdge, render_graph::RenderGraph as FlowchartModel,
     },
     presentation::PresentationMetadata,
 };
@@ -137,12 +137,17 @@ pub fn with_compact_scene<T>(
         graph.edges = work.try_vec_with_capacity(model.edges.len())?;
         let mut nodes = work.try_vec_with_capacity(model.nodes.len())?;
         let mut edges = work.try_vec_with_capacity(model.edges.len())?;
-        let mut slots: FxHashMap<&str, usize> = work.try_hash_map(model.nodes.len())?;
+        let mut slots: FxHashMap<&str, usize> =
+            work.try_hash_map(if model.indexed_endpoints().is_some() {
+                0
+            } else {
+                model.nodes.len()
+            })?;
 
         for node in &model.nodes {
             work.charge_adapter(1)?;
             let index = nodes.len();
-            if slots.insert(&node.id, index).is_some() {
+            if model.indexed_endpoints().is_none() && slots.insert(&node.id, index).is_some() {
                 return Err(invalid("duplicate Flowchart node ID"));
             }
             if node.is_subgraph_anchor()
@@ -162,7 +167,7 @@ pub fn with_compact_scene<T>(
             }
             let source = context
                 .svg_text_source(FlowchartLabelSourceOwner::Node(&node.id))
-                .or_else(|| context.node_label_for_render(node))
+                .or_else(|| context.render_node_label(node))
                 .unwrap_or(&node.id);
             let (style, label) = work.with_direct_meter(|_| {
                 let style = styles.node(shape, &node.classes, &node.styles)?;
@@ -260,18 +265,27 @@ pub fn with_compact_scene<T>(
             } else {
                 work.with_direct_meter(|_| styles.edge(edge))?
             };
-            let mut endpoints = [0; 2];
-            for (slot, owner) in endpoints.iter_mut().zip([&edge.from, &edge.to]) {
-                *slot = *slots
-                    .get(owner.as_str())
-                    .ok_or_else(|| invalid("missing Flowchart endpoint"))?;
-            }
+            let endpoints = if let Some(pairs) = model.indexed_endpoints() {
+                let pair = pairs[index].map(|id| id as usize);
+                if pair.iter().any(|&slot| slot >= nodes.len()) {
+                    return Err(invalid("missing Flowchart endpoint"));
+                }
+                pair
+            } else {
+                let mut endpoints = [0; 2];
+                for (slot, owner) in endpoints.iter_mut().zip([&edge.from, &edge.to]) {
+                    *slot = *slots
+                        .get(owner.as_str())
+                        .ok_or_else(|| invalid("missing Flowchart endpoint"))?;
+                }
+                endpoints
+            };
             let [source, target] =
                 endpoints.map(|i| shoal::Endpoint::Node(shoal::NodeId(i as u32)));
             let mut spec = shoal::EdgeSpec::new(source, target);
             let label = context
                 .svg_text_source(FlowchartLabelSourceOwner::Edge(index))
-                .or_else(|| context.edge_label_for_render(index, edge))
+                .or_else(|| context.render_edge_label(index, edge))
                 .filter(|label| !label.is_empty())
                 .map(|label| {
                     work.with_direct_meter(|_| {

@@ -1,6 +1,6 @@
 //! Source integration tests for shared operation control.
 
-#[cfg(test)]
+#[cfg(all(test, feature = "editor-facts"))]
 mod tests {
     use merman_model::operation::*;
     use std::sync::Arc;

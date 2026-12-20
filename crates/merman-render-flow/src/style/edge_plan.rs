@@ -19,7 +19,9 @@ use crate::{
     theme::FlowchartCompatibilityBinding,
 };
 use indexmap::IndexMap;
-use merman_model::families::flowchart::{FlowEdge, FlowchartModel};
+use merman_model::families::flowchart::{
+    render_graph::RenderEdge as FlowEdge, render_graph::RenderGraph as FlowchartModel,
+};
 #[cfg(feature = "layout-shoal-flat")]
 use merman_render_core::layout_work::OperationLayoutWorkControl;
 use merman_render_core::{Error, Result, config, mermaid_style, resources, text};
@@ -465,7 +467,7 @@ impl FlowchartEdgeStylePlan {
                 label_rect: prepared_label_rect,
             };
             #[cfg(test)]
-            prepared_edges.insert(edge.id.clone(), prepared.clone());
+            prepared_edges.insert(edge.id.to_string(), prepared.clone());
             prepared_edge_occurrences.push(prepared);
         }
 
@@ -961,13 +963,13 @@ mod tests {
 
     fn edge(id: &str, classes: &[&str], style: &[&str]) -> FlowEdge {
         FlowEdge {
-            id: id.to_string(),
-            from: "A".to_string(),
-            to: "B".to_string(),
-            label: Some("label".to_owned()),
+            id: id.into(),
+            from: "A".into(),
+            to: "B".into(),
+            label: Some("label".into()),
             label_type: None,
-            edge_type: Some("arrow_point".to_string()),
-            arrow: "normal".to_string(),
+            edge_type: Some("arrow_point".into()),
+            arrow: "normal".into(),
             start_marker: Default::default(),
             end_marker: Default::default(),
             is_user_defined_id: true,
@@ -1299,7 +1301,7 @@ mod tests {
         ]);
         let mut explicit_speed = edge("explicit-speed", &[], &[]);
         explicit_speed.animate = Some(false);
-        explicit_speed.animation = Some("fast".to_string());
+        explicit_speed.animation = Some("fast".into());
         let mut generated_but_disabled = edge("generated-but-disabled", &[], &["animation:none"]);
         generated_but_disabled.animate = Some(true);
         let inline_animated = edge("inline-animated", &[], &["animation:dash 2s linear"]);
