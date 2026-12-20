@@ -162,7 +162,10 @@ fn reverse_links_share_a_face_with_forward_tails_in_peer_order() {
         &[(0, 4), (0, 2), (0, 1), (0, 3)],
     );
     g.width.fill(80.0);
-    g.chains = vec![vec![0, 4], vec![0, 3], vec![0, 2], vec![0, 1], vec![0, 3]];
+    g.chains = [vec![0, 4], vec![0, 3], vec![0, 2], vec![0, 1], vec![0, 3]]
+        .into_iter()
+        .map(Into::into)
+        .collect();
     g.direct = vec![false, true, false, false, false];
     let o = Orientation {
         reversed: vec![true, false, false, true, false],

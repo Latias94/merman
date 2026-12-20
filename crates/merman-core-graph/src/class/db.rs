@@ -365,10 +365,125 @@ struct StylePrecedenceObservations {
     classdef_typography: Option<class_typed::ClassStyleDeclarationWitness>,
 }
 
+// Match replay's checkpoint boundaries. CSS matching includes substrings, so
+// byte triples can rule out candidates but the final test must use contains().
+const CSS_BLOCK: usize = 128;
+
+#[derive(Debug, Default)]
+struct CssCandidates {
+    lengths: BTreeMap<usize, usize>,
+    max_len: usize,
+    total_len: usize,
+    masks: Option<CssMasks>,
+}
+
+impl CssCandidates {
+    fn new(classes: &indexmap::map::Slice<String, ClassNode>) -> Self {
+        let mut block = Self::default();
+        for class in classes.values() {
+            block.add_length(class.css_classes.len());
+        }
+        block
+    }
+
+    fn add_length(&mut self, len: usize) {
+        *self.lengths.entry(len).or_default() += 1;
+        self.total_len += len;
+        // CSS text only grows, so the maximum never needs recomputing.
+        self.max_len = self.max_len.max(len);
+    }
+
+    fn append(&mut self, slot: usize, css: &str, old_len: usize) {
+        let count = self.lengths.get_mut(&old_len).unwrap();
+        *count -= 1;
+        if *count == 0 {
+            self.lengths.remove(&old_len);
+        }
+        self.total_len -= old_len;
+        self.add_length(css.len());
+        if let Some(masks) = &mut self.masks {
+            masks.append(slot, css, old_len);
+        }
+    }
+
+    fn candidates(&mut self, id: &str, classes: &indexmap::map::Slice<String, ClassNode>) -> u128 {
+        if id.len() > self.max_len {
+            return 0;
+        }
+        let masks = self.masks.get_or_insert_with(|| {
+            let mut masks = CssMasks::default();
+            for (slot, class) in classes.values().enumerate() {
+                masks.append(slot, &class.css_classes, 0);
+            }
+            masks
+        });
+        masks.candidates(id)
+    }
+
+    fn scan_cost(&self, len: usize) -> usize {
+        if len > self.max_len {
+            return CSS_BLOCK;
+        }
+        // Each too-short class costs one unit instead of its full byte length.
+        self.total_len
+            - self
+                .lengths
+                .range(..len)
+                .map(|(&size, &count)| (size - 1) * count)
+                .sum::<usize>()
+    }
+}
+
+#[derive(Debug, Default)]
+struct CssMasks {
+    bytes: [u128; 32],
+    triples: [u128; 32],
+    #[cfg(test)]
+    indexed_bytes: usize,
+}
+
+impl CssMasks {
+    fn bucket(bytes: &[u8]) -> usize {
+        (usize::from(bytes[0]) * 17 + usize::from(bytes[1]) * 7 + usize::from(bytes[2])) % 32
+    }
+
+    fn append(&mut self, slot: usize, css: &str, old_len: usize) {
+        let bit = 1 << slot;
+        let bytes = css.as_bytes();
+        #[cfg(test)]
+        {
+            self.indexed_bytes += bytes.len() - old_len;
+        }
+        for &byte in &bytes[old_len..] {
+            self.bytes[usize::from(byte) % 32] |= bit;
+        }
+        // Include both triples crossing the append boundary, even inside UTF-8.
+        for triple in bytes[old_len.saturating_sub(2)..].windows(3) {
+            self.triples[Self::bucket(triple)] |= bit;
+        }
+    }
+
+    fn candidates(&self, id: &str) -> u128 {
+        if id.len() < 3 {
+            return id
+                .bytes()
+                .fold(u128::MAX, |mask, b| mask & self.bytes[usize::from(b) % 32]);
+        }
+        id.as_bytes()
+            .windows(3)
+            .rev()
+            .take(8)
+            .fold(u128::MAX, |mask, triple| {
+                mask & self.triples[Self::bucket(triple)]
+            })
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct ClassDb<'a> {
     direction: String,
     classes: IndexMap<String, ClassNode>,
+    css_candidates: Vec<CssCandidates>,
     relations: Vec<RelationData>,
     notes: Vec<ClassNote>,
     interfaces: Vec<Interface>,
@@ -391,6 +506,7 @@ impl<'a> ClassDb<'a> {
         Self {
             direction: "TB".to_string(),
             classes: IndexMap::new(),
+            css_candidates: Vec::new(),
             relations: Vec::new(),
             notes: Vec::new(),
             interfaces: Vec::new(),
@@ -556,7 +672,7 @@ impl<'a> ClassDb<'a> {
                 continue;
             }
             let class_name = self.interaction_class_name(id, true);
-            if let Some(c) = self.classes.get_mut(&class_name) {
+            if let Some((slot, _, c)) = self.classes.get_full_mut(&class_name) {
                 self.budget.admit_style(cost)?;
                 c.relation_endpoint_facade_candidate = false;
                 if let Some(style_event_ordinal) = style_event_ordinal
@@ -606,8 +722,12 @@ impl<'a> ClassDb<'a> {
                         }
                     }
                 }
+                let old_len = c.css_classes.len();
                 c.css_classes.push(' ');
                 c.css_classes.push_str(css_class);
+                if let Some(block) = self.css_candidates.get_mut(slot / CSS_BLOCK) {
+                    block.append(slot % CSS_BLOCK, &c.css_classes, old_len);
+                }
             }
         }
         Ok(())
@@ -832,16 +952,36 @@ impl<'a> ClassDb<'a> {
             extend_styles(&mut entry.text_styles, &text_styles, control)?;
 
             if !styles.is_empty() {
-                for (index, class) in self.classes.values_mut().enumerate() {
-                    checkpoint_items(index, control)?;
-                    if id.len() > class.css_classes.len() {
-                        self.budget.scan_style(0)?;
-                        continue;
+                for start in (0..self.classes.len()).step_by(CSS_BLOCK) {
+                    checkpoint_items(start, control)?;
+                    let end = (start + CSS_BLOCK).min(self.classes.len());
+                    let classes = &mut self.classes[start..end];
+                    let mut candidates = u128::MAX;
+                    if classes.len() == CSS_BLOCK {
+                        let index = start / CSS_BLOCK;
+                        if index == self.css_candidates.len() {
+                            self.css_candidates.push(CssCandidates::new(classes));
+                        }
+                        let block = &mut self.css_candidates[index];
+                        candidates = block.candidates(id, classes);
+                        // Failed admission leaves the budget untouched. Replay that
+                        // block individually to report the exact first excess.
+                        if candidates == 0
+                            && self.budget.scan_style(block.scan_cost(id.len())).is_ok()
+                        {
+                            continue;
+                        }
                     }
-                    self.budget.scan_style(class.css_classes.len())?;
-                    if class.css_classes.contains(id) {
-                        self.budget.admit_style(class_cost)?;
-                        extend_styles(&mut class.styles, &styles, control)?;
+                    for (offset, class) in classes.values_mut().enumerate() {
+                        if id.len() > class.css_classes.len() {
+                            self.budget.scan_style(0)?;
+                            continue;
+                        }
+                        self.budget.scan_style(class.css_classes.len())?;
+                        if candidates & (1 << offset) != 0 && class.css_classes.contains(id) {
+                            self.budget.admit_style(class_cost)?;
+                            extend_styles(&mut class.styles, &styles, control)?;
+                        }
                     }
                 }
             }
@@ -1411,6 +1551,115 @@ fn clone_styles(
     let mut output = Vec::new();
     extend_styles(&mut output, styles, control)?;
     Ok(output)
+}
+
+#[test]
+fn alternating_css_updates_only_index_appended_bytes_and_preserve_scan_budget() {
+    let config = MermaidConfig::empty_object();
+    let control = OperationControl::new();
+    let mut db = ClassDb::new(&config);
+    let long = "a".repeat(4096);
+    let missing = ["b".repeat(4200)];
+    for slot in 0..CSS_BLOCK {
+        let id = format!("C{slot}");
+        db.add_class(&id);
+        if slot < 127 {
+            db.set_css_class(&id, &long, None, &control).unwrap();
+        }
+    }
+    let mut expected = ReplayBudget::default();
+    for _ in 0..600 {
+        db.set_css_class("C127", "z", None, &control).unwrap();
+        db.define_classes(&missing, "fill:red", &control).unwrap();
+        expected.scan_style(CSS_BLOCK).unwrap();
+    }
+    assert!(db.css_candidates[0].masks.is_none());
+    assert!(db.classes.values().all(|class| class.styles.is_empty()));
+
+    db.define_classes(&["z".into()], "fill:blue", &control)
+        .unwrap();
+    let initial: usize = db.classes.values().map(|c| c.css_classes.len()).sum();
+    expected.scan_style(initial).unwrap();
+    for _ in 0..600 {
+        db.set_css_class("C127", "z", None, &control).unwrap();
+        db.define_classes(&missing, "fill:red", &control).unwrap();
+        expected.scan_style(CSS_BLOCK).unwrap();
+    }
+    db.set_css_class("C127", "界", None, &control).unwrap();
+    let block = &db.css_candidates[0];
+    assert_eq!(
+        block.masks.as_ref().unwrap().indexed_bytes,
+        initial + 1200 + 4
+    );
+    for name in ["z 界", " z 界"] {
+        db.define_classes(&[name.into()], "stroke:black", &control)
+            .unwrap();
+        for class in db.classes.values() {
+            expected.scan_style(class.css_classes.len()).unwrap();
+        }
+    }
+    assert_eq!(
+        db.classes["C127"].styles,
+        ["fill:blue", "stroke:black", "stroke:black"]
+    );
+    assert!(db.classes[..127].values().all(|c| c.styles.is_empty()));
+
+    // Leave just five unit scans. The sixth must report the same first
+    // excess as a per-class replay, even after a failed bulk admission.
+    let used = 1200 * CSS_BLOCK + initial + 2 * (initial + 1200 + 4);
+    let padding = 256 * 1024 * 1024 - used - 5;
+    expected.scan_style(padding).unwrap();
+    db.budget.scan_style(padding).unwrap();
+    let error = (0..CSS_BLOCK)
+        .try_for_each(|_| expected.scan_style(0))
+        .unwrap_err();
+    let actual = db
+        .define_classes(&missing, "fill:red", &control)
+        .unwrap_err();
+    assert_eq!(format!("{actual:?}"), format!("{error:?}"));
+}
+
+#[test]
+fn indexed_css_replay_matches_substrings_across_assignments_and_blocks() {
+    let config = MermaidConfig::empty_object();
+    let control = OperationControl::new();
+    let mut db = ClassDb::new(&config);
+    for i in 0..=2 * CSS_BLOCK {
+        db.add_class(&format!("C{i}"));
+    }
+    db.define_classes(&["missing".into()], "fill:red", &control)
+        .unwrap();
+    db.set_css_class("C127,C128,C256", "pre熱blue", None, &control)
+        .unwrap();
+    db.define_classes(
+        &["熱".into(), "blu".into(), "ue".into()],
+        "color:red",
+        &control,
+    )
+    .unwrap();
+    db.set_css_class("C0", "blue", None, &control).unwrap();
+    db.define_classes(&["blue".into()], "fill:green", &control)
+        .unwrap();
+    for (i, class) in db.classes.values().enumerate() {
+        match i {
+            0 => assert_eq!(class.styles, ["fill:green"]),
+            127 | 128 | 256 => assert_eq!(
+                class.styles,
+                ["color:red", "color:red", "color:red", "fill:green"]
+            ),
+            _ => assert!(class.styles.is_empty()),
+        }
+    }
+    for n in 0..20 {
+        let expected: usize = db.classes[..CSS_BLOCK]
+            .values()
+            .map(|class| {
+                let len = class.css_classes.len();
+                if len < n { 1 } else { len }
+            })
+            .sum();
+        assert_eq!(db.css_candidates[0].scan_cost(n), expected);
+    }
 }
 
 fn class_list_contains(classes: &str, expected: &str) -> bool {

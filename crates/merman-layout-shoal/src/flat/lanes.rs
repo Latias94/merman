@@ -76,7 +76,7 @@ fn expanded_owners(
     owners.resize(g.rank.len(), 0);
     for chain in &g.chains {
         work.visit(chain.len())?;
-        let [first, inside @ .., last] = chain.as_slice() else {
+        let [first, inside @ .., last] = &**chain else {
             continue;
         };
         let (a, b) = (
@@ -337,7 +337,7 @@ impl RetainedOrder {
                 return Ok(false);
             }
             cursor += 1;
-            let [_, interior @ .., _] = chain.as_slice() else {
+            let [_, interior @ .., _] = &**chain else {
                 continue;
             };
             let mut prior = self.vertices[start..end].iter().peekable();
@@ -994,13 +994,19 @@ mod tests {
                 vec![4, 3],
             ],
             rank: vec![0, 0, 2, 4, 4, 1, 2, 3, 1, 2, 3],
-            chains: vec![vec![0, 5, 6, 7, 3], vec![1, 8, 9, 10, 4]],
+            chains: [vec![0, 5, 6, 7, 3], vec![1, 8, 9, 10, 4]]
+                .into_iter()
+                .map(Into::into)
+                .collect(),
             ..Expanded::default()
         };
         let mut candidate = Expanded {
             layers: vec![vec![0, 1], vec![2, 5], vec![6], vec![3, 4]],
             rank: vec![0, 0, 1, 3, 3, 1, 2],
-            chains: vec![vec![0, 3], vec![1, 5, 6, 4]],
+            chains: [vec![0, 3], vec![1, 5, 6, 4]]
+                .into_iter()
+                .map(Into::into)
+                .collect(),
             ..Expanded::default()
         };
         let component = super::super::Component {

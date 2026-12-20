@@ -111,6 +111,7 @@ impl Kind {
 
 retention_weights! {
     Kind => 1,
+    EdgeChain => 24,
     label_place::InlineLabel => 16,
     order::ExteriorLane => 16,
 }
@@ -183,8 +184,58 @@ impl Csr {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum EdgeChain {
+    Pair([u32; 2]),
+    Long(Vec<u32>),
+}
+
+impl Default for EdgeChain {
+    fn default() -> Self {
+        Self::Long(Vec::new())
+    }
+}
+
+impl std::ops::Deref for EdgeChain {
+    type Target = [u32];
+
+    fn deref(&self) -> &[u32] {
+        match self {
+            Self::Pair(ends) => ends,
+            Self::Long(vertices) => vertices,
+        }
+    }
+}
+
+impl EdgeChain {
+    fn retained_bytes(&self) -> usize {
+        match self {
+            Self::Pair(_) => 0,
+            Self::Long(vertices) => bytes(vertices),
+        }
+    }
+}
+
+#[cfg(test)]
+impl From<Vec<u32>> for EdgeChain {
+    fn from(vertices: Vec<u32>) -> Self {
+        Self::Long(vertices)
+    }
+}
+
+#[cfg(test)]
+impl<T: AsRef<[u32]>> PartialEq<T> for EdgeChain {
+    fn eq(&self, other: &T) -> bool {
+        &**self == other.as_ref()
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Expanded {
+    rank_order: Vec<usize>,
+    occupied: Vec<u64>,
+    split_ranks: Vec<bool>,
+    real_ranks: Vec<u32>,
     rank: Vec<u32>,
     logical_rank: Vec<u64>,
     /// Tiers inserted between previously adjacent logical ranks.
@@ -200,7 +251,7 @@ pub(crate) struct Expanded {
     source_offset: Vec<f64>,
     target_offset: Vec<f64>,
     spine_ports: ports::SpinePorts,
-    chains: Vec<Vec<u32>>,
+    chains: Vec<EdgeChain>,
     chain_edges: Vec<u32>,
     label_vertex: Vec<Option<u32>>,
     inline_labels: Vec<label_place::InlineLabel>,
@@ -215,7 +266,7 @@ pub(crate) struct Expanded {
     order_scratch: order::OrderScratch,
     position_scratch: position::PositionScratch,
     refine_scratch: refine::RefineScratch,
-    routing_scratch: routing::RoutingScratch,
+    routing_scratch: Vec<routing::RoutingScratch>,
     hub_scratch: hub::HubScratch,
     simple_incidence: Vec<simple::Incident>,
     pub(crate) component_cache: component_cache::ComponentCache,
@@ -320,7 +371,7 @@ impl Expanded {
     }
 
     #[cfg(any(feature = "compound", test))]
-    pub(crate) fn order_chains(&self) -> &[Vec<u32>] {
+    pub(crate) fn order_chains(&self) -> &[EdgeChain] {
         &self.chains
     }
 
@@ -333,16 +384,23 @@ impl Expanded {
         let fits = max_bytes.checked_sub(headers).is_some_and(|remaining| {
             self.layers
                 .iter()
-                .chain(&self.chains)
-                .try_fold(remaining, |left, row| left.checked_sub(bytes(row)))
+                .map(bytes)
+                .chain(self.chains.iter().map(EdgeChain::retained_bytes))
+                .try_fold(remaining, usize::checked_sub)
                 .is_some()
         });
         if !fits {
             *self = Self::default();
             return;
         }
-        for row in self.layers.iter_mut().chain(&mut self.chains) {
+        for row in &mut self.layers {
             row.clear();
+        }
+        for chain in &mut self.chains {
+            match chain {
+                EdgeChain::Long(vertices) => vertices.clear(),
+                EdgeChain::Pair(_) => *chain = EdgeChain::default(),
+            }
         }
         *self = Self {
             layers: std::mem::take(&mut self.layers),
@@ -352,12 +410,20 @@ impl Expanded {
         };
     }
 
+    fn routing_bytes(&self) -> usize {
+        bytes(&self.routing_scratch)
+            + self
+                .routing_scratch
+                .first()
+                .map_or(0, routing::RoutingScratch::retained_bytes)
+    }
+
     pub(super) fn discard_stage_scratch(&mut self) -> usize {
         let bytes = self.refine_scratch.retained_bytes()
-            + self.routing_scratch.retained_bytes()
+            + self.routing_bytes()
             + self.hub_scratch.retained_bytes();
         self.refine_scratch = refine::RefineScratch::default();
-        self.routing_scratch = routing::RoutingScratch::default();
+        self.routing_scratch = Vec::new();
         self.hub_scratch = hub::HubScratch::default();
         bytes
     }
@@ -381,6 +447,10 @@ impl Expanded {
         let nested = |v: &Vec<Vec<u32>>| bytes(v) + v.iter().map(bytes).sum::<usize>();
         let csr = |c: &Csr| bytes(&c.start) + bytes(&c.entries);
         bytes(&self.rank)
+            + bytes(&self.rank_order)
+            + bytes(&self.occupied)
+            + bytes(&self.real_ranks)
+            + bytes(&self.split_ranks)
             + bytes(&self.simple_incidence)
             + bytes(&self.logical_rank)
             + bytes(&self.inserted_ranks)
@@ -395,7 +465,12 @@ impl Expanded {
             + bytes(&self.source_offset)
             + bytes(&self.target_offset)
             + self.spine_ports.retained_bytes()
-            + nested(&self.chains)
+            + bytes(&self.chains)
+            + self
+                .chains
+                .iter()
+                .map(EdgeChain::retained_bytes)
+                .sum::<usize>()
             + bytes(&self.chain_edges)
             + bytes(&self.label_vertex)
             + bytes(&self.inline_labels)
@@ -408,7 +483,7 @@ impl Expanded {
             + self.order_scratch.retained_bytes()
             + self.position_scratch.retained_bytes()
             + self.refine_scratch.retained_bytes()
-            + self.routing_scratch.retained_bytes()
+            + self.routing_bytes()
             + self.hub_scratch.retained_bytes()
     }
 }
@@ -1546,7 +1621,11 @@ fn solve_component(
         if options.compact_ranks && !folded_component && c.constraints.is_empty() {
             routing::compact_ranks(&mut drawing, c, g, graph, options, work)?;
         }
-        if !folded_component && g.routing_scratch.needs_final_clearance {
+        if !folded_component
+            && g.routing_scratch
+                .first()
+                .is_some_and(|s| s.needs_final_clearance)
+        {
             route_scene::certify_final_clearance(&mut drawing, graph, c, work)?;
         }
         let stats = LayoutStats {

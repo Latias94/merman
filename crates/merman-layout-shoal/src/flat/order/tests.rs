@@ -173,7 +173,10 @@ fn graph(sizes: &[usize], segments: &[Segment]) -> (Expanded, Vec<NodeSpec>) {
 fn restored_caption_tier_orders_shared_source_strands_by_their_targets() {
     let (mut before, _) = graph(&[1, 2], &[(0, 2, 0., 0., 1.), (0, 1, 0., 0., 1.)]);
     before.logical_rank = vec![0, 1];
-    before.chains = vec![vec![0, 2], vec![0, 1]];
+    before.chains = [vec![0, 2], vec![0, 1]]
+        .into_iter()
+        .map(Into::into)
+        .collect();
     let mut control = NoopWorkControl;
     let mut work = Work::new(&mut control);
     let seed = CaptionOrder::capture(&before, 3, 0, &mut work)
@@ -193,7 +196,10 @@ fn restored_caption_tier_orders_shared_source_strands_by_their_targets() {
     after.logical_rank = vec![0, 1, 2];
     after.inserted_ranks = vec![1];
     after.layers = vec![vec![0], vec![3, 4], vec![2, 1]];
-    after.chains = vec![vec![0, 3, 2], vec![0, 4, 1]];
+    after.chains = [vec![0, 3, 2], vec![0, 4, 1]]
+        .into_iter()
+        .map(Into::into)
+        .collect();
 
     assert_eq!(seed.restore(&mut after, 3, &mut work).unwrap(), Some(0));
     assert_eq!(after.layers, [vec![0], vec![4, 3], vec![1, 2]]);

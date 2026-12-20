@@ -1,11 +1,11 @@
 #[cfg(feature = "editor-facts")]
 use super::ast::{FlowchartClickEditorEvidence, FlowchartDirectiveEditorEvidence};
 use super::text::{LabelScanner, LabelStringState};
-use super::tokens::{FlowchartLexicalEvent, Lexeme};
+use super::tokens::{LabeledText, NodeLabelToken, ScannedEvent, ScannedLexeme, ScannedTok as Tok};
 use super::{
-    ArrowToken, DirectionStatementToken, LabeledText, LexError, LinkToken, NodeLabelToken,
-    SubgraphHeader, TitleKind, Tok, destruct_end_link, destruct_labeled_end_link,
-    destruct_start_link, is_ecmascript_trim_char, lex, parse_label_text,
+    ArrowToken, DirectionStatementToken, LexError, LinkToken, SubgraphHeader, TitleKind,
+    destruct_end_link, destruct_labeled_end_link, destruct_start_link, is_ecmascript_trim_char,
+    lex, parse_label_text,
 };
 #[cfg(feature = "editor-facts")]
 use super::{ClickAction, ClickStmt};
@@ -15,6 +15,7 @@ use merman_core_preprocess::scan::is_mermaid_unicode_text;
 #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 use merman_model::OperationControl;
 use merman_model::SourceSpan;
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 #[cfg(feature = "editor-facts")]
@@ -344,7 +345,7 @@ struct LinkLookahead {
 pub struct Lexer<'input> {
     pub(super) input: &'input str,
     pub(super) pos: usize,
-    pub(super) pending: VecDeque<FlowchartLexicalEvent<&'input str>>,
+    pub(super) pending: VecDeque<ScannedEvent<'input>>,
     pub(super) after_vertex: bool,
     pub(super) allow_header_direction: bool,
     pub(super) recover_partial_node_labels: bool,
@@ -577,7 +578,7 @@ impl<'input> Lexer<'input> {
         }
     }
 
-    pub(super) fn lex_sep(&mut self) -> Option<Lexeme<&'input str>> {
+    pub(super) fn lex_sep(&mut self) -> Option<ScannedLexeme<'input>> {
         let start = self.pos;
         match self.peek()? {
             b'\n' => {
@@ -626,7 +627,7 @@ impl<'input> Lexer<'input> {
         }
     }
 
-    pub(super) fn lex_direction(&mut self) -> Option<Lexeme<&'input str>> {
+    pub(super) fn lex_direction(&mut self) -> Option<ScannedLexeme<'input>> {
         if !self.allow_header_direction {
             return None;
         }
@@ -700,17 +701,16 @@ impl<'input> Lexer<'input> {
             }
             self.direction_statement_ends
                 .extend(tokens.flatten().filter_map(|(pos, token, _)| {
-                    (matches!(token, Tok::Sep) && line.as_bytes().get(pos) == Some(&b';'))
-                        .then_some(start + pos)
+                    (matches!(token, super::tokens::Tok::Sep)
+                        && line.as_bytes().get(pos) == Some(&b';'))
+                    .then_some(start + pos)
                 }));
         }
         self.direction_statement_ends.push_back(line_end);
         self.direction_statement_ends[0]
     }
 
-    pub(super) fn lex_whole_line_direction(
-        &mut self,
-    ) -> Option<FlowchartLexicalEvent<&'input str>> {
+    pub(super) fn lex_whole_line_direction(&mut self) -> Option<ScannedEvent<'input>> {
         let start = self.pos;
         if self.allow_header_direction || start < self.direction_checked_until {
             return None;
@@ -781,9 +781,7 @@ impl<'input> Lexer<'input> {
     }
 
     #[cfg(feature = "editor-facts")]
-    pub(super) fn lex_partial_direction_stmt(
-        &mut self,
-    ) -> Option<FlowchartLexicalEvent<&'input str>> {
+    pub(super) fn lex_partial_direction_stmt(&mut self) -> Option<ScannedEvent<'input>> {
         if !self.recover_partial_node_labels {
             return None;
         }
@@ -963,7 +961,7 @@ impl<'input> Lexer<'input> {
         (start, self.input[start..self.pos].to_string(), self.pos)
     }
 
-    pub(super) fn lex_style_sep(&mut self) -> Option<Lexeme<&'input str>> {
+    pub(super) fn lex_style_sep(&mut self) -> Option<ScannedLexeme<'input>> {
         let start = self.pos;
         if self.input[self.pos..].starts_with(":::") {
             self.pos += 3;
@@ -972,7 +970,7 @@ impl<'input> Lexer<'input> {
         None
     }
 
-    pub(super) fn lex_shape_data(&mut self) -> Option<FlowchartLexicalEvent<&'input str>> {
+    pub(super) fn lex_shape_data(&mut self) -> Option<ScannedEvent<'input>> {
         let start = self.pos;
         if !self.input[self.pos..].starts_with("@{") {
             return None;
@@ -1046,7 +1044,7 @@ impl<'input> Lexer<'input> {
         }))
     }
 
-    pub(super) fn lex_edge_id(&mut self) -> Option<Lexeme<&'input str>> {
+    pub(super) fn lex_edge_id(&mut self) -> Option<ScannedLexeme<'input>> {
         let start = self.pos;
         if start >= self.edge_id_region_end {
             let mut end = start;
@@ -1077,7 +1075,7 @@ impl<'input> Lexer<'input> {
         Some((start, Tok::EdgeId(&self.input[start..at]), self.pos))
     }
 
-    pub(super) fn lex_style_stmt(&mut self) -> Option<FlowchartLexicalEvent<&'input str>> {
+    pub(super) fn lex_style_stmt(&mut self) -> Option<ScannedEvent<'input>> {
         let start = self.pos;
         if !self.starts_with_kw("style") {
             return None;
@@ -1135,7 +1133,7 @@ impl<'input> Lexer<'input> {
         }
     }
 
-    pub(super) fn lex_classdef_stmt(&mut self) -> Option<FlowchartLexicalEvent<&'input str>> {
+    pub(super) fn lex_classdef_stmt(&mut self) -> Option<ScannedEvent<'input>> {
         let start = self.pos;
         if !self.starts_with_kw("classDef") {
             return None;
@@ -1193,7 +1191,7 @@ impl<'input> Lexer<'input> {
         }
     }
 
-    pub(super) fn lex_class_assign_stmt(&mut self) -> Option<FlowchartLexicalEvent<&'input str>> {
+    pub(super) fn lex_class_assign_stmt(&mut self) -> Option<ScannedEvent<'input>> {
         let start = self.pos;
         if !self.starts_with_kw("class") {
             return None;
@@ -1255,7 +1253,7 @@ impl<'input> Lexer<'input> {
         }
     }
 
-    pub(super) fn lex_click_stmt(&mut self) -> Option<FlowchartLexicalEvent<&'input str>> {
+    pub(super) fn lex_click_stmt(&mut self) -> Option<ScannedEvent<'input>> {
         let start = self.pos;
         if !self.starts_with_click_keyword() {
             return None;
@@ -1341,7 +1339,7 @@ impl<'input> Lexer<'input> {
         }
     }
 
-    pub(super) fn lex_link_style_stmt(&mut self) -> Option<FlowchartLexicalEvent<&'input str>> {
+    pub(super) fn lex_link_style_stmt(&mut self) -> Option<ScannedEvent<'input>> {
         let start = self.pos;
         if !self.starts_with_kw("linkStyle") {
             return None;
@@ -1359,7 +1357,7 @@ impl<'input> Lexer<'input> {
     pub(super) fn lex_subgraph_header_after_keyword(
         &mut self,
         keyword_start: usize,
-    ) -> Option<FlowchartLexicalEvent<&'input str>> {
+    ) -> Option<ScannedEvent<'input>> {
         // Mermaid's current flowchart parser treats all horizontal whitespace after the
         // `subgraph` keyword as a separator. Extra spaces therefore do not become part of the
         // header token and must not force an otherwise named subgraph onto an auto-generated id.
@@ -1590,7 +1588,7 @@ impl<'input> Lexer<'input> {
         )))
     }
 
-    pub(super) fn lex_amp(&mut self) -> Option<Lexeme<&'input str>> {
+    pub(super) fn lex_amp(&mut self) -> Option<ScannedLexeme<'input>> {
         let start = self.pos;
         if self.peek()? != b'&' || !self.after_vertex {
             return None;
@@ -1671,7 +1669,7 @@ impl<'input> Lexer<'input> {
         lexer.pos == s.len()
     }
 
-    pub(super) fn lex_id(&mut self) -> Option<Lexeme<&'input str>> {
+    pub(super) fn lex_id(&mut self) -> Option<ScannedLexeme<'input>> {
         let start = self.pos;
         self.advance_id();
         if self.pos == start {
@@ -1733,7 +1731,7 @@ impl<'input> Lexer<'input> {
     }
 
     #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
-    pub(super) fn lex_plain_arrow_statement(&mut self) -> Option<Lexeme<&'input str>> {
+    pub(super) fn lex_plain_arrow_statement(&mut self) -> Option<ScannedLexeme<'input>> {
         // An uppercase NODE_STRING cannot start a directive. The whole remainder
         // of the line must be two such IDs and an unlabeled LINK, which rules out
         // both greedy direction rules and the phase-sensitive label/edge-ID lexers.
@@ -1788,7 +1786,7 @@ impl<'input> Lexer<'input> {
         Some((left, Tok::Id(&self.input[left..left_end]), left_end))
     }
 
-    pub(super) fn lex_arrow_and_label(&mut self) -> Option<FlowchartLexicalEvent<&'input str>> {
+    pub(super) fn lex_arrow_and_label(&mut self) -> Option<ScannedEvent<'input>> {
         let start = self.pos;
         let operator_start = self.link_operator_start()?;
         let input = self.input;
@@ -2175,7 +2173,7 @@ impl<'input> Lexer<'input> {
         }))
     }
 
-    pub(super) fn lex_node_label(&mut self) -> Option<FlowchartLexicalEvent<&'input str>> {
+    pub(super) fn lex_node_label(&mut self) -> Option<ScannedEvent<'input>> {
         let start = self.pos;
         let input = self.input;
         let rest = &input[self.pos..];
@@ -2597,12 +2595,12 @@ impl<'input> Lexer<'input> {
 }
 
 fn build_node_label_token<'source>(
-    input: &str,
-    shape: &str,
+    input: &'source str,
+    shape: &'static str,
     token_span: SourceSpan,
     content_span: SourceSpan,
     #[cfg(feature = "editor-facts")] trigger_span: Option<SourceSpan>,
-) -> Result<Tok<&'source str>, LexError> {
+) -> Result<Tok<&'source str, Cow<'source, str>>, LexError> {
     let raw = &input[content_span.start..content_span.end];
     let raw_span = content_span;
     build_node_label_token_from_raw(
@@ -2619,19 +2617,19 @@ fn build_node_label_token<'source>(
 
 fn build_node_label_token_from_raw<'source>(
     _input: &str,
-    shape: &str,
+    shape: &'static str,
     token_span: SourceSpan,
     _content_span: SourceSpan,
-    raw: &str,
+    raw: &'source str,
     raw_span: SourceSpan,
     #[cfg(feature = "editor-facts")] trigger_span: Option<SourceSpan>,
-) -> Result<Tok<&'source str>, LexError> {
+) -> Result<Tok<&'source str, Cow<'source, str>>, LexError> {
     let text = lex::parse_node_label_text_for_shape(shape, raw).map_err(|mut error| {
         error.span = error.span.or(Some(raw_span));
         error
     })?;
     Ok(Tok::NodeLabel(NodeLabelToken {
-        shape: shape.to_string(),
+        shape: Cow::Borrowed(shape),
         text: labeled_text_with_spans(text, token_span, raw_span),
         #[cfg(feature = "editor-facts")]
         trigger_span,
@@ -2649,13 +2647,13 @@ struct PartialNodeLabelRecovery {
 
 fn build_partial_node_label_token_from_raw<'source>(
     _input: &str,
-    shape: &str,
+    shape: &'static str,
     token_span: SourceSpan,
     _content_span: SourceSpan,
     raw: &str,
     raw_span: SourceSpan,
     _recovery: PartialNodeLabelRecovery,
-) -> Tok<&'source str> {
+) -> Tok<&'source str, Cow<'source, str>> {
     let text = lex::parse_node_label_text(raw).unwrap_or_else(|_| {
         let (text, kind) = parse_label_text(raw);
         LabeledText {
@@ -2666,8 +2664,8 @@ fn build_partial_node_label_token_from_raw<'source>(
         }
     });
     Tok::NodeLabel(NodeLabelToken {
-        shape: shape.to_string(),
-        text: labeled_text_with_spans(text, token_span, raw_span),
+        shape: Cow::Borrowed(shape),
+        text: labeled_text_with_spans(text.map_text(Cow::Owned), token_span, raw_span),
         #[cfg(feature = "editor-facts")]
         trigger_span: _recovery.trigger_span,
         #[cfg(any(test, feature = "editor-facts"))]
@@ -2675,11 +2673,11 @@ fn build_partial_node_label_token_from_raw<'source>(
     })
 }
 
-fn labeled_text_with_spans(
-    mut text: LabeledText,
+fn labeled_text_with_spans<Label>(
+    mut text: LabeledText<Label>,
     token_span: SourceSpan,
     content_span: SourceSpan,
-) -> LabeledText {
+) -> LabeledText<Label> {
     text.span = Some(token_span);
     text.selection = Some(text.selection.map_or(content_span, |relative| {
         SourceSpan::new(
@@ -2692,7 +2690,7 @@ fn labeled_text_with_spans(
 
 #[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
 mod tests {
-    use super::super::{StatementEvent, Stmt, parse_flowchart};
+    use super::super::{StatementEvent, Stmt, Tok, parse_flowchart};
     use super::*;
 
     #[test]

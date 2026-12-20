@@ -516,6 +516,7 @@ impl Scene {
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Clearance>> {
         let mut scene = Self::bounded();
+        scene.walls = reserved(drawing.nodes.len().min(MAX_SCENE_WALLS))?;
         for (index, &rect) in drawing.nodes.iter().enumerate() {
             let (_, diamond) = node_envelope(rect, component.nodes[index].contour, graph.direction);
             let added = match diamond {
@@ -626,7 +627,10 @@ impl DecisionScene {
         graph: &Graph,
         work: &mut Work<'_>,
     ) -> LayoutResult<Self> {
-        let mut scene = Scene::default();
+        let mut scene = Scene {
+            walls: reserved(drawing.nodes.len())?,
+            ..Scene::default()
+        };
         // In a compound level, each child group and its title occupy a single proxy box.
         for (index, &rect) in drawing.nodes.iter().enumerate() {
             let owner = WallOwner::Node(index as u32);
@@ -644,9 +648,9 @@ impl DecisionScene {
             }
         }
         let fixed = Bvh::build_with_work(scene.walls, |wall| wall.bounds, work)?;
-        let mut walls = Vec::new();
-        let mut entries = Vec::new();
         work.charge(drawing.edges.len())?;
+        let mut walls = reserved(drawing.edges.len())?;
+        let mut entries = reserved(drawing.edges.len())?;
         let mut owner_ends = reserved(drawing.edges.len())?;
         for (owner, (id, route)) in drawing.edges.iter().enumerate() {
             work.visit(1)?;
@@ -1049,7 +1053,7 @@ pub(super) fn certify_final_clearance(
     {
         return Ok(());
     }
-    let mut obstacles = Vec::new();
+    let mut obstacles = reserved(drawing.edges.len())?;
     let mut marker_keys = HashSet::new();
     for (index, (id, route)) in drawing.edges.iter().enumerate() {
         work.visit(1)?;

@@ -313,6 +313,7 @@ fn build_flowchart_source<'ast, Text: AsRef<str> + 'ast>(
     }
     let FlowchartBuildState {
         mut nodes,
+        occurrence_slots,
         node_index,
         mut edges,
         shared_edge_labels,
@@ -345,6 +346,7 @@ fn build_flowchart_source<'ast, Text: AsRef<str> + 'ast>(
     {
         let mut semantic_ctx = FlowchartSemanticContext {
             nodes: &mut nodes,
+            occurrence_slots: occurrence_slots.into_iter(),
             node_index,
             edges: &mut edges,
             first_edge_indices: &first_edge_indices,
@@ -681,7 +683,7 @@ fn flow_node_to_model(
         label: projection.label,
         label_type: Some(n.label_type.as_str().to_string()),
         layout_shape: Some(layout_shape),
-        shape: n.shape,
+        shape: n.shape.map(Cow::into_owned),
         icon: n.icon,
         form: n.form,
         pos: n.pos,

@@ -2179,7 +2179,7 @@ mod tests {
                 let dummy = expanded.rank.len() as u32;
                 expanded.rank.push(1);
                 expanded.width.push(0.0);
-                expanded.chains.push(vec![source, dummy, target]);
+                expanded.chains.push(vec![source, dummy, target].into());
                 expanded.direct.push(false);
                 expanded.from.extend([source, dummy]);
                 expanded.to.extend([dummy, target]);

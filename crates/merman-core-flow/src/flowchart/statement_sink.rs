@@ -8,22 +8,22 @@ pub(super) struct FlowchartHeader {
     pub(super) span: SourceSpan,
 }
 
-pub(super) trait StatementSink<Text>: Default {
+pub(super) trait StatementSink<Text, Label = String>: Default {
     type Output;
 
     fn open(&mut self, header: SubgraphHeader);
     fn close(
         &mut self,
-        arena: &mut StatementArena<Text>,
+        arena: &mut StatementArena<Text, Label>,
         control: &OperationControl,
     ) -> OperationControlResult<()>;
     fn push(
         &mut self,
         statement: Stmt<Text>,
-        arena: &mut StatementArena<Text>,
+        arena: &mut StatementArena<Text, Label>,
         control: &OperationControl,
     ) -> OperationControlResult<()>;
-    fn finish(self, header: FlowchartHeader, arena: StatementArena<Text>) -> Self::Output;
+    fn finish(self, header: FlowchartHeader, arena: StatementArena<Text, Label>) -> Self::Output;
 }
 
 #[derive(Default)]
@@ -97,15 +97,15 @@ impl<Text> Default for RenderSink<Text> {
     }
 }
 
-pub(super) struct RenderStatements<Text> {
+pub(super) struct RenderStatements<Text, Label> {
     pub(super) header: FlowchartHeader,
-    arena: StatementArena<Text>,
+    arena: StatementArena<Text, Label>,
     statements: Vec<Stmt<Text>>,
     closes: Vec<SubgraphClose>,
 }
 
-impl<Text> StatementSink<Text> for RenderSink<Text> {
-    type Output = RenderStatements<Text>;
+impl<Text, Label> StatementSink<Text, Label> for RenderSink<Text> {
+    type Output = RenderStatements<Text, Label>;
 
     fn open(&mut self, header: SubgraphHeader) {
         self.frames.push(self.statements.len());
@@ -117,7 +117,7 @@ impl<Text> StatementSink<Text> for RenderSink<Text> {
 
     fn close(
         &mut self,
-        arena: &mut StatementArena<Text>,
+        arena: &mut StatementArena<Text, Label>,
         control: &OperationControl,
     ) -> OperationControlResult<()> {
         arena.checkpoint(control)?;
@@ -131,7 +131,7 @@ impl<Text> StatementSink<Text> for RenderSink<Text> {
     fn push(
         &mut self,
         statement: Stmt<Text>,
-        arena: &mut StatementArena<Text>,
+        arena: &mut StatementArena<Text, Label>,
         control: &OperationControl,
     ) -> OperationControlResult<()> {
         arena.checkpoint(control)?;
@@ -139,7 +139,7 @@ impl<Text> StatementSink<Text> for RenderSink<Text> {
         arena.checkpoint(control)
     }
 
-    fn finish(self, header: FlowchartHeader, arena: StatementArena<Text>) -> Self::Output {
+    fn finish(self, header: FlowchartHeader, arena: StatementArena<Text, Label>) -> Self::Output {
         RenderStatements {
             header,
             arena,
@@ -150,8 +150,9 @@ impl<Text> StatementSink<Text> for RenderSink<Text> {
 }
 
 pub(super) trait StatementReplay<Text> {
+    type Label: AsRef<str>;
     fn header(&self) -> (&str, Option<&str>, SourceSpan);
-    fn arena(&self) -> &StatementArena<Text>;
+    fn arena(&self) -> &StatementArena<Text, Self::Label>;
     fn walk<'a>(&'a self) -> impl Iterator<Item = StatementEvent<'a, Text>> + 'a
     where
         Text: 'a;
@@ -173,11 +174,12 @@ pub(super) trait StatementReplay<Text> {
 }
 
 impl<Text> StatementReplay<Text> for FlowchartAst<Text> {
+    type Label = String;
     fn header(&self) -> (&str, Option<&str>, SourceSpan) {
         (&self.keyword, self.direction.as_deref(), self.header_span)
     }
 
-    fn arena(&self) -> &StatementArena<Text> {
+    fn arena(&self) -> &StatementArena<Text, Self::Label> {
         &self.statements
     }
 
@@ -193,7 +195,8 @@ impl<Text> StatementReplay<Text> for FlowchartAst<Text> {
     }
 }
 
-impl<Text: AsRef<str>> StatementReplay<Text> for RenderStatements<Text> {
+impl<Text: AsRef<str>, Label: AsRef<str>> StatementReplay<Text> for RenderStatements<Text, Label> {
+    type Label = Label;
     fn header(&self) -> (&str, Option<&str>, SourceSpan) {
         (
             &self.header.keyword,
@@ -202,7 +205,7 @@ impl<Text: AsRef<str>> StatementReplay<Text> for RenderStatements<Text> {
         )
     }
 
-    fn arena(&self) -> &StatementArena<Text> {
+    fn arena(&self) -> &StatementArena<Text, Self::Label> {
         &self.arena
     }
 
@@ -247,13 +250,19 @@ impl<Text: AsRef<str>> StatementReplay<Text> for RenderStatements<Text> {
                 return Ok(true);
             }
         }
+        // The parser already inspected every endpoint and edge name.
+        if !control.has_scheduled_cancellation() {
+            return Ok(self.arena.edge_name_risk);
+        }
+        // Preserve the original early exit for cancellation polling. A label by
+        // itself is harmless; only ambiguous endpoints or named edges need the map.
         for nodes in self.arena.occurrences.chunks(128) {
             control.checkpoint()?;
             if nodes
                 .iter()
                 .any(|node| node.is_explicit() || node.id.as_ref().as_bytes().contains(&b'_'))
             {
-                return Ok(true);
+                return Ok(self.arena.edge_name_risk);
             }
         }
         for edges in self.arena.segments.chunks(128) {

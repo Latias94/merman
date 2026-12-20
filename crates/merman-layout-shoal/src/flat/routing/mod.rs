@@ -169,7 +169,7 @@ impl Piece {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Gap {
     pieces: std::ops::Range<usize>,
     cursor: usize,
@@ -194,7 +194,8 @@ pub(super) struct RoutingScratch {
     ends: Vec<[EndRoom; 2]>,
     delta: Vec<[i64; 2]>,
     rooms: Vec<Option<(f64, f64)>>,
-    grading: Vec<GapScratch>,
+    grading: GapScratch,
+    gaps: Vec<Gap>,
     pieces: Vec<Piece>,
     pub(super) needs_final_clearance: bool,
 }
@@ -203,10 +204,13 @@ pub(super) struct RoutingScratch {
 struct GapScratch {
     ids: Vec<usize>,
     tracks: TrackScratch,
+    levels: Vec<corridors::CurveLevel>,
+    curves: corridors::CurveScratch,
 }
 
 crate::scratch::retention_weights! {
-    GapScratch => 240,
+    RoutingScratch => 560,
+    Gap => 96,
     Band => 64,
     EndRoom => 64,
     Piece => 128,
@@ -219,10 +223,11 @@ impl RoutingScratch {
             + capacity_bytes(&self.ends)
             + capacity_bytes(&self.delta)
             + capacity_bytes(&self.rooms)
-            + capacity_bytes(&self.grading)
-            + self.grading.first().map_or(0, |gap| {
-                capacity_bytes(&gap.ids) + gap.tracks.retained_bytes()
-            })
+            + capacity_bytes(&self.gaps)
+            + capacity_bytes(&self.grading.ids)
+            + capacity_bytes(&self.grading.levels)
+            + self.grading.curves.retained_bytes()
+            + self.grading.tracks.retained_bytes()
             + capacity_bytes(&self.pieces)
     }
 }
@@ -279,7 +284,12 @@ pub(super) fn route_with_label_gaps(
     work: &mut Work<'_>,
 ) -> LayoutResult<(Drawing, Vec<[f64; 2]>)> {
     let ports = seat_ports(g, c, orientation, graph, options, x, columns, work)?;
+    // One fallibly allocated workspace shared by successive components and leaf probes.
     let mut scratch = std::mem::take(&mut g.routing_scratch);
+    if scratch.is_empty() {
+        crate::scratch::clear_reserve(&mut scratch, 1)?;
+        scratch.push(RoutingScratch::default());
+    }
     let ranked = RankedComponent {
         component: c,
         expanded: g,
@@ -289,7 +299,7 @@ pub(super) fn route_with_label_gaps(
         parallel_fans: &ports.fans,
         coalesced_segments: &ports.coalesced,
     };
-    let result = route_ranked(ranked, graph, options, x, &mut scratch, work);
+    let result = route_ranked(ranked, graph, options, x, &mut scratch[0], work);
     g.routing_scratch = scratch;
     result
 }
@@ -314,10 +324,10 @@ fn route_ranked(
         &mut scratch.index,
         work,
     )?;
-    let mut gaps = collect_pieces(&ranked, graph, options, x, scratch, work)?;
+    collect_pieces(&ranked, graph, options, x, scratch, work)?;
     place_bands(
         &mut scratch.bands,
-        (&mut gaps, &mut scratch.pieces),
+        (&mut scratch.gaps, &mut scratch.pieces),
         options,
         &mut scratch.grading,
         work,
@@ -342,7 +352,7 @@ fn route_ranked(
         graph,
         options,
         x,
-        (&mut gaps, &mut scratch.pieces),
+        (&mut scratch.gaps, &mut scratch.pieces),
         clearance,
         &mut scratch.bands,
         &scratch.index,

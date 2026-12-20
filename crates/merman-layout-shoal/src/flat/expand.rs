@@ -99,11 +99,11 @@ fn count(value: usize) -> LayoutResult<u32> {
     u32::try_from(value).map_err(|_| WorkError::ArithmeticOverflow.into())
 }
 
-fn rows(vec: &mut Vec<Vec<u32>>, len: usize) -> LayoutResult<()> {
+fn rows<T: Default>(vec: &mut Vec<T>, len: usize) -> LayoutResult<()> {
     vec.truncate(len);
     vec.try_reserve_exact(len - vec.len())
         .map_err(|_| LayoutError::AllocationLimit)?;
-    vec.resize_with(len, Vec::new);
+    vec.resize_with(len, T::default);
     Ok(())
 }
 
@@ -214,13 +214,25 @@ fn sublayers(
 ) -> LayoutResult<Vec<u32>> {
     let n = raw.len();
     work.charge(n.checked_mul(3).ok_or(WorkError::ArithmeticOverflow)?)?;
-    let mut order = reserved(n)?;
-    order.extend(0..n);
-    work.sort(&mut order, |&a, &b| raw[a].cmp(&raw[b]).then(a.cmp(&b)))?;
-    let mut occupied = reserved(n)?;
+    let order = &mut g.rank_order;
+    order.clear();
+    if raw.is_sorted() {
+        // Equal ranks already have ascending vertex indices. Preserve sort admission.
+        work.charge_sort(n)?;
+        if n > 1 {
+            work.check()?;
+        }
+    } else {
+        clear_reserve(order, n)?;
+        order.extend(0..n);
+        work.sort(order, |&a, &b| raw[a].cmp(&raw[b]).then(a.cmp(&b)))?;
+    }
+    let mut occupied = std::mem::take(&mut g.occupied);
+    clear_reserve(&mut occupied, n)?;
     clear_reserve(&mut g.rank, n)?;
     g.rank.resize(n, 0);
-    for v in order {
+    for i in 0..n {
+        let v = order.get(i).copied().unwrap_or(i);
         work.visit(1)?;
         if occupied.last() != Some(&raw[v]) {
             occupied.push(raw[v]);
@@ -232,7 +244,9 @@ fn sublayers(
         None => Vec::new(),
     };
     work.charge(add(occupied.len(), arcs.len())?)?;
-    let mut split = filled(occupied.len(), false)?;
+    let mut split = std::mem::take(&mut g.split_ranks);
+    clear_reserve(&mut split, occupied.len())?;
+    split.resize(occupied.len(), false);
     let mut label_counts = Vec::new();
     if let Some(policy) = &inline
         && !policy.restored.is_empty()
@@ -430,7 +444,8 @@ fn sublayers(
     work.charge(add(add(levels, occupied.len())?, splits)?)?;
     clear_reserve(&mut g.logical_rank, levels)?;
     clear_reserve(&mut g.inserted_ranks, splits)?;
-    let mut real = reserved(occupied.len())?;
+    let mut real = std::mem::take(&mut g.real_ranks);
+    clear_reserve(&mut real, occupied.len())?;
     let mut extra = 0_u64;
     for (i, &r) in occupied.iter().enumerate() {
         work.visit(1)?;
@@ -454,6 +469,8 @@ fn sublayers(
         work.visit(1)?;
         *r = real[*r as usize];
     }
+    g.occupied = occupied;
+    g.split_ranks = split;
     Ok(real)
 }
 
@@ -728,13 +745,11 @@ pub(super) fn build(
         let (a, b) = (g.rank[e.from as usize], g.rank[e.to as usize]);
         let chain = &mut g.chains[i];
         if g.direct[i] {
-            clear_reserve(chain, 2)?;
-            chain.extend([e.from, e.to]);
+            *chain = super::EdgeChain::Pair([e.from, e.to]);
             g.label_vertex.push(None);
             continue;
         }
-        clear_reserve(chain, add((b - a) as usize, 1)?)?;
-        chain.push(e.from);
+
         let spec = &graph.edges[e.edge as usize];
         let reversed = orientation.reversed[i];
         let (mut source_port, mut target_port) = (spec.source_port, spec.target_port);
@@ -755,24 +770,36 @@ pub(super) fn build(
         } else {
             None
         };
-        for r in a + 1..b {
-            work.visit(1)?;
-            let v = g.rank.len() as u32;
-            let (kind, size) = match label {
-                Some((chosen, size)) if chosen == r => {
-                    label_vertex = Some(v);
-                    (Kind::Label, size)
-                }
-                _ => (Kind::Dummy, Size::default()),
+        if b == a + 1 {
+            *chain = super::EdgeChain::Pair([e.from, e.to]);
+        } else {
+            if matches!(chain, super::EdgeChain::Pair(_)) {
+                *chain = super::EdgeChain::default();
+            }
+            let super::EdgeChain::Long(vertices) = chain else {
+                unreachable!()
             };
-            g.rank.push(r);
-            g.width.push(size.width);
-            g.height.push(size.height);
-            g.kind.push(kind);
-            g.layers[r as usize].push(v);
-            chain.push(v);
+            clear_reserve(vertices, add((b - a) as usize, 1)?)?;
+            vertices.push(e.from);
+            for r in a + 1..b {
+                work.visit(1)?;
+                let v = g.rank.len() as u32;
+                let (kind, size) = match label {
+                    Some((chosen, size)) if chosen == r => {
+                        label_vertex = Some(v);
+                        (Kind::Label, size)
+                    }
+                    _ => (Kind::Dummy, Size::default()),
+                };
+                g.rank.push(r);
+                g.width.push(size.width);
+                g.height.push(size.height);
+                g.kind.push(kind);
+                g.layers[r as usize].push(v);
+                vertices.push(v);
+            }
+            vertices.push(e.to);
         }
-        chain.push(e.to);
         g.label_vertex.push(label_vertex);
         for pair in chain.windows(2) {
             work.visit(1)?;
@@ -791,6 +818,7 @@ pub(super) fn build(
             });
         }
     }
+    g.real_ranks = real;
     g.pred.rebuild(vertices, g.to.iter().copied(), work)?;
     g.succ.rebuild(vertices, g.from.iter().copied(), work)
 }

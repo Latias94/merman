@@ -229,10 +229,149 @@ pub(in crate::compound) fn item_span(
         .clamp(0.0, len)
 }
 
+// Each median stores the furthest end in its subtree. Queries prune both
+// disjoint subtrees and the suffix whose starts lie beyond the open interval.
+struct WallInterval {
+    start: f64,
+    end: f64,
+    max_end: f64,
+    index: usize,
+}
+
+impl WallInterval {
+    fn prepare(entries: &mut [Self], work: &mut Work<'_>) -> LayoutResult<f64> {
+        if entries.is_empty() {
+            return Ok(f64::NEG_INFINITY);
+        }
+        work.visit(1)?;
+        let (left, rest) = entries.split_at_mut(entries.len() / 2);
+        let (mid, right) = rest.split_first_mut().unwrap();
+        mid.max_end = mid
+            .end
+            .max(Self::prepare(left, work)?)
+            .max(Self::prepare(right, work)?);
+        Ok(mid.max_end)
+    }
+
+    fn collect(
+        entries: &[Self],
+        lo: f64,
+        hi: f64,
+        hits: &mut Vec<usize>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        work.visit(1)?;
+        let (left, rest) = entries.split_at(entries.len() / 2);
+        let (mid, right) = rest.split_first().unwrap();
+        if entries[0].start >= hi || mid.max_end <= lo {
+            return Ok(());
+        }
+        Self::collect(left, lo, hi, hits, work)?;
+        if mid.start < hi {
+            if mid.end > lo {
+                hits.push(mid.index);
+            }
+            Self::collect(right, lo, hi, hits, work)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct WallIndex {
+    walls: Vec<Rect>,
+    axes: [Option<Vec<WallInterval>>; 2],
+    scans: [usize; 2],
+    hits: Vec<usize>,
+}
+
+impl WallIndex {
+    fn new(walls: Vec<Rect>) -> Self {
+        Self {
+            walls,
+            ..Self::default()
+        }
+    }
+
+    // Marker clearance consumes every overlap in original wall order.
+    fn scan(
+        &mut self,
+        vertical: bool,
+        a: f64,
+        b: f64,
+        work: &mut Work<'_>,
+        mut visit: impl FnMut(Rect) -> LayoutResult<()>,
+    ) -> LayoutResult<()> {
+        let (lo, hi) = (a.min(b), a.max(b));
+        let interval = |r: Rect| {
+            if vertical {
+                (r.y, r.y + r.height)
+            } else {
+                (r.x, r.x + r.width)
+            }
+        };
+        // A level with just one or two external wires rarely recovers a sort.
+        // Amortize each axis independently over the queries that actually use it.
+        let axis_index = usize::from(vertical);
+        self.scans[axis_index] += 1;
+        if self.walls.len() < 32 || self.scans[axis_index] <= 4 {
+            for &wall in &self.walls {
+                work.visit(1)?;
+                let (start, end) = interval(wall);
+                if wall.width > 0.0 && wall.height > 0.0 && start < hi && end > lo {
+                    visit(wall)?;
+                }
+            }
+            return Ok(());
+        }
+        let axis = &mut self.axes[axis_index];
+        if axis.is_none() {
+            work.charge(self.walls.len())?;
+            let mut entries = reserved(self.walls.len())?;
+            for (index, &wall) in self.walls.iter().enumerate() {
+                if index.is_multiple_of(512) {
+                    work.check()?;
+                }
+                if wall.width > 0.0 && wall.height > 0.0 {
+                    let (start, end) = interval(wall);
+                    entries.push(WallInterval {
+                        start,
+                        end,
+                        max_end: end,
+                        index,
+                    });
+                }
+            }
+            work.charge_sort(entries.len())?;
+            entries
+                .sort_unstable_by(|x, y| x.start.total_cmp(&y.start).then(x.index.cmp(&y.index)));
+            work.check()?;
+            WallInterval::prepare(&mut entries, work)?;
+            work.finish()?;
+            *axis = Some(entries);
+        }
+        let entries = axis.as_deref().unwrap();
+        work.check()?;
+        crate::scratch::clear_reserve(&mut self.hits, entries.len())?;
+        WallInterval::collect(entries, lo, hi, &mut self.hits, work)?;
+        work.charge_sort(self.hits.len())?;
+        self.hits.sort_unstable();
+        work.check()?;
+        for &index in &self.hits {
+            work.visit(1)?;
+            visit(self.walls[index])?;
+        }
+        Ok(())
+    }
+}
+
 fn marker_clear_port(
     (port, marker, bounds): (Contact, MarkerMetrics, (f64, f64)),
     (neighbors, preserve, pitch): (&[Slot], bool, f64),
-    (walls, base_clear): (&[Rect], f64),
+    (walls, base_clear): (&mut WallIndex, f64),
     blocked: &mut Vec<(f64, f64)>,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<f64>> {
@@ -245,23 +384,17 @@ fn marker_clear_port(
             towards(port.at, port.side, finite(marker.length + clear)?),
         );
         let half = marker.width / 2.0 + clear;
-        for w in walls {
-            work.visit(1)?;
-            if w.width <= 0.0 || w.height <= 0.0 {
-                continue;
-            }
+        walls.scan(port.side.axis() == Axis::Vertical, start, end, work, |w| {
             let near = Point { x: w.x, y: w.y };
             let far = Point {
                 x: w.x + w.width,
                 y: w.y + w.height,
             };
-            if along(port.side, near) < start.max(end) && along(port.side, far) > start.min(end) {
-                push(
-                    blocked,
-                    (cross(port.side, near) - half, cross(port.side, far) + half),
-                )?;
-            }
-        }
+            push(
+                blocked,
+                (cross(port.side, near) - half, cross(port.side, far) + half),
+            )
+        })?;
         let ok = |b: &[(f64, f64)], work: &mut Work<'_>| -> LayoutResult<bool> {
             work.visit(b.len())?;
             Ok(bounds.0 <= pref
@@ -392,7 +525,7 @@ pub(in crate::compound) fn items(
             }
         }
     }
-    let (mut walls, mut blocked, mut obstructed) = (None::<Vec<Rect>>, Vec::new(), Vec::new());
+    let (mut walls, mut blocked, mut obstructed) = (None::<WallIndex>, Vec::new(), Vec::new());
     for (slot, faces) in faces.iter_mut().enumerate() {
         let rect = rects[slot];
         for (slots, side) in faces.iter_mut().zip(SIDES) {
@@ -427,10 +560,10 @@ pub(in crate::compound) fn items(
                     continue;
                 }
                 let ws = match &mut walls {
-                    Some(v) => v.as_slice(),
-                    slot_w @ None => slot_w
-                        .insert(routes::item_boxes(rects, wires, work)?)
-                        .as_slice(),
+                    Some(index) => index,
+                    slot_w @ None => {
+                        slot_w.insert(WallIndex::new(routes::item_boxes(rects, wires, work)?))
+                    }
                 };
                 let b = if e.fixed { (e.at, e.at) } else { bounds };
                 if let Some(at) = marker_clear_port(
@@ -460,7 +593,7 @@ pub(in crate::compound) fn items(
             }
         }
     }
-    if let Some(ws) = walls.as_deref() {
+    if let Some(ws) = walls.as_mut() {
         for (slot, pref, e) in obstructed {
             work.visit(1)?;
             let wire = &mut wires[e.wire];
@@ -1464,6 +1597,145 @@ pub(super) fn solve_shell(
 mod tests {
     use super::*;
     use crate::{NoopWorkControl, WorkControl};
+
+    #[test]
+    fn wall_index_matches_strict_source_order() {
+        for count in [13, 32, 1237] {
+            let walls: Vec<_> = (0..count)
+                .map(|i| Rect {
+                    x: ((i * 43) % 101) as f64 - 50.0,
+                    y: ((i * 17) % 97) as f64 - 48.0,
+                    width: (i % 11) as f64,
+                    height: (i % 7) as f64,
+                })
+                .collect();
+            let mut index = WallIndex::new(walls.clone());
+            for side in SIDES {
+                for (a, b) in [
+                    (-50.0, -50.0),
+                    (-4.0, 7.0),
+                    (20.0, -8.0),
+                    (0.0, 0.0),
+                    (-99.0, 99.0),
+                    (70.0, 80.0),
+                ] {
+                    let expected: Vec<_> = walls
+                        .iter()
+                        .copied()
+                        .filter(|wall| {
+                            let near = Point {
+                                x: wall.x,
+                                y: wall.y,
+                            };
+                            let far = Point {
+                                x: wall.x + wall.width,
+                                y: wall.y + wall.height,
+                            };
+                            wall.width > 0.0
+                                && wall.height > 0.0
+                                && along(side, near) < f64::max(a, b)
+                                && along(side, far) > f64::min(a, b)
+                        })
+                        .collect();
+                    let mut actual = Vec::new();
+                    index
+                        .scan(
+                            side.axis() == Axis::Vertical,
+                            a,
+                            b,
+                            &mut Work::new(&mut NoopWorkControl),
+                            |wall| {
+                                actual.push(wall);
+                                Ok(())
+                            },
+                        )
+                        .unwrap();
+                    assert_eq!(actual, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn wall_index_admits_build_traversal_and_sorts_before_replaying_hits() {
+        struct Budget {
+            remaining: u64,
+            cancelled: bool,
+        }
+        impl WorkControl for Budget {
+            fn check(&mut self) -> Result<(), WorkError> {
+                if self.cancelled {
+                    Err(WorkError::Interrupted)
+                } else {
+                    Ok(())
+                }
+            }
+            fn charge(&mut self, units: u64) -> Result<(), WorkError> {
+                self.check()?;
+                self.remaining = self
+                    .remaining
+                    .checked_sub(units)
+                    .ok_or(WorkError::Interrupted)?;
+                Ok(())
+            }
+        }
+
+        let mut index = WallIndex::new(vec![
+            Rect {
+                width: 1.0,
+                height: 1.0,
+                ..Rect::default()
+            };
+            32
+        ]);
+        for _ in 0..4 {
+            index
+                .scan(
+                    false,
+                    0.0,
+                    1.0,
+                    &mut Work::new(&mut NoopWorkControl),
+                    |_| Ok(()),
+                )
+                .unwrap();
+        }
+        let denied = Err(WorkError::Interrupted.into());
+        let attempt = |index: &mut WallIndex, remaining, cancelled| {
+            let mut control = Budget {
+                remaining,
+                cancelled,
+            };
+            index.scan(false, 0.0, 1.0, &mut Work::new(&mut control), |_| {
+                panic!("denied query replayed a wall")
+            })
+        };
+        // Each 32-item sort costs 32 * 6. Reject construction, sort and
+        // preparation separately. Failed builds must never publish an axis.
+        for limit in [31, 32 + 191, 32 + 192 + 31] {
+            assert_eq!(attempt(&mut index, limit, false), denied);
+            assert!(index.axes[0].is_none());
+        }
+        assert_eq!(attempt(&mut index, 256 + 32 + 191, false), denied);
+        assert!(index.axes[0].is_some());
+        assert_eq!(attempt(&mut index, 32 + 191, false), denied);
+        assert_eq!(attempt(&mut index, u64::MAX, true), denied);
+
+        let mut control = Budget {
+            remaining: 32 + 192 + 32,
+            cancelled: false,
+        };
+        let mut work = Work::new(&mut control);
+        let mut visited = 0;
+        index
+            .scan(false, 0.0, 1.0, &mut work, |_| {
+                visited += 1;
+                Ok(())
+            })
+            .unwrap();
+        work.finish().unwrap();
+        assert_eq!(visited, 32);
+        assert_eq!(control.remaining, 0);
+    }
 
     #[test]
     fn compound_custom_faces_charge_every_item_before_allocating_the_slots() {

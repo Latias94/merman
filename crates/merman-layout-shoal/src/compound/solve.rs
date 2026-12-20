@@ -49,6 +49,7 @@ struct MemoEntry {
 #[derive(Default)]
 pub(super) struct LevelMemo {
     buckets: Vec<Vec<MemoEntry>>,
+    key_buffer: Vec<u64>,
     pub(super) arena: FrameArena,
 }
 
@@ -58,6 +59,7 @@ impl LevelMemo {
         buckets.resize_with(levels, Vec::new);
         Ok(Self {
             buckets,
+            key_buffer: Vec::new(),
             arena: FrameArena::default(),
         })
     }
@@ -91,7 +93,9 @@ impl LevelMemo {
         }
         let frame = self.arena.insert(frame, work)?;
         if bucket.len() == MAX_MEMO_PER_LEVEL {
-            self.arena.release(bucket.remove(0).frame);
+            let evicted = bucket.remove(0);
+            self.arena.release(evicted.frame);
+            self.key_buffer = evicted.key;
         }
         bucket.push(MemoEntry { key, frame });
         self.arena.mark_memoized(frame);
@@ -131,7 +135,8 @@ fn encode_level_key(
     ctx: &Pass<'_>,
     frames: FrameView<'_>,
     work: &mut Work<'_>,
-) -> LayoutResult<Vec<u64>> {
+    k: &mut Vec<u64>,
+) -> LayoutResult<()> {
     let level = &ctx.hierarchy.levels[id];
     let entries = level
         .items
@@ -143,11 +148,11 @@ fn encode_level_key(
         .and_then(|words| words.checked_add(45))
         .ok_or(WorkError::ArithmeticOverflow)?;
     work.charge(entries + 1)?;
-    let mut k = reserved(capacity)?;
+    crate::scratch::clear_reserve(k, capacity)?;
     // Check the shrinking per-level budget before comparing the variable-length payload.
-    push(&mut k, ctx.options.caps.max_dummies as u64)?;
+    push(k, ctx.options.caps.max_dummies as u64)?;
     for &item in &level.items {
-        push_opt_f64(&mut k, ctx.items[super::item_index(ctx.graph, item)])?;
+        push_opt_f64(k, ctx.items[super::item_index(ctx.graph, item)])?;
         if let Endpoint::Group(g) = item {
             let child = frames
                 .get(g.0 as usize)
@@ -163,23 +168,23 @@ fn encode_level_key(
             work.charge(coordinates)?;
             k.try_reserve(words)
                 .map_err(|_| LayoutError::AllocationLimit)?;
-            push_f64s(&mut k, &[child.bounds.width, child.bounds.height])?;
+            push_f64s(k, &[child.bounds.width, child.bounds.height])?;
             for &p in &child.ports {
-                push_f64s(&mut k, &[p.x, p.y])?;
+                push_f64s(k, &[p.x, p.y])?;
             }
         }
     }
     for &border in &level.ports {
-        push_opt_f64(&mut k, ctx.ports[border])?;
+        push_opt_f64(k, ctx.ports[border])?;
     }
     if let Some(g) = ctx.graph.groups.get(id) {
         let p = g.padding;
-        push_f64s(&mut k, &[p.top, p.right, p.bottom, p.left])?;
+        push_f64s(k, &[p.top, p.right, p.bottom, p.left])?;
     }
     let opt = ctx.options;
     let sp = opt.spacing;
     push_f64s(
-        &mut k,
+        k,
         &[
             sp.node,
             sp.rank,
@@ -205,14 +210,14 @@ fn encode_level_key(
         | (u64::from(gp.flush_top_left_titles) << 14)
         | (u64::from(opt.bus_routing) << 15)
         | (u64::from(opt.reuse_unchanged_components) << 16);
-    push(&mut k, flags)?;
+    push(k, flags)?;
     let caps = opt.caps;
-    push(&mut k, u64::from(caps.max_sweeps))?;
-    push(&mut k, caps.max_transpose_nodes as u64)?;
-    push(&mut k, caps.max_weighed_gap_pieces as u64)?;
-    push(&mut k, caps.max_ortho_grid_nodes as u64)?;
+    push(k, u64::from(caps.max_sweeps))?;
+    push(k, caps.max_transpose_nodes as u64)?;
+    push(k, caps.max_weighed_gap_pieces as u64)?;
+    push(k, caps.max_ortho_grid_nodes as u64)?;
     push(
-        &mut k,
+        k,
         match opt.rank_policy {
             RankPolicy::TightenedLongestPath => 0,
             RankPolicy::BoundedNetworkSimplex { max_pivots } => 1 | (u64::from(max_pivots) << 32),
@@ -220,25 +225,25 @@ fn encode_level_key(
     )?;
     match opt.component_packing() {
         crate::ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio }) => {
-            push_f64s(&mut k, &[0.0, target_ratio])?
+            push_f64s(k, &[0.0, target_ratio])?
         }
         crate::ComponentPacking::BalancedAspect { target_ratio } => {
-            push_f64s(&mut k, &[1.0, target_ratio])?
+            push_f64s(k, &[1.0, target_ratio])?
         }
-        crate::ComponentPacking::Standard(PackingPolicy::Strip) => push(&mut k, 2)?,
-        crate::ComponentPacking::FitWidth { max_width } => push_f64s(&mut k, &[3.0, max_width])?,
+        crate::ComponentPacking::Standard(PackingPolicy::Strip) => push(k, 2)?,
+        crate::ComponentPacking::FitWidth { max_width } => push_f64s(k, &[3.0, max_width])?,
     }
     match opt.width_policy {
-        WidthPolicy::Natural => push(&mut k, 0)?,
+        WidthPolicy::Natural => push(k, 0)?,
         WidthPolicy::FitWidth(fit) => {
             push(
-                &mut k,
+                k,
                 1 | (u64::from(fit.allow_turn) << 1) | (u64::from(fit.fold_wide_ranks) << 2),
             )?;
-            push_f64s(&mut k, &[fit.max_width, fit.turn_breakpoint])?;
+            push_f64s(k, &[fit.max_width, fit.turn_breakpoint])?;
         }
     }
-    Ok(k)
+    Ok(())
 }
 
 pub(super) fn finite(v: f64) -> LayoutResult<f64> {
@@ -756,11 +761,11 @@ pub(super) fn level(
     let frames = memo.arena.view(levels);
     let memo_key = if !memo.buckets.is_empty() && lv.items.len() + lv.ports.len() <= MAX_MEMO_NODES
     {
-        let key = encode_level_key(id, ctx, frames, work)?;
-        if let Some(hit) = memo.get(id, &key, work)? {
+        encode_level_key(id, ctx, frames, work, &mut memo.key_buffer)?;
+        if let Some(hit) = memo.get(id, &memo.key_buffer, work)? {
             return Ok(hit);
         }
-        Some(key)
+        Some(std::mem::take(&mut memo.key_buffer))
     } else {
         None
     };

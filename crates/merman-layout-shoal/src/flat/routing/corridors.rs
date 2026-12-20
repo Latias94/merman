@@ -91,12 +91,13 @@ pub(super) fn collect_pieces(
     x: &[f64],
     scratch: &mut RoutingScratch,
     work: &mut Work<'_>,
-) -> LayoutResult<Vec<Gap>> {
+) -> LayoutResult<()> {
     let RoutingScratch {
         bands,
         index,
         ends,
         delta,
+        gaps,
         pieces,
         ..
     } = scratch;
@@ -116,7 +117,7 @@ pub(super) fn collect_pieces(
         delta[row(chain[0] as usize)][kind] += 1;
         delta[row(chain[chain.len() - 1] as usize)][kind] -= 1;
     }
-    let mut gaps = reserved(gap_count)?;
+    clear_reserve(gaps, gap_count)?;
     let mut crossing = 0i64;
     let mut direct = 0i64;
     let mut piece_count = 0usize;
@@ -413,7 +414,7 @@ pub(super) fn collect_pieces(
             }
         }
     }
-    Ok(gaps)
+    Ok(())
 }
 
 /// In left-endpoint order, all successors through the current right endpoint meet the
@@ -470,7 +471,7 @@ fn fan_pairs(
     work: &mut Work<'_>,
     mut pair: impl FnMut(usize, usize, &mut Work<'_>) -> LayoutResult<()>,
 ) -> LayoutResult<()> {
-    let mut active = Vec::new();
+    let mut active = reserved(ids.len())?;
     let mut ambiguous = Vec::new();
     for (slot, &id) in ids.iter().enumerate() {
         work.visit(1)?;
@@ -577,7 +578,20 @@ pub(super) fn reaches(
 const MAX_SWEEP_ASPECT: f64 = 6.0;
 const MAX_PROMOTABLE_SPAN_RANKS: f64 = 16.0;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default)]
+pub(super) struct CurveScratch {
+    samples: Vec<Option<[Point; SAMPLES + 1]>>,
+    peers: Vec<Option<bool>>,
+    bundles: Vec<(u32, u32)>,
+}
+
+impl CurveScratch {
+    pub(super) fn retained_bytes(&self) -> usize {
+        capacity_bytes(&self.samples) + capacity_bytes(&self.peers) + capacity_bytes(&self.bundles)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CurveLevel {
     Free,
     Beside,
@@ -590,6 +604,7 @@ fn curved_levels(
     (height, room, max_promotable_span): (f64, f64, f64),
     dense_curves: bool,
     levels: &mut [CurveLevel],
+    scratch: &mut CurveScratch,
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
     let fan = common_fan_end(pieces, ids, work)?;
@@ -598,9 +613,16 @@ fn curved_levels(
             .checked_mul(2)
             .ok_or(WorkError::ArithmeticOverflow)?,
     )?;
-    let mut curves = filled(ids.len(), None)?;
+    let CurveScratch {
+        samples: curves,
+        peers,
+        bundles,
+    } = scratch;
+    clear_reserve(curves, ids.len())?;
+    curves.resize(ids.len(), None);
     // None is isolated, Some(false) only meets a shared contact or interval boundary.
-    let mut peers = filled(ids.len(), fan.map(|_| false))?;
+    clear_reserve(peers, ids.len())?;
+    peers.resize(ids.len(), fan.map(|_| false));
     let crossbar_run = room.max(2.0 * MIN_CROSSBAR_ARM);
     let shelf_run = room.max(2.0 * SHELF_MARGIN);
     let grade_pair = |left: usize, right: usize, work: &mut Work<'_>| {
@@ -704,13 +726,13 @@ fn curved_levels(
     }
     // Overlapping lanes of a parallel bundle must use the same curve family. A
     // shelf on only one of them can intersect the other lane's ungraded sweep.
-    let mut bundles = Vec::new();
+    bundles.clear();
     for (i, &id) in ids.iter().enumerate() {
         work.visit(1)?;
         if levels[i] == CurveLevel::Shelf
             && let Some(bundle) = pieces[id].parallel
         {
-            push(&mut bundles, bundle)?;
+            push(bundles, bundle)?;
         }
     }
     if !bundles.is_empty() {
@@ -840,6 +862,9 @@ struct Pair {
 type Ready = Reverse<(usize, usize, usize)>;
 
 crate::scratch::retention_weights! {
+    CurveLevel => 1,
+    Option<[Point; SAMPLES + 1]> => 280,
+    Option<bool> => 1,
     Ready => 24,
     Pair => 24,
     Meeting => 16,
@@ -1272,6 +1297,8 @@ impl Gap {
         let GapScratch {
             ids,
             tracks: scratch,
+            levels,
+            curves,
         } = grading;
         work.charge(pieces.len())?;
         clear_reserve(ids, pieces.len())?;
@@ -1381,7 +1408,6 @@ impl Gap {
                 let mut pairs_left =
                     pair_count(Options::default().caps.max_weighed_gap_pieces.max(cap));
                 let base_minimum = self.minimum;
-                let mut levels = Vec::new();
                 let mut first = 0;
                 while first < ids.len() {
                     work.visit(1)?;
@@ -1404,7 +1430,7 @@ impl Gap {
                         continue;
                     }
                     pairs_left -= pairs;
-                    clear_reserve(&mut levels, cluster.len())?;
+                    clear_reserve(levels, cluster.len())?;
                     levels.resize(cluster.len(), CurveLevel::Free);
                     let dense = cluster.len() > MAX_SWEEP_PEERS;
                     if curved_levels(
@@ -1412,7 +1438,8 @@ impl Gap {
                         cluster,
                         (self.height, room, max_promotable_span),
                         dense,
-                        &mut levels,
+                        levels,
+                        curves,
                         work,
                     )? {
                         let inflated_min =
@@ -1426,7 +1453,7 @@ impl Gap {
                         }
                     }
                     let mut protected_run = 0.0_f64;
-                    for (&id, &level) in cluster.iter().zip(&levels) {
+                    for (&id, &level) in cluster.iter().zip(levels.iter()) {
                         work.visit(1)?;
                         if level == CurveLevel::Free {
                             let limit = steep_sweep_run_limit(pieces[id].span.width());
@@ -1440,7 +1467,7 @@ impl Gap {
                     let (tracks, height) = curved_tracks(
                         pieces,
                         cluster,
-                        &mut levels,
+                        levels,
                         options.spacing.edge,
                         dense,
                         scratch,
@@ -1517,22 +1544,13 @@ pub(super) fn place_bands(
     bands: &mut [Band],
     (gaps, arena): (&mut [Gap], &mut [Piece]),
     options: &Options,
-    grading: &mut Vec<GapScratch>,
+    grading: &mut GapScratch,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    if !gaps.is_empty() && grading.is_empty() {
-        clear_reserve(grading, 1)?;
-        grading.push(GapScratch::default());
-    }
     for gap in gaps.iter_mut() {
         debug_assert_eq!(gap.cursor, gap.pieces.len());
         gap.cursor = 0;
-        gap.grade(
-            &mut arena[gap.pieces.clone()],
-            options,
-            &mut grading[0],
-            work,
-        )?;
+        gap.grade(&mut arena[gap.pieces.clone()], options, grading, work)?;
     }
     for row in 1..gaps.len() {
         work.visit(1)?;
