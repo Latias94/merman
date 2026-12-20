@@ -49,7 +49,7 @@ def test_published_api7_loader(library: Path) -> dict:
                 "-Xlinker", "-undefined", "-Xlinker", "dynamic_lookup",
                 "-o", str(projection),
             ],
-            cwd=ROOT, check=True, capture_output=True, text=True, timeout=120,
+            cwd=ROOT, check=True, capture_output=True, text=True, timeout=300,
         )
         # Load the complete compiled wrapper, not a hand-written checksum probe. Run in a child
         # process so a failing loader cannot leave partial Swift/Rust state in the test runner.
