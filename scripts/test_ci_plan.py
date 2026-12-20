@@ -969,6 +969,7 @@ class PlannerTests(unittest.TestCase):
 
     def test_cross_owner_inputs_select_every_consumer(self) -> None:
         fixtures = {
+            "platforms/web/src/draw-list-binary.ts": {"hygiene", "node", "npm", "web"},
             "platforms/web/src/svg-safety-policy.ts": {
                 "hygiene",
                 "npm",

@@ -1574,6 +1574,105 @@ test("DrawList convenience and generic methods forward typed marker expansion", 
   }
 });
 
+test("both API 3 transports keep JSON and SVG when the binary extension is absent", async () => {
+  for (const forwardsAbortSignal of [false, true]) {
+    const wire = (text) => JSON.parse(text).operation_id === "svg"
+      ? success("<svg />", false) : jsonSuccess("draw-list-json", { schemaVersion: 1 }, false);
+    const { transport } = transportFactory({ execute: wire, executeSync: wire });
+    const wrapped = wrapCandidateEngine(transport, "older producer", { forwardsAbortSignal });
+    const engine = await createNodeEngine({}, { loadTransport: async () => wrapped });
+    const unsupported = (error) => error instanceof MermanOperationError &&
+      error.code === "MERMAN_UNSUPPORTED_OPERATION" && error.capabilityId === "draw-list";
+    try {
+      await assert.rejects(engine.drawListBinary("source"), unsupported);
+      assert.throws(() => engine.drawListBinarySync("source"), unsupported);
+      assert.equal(await engine.renderSvg("source"), "<svg />");
+      assert.equal(engine.renderSvgSync("source"), "<svg />");
+      assert.equal(await engine.drawListJson("source"), '{"schemaVersion":1}');
+      assert.equal(engine.drawListJsonSync("source"), '{"schemaVersion":1}');
+    } finally {
+      await engine.dispose();
+    }
+  }
+});
+
+test("binary DrawList bypasses JSON success decoding and shares the bounded executor", async () => {
+  const source = "sequenceDiagram\nA->>B: 你好 🌍";
+  const options = { draw_list: { expand_markers: true } };
+  const bytes = new Uint8Array(16).subarray(3, 11);
+  const started = deferred();
+  const release = deferred();
+  const { transport } = transportFactory({
+    execute() { assert.fail("unexpected JSON fallback"); },
+    executeSync() { assert.fail("unexpected JSON fallback"); },
+    executeDrawListBinarySync(text, timeout) {
+      if (timeout === 0) throw cancellationFailure("deadline_exceeded", "admission");
+      const request = JSON.parse(text);
+      assert.equal(request.operation_id, "draw-list-json");
+      assert.equal(request.include_metadata, false);
+      assert.equal(request.source, source);
+      assert.deepEqual(JSON.parse(request.options_json), options);
+      assert.equal(request.operation_control.timeout_ms, timeout);
+      return bytes;
+    },
+    async executeDrawListBinary(text, timeout) {
+      started.resolve();
+      await release.promise;
+      return this.executeDrawListBinarySync(text, timeout);
+    },
+  });
+  const wrapped = wrapCandidateEngine(transport, "WASM without direct SVG");
+  const engine = await createNodeEngine({ maxQueue: 1 }, { loadTransport: async () => wrapped });
+  const request = { options, timeoutMs: 42 };
+  const check = (result) => {
+    assert.ok(Buffer.isBuffer(result));
+    assert.equal(result.buffer, bytes.buffer);
+    assert.equal(result.byteOffset, bytes.byteOffset);
+    assert.equal(result.byteLength, bytes.byteLength);
+  };
+  check(engine.drawListBinarySync(source, request));
+  assert.throws(() => engine.drawListBinarySync(source, { timeoutMs: 0 }), MermanOperationError);
+  assert.throws(() => engine.drawListBinarySync(source, { options, optionsJson: "{}" }), TypeError);
+  assert.throws(() => engine.drawListBinarySync(source, { diagramId: "x" }), TypeError);
+  const aborted = { signal: AbortSignal.abort(), optionsJson: "{" };
+  await assert.rejects(engine.drawListJson(source, aborted), { name: "AbortError" });
+  await assert.rejects(engine.drawListBinary(source, aborted), { name: "AbortError" });
+  await assert.rejects(engine.drawListBinary(source, { ...aborted, timeoutMs: -1 }), RangeError);
+  const active = engine.drawListBinary(source, request);
+  await started.promise;
+  assert.throws(() => engine.drawListBinarySync(source), /drawListBinarySync/);
+  const controller = new AbortController();
+  const queued = engine.drawListBinary(source, { signal: controller.signal });
+  await assert.rejects(engine.drawListBinary(source), MermanQueueSaturatedError);
+  controller.abort();
+  await assert.rejects(queued, { name: "AbortError" });
+  const disposing = engine.dispose();
+  release.resolve();
+  check(await active);
+  await disposing;
+  await assert.rejects(engine.drawListBinary(source), MermanDisposedError);
+  assert.throws(() => engine.drawListBinarySync(source), MermanDisposedError);
+});
+
+test("binary DrawList rejects oversized output and errors without matching controls", async (context) => {
+  const { transport } = transportFactory({
+    executeDrawListBinarySync() { return Buffer.alloc(NODE_TRANSPORT_FIELD_LIMITS.data_utf8_bytes + 1); },
+    async executeDrawListBinary() { throw new Error(cancellationFailure("requested")); },
+  });
+  const wrapped = wrapCandidateEngine(transport, "native candidate", { forwardsAbortSignal: true });
+  const engine = await createNodeEngine({}, { loadTransport: async () => wrapped });
+  context.after(() => engine.dispose());
+  assert.throws(() => engine.drawListBinarySync("source"), MermanInvalidTransportError);
+  await assert.rejects(engine.drawListBinary("source"), MermanInvalidTransportError);
+});
+
+test("Node uses the Web DrawList view and its default materialization limit", async () => {
+  const web = await import("../../web/src/draw-list-binary.ts");
+  assert.equal(publicApi.openDrawList, web.openDrawList);
+  assert.equal(publicApi.DEFAULT_MATERIALIZATION_BYTES, 64 * 1024 * 1024);
+  assert.throws(() => publicApi.openDrawList(Buffer.from("MDLB")), RangeError);
+});
+
 test("themeCatalog returns schema 2 from the shared metadata route", async () => {
   const catalog = {
     schema_version: 2,

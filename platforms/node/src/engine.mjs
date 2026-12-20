@@ -427,7 +427,7 @@ export class MermanEngine {
       return this.#submitOperation(
         (forwarded) => this.#transport.executeSvgTyped(...args, forwarded),
         SVG_EXPECTATION,
-        { signal, timeoutMs, includeMetadata: false, directSvgResponse: true },
+        { signal, timeoutMs, includeMetadata: false, directResponse: true },
       );
     }
     const { optionsJson, diagramId } = encodeSvgRequestOptions(requestOptions);
@@ -456,7 +456,7 @@ export class MermanEngine {
     if (typed) {
       const args = prepareTypedSvg(source, typed, timeoutMs);
       this.#executor.assertSyncAvailable(method);
-      return this.#invokeDirectSvg(() => this.#transport[typedMethod](...args), timeoutMs, buffer);
+      return this.#invokeDirect(() => this.#transport[typedMethod](...args), timeoutMs, buffer);
     }
     const { optionsJson, diagramId } = encodeSvgRequestOptions(requestOptions);
     const request = { operationId: "svg", source, optionsJson };
@@ -465,7 +465,7 @@ export class MermanEngine {
       if (diagramId !== undefined) prepareSvgDiagramId(prepared, diagramId, timeoutMs, false);
       const payload = prepareDirectOperationOptions(prepared, timeoutMs, SVG_REQUEST_FRAME_BYTES);
       this.#executor.assertSyncAvailable(method);
-      return this.#invokeDirectSvg(
+      return this.#invokeDirect(
         () => this.#transport.executeSvgBufferSync(source, payload, timeoutMs), timeoutMs, true,
       );
     }
@@ -473,15 +473,15 @@ export class MermanEngine {
     return buffer ? Buffer.from(svg, "utf8") : svg;
   }
 
-  #invokeDirectSvg(invoke, timeoutMs, buffer = false) {
+  #invokeDirect(invoke, timeoutMs, buffer = false, expectation = SVG_EXPECTATION) {
     let response;
     try {
       response = invoke();
     } catch (cause) {
       throw decodeWireInvocationError(cause, "Merman operation");
     }
-    return this.#decodeOperationResponse(response, SVG_EXPECTATION, {
-      includeMetadata: false, directSvgResponse: true, timeoutMs, buffer,
+    return this.#decodeOperationResponse(response, expectation, {
+      includeMetadata: false, directResponse: true, timeoutMs, buffer,
     });
   }
 
@@ -515,7 +515,7 @@ export class MermanEngine {
       const typed = tryPrepareTypedSvgOptions(requestOptions, "");
       if (typed && typed.backend === undefined) {
         prepareTypedSvg("", typed, timeoutMs);
-        return this.#invokeDirectSvg(
+        return this.#invokeDirect(
           () => handle[method](typed.diagramId, timeoutMs, typed.profile), timeoutMs, buffer,
         );
       }
@@ -525,9 +525,9 @@ export class MermanEngine {
       const payload = prepareDirectOperationOptions(prepared, timeoutMs, SVG_REQUEST_FRAME_BYTES);
       if (!handle) throw new MermanDisposedError();
       if (buffer && typeof handle.renderSvgBufferSync === "function") {
-        return this.#invokeDirectSvg(() => handle.renderSvgBufferSync(payload, timeoutMs), timeoutMs, true);
+        return this.#invokeDirect(() => handle.renderSvgBufferSync(payload, timeoutMs), timeoutMs, true);
       }
-      const svg = this.#invokeDirectSvg(() => handle.renderSvgSync(payload, timeoutMs), timeoutMs);
+      const svg = this.#invokeDirect(() => handle.renderSvgSync(payload, timeoutMs), timeoutMs);
       return buffer ? Buffer.from(svg, "utf8") : svg;
     };
     const dispose = () => {
@@ -589,7 +589,7 @@ export class MermanEngine {
   #decodeBatch(response, { items, payloads }, signal) {
     if (!Array.isArray(response)) {
       this.#decodeOperationResponse(response, SVG_EXPECTATION, {
-        includeMetadata: false, directSvgResponse: true, signal,
+        includeMetadata: false, directResponse: true, signal,
       });
     }
     if (!Array.isArray(response) || response.length !== payloads.length) {
@@ -599,7 +599,7 @@ export class MermanEngine {
       if (item.error) return { ok: false, error: item.error };
       try {
         const svg = this.#decodeOperationResponse(response[item.index], SVG_EXPECTATION, {
-          includeMetadata: false, directSvgResponse: true, signal, timeoutMs: item.timeoutMs,
+          includeMetadata: false, directResponse: true, signal, timeoutMs: item.timeoutMs,
         });
         return { ok: true, svg };
       } catch (error) {
@@ -647,6 +647,47 @@ export class MermanEngine {
       options.diagramId,
       "drawListJsonSync",
     );
+  }
+
+  async drawListBinary(source, options = {}) {
+    this.#executor.assertOpen();
+    const signal = normalizeOperationSignal(options.signal);
+    const { execute, payload, expectation, timeoutMs } = this.#binaryRequest(
+      "executeDrawListBinary", source, options, signal,
+    );
+    return this.#submitOperation((forwarded) => execute(payload, forwarded, timeoutMs), expectation, {
+      includeMetadata: false, directResponse: true, buffer: true, signal, timeoutMs,
+    });
+  }
+
+  drawListBinarySync(source, options = {}) {
+    this.#executor.assertSyncAvailable("drawListBinarySync");
+    const { execute, payload, expectation, timeoutMs } = this.#binaryRequest(
+      "executeDrawListBinarySync", source, options,
+    );
+    this.#executor.assertSyncAvailable("drawListBinarySync");
+    return this.#invokeDirect(() => execute(payload, timeoutMs), timeoutMs, true, expectation);
+  }
+
+  #binaryRequest(method, source, options, signal) {
+    const execute = this.#candidateTransport?.[method];
+    if (!this.#operationIds.has("draw-list-json") || typeof execute !== "function") {
+      throw new MermanOperationError({
+        code: 7, code_name: "MERMAN_UNSUPPORTED_OPERATION", kind: "missing-capability",
+        capability_id: "draw-list",
+        message: "This Node producer lacks binary DrawList support. Upgrade the producer or use drawListJson().",
+      });
+    }
+    if (options.diagramId !== undefined) {
+      throw new TypeError("diagramId is only supported by renderSvg() and renderSvgSync().");
+    }
+    const { timeoutMs } = options;
+    const prepared = prepareOperationRequest(
+      { operationId: "draw-list-json", source, optionsJson: encodeRequestOptions(options) },
+      { timeoutMs, directSvg: false },
+    );
+    if (signal?.aborted) throw abortError();
+    return { execute, payload: operationRequestJson(prepared, false), expectation: prepared.expectation, timeoutMs };
   }
 
   async exportThemePreset(presetId, options = {}) {
@@ -748,7 +789,7 @@ export class MermanEngine {
         execute = (forwarded) => this.#transport.execute(requestJson, forwarded, timeoutMs);
       }
       return this.#submitOperation(execute, expectation, {
-        includeMetadata, directSvgResponse: directData, signal, timeoutMs,
+        includeMetadata, directResponse: directData, signal, timeoutMs,
       });
     } catch (error) {
       return Promise.reject(error);
@@ -811,7 +852,7 @@ export class MermanEngine {
     }
     return this.#decodeOperationResponse(response, prepared.expectation, {
       includeMetadata,
-      directSvgResponse: directData || wasmSvgResponse,
+      directResponse: directData || wasmSvgResponse,
       timeoutMs,
     });
   }
@@ -827,8 +868,8 @@ export class MermanEngine {
       Boolean(sync ? this.#transport.executeDrawListSync : this.#transport.executeDrawList);
   }
 
-  #decodeOperationResponse(response, expectation, { includeMetadata, directSvgResponse, signal, timeoutMs, buffer }) {
-    if (directSvgResponse) {
+  #decodeOperationResponse(response, expectation, { includeMetadata, directResponse, signal, timeoutMs, buffer }) {
+    if (directResponse) {
       if (buffer ? Buffer.isBuffer(response) : typeof response === "string") return response;
       if (response === null || typeof response !== "object" || !Object.hasOwn(response, "errorJson")) {
         const label = expectation.operation_id === "svg" ? "SVG" : "DrawList";
@@ -838,7 +879,7 @@ export class MermanEngine {
     }
     return decodeWireResponse(response, expectation, {
       includeMetadata,
-      requireError: directSvgResponse,
+      requireError: directResponse,
       allowedCancellationReasons: invocationCancellationReasons(signal, timeoutMs),
       requireUnavailable: !this.#operationIds.has(expectation.operation_id),
       availableCapabilityIds: this.#runtimeCatalog.capabilities.capability_ids,

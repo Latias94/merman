@@ -47,6 +47,7 @@ pub(crate) fn classify_render_error_for_target(
             }
         }
         merman::RenderError::Cancelled(err) => BindingError::cancelled(err),
+        merman::RenderError::NoDiagram => super::no_diagram_error(),
         merman::RenderError::Parse(err) => crate::common::parse_error(err),
         #[cfg(any(feature = "svg-slim", feature = "ascii"))]
         merman::RenderError::Theme(err) => crate::native_theme::compile_error("theme", err),

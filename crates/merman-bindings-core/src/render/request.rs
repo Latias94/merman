@@ -553,15 +553,20 @@ impl RenderRequestPlan {
         control: OperationControl,
     ) -> Result<Vec<u8>, BindingError> {
         let request = self.draw_list_request()?;
-        match input {
-            RenderInput::Source(source) => self
-                .renderer_for(self.layout_backend)
-                .render_draw_list_binary_with(source, request, control),
-            RenderInput::Prepared(prepared) => self
-                .renderer
-                .render_prepared_draw_list_binary(prepared, request, control),
-        }
-        .map_err(|error| self.classify_failure(error, input, self.layout_backend, false))
+        // The ergonomic source helper allows missing diagrams. Prepare once with the
+        // binding's strict RenderRequest parse options and input policy instead.
+        let parsed;
+        let (renderer, prepared) = match input {
+            RenderInput::Source(source) => {
+                let renderer = self.renderer_for(self.layout_backend);
+                parsed = self.prepare_source_with(renderer, source, control.clone())?;
+                (renderer, &parsed)
+            }
+            RenderInput::Prepared(prepared) => (&self.renderer, prepared),
+        };
+        renderer
+            .render_prepared_draw_list_binary(prepared, request, control)
+            .map_err(|error| self.classify_failure(error, input, self.layout_backend, false))
     }
 
     #[cfg(feature = "draw-list")]

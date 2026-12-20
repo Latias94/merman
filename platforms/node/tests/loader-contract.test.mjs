@@ -401,6 +401,45 @@ test("the native DrawList transport forwards source, options, and controls separ
   await svgOnlyTransport.dispose();
 });
 
+test("binary producers are probed per method independently of direct SVG", async () => {
+  const signal = new AbortController().signal;
+  const bytes = Buffer.from("MDLB");
+  class Candidate {
+    execute() { assert.fail("wire"); }
+    executeSync() { assert.fail("wire"); }
+    metadataJson() {}
+    runtimeCatalogJson() { return JSON.stringify({ package_version: nodeLoaderPackageVersion() }); }
+  }
+  class NativeEngine extends Candidate {
+    async executeDrawListBinary(...args) {
+      assert.deepEqual(args, ["request", signal, 9]);
+      return bytes;
+    }
+  }
+  class WasmEngine extends Candidate {
+    executeDrawListBinarySync(...args) {
+      assert.deepEqual(args, ["request", 9]);
+      return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    }
+  }
+  const native = await wrapNativeBinding({ NativeEngine, transportIdentityJson: () => transportIdentityJson("napi") }, "{}");
+  const wasm = await loadNodeWasmTransport("{}", {
+    modulePath: "candidate:node-wasm",
+    loadModule: async () => ({ WasmEngine, transportIdentityJson: () => transportIdentityJson("wasm") }),
+  });
+  assert.equal(native.executeDrawListBinarySync, undefined);
+  assert.equal(wasm.executeDrawListBinary, undefined);
+  assert.equal(await native.executeDrawListBinary("request", signal, 9), bytes);
+  const view = wasm.executeDrawListBinarySync("request", 9);
+  assert.ok(Buffer.isBuffer(view));
+  assert.equal(view.buffer, bytes.buffer);
+  assert.deepEqual(view, bytes);
+  await native.dispose();
+  await wasm.dispose();
+  await assert.rejects(native.executeDrawListBinary("request"), MermanDisposedError);
+  assert.throws(() => wasm.executeDrawListBinarySync("request"), MermanDisposedError);
+});
+
 test("candidate version preflight accepts bounded catalog text only", async () => {
   const catalog = { package_version: nodeLoaderPackageVersion() };
   const text = JSON.stringify(catalog);

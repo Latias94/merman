@@ -537,6 +537,10 @@ fn wasm_draw_list_binary_preserves_errors_and_cancellation() {
     use merman_bindings_core::BindingEngineServices;
     let source = include_str!("../../../fixtures/bindings/draw-list-flowchart.mmd");
     for (input, options) in [
+        ("bad", "{}"),
+        ("%% only comment", "{}"),
+        ("bad", r#"{"parse":{"suppress_errors":true}}"#),
+        ("%% only comment", r#"{"parse":{"suppress_errors":true}}"#),
         ("", "{}"),
         ("flowchart LR\nA -->", "{}"),
         (source, r#"{"draw_list":{"expand_markers":"true"}}"#),
@@ -553,6 +557,7 @@ fn wasm_draw_list_binary_preserves_errors_and_cancellation() {
             execute_wasm_draw_list_binary(input, Some(options), BindingEngineServices::new())
                 .unwrap_err();
         assert_eq!(binary.status(), json.status(), "{input} {options}");
+        assert_eq!(binary.diagnostic_details(), json.diagnostic_details());
         assert_eq!(binary.capability_id(), json.capability_id());
         assert_eq!(
             binary

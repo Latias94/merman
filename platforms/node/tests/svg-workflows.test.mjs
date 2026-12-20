@@ -9,7 +9,8 @@ import { rememberInstalledWasmSvgResponse, wrapNativeBinding } from "../src/nati
 
 const require = createRequire(import.meta.url);
 const source = "---\nconfig:\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\nflowchart LR\nA[你好] -->|Notify| B[End]";
-const unsupported = "gantt\ndateFormat YYYY-MM-DD\nsection Work\nFirst :a, 2026-01-01, 1d";
+// Classic Gantt is compact-capable. An explicit hand-drawn look still needs parity.
+const unsupported = "---\nconfig:\n  look: handDrawn\n---\ngantt\ndateFormat YYYY-MM-DD\nsection Work\nFirst :a, 2026-01-01, 1d";
 const compact = { diagramId: "preview", layout: { backend: "shoal" }, svg: { profile: "compact" } };
 const compactV4 = { version: 4, layout: compact.layout, svg: { diagram_id: "preview", profile: "compact" } };
 const verifyCancelled = (error, reason) => {
@@ -50,9 +51,31 @@ for (const [candidate, bindingPath] of [
     assert.throws(() => engine.renderSvgBufferSync(source, { timeoutMs: 0 }), (error) => verifyCancelled(error, "deadline_exceeded"));
     assert.throws(() => engine.renderSvgSync(unsupported, compact), { code: "MERMAN_UNSUPPORTED_OPERATION" });
 
+    for (const input of ["bad", "%% only comment"]) {
+      for (const suppress of [false, true]) {
+        const options = suppress ? { optionsJson: JSON.stringify({ parse: { suppress_errors: true } }) } : {};
+        const check = (error) => {
+          assert.ok(error instanceof MermanOperationError);
+          assert.equal(error.code, suppress ? "MERMAN_NO_DIAGRAM" : "MERMAN_PARSE_ERROR");
+          if (!suppress) assert.equal(error.diagnosticDetails.code, "merman.parse.no_diagram_detected");
+          return true;
+        };
+        assert.throws(() => engine.drawListJsonSync(input, options), check);
+        assert.throws(() => engine.drawListBinarySync(input, options), check);
+        await assert.rejects(engine.drawListJson(input, options), check);
+        await assert.rejects(engine.drawListBinary(input, options), check);
+      }
+    }
+    const aborted = { signal: AbortSignal.abort(), optionsJson: "{" };
+    await assert.rejects(engine.drawListJson(source, aborted), { name: "AbortError" });
+    await assert.rejects(engine.drawListBinary(source, aborted), { name: "AbortError" });
+
     if (candidate === "napi") {
       const native = new binding.NativeEngine("{}");
       context.after(() => native.dispose());
+      for (const method of ["execute", "executeDrawListBinary"]) {
+        assert.throws(() => native[method](String.fromCharCode(55296), {}), /Value is not an AbortSignal/);
+      }
       assert.throws(() => native.executeSvgTypedSync(source, "\udc00"), /isolated UTF-16 surrogate/);
       assert.throws(() => native.executeSvgTypedSync(source, undefined, -1), /timeoutMs must be an integer/);
       assert.deepEqual(native.executeSvgBufferTypedSync(source, "preview", undefined, "shoal", "compact"), Buffer.from(rendered));

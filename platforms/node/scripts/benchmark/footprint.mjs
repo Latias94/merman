@@ -16,6 +16,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
+  assembleDrawListDecoder,
   assembleNativePackages,
   projectLegalMaterial,
 } from "../assemble-packages.mjs";
@@ -71,6 +72,7 @@ export function stageWasmPackage(temporaryRoot, artifact) {
   mkdirSync(path.join(packageRoot, "artifact"), { recursive: true });
   cpSync(path.dirname(artifact), path.join(packageRoot, "artifact"), { recursive: true });
   cpSync(path.join(nodeRoot, "src"), path.join(packageRoot, "src"), { recursive: true });
+  assembleDrawListDecoder(path.join(packageRoot, "src"));
   // wasm-pack writes a wildcard .gitignore for its output directory. npm applies nested ignore
   // files while packing, so retaining it would silently remove the candidate loader and WASM.
   rmSync(path.join(packageRoot, "artifact", ".gitignore"), { force: true });
@@ -110,6 +112,7 @@ export function stageWasmPackage(temporaryRoot, artifact) {
       'import { loadNodeWasmTransport } from "./src/candidates/wasm.mjs";',
       'import { rememberInstalledWasmSvgResponse } from "./src/native-loader.mjs";',
       'const modulePath = new URL("./artifact/merman_node.js", import.meta.url).href;',
+      'export * from "./src/draw-list-binary.mjs";',
       "export { MermanEngine };",
       "export function createNodeEngine(options) {",
       "  return createEngineWithTransport(options, {",
@@ -135,7 +138,7 @@ export function stageWasmPackage(temporaryRoot, artifact) {
       "",
     ].join("\n"),
   );
-  cpSync(path.join(nodeRoot, "src", "index.d.ts"), path.join(packageRoot, "index.d.ts"));
+  writeFileSync(path.join(packageRoot, "index.d.ts"), 'export * from "./src/index.js";\n');
   projectLegalMaterial(packageRoot);
   return packageRoot;
 }

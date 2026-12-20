@@ -61,6 +61,7 @@ async function main() {
       error.cancellationDetails?.reason === "deadline_exceeded" &&
       error.cancellationDetails?.phase === "admission",
     );
+    await runDrawListSmoke(module, engine);
     const theme = await runThemeAuthoringSmoke(module, engine);
     const iconRegistry = await runIconRegistrySmoke(module);
     await runMathSmoke(module, engine);
@@ -81,6 +82,42 @@ async function main() {
     );
   } finally {
     await engine.dispose();
+  }
+}
+
+async function runDrawListSmoke(module, engine) {
+  const source = "---\nconfig:\n  look: classic\n  theme: default\n---\nsequenceDiagram\nA->>B: 你好 🌍";
+  const options = { options: { draw_list: { expand_markers: true } } };
+  const expected = JSON.parse(engine.drawListJsonSync(source, options));
+  const bytes = engine.drawListBinarySync(source, options);
+  assert.ok(Buffer.isBuffer(bytes));
+  assert.deepEqual(await engine.drawListBinary(source, options), bytes);
+  const view = module.openDrawList(bytes);
+  assert.deepEqual(view.toObject(), expected);
+  assert.equal(view.data.buffer, bytes.buffer);
+  let commands = 0;
+  view.forEachGroup((group) => view.forEachItem(group, (item) => {
+    view.forEachPathCommand(item, () => { commands++; });
+  }));
+  assert.ok(commands > 0);
+  assert.equal(commands, expected.groups.flatMap((group) => group.items).reduce(
+    (sum, item) => sum + ((item.path ?? item).commands?.length ?? 0), 0,
+  ));
+  const aborted = AbortSignal.abort();
+  await assert.rejects(engine.drawListBinary(source, { signal: aborted }), { name: "AbortError" });
+  assert.throws(() => view.readDrawing({ maxMaterializedBytes: 0 }), /materialization budget/);
+  const deadline = (error) => error instanceof module.MermanOperationError &&
+    error.cancellationDetails?.reason === "deadline_exceeded";
+  assert.throws(() => engine.drawListBinarySync(source, { timeoutMs: 0 }), deadline);
+  await assert.rejects(engine.drawListBinary(source, { timeoutMs: 0 }), deadline);
+  const limited = await module.createNodeEngine({
+    bindingOptions: { resources: { limits: { max_layout_json_bytes: 1 } } },
+  });
+  try {
+    await assert.rejects(limited.drawListBinary(source, options), (error) =>
+      error instanceof module.MermanOperationError && error.resourceDetails?.max === 1);
+  } finally {
+    await limited.dispose();
   }
 }
 

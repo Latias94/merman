@@ -1,5 +1,7 @@
 /// <reference lib="esnext.disposable" />
 
+export * from "./draw-list-binary.mjs";
+
 export type MermanResourceProfile =
   | "interactive"
   | "constrained"
@@ -448,9 +450,11 @@ export interface RenderSvgOptions {
 type DiagramOperationOptions = Omit<RenderSvgOptions, "diagramId" | "svg" | "layout"> & { diagramId?: never };
 
 /** A Node Buffer. Uses a structural fallback when Node ambient types are not installed. */
-export type MermanSvgBuffer = typeof globalThis extends {
+export type MermanBuffer = typeof globalThis extends {
   Buffer: { from(value: string): infer NodeBuffer };
 } ? NodeBuffer : Uint8Array & { toString(encoding?: string, start?: number, end?: number): string };
+
+export type MermanSvgBuffer = MermanBuffer;
 
 /** Layout settings that can change after parsing. */
 export type PreparedLayoutOptions = Omit<NonNullable<MermanBindingOptions["layout"]>, "backend"> & { backend?: never };
@@ -682,10 +686,13 @@ export declare class MermanEngine {
     source: string,
     options?: Omit<DiagramOperationOptions, "signal">,
   ): string;
-  /** Emits DrawList v1 JSON asynchronously for admitted compact diagrams (`flowchart`, `sequence`, `class`, `state`, `er`). */
+  /** Emits DrawList v1 JSON asynchronously for admitted compact diagrams. */
   drawListJson(source: string, options?: DiagramOperationOptions): Promise<string>;
-  /** Emits DrawList v1 JSON synchronously for admitted compact diagrams (`flowchart`, `sequence`, `class`, `state`, `er`). */
+  /** Emits DrawList v1 JSON synchronously for admitted compact diagrams. */
   drawListJsonSync(source: string, options?: Omit<DiagramOperationOptions, "signal">): string;
+  /** Returns DrawListBin v1 in a Node Buffer for openDrawList(). */
+  drawListBinary(source: string, options?: DiagramOperationOptions): Promise<MermanBuffer>;
+  drawListBinarySync(source: string, options?: Omit<DiagramOperationOptions, "signal">): MermanBuffer;
   /** Returns the compiled Theme v2 built-in preset and family capability catalog. */
   themeCatalog(): ThemeCatalog;
   /** Exports the editable v2 document, including every declared appearance. */

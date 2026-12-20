@@ -1527,6 +1527,11 @@ def _classify_path(path: str) -> _PathDecision:
     for prefix, configured_owners in _GENERATED_CONTRACT_PREFIX_RULES:
         if path.startswith(prefix):
             return _PathDecision(configured_owners, f"generated binding contract changed: {path}")
+    if path == "platforms/web/src/draw-list-binary.ts":
+        return _PathDecision(
+            frozenset({"hygiene", "node", "npm", "web"}),
+            f"shared DrawList decoder changed: {path}",
+        )
     if path.startswith(("platforms/web/", "playground/")):
         return _PathDecision(frozenset({"hygiene", "npm", "web"}), f"web owner changed: {path}")
     if path.startswith("platforms/node/"):

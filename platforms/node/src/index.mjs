@@ -5,6 +5,7 @@ import {
 } from "./engine.mjs";
 
 export { MermanEngine };
+export * from "./draw-list-binary.mjs";
 
 export function createNodeEngine(options) {
   return createEngineWithTransport(options, {

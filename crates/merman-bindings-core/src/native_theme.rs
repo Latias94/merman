@@ -260,8 +260,13 @@ impl crate::ValidatedArtifactContract {
             .checkpoint_at(crate::OperationPhase::Admission)
             .map_err(BindingError::cancelled)?;
         let admitted = self.admit_operation(operation)?;
-        let output =
-            engine.execute_admitted_output(admitted, request.source(), None, control, true)?;
+        let output = engine.execute_admitted_output(
+            admitted,
+            request.source(),
+            None,
+            control,
+            crate::operation::RenderOutputMode::WithMetadata,
+        )?;
         crate::operation::operation_result(operation, engine.runtime_policy_id(), output)
     }
 }

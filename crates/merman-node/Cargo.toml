@@ -10,6 +10,8 @@ description = "Native transport implementation and comparison harnesses for @mer
 [lib]
 name = "merman_node"
 crate-type = ["cdylib", "rlib"]
+# Host tests only use the test harness. A standalone WASM library requires wasm32.
+doctest = false
 
 [package.metadata.wasm-pack.profile.release]
 # Keep the default -O pipeline and limit combined function size during inlining.

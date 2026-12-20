@@ -15,6 +15,7 @@ const requireFromPackage = createRequire(import.meta.url);
 const localLayout = nodeLoaderLocalLayout("@mermanjs/node-wasm");
 
 export { MermanEngine };
+export * from "./draw-list-binary.mjs";
 
 export function createNodeEngine(options) {
   return createEngineWithTransport(options, {

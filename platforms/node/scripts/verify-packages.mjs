@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { nodePackageLocalLayout } from "../src/transport-contract.mjs";
+import { drawListDecoderFiles } from "./assemble-packages.mjs";
 import { readLocalLayoutFlag } from "./local-layout.mjs";
 import {
   inspectPackageManifests,
@@ -84,6 +85,15 @@ function verifyPackage(packageRoot, packageName, role, localLayout) {
   assertSuccessfulNpmSpawn(result, `npm pack for ${packageName}`);
   const output = npmPackRecord(result.stdout, packageName, { allowNpm11: true });
   verifyPackedFileOwnership({ packageName, role, files: output.files ?? [] });
+  if (role !== "platform") {
+    for (const [name, text] of drawListDecoderFiles()) {
+      const file = `dist/${name}`;
+      if (!output.files.some((item) => item.path === file || item.path === "package/" + file) ||
+          readFileSync(path.join(packageRoot, file), "utf8") !== text) {
+        throw new Error(`${packageName} has a missing or stale ${file}`);
+      }
+    }
+  }
   return output;
 }
 

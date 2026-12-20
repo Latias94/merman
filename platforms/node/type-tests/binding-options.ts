@@ -1,4 +1,10 @@
-import type { MermanBindingOptions, MermanEngine, MermanOperationRequest } from "../src/index.js";
+import {
+  openDrawList,
+  type MermanBindingOptions,
+  type MermanBuffer,
+  type MermanEngine,
+  type MermanOperationRequest,
+} from "../src/index.js";
 
 declare const engine: MermanEngine;
 const source = "flowchart TD\nA --> B";
@@ -28,6 +34,20 @@ engine.executeOperation(drawListRequest);
 engine.executeOperationSync(drawListRequest);
 engine.drawListJson(source, { options: drawListRequest.options });
 engine.drawListJsonSync(source, { optionsJson: '{"draw_list":{"expand_markers":true}}' });
+const bytes: MermanBuffer = engine.drawListBinarySync(source, { options: drawListRequest.options });
+const pending: Promise<MermanBuffer> = engine.drawListBinary(source, { timeoutMs: 20 });
+const view = openDrawList(bytes);
+for (const group of view.readDrawing().groups) {
+  for (const item of group.items) {
+    if (item.kind === "path") {
+      view.forEachPathCommand(item.commands.item, (opcode, flags, offset, arity) => {
+        if (arity) view.data.getFloat64(offset, true);
+      });
+      // @ts-expect-error A path has no text runs.
+      item.runs;
+    }
+  }
+}
 // @ts-expect-error Marker expansion takes a boolean.
 engine.executeOperation({ operationId: "draw-list-json", source, options: { draw_list: { expand_markers: "true" } } });
 engine[Symbol.dispose]();

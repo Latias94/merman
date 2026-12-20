@@ -13,7 +13,11 @@ compile_error!("select exactly one Node transport candidate");
 #[cfg(all(feature = "transport-napi", target_arch = "wasm32"))]
 compile_error!("the napi candidate cannot target wasm32");
 
-#[cfg(all(feature = "transport-wasm", not(target_arch = "wasm32")))]
+// Host unit tests exercise the wire path without calling JS imports.
+#[cfg(all(
+    feature = "transport-wasm",
+    not(any(target_arch = "wasm32", test, clippy))
+))]
 compile_error!("the Node-targeted WASM candidate must target wasm32");
 
 // A workspace build without a transport has no Node artifact to validate.

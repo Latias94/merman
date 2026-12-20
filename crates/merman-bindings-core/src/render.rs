@@ -6,20 +6,7 @@ use crate::common::{BindingError, BindingOptions, source_text};
 use crate::svg_options::{SvgOutputProfileSelection, SvgOverrides, ValidatedSvgOverrides};
 use request::RenderRequestPlan;
 
-/// Binary projection is available only to dedicated data-only entry points.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RenderOutputMode {
-    Data,
-    WithMetadata,
-    #[cfg(feature = "draw-list")]
-    DrawListBinary,
-}
-
-impl RenderOutputMode {
-    pub(crate) fn metadata(self) -> bool {
-        self == Self::WithMetadata
-    }
-}
+pub(crate) use crate::operation::RenderOutputMode;
 
 #[cfg(test)]
 thread_local! {
@@ -1679,6 +1666,45 @@ Missing ref: id2,after missing,1d
                     }),
                 "{family}: {label}"
             );
+        }
+    }
+
+    #[cfg(feature = "draw-list")]
+    #[test]
+    fn draw_list_binary_preserves_missing_diagram_diagnostics() {
+        let engine = crate::BindingEngine::new(b"").unwrap();
+        for source in [b"bad".as_slice(), b"%% only comment"] {
+            for (options, status) in [
+                (b"".as_slice(), BindingStatus::ParseError),
+                (
+                    br#"{"parse":{"suppress_errors":true}}"#,
+                    BindingStatus::NoDiagram,
+                ),
+            ] {
+                let expected = draw_list_json(source, options).unwrap_err();
+                assert_eq!(expected.status(), status);
+                if status == BindingStatus::ParseError {
+                    assert_eq!(
+                        expected.diagnostic_details().unwrap().code,
+                        "merman.parse.no_diagram_detected"
+                    );
+                }
+                for result in [
+                    draw_list_binary(source, options),
+                    engine.draw_list_binary_with_options(
+                        source,
+                        options,
+                        crate::OperationControl::new(),
+                    ),
+                    engine.execute_session_draw_list_binary(
+                        source,
+                        options,
+                        crate::OperationControl::new(),
+                    ),
+                ] {
+                    assert_eq!(result.unwrap_err(), expected);
+                }
+            }
         }
     }
 
