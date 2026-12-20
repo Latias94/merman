@@ -204,11 +204,20 @@ fn expand_parallel_fan(
         .checked_add(3 * (usize::from(start.is_some()) + usize::from(finish.is_some())))
         .ok_or(WorkError::ArithmeticOverflow)?;
     work.charge(capacity)?;
-    let mut path = reserved(capacity)?;
-    path.extend(start.into_iter().flatten());
-    path.extend_from_slice(body);
-    path.extend(finish.into_iter().flatten());
-    *points = path;
+    let body_len = body.len();
+    let offset = if start.is_some() { 3 } else { 0 };
+    if capacity > points.len() {
+        points
+            .try_reserve_exact(capacity - points.len())
+            .map_err(|_| LayoutError::AllocationLimit)?;
+        points.resize(capacity, points[0]);
+    }
+    points.copy_within(cuts[0]..cuts[1], offset);
+    points.truncate(offset + body_len);
+    if let Some(start) = start {
+        points[..3].copy_from_slice(&start);
+    }
+    points.extend(finish.into_iter().flatten());
     Ok(())
 }
 
@@ -310,7 +319,14 @@ pub(super) fn emit_routes(
             }
         }
         work.charge(capacity)?;
-        let mut points = reserved(capacity)?;
+        let fans = ranked.parallel_fans.get(edge).copied().unwrap_or_default();
+        // Each terminal fan can replace one contact with three knots.
+        let extra = 2 * fans.iter().flatten().count();
+        let mut points = reserved(
+            capacity
+                .checked_add(extra)
+                .ok_or(WorkError::ArithmeticOverflow)?,
+        )?;
         let (source_x, target_x) = if direct {
             let (s, t) = if reversed {
                 (spec.target_port, spec.source_port)
@@ -456,8 +472,7 @@ pub(super) fn emit_routes(
             side_start.map_or(Side::Bottom, |port| port.side),
             side_end.map_or(Side::Top, |port| port.side),
         );
-        let fans = ranked.parallel_fans.get(edge).copied().unwrap_or_default();
-        let has_fan = fans.iter().any(Option::is_some);
+        let has_fan = extra != 0;
         if has_fan {
             expand_parallel_fan(
                 &mut points,

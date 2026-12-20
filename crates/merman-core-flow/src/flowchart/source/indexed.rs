@@ -90,8 +90,8 @@ pub fn parse_indexed_flowchart_with_policy_checked(
 > {
     control.checkpoint()?;
     let mut lexer = Lexer::new(&source).with_control(control);
-    let statements = match parse_into::<_, RenderSink<_>>(
-        lexer.borrowed_events(),
+    let statements = match parse_into::<_, _, RenderSink<_>>(
+        lexer.scanned_events(),
         control,
         max_edges,
         source.len(),
@@ -121,6 +121,32 @@ pub fn parse_indexed_flowchart_with_policy_checked(
 }
 
 const INDEX_CAPACITY_ERROR: &str = "Flowchart exceeds the indexed graph address range";
+
+#[cfg(all(test, feature = "diagram-flowchart"))]
+#[test]
+fn indexed_labels_and_shadowed_occurrences_match_owned_replay() {
+    let config = MermaidConfig::empty_object();
+    let control = OperationControl::new();
+    for source in [
+        "flowchart TD\nA[ plain ] --> B(\"round\")\nA[\"joined \"tail] --> B[updated]",
+        "flowchart TD\nL_A_B_C_0[before]\nA_B --> C\nA --> B_C\nL_A_B_C_0[after] --> D",
+        "flowchart TD\nA[first] e@--> B\ne[shadowed] --> A[second]\nA e@--> B",
+    ] {
+        let expected = super::tests::parse_ast(source)
+            .into_model("flowchart-v2", &config, None, None, &control)
+            .unwrap()
+            .unwrap();
+        let (indexed, _) =
+            parse_indexed_flowchart(source.into(), "flowchart-v2", &config, 500, &control)
+                .unwrap()
+                .unwrap();
+        assert_eq!(
+            serde_json::to_value(indexed.to_flowchart_model()).unwrap(),
+            serde_json::to_value(expected).unwrap(),
+            "{source}"
+        );
+    }
+}
 
 fn ordinal(index: usize) -> u32 {
     u32::try_from(index).expect("indexed projection admitted the ordinal domain")
@@ -485,8 +511,7 @@ impl IndexedText<'_> {
     ) -> OperationControlResult<IndexedFlowNode> {
         let id = self.capture(&node.id);
         let raw = node.label.as_deref().unwrap_or(&node.id);
-        let authored = authored_text(self.source, raw, node.label_span);
-        let (label, label_sources) = if let Some(plain) = unchanged_label(authored, config) {
+        let (label, label_sources) = if let Some(plain) = unchanged_label(raw, config) {
             (
                 Some(
                     if node.label.is_none() && strip_label_quotes(plain) == raw {
@@ -499,7 +524,7 @@ impl IndexedText<'_> {
             )
         } else {
             let projection = project_node_label(node, config, preserve_svg_text, self.control)?;
-            self.label(projection, strip_label_quotes(authored))
+            self.label(projection, strip_label_quotes(raw))
         };
         let href = self.optional(node.link.as_deref());
         let target = self.optional(node.link_target.as_deref());
@@ -524,7 +549,11 @@ impl IndexedText<'_> {
             label,
             label_type: Some(flow_kind(&node.label_type)),
             layout_shape: Some(layout_shape),
-            shape: self.optional(node.shape.as_deref()),
+            shape: match node.shape.as_deref() {
+                Some("square") => Some(self.static_text("square")),
+                Some("round") => Some(self.static_text("round")),
+                shape => self.optional(shape),
+            },
             icon: self.optional(node.icon.as_deref()),
             form: self.optional(node.form.as_deref()),
             pos: self.optional(node.pos.as_deref()),

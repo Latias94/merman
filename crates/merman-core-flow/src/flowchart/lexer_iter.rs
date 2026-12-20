@@ -1,5 +1,5 @@
-use super::tokens::FlowchartLexicalEvent;
-use super::{LexError, Lexer, Tok};
+use super::tokens::{FlowchartLexicalEvent, ScannedEvent, ScannedTok as Tok};
+use super::{LexError, Lexer};
 
 impl<'input> Iterator for Lexer<'input> {
     type Item = FlowchartLexicalEvent;
@@ -15,10 +15,17 @@ impl<'input> Lexer<'input> {
     pub fn borrowed_events(
         &mut self,
     ) -> impl Iterator<Item = FlowchartLexicalEvent<&'input str>> + '_ {
+        self.scanned_events().map(|item| {
+            item.map(|(start, token, end)| (start, token.map_text(std::convert::identity), end))
+        })
+    }
+
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
+    pub(super) fn scanned_events(&mut self) -> impl Iterator<Item = ScannedEvent<'input>> + '_ {
         std::iter::from_fn(|| self.next_borrowed())
     }
 
-    fn next_borrowed(&mut self) -> Option<FlowchartLexicalEvent<&'input str>> {
+    fn next_borrowed(&mut self) -> Option<ScannedEvent<'input>> {
         let item = self.next_token();
         self.after_vertex = matches!(
             &item,
@@ -35,7 +42,7 @@ impl<'input> Lexer<'input> {
         }
         item
     }
-    fn next_token(&mut self) -> Option<FlowchartLexicalEvent<&'input str>> {
+    fn next_token(&mut self) -> Option<ScannedEvent<'input>> {
         if let Some(tok) = self.pending.pop_front() {
             return Some(tok);
         }
@@ -197,6 +204,7 @@ impl<'input> Lexer<'input> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Tok;
     use super::*;
 
     #[test]

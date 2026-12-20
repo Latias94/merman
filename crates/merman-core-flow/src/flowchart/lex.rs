@@ -1,22 +1,20 @@
 #[cfg(feature = "editor-facts")]
 use super::ast::FlowchartClickEditorEvidence;
 use super::{
-    ClassAssignStmt, ClassDefStmt, ClickAction, ClickStmt, LabeledText, LexError, LinkStylePos,
-    LinkStyleStmt, StyleStmt, TitleKind,
+    ClassAssignStmt, ClassDefStmt, ClickAction, ClickStmt, LexError, LinkStylePos, LinkStyleStmt,
+    StyleStmt, TitleKind,
 };
 use merman_model::{SourceSpan, text::is_ecmascript_whitespace};
 
-pub(super) fn parse_node_label_text_for_shape(
+use super::tokens::LabeledText;
+use std::borrow::Cow;
+
+pub(super) fn parse_node_label_text_for_shape<'a>(
     shape: &str,
-    raw: &str,
-) -> std::result::Result<LabeledText, LexError> {
-    let parsed = parse_node_label_text(raw)?;
-    let unquoted = if raw.starts_with('"') {
-        let (_, _, quoted_len) = super::text::parse_quoted_prefix(raw)?;
-        &raw[quoted_len..]
-    } else {
-        raw
-    };
+    raw: &'a str,
+) -> Result<LabeledText<Cow<'a, str>>, LexError> {
+    let (head, tail, kind) = split_label_text(raw)?;
+    let unquoted = if raw.starts_with('"') { tail } else { raw };
     if !unquoted.is_empty() {
         match shape {
             // flow.jison `<ellipseText>` matches one char at a time, so `<*>\s*\~\~[\~]+\s*`
@@ -42,31 +40,49 @@ pub(super) fn parse_node_label_text_for_shape(
             _ => {}
         }
     }
-    Ok(parsed)
+    Ok(join_label(raw, head, tail, kind))
 }
 
-pub(super) fn parse_node_label_text(raw: &str) -> std::result::Result<LabeledText, LexError> {
+pub(super) fn parse_node_label_text(raw: &str) -> Result<LabeledText, LexError> {
+    let (head, tail, kind) = split_label_text(raw)?;
+    Ok(join_label(raw, head, tail, kind).map_text(Cow::into_owned))
+}
+
+fn join_label<'a>(
+    raw: &str,
+    head: &'a str,
+    tail: &'a str,
+    kind: TitleKind,
+) -> LabeledText<Cow<'a, str>> {
     let trim = super::text::trim_flowdb_label_text;
     let span = |slice| super::text::borrowed_span(raw, slice);
-    let (head, tail, kind) = split_label_text(raw)?;
-    let text = if tail.is_empty() {
-        trim(head).to_string()
+    let trimmed_head = trim(head);
+    let trimmed_tail = trim(tail);
+    let text = if trimmed_tail.is_empty() {
+        Cow::Borrowed(trimmed_head)
+    } else if trimmed_head.is_empty() {
+        Cow::Borrowed(trimmed_tail)
     } else {
-        trim(&format!("{head}{tail}")).to_string()
+        let left = head.trim_start_matches(super::is_ecmascript_trim_char);
+        let right = tail.trim_end_matches(super::is_ecmascript_trim_char);
+        let mut joined = String::with_capacity(left.len() + right.len());
+        joined.push_str(left);
+        joined.push_str(right);
+        Cow::Owned(joined)
     };
     // With a TEXT tail, the selection spans the closing string delimiter between the two pieces.
-    let (head, tail) = (trim(head), trim(tail));
+    let (head, tail) = (trimmed_head, trimmed_tail);
     let selection = match (head.is_empty(), tail.is_empty()) {
         (_, true) => span(head),
         (true, false) => span(tail),
         (false, false) => SourceSpan::new(span(head).start, span(tail).end),
     };
-    Ok(LabeledText {
+    LabeledText {
         text,
         selection: Some(selection),
         kind,
         span: None,
-    })
+    }
 }
 
 fn split_label_text(raw: &str) -> Result<(&str, &str, TitleKind), LexError> {

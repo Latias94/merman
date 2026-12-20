@@ -2,49 +2,85 @@ use super::{ClassAssignStmt, ClassDefStmt, ClickStmt, LinkStyleStmt, StyleStmt};
 use merman_model::SourceSpan;
 use merman_model::families::flowchart::{FlowEdgeMarker, FlowEdgeStroke, FlowEdgeVisibility};
 
-pub(super) type Lexeme<Text> = (usize, Tok<Text>, usize);
-pub type FlowchartLexicalEvent<Text = String> = Result<Lexeme<Text>, LexError>;
+pub type FlowchartLexicalEvent<Text = String> = Result<(usize, Tok<Text>, usize), LexError>;
+pub(super) type Lexeme<Text, Label> = (usize, ScannedTok<Text, Label>, usize);
+pub(super) type ScannedLexeme<'a> = Lexeme<&'a str, std::borrow::Cow<'a, str>>;
+pub(super) type ScannedEvent<'a> = Result<ScannedLexeme<'a>, LexError>;
 
-#[derive(Debug, Clone)]
-#[cfg_attr(
-    not(any(feature = "lean-flowchart", feature = "diagram-swimlane")),
-    allow(
-        dead_code,
-        reason = "Agentflow shares presentation lexing but does not consume Flowchart grammar and recovery payloads."
-    )
-)]
-pub enum Tok<Text = String> {
-    KwGraph,
-    KwFlowchart,
-    KwFlowchartElk,
-    KwSwimlane,
-    KwSubgraph,
-    KwEnd,
-
-    Sep,
-    AccessibilityValue(String),
-    Amp,
-    StyleSep,
-    NodeLabel(NodeLabelToken),
-
-    Direction(String),
-    DirectionStmt(DirectionStatementToken),
-    Id(Text),
-    Arrow(ArrowToken<Text>),
-    EdgeLabel(LabeledText),
-    SubgraphHeader(SubgraphHeader),
-
-    StyleStmt(StyleStmt),
-    ClassDefStmt(ClassDefStmt),
-    ClassAssignStmt(ClassAssignStmt),
-    ClickStmt(ClickStmt),
-    LinkStyleStmt(LinkStyleStmt),
-
-    EdgeId(Text),
-    ShapeData(String),
+// Keep the public enum constructible from Text alone. Only the internal
+// scanner and grammar vary the storage of plain node labels.
+macro_rules! token_enum {
+    ($vis:vis enum $name:ident<$text:ident $(, $label:ident)?>) => {
+        #[derive(Debug, Clone)]
+        #[cfg_attr(
+            not(any(feature = "lean-flowchart", feature = "diagram-swimlane")),
+            allow(dead_code, reason = "Agentflow consumes only presentation tokens.")
+        )]
+        $vis enum $name<$text = String $(, $label = String)?> {
+            KwGraph,
+            KwFlowchart,
+            KwFlowchartElk,
+            KwSwimlane,
+            KwSubgraph,
+            KwEnd,
+            Sep,
+            AccessibilityValue(String),
+            Amp,
+            StyleSep,
+            NodeLabel(NodeLabelToken $(<$label>)?),
+            Direction(String),
+            DirectionStmt(DirectionStatementToken),
+            Id($text),
+            Arrow(ArrowToken<$text>),
+            EdgeLabel(LabeledText),
+            SubgraphHeader(SubgraphHeader),
+            StyleStmt(StyleStmt),
+            ClassDefStmt(ClassDefStmt),
+            ClassAssignStmt(ClassAssignStmt),
+            ClickStmt(ClickStmt),
+            LinkStyleStmt(LinkStyleStmt),
+            EdgeId($text),
+            ShapeData(String),
+        }
+    };
 }
 
-impl<Text> Tok<Text> {
+token_enum!(pub enum Tok<Text>);
+token_enum!(pub(super) enum ScannedTok<Text, Label>);
+
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
+impl<Text> From<Tok<Text>> for ScannedTok<Text, String> {
+    fn from(token: Tok<Text>) -> Self {
+        match token {
+            Tok::KwGraph => Self::KwGraph,
+            Tok::KwFlowchart => Self::KwFlowchart,
+            Tok::KwFlowchartElk => Self::KwFlowchartElk,
+            Tok::KwSwimlane => Self::KwSwimlane,
+            Tok::KwSubgraph => Self::KwSubgraph,
+            Tok::KwEnd => Self::KwEnd,
+            Tok::Sep => Self::Sep,
+            Tok::AccessibilityValue(value) => Self::AccessibilityValue(value),
+            Tok::Amp => Self::Amp,
+            Tok::StyleSep => Self::StyleSep,
+            Tok::NodeLabel(label) => Self::NodeLabel(label),
+            Tok::Direction(direction) => Self::Direction(direction),
+            Tok::DirectionStmt(direction) => Self::DirectionStmt(direction),
+            Tok::Id(id) => Self::Id(id),
+            Tok::Arrow(arrow) => Self::Arrow(arrow),
+            Tok::EdgeLabel(label) => Self::EdgeLabel(label),
+            Tok::SubgraphHeader(header) => Self::SubgraphHeader(header),
+            Tok::StyleStmt(style) => Self::StyleStmt(style),
+            Tok::ClassDefStmt(class) => Self::ClassDefStmt(class),
+            Tok::ClassAssignStmt(class) => Self::ClassAssignStmt(class),
+            Tok::ClickStmt(click) => Self::ClickStmt(click),
+            Tok::LinkStyleStmt(style) => Self::LinkStyleStmt(style),
+            Tok::EdgeId(id) => Self::EdgeId(id),
+            Tok::ShapeData(data) => Self::ShapeData(data),
+        }
+    }
+}
+
+impl<Text> ScannedTok<Text, std::borrow::Cow<'_, str>> {
     pub(super) fn map_text<Mapped>(self, map: impl FnOnce(Text) -> Mapped) -> Tok<Mapped> {
         match self {
             Self::KwGraph => Tok::KwGraph,
@@ -57,7 +93,14 @@ impl<Text> Tok<Text> {
             Self::AccessibilityValue(value) => Tok::AccessibilityValue(value),
             Self::Amp => Tok::Amp,
             Self::StyleSep => Tok::StyleSep,
-            Self::NodeLabel(label) => Tok::NodeLabel(label),
+            Self::NodeLabel(label) => Tok::NodeLabel(NodeLabelToken {
+                shape: label.shape.into_owned(),
+                text: label.text.map_text(std::borrow::Cow::into_owned),
+                #[cfg(feature = "editor-facts")]
+                trigger_span: label.trigger_span,
+                #[cfg(any(test, feature = "editor-facts"))]
+                recovery_error: label.recovery_error,
+            }),
             Self::Direction(direction) => Tok::Direction(direction),
             Self::DirectionStmt(direction) => Tok::DirectionStmt(direction),
             Self::Id(id) => Tok::Id(map(id)),
@@ -99,9 +142,9 @@ pub struct ArrowToken<Text = String> {
         reason = "Agentflow shares presentation lexing but does not consume Flowchart grammar and recovery payloads."
     )
 )]
-pub struct NodeLabelToken {
-    pub shape: String,
-    pub text: LabeledText,
+pub struct NodeLabelToken<Label = String> {
+    pub shape: Label,
+    pub text: LabeledText<Label>,
     #[cfg(feature = "editor-facts")]
     pub trigger_span: Option<SourceSpan>,
     /// Strict parser error represented by this editor-recovery token.
@@ -224,11 +267,22 @@ pub enum TitleKind {
 }
 
 #[derive(Debug, Clone)]
-pub struct LabeledText {
-    pub text: String,
+pub struct LabeledText<Label = String> {
+    pub text: Label,
     pub kind: TitleKind,
     pub span: Option<SourceSpan>,
     pub selection: Option<SourceSpan>,
+}
+
+impl<Label> LabeledText<Label> {
+    pub(super) fn map_text<T>(self, map: impl FnOnce(Label) -> T) -> LabeledText<T> {
+        LabeledText {
+            text: map(self.text),
+            kind: self.kind,
+            span: self.span,
+            selection: self.selection,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -15,6 +15,9 @@ enum EndpointKey<'ast> {
 
 pub(super) struct FlowchartBuildState<'ast> {
     pub(super) nodes: Vec<Node<'ast>>,
+    // Both passes visit vertices in source order, before activating the next
+    // edge segment. None records a call shadowed at this exact prefix.
+    pub(super) occurrence_slots: Vec<Option<usize>>,
     pub(super) node_index: HashMap<&'ast str, usize>,
     pub(super) edges: Vec<Edge<'ast>>,
     pub(super) shared_edge_labels: Vec<(usize, usize)>,
@@ -29,6 +32,7 @@ impl<'ast> FlowchartBuildState<'ast> {
     pub(super) fn new(subgraph_ids: HashSet<String>) -> Self {
         Self {
             nodes: Vec::new(),
+            occurrence_slots: Vec::new(),
             node_index: HashMap::new(),
             edges: Vec::new(),
             shared_edge_labels: Vec::new(),
@@ -51,6 +55,7 @@ impl<'ast> FlowchartBuildState<'ast> {
         // beyond the source, so reserve their lookup tables from the smaller count.
         let occurrences = arena.occurrences.len();
         let edge_hint = arena.edge_count.min(occurrences);
+        let _ = self.occurrence_slots.try_reserve(occurrences);
         let _ = self.nodes.try_reserve(occurrences.div_ceil(2));
         let _ = self.node_index.try_reserve(occurrences.div_ceil(2));
         if self.index_edge_names {
@@ -109,13 +114,8 @@ impl<'ast> FlowchartBuildState<'ast> {
                 }
                 Stmt::Node(index) => {
                     let id = arena.node(*index).id.as_ref();
-                    if self
-                        .first_edge_indices
-                        .contains_key(&EdgeName::Authored(id))
-                    {
-                        continue;
-                    }
-                    self.reserve_node(id, FlowNodeProvenance::Authored);
+                    let slot = self.reserve_occurrence(id, FlowNodeProvenance::Authored);
+                    self.occurrence_slots.push(slot);
                 }
                 Stmt::ShapeData { target, .. } => {
                     let target = target.as_ref();
@@ -159,21 +159,33 @@ impl<'ast> FlowchartBuildState<'ast> {
                 control.checkpoint()?;
             }
             let id = node.id.as_ref();
-            if self
-                .first_edge_indices
-                .contains_key(&EdgeName::Authored(id))
-            {
-                slots.push(self.node_index.get(id).copied());
-                continue;
-            }
+
             let provenance = if has_edges && !node.is_explicit() && self.subgraph_ids.contains(id) {
                 FlowNodeProvenance::SubgraphAnchor
             } else {
                 FlowNodeProvenance::Authored
             };
-            slots.push(Some(self.reserve_node(id, provenance)));
+            let slot = self.reserve_occurrence(id, provenance);
+            self.occurrence_slots.push(slot);
+            // A shadowed call can still reference a previously created endpoint.
+            slots.push(slot.or_else(|| self.node_index.get(id).copied()));
         }
         Ok(())
+    }
+
+    fn reserve_occurrence(
+        &mut self,
+        id: &'ast str,
+        provenance: FlowNodeProvenance,
+    ) -> Option<usize> {
+        if self.index_edge_names
+            && self
+                .first_edge_indices
+                .contains_key(&EdgeName::Authored(id))
+        {
+            return None;
+        }
+        Some(self.reserve_node(id, provenance))
     }
 
     fn reserve_node(&mut self, id: &'ast str, provenance: FlowNodeProvenance) -> usize {

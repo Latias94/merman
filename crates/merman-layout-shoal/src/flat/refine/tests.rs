@@ -77,7 +77,7 @@ impl Case {
                 g.target_offset.push(0.);
                 g.weight.push(1.);
             }
-            g.chains.push(chain.to_vec());
+            g.chains.push(chain.to_vec().into());
         }
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);

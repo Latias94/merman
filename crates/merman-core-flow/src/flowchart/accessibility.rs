@@ -1,5 +1,5 @@
-use super::tokens::{FlowchartLexicalEvent, Lexeme};
-use super::{LexError, Lexer, Tok, is_ecmascript_trim_char};
+use super::tokens::{ScannedEvent, ScannedLexeme, ScannedTok as Tok};
+use super::{LexError, Lexer, is_ecmascript_trim_char};
 use merman_model::{OperationControl, OperationControlResult, SourceSpan};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,9 +52,7 @@ impl FlowchartAccessibility {
 }
 
 impl<'input> Lexer<'input> {
-    pub(super) fn lex_accessibility_statement(
-        &mut self,
-    ) -> Option<FlowchartLexicalEvent<&'input str>> {
+    pub(super) fn lex_accessibility_statement(&mut self) -> Option<ScannedEvent<'input>> {
         // Accessibility directives are statements and cannot interrupt a vertex or an edge.
         if !self.at_statement_start {
             return None;
@@ -89,7 +87,7 @@ impl<'input> Lexer<'input> {
         directive: FlowchartAccessibilityDirective,
         content_start: usize,
         block: bool,
-    ) -> OperationControlResult<Lexeme<&'input str>> {
+    ) -> OperationControlResult<ScannedLexeme<'input>> {
         let start = self.pos;
         let end = find_byte_controlled(
             self.input,

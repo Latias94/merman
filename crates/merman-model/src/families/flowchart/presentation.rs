@@ -436,31 +436,29 @@ fn build_collapsed_replacements(
         }
     }
 
-    fn outermost_collapsed<'a>(
-        id: &'a str,
-        collapsed_subgraphs: &FxHashSet<String>,
-        forest: &crate::ContainmentForest<'a>,
-    ) -> Option<&'a str> {
-        let mut current = Some(id);
-        let mut result = None;
-        let mut seen: FxHashSet<&str> = FxHashSet::default();
-        while let Some(candidate) = current {
-            if !seen.insert(candidate) {
-                break;
-            }
-            if collapsed_subgraphs.contains(candidate) {
-                result = Some(candidate);
-            }
-            current = forest.parent_of(candidate);
-        }
-        result
-    }
-
+    // ContainmentForest already rejected cycle-closing assignments. Cache misses as
+    // well as hits so an entirely expanded branch also costs one walk in total.
+    let mut ancestors = FxHashMap::default();
+    let mut path = Vec::new();
     let mut replacements = FxHashMap::default();
     for subgraph in subgraphs {
-        let Some(ancestor) =
-            outermost_collapsed(subgraph.id.as_str(), collapsed_subgraphs, &forest)
-        else {
+        let mut current = Some(subgraph.id.as_str());
+        let mut outermost = None;
+        while let Some(id) = current {
+            if let Some(&known) = ancestors.get(id) {
+                outermost = known;
+                break;
+            }
+            path.push(id);
+            current = forest.parent_of(id);
+        }
+        while let Some(id) = path.pop() {
+            if outermost.is_none() && collapsed_subgraphs.contains(id) {
+                outermost = Some(id);
+            }
+            ancestors.insert(id, outermost);
+        }
+        let Some(ancestor) = outermost else {
             continue;
         };
         if subgraph.id != ancestor {
@@ -479,6 +477,47 @@ fn build_collapsed_replacements(
         }
     }
     replacements
+}
+
+#[cfg(test)]
+mod collapsed_tests {
+    use super::*;
+
+    fn group(id: usize, child: usize) -> FlowSubgraph {
+        FlowSubgraph {
+            id: id.to_string(),
+            nodes: vec![child.to_string()],
+            title: String::new(),
+            dir: None,
+            has_explicit_dir: false,
+            label_type: None,
+            classes: Vec::new(),
+            styles: Vec::new(),
+            metadata: None,
+        }
+    }
+
+    #[test]
+    fn deepest_first_walk_caches_the_outermost_collapse() {
+        let groups: Vec<_> = (1..=20_000).map(|i| group(i, i - 1)).collect();
+        let collapsed = ["1", "4096", "19999"]
+            .map(str::to_owned)
+            .into_iter()
+            .collect();
+        let replacements = build_collapsed_replacements(&collapsed, &groups);
+        assert_eq!(replacements.len(), 19_999);
+        assert!(replacements.values().all(|id| id == "19999"));
+    }
+
+    #[test]
+    fn cycle_closing_and_self_parent_assignments_are_ignored() {
+        let groups = [group(1, 2), group(2, 3), group(3, 1), group(4, 4)];
+        let collapsed = ["1", "2", "4"].map(str::to_owned).into_iter().collect();
+        let replacements = build_collapsed_replacements(&collapsed, &groups);
+        assert_eq!(replacements.len(), 2);
+        assert_eq!(replacements["1"], "2");
+        assert_eq!(replacements["3"], "2");
+    }
 }
 
 #[cfg(test)]

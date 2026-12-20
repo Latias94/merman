@@ -30,6 +30,7 @@ use crate::grid::InlineGridReplay;
 
 pub(super) struct FlowchartSemanticContext<'a, 'ast> {
     pub(super) nodes: &'a mut Vec<Node<'ast>>,
+    pub(super) occurrence_slots: std::vec::IntoIter<Option<usize>>,
     pub(super) node_index: HashMap<&'ast str, usize>,
     pub(super) edges: &'a mut [Edge<'ast>],
     pub(super) first_edge_indices: &'a HashMap<EdgeName<'ast>, usize>,
@@ -379,7 +380,8 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             }
         }
 
-        if self.active_edge_count != self.edges.len()
+        if self.occurrence_slots.len() != 0
+            || self.active_edge_count != self.edges.len()
             || next_built_subgraph_index != self.subgraph_declaration_owners.len()
         {
             return Ok(Err(
@@ -417,8 +419,11 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             }
             let id = node.id.as_ref();
             let attributes = ast.arena().node_attributes(node);
-            if self.active_edge_index(id).is_none() {
-                let idx = self.node_index[id];
+            if let Some(idx) = self
+                .occurrence_slots
+                .next()
+                .expect("built vertex occurrence")
+            {
                 self.vertex_calls.push(idx);
                 if let Some(style) = vertex_css.get_mut(id) {
                     style.get_or_insert_default();
@@ -428,12 +433,11 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                 target.seen = true;
                 if let Some(attributes) = attributes {
                     if let Some(label) = &attributes.label {
-                        target.label = Some(Cow::Borrowed(&label.text));
+                        target.label = Some(Cow::Borrowed(label.text.as_ref()));
                         target.label_type = label.kind.clone();
-                        target.label_span = label.selection;
                     }
-                    if attributes.shape.is_some() {
-                        target.shape.clone_from(&attributes.shape);
+                    if let Some(shape) = &attributes.shape {
+                        target.shape = Some(Cow::Borrowed(shape.as_ref()));
                     }
                 }
             }
@@ -846,6 +850,7 @@ mod tests {
                 .unwrap();
             let FlowchartBuildState {
                 mut nodes,
+                occurrence_slots,
                 node_index,
                 mut edges,
                 first_edge_indices,
@@ -866,6 +871,7 @@ mod tests {
             control.cancel_after_checkpoints(8);
             let mut context = FlowchartSemanticContext {
                 nodes: &mut nodes,
+                occurrence_slots: occurrence_slots.into_iter(),
                 node_index,
                 edges: &mut edges,
                 first_edge_indices: &first_edge_indices,

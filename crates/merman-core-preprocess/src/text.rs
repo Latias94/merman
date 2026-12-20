@@ -117,7 +117,22 @@ pub fn mermaid_comment_edits_controlled(
     let mut whitespace_start = 0usize;
     let mut cursor = 0usize;
     let mut at_line_start = true;
+    let bytes = text.as_bytes();
     while cursor < text.len() {
+        if !at_line_start && bytes[cursor].is_ascii() {
+            // Only line terminators can make a later %% significant here.
+            let rest = &bytes[cursor..];
+            let chunk = &rest[..rest.len().min(CONTROLLED_SCAN_CHECKPOINT_BYTES)];
+            let run = chunk
+                .iter()
+                .position(|&b| !b.is_ascii() || matches!(b, b'\r' | b'\n'))
+                .unwrap_or(chunk.len());
+            if run > 0 {
+                checkpoints.scanned(run)?;
+                cursor += run;
+                continue;
+            }
+        }
         let ch = text[cursor..]
             .chars()
             .next()
@@ -281,10 +296,41 @@ pub fn encode_mermaid_entities_like_upstream_controlled(
     // 1) Protect `style...:#...;` and `classDef...:#...;` so color hex fragments are not mistaken
     //    as entities by the `/#\\w+;/g` pass.
     // 2) Encode `#<name>;` and `#<number>;` sequences into placeholders that do not contain `#`/`;`.
-    strip_hex_style_semicolons_like_upstream_controlled(source, "style", control)?;
-    strip_hex_style_semicolons_like_upstream_controlled(source, "classDef", control)?;
-    encode_entity_placeholders_like_upstream_controlled(source, control)?;
+    // A scheduled cancellation observes every checkpoint in the reference passes.
+    let exact_checkpoints = control.has_scheduled_cancellation();
+    for keyword in ["style", "classDef"] {
+        if exact_checkpoints || contains_ascii_controlled(source.text(), keyword, control)? {
+            strip_hex_style_semicolons_like_upstream_controlled(source, keyword, control)?;
+        }
+    }
+    if exact_checkpoints
+        || (contains_ascii_controlled(source.text(), "#", control)?
+            && contains_ascii_controlled(source.text(), ";", control)?)
+    {
+        encode_entity_placeholders_like_upstream_controlled(source, control)?;
+    }
     control.checkpoint()
+}
+
+// Include a keyword straddling a chunk boundary. Recheck the current text on
+// every pass because deleting a semicolon can join words.
+fn contains_ascii_controlled(
+    text: &str,
+    needle: &str,
+    control: &OperationControl,
+) -> OperationControlResult<bool> {
+    let mut start = 0;
+    while start < text.len() {
+        control.checkpoint()?;
+        let next =
+            text.ceil_char_boundary((start + CONTROLLED_SCAN_CHECKPOINT_BYTES).min(text.len()));
+        let end = text.ceil_char_boundary((next + needle.len() - 1).min(text.len()));
+        if text[start..end].contains(needle) {
+            return Ok(true);
+        }
+        start = next;
+    }
+    Ok(false)
 }
 
 fn encode_entity_placeholders_like_upstream_controlled(
@@ -444,6 +490,27 @@ fn find_hex_style_match_end_controlled(
         probe = token_end.max(colon + 1);
     }
     Ok(None)
+}
+
+#[test]
+fn style_keyword_across_scan_boundary_preserves_mapping_after_encoding() {
+    let control = OperationControl::new();
+    for keyword in ["style", "classDef"] {
+        let prefix = "a".repeat(CONTROLLED_SCAN_CHECKPOINT_BYTES - 2);
+        let text = format!("{prefix}{keyword} A fill:#abc;\nB[#42;]");
+        let mut source = MappedSource::new_controlled(&text, true, &control).unwrap();
+        encode_mermaid_entities_like_upstream_controlled(&mut source, &control).unwrap();
+        assert_eq!(
+            source.text(),
+            format!("{prefix}{keyword} A fill:#abc\nB[ﬂ°°42¶ß]")
+        );
+        let start = source.text().find("42").unwrap();
+        let original = text.find("42").unwrap();
+        assert_eq!(
+            source.try_map_span(merman_model::SourceSpan::new(start, start + 2)),
+            Some(merman_model::SourceSpan::new(original, original + 2))
+        );
+    }
 }
 
 fn last_unquoted_style_semicolon(

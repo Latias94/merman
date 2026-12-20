@@ -30,9 +30,11 @@ pub use ast::{
 };
 #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub use ast::{
-    EdgeAction, EdgeSegment, FlowchartAst, NodeAction, NodeAttributes, ShapeData, StatementEvent,
-    Stmt, SubgraphBlock,
+    EdgeAction, EdgeSegment, FlowchartAst, NodeAction, ShapeData, StatementEvent, Stmt,
+    SubgraphBlock,
 };
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
+pub type NodeAttributes = ast::NodeAttributes<String>;
 #[cfg(feature = "editor-facts")]
 pub use ast::{FlowchartClickEditorEvidence, FlowchartDirectiveEditorEvidence};
 use lexer::Lexer;
@@ -59,15 +61,27 @@ pub use source::{
 pub use text::trim_flowdb_label_text;
 use text::{is_ecmascript_trim_char, parse_edge_label_text, parse_label_text};
 pub use tokens::LexError as FlowchartLexicalError;
-pub use tokens::{
-    ArrowToken, DirectionStatementToken, LabeledText, LinkToken, NodeLabelToken, SubgraphHeader,
-    TitleKind,
-};
+pub use tokens::{ArrowToken, DirectionStatementToken, LinkToken, SubgraphHeader, TitleKind};
+pub type LabeledText = tokens::LabeledText<String>;
+pub type NodeLabelToken = tokens::NodeLabelToken<String>;
 #[cfg(feature = "editor-facts")]
 pub use tokens::{FlowchartExpectationKind, FlowchartLexicalExpectation};
 #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
-pub use tokens::{FlowchartLexicalEvent, Tok as FlowchartToken};
-use tokens::{LexError, Tok};
+pub type FlowchartLexicalEvent<Text = String> = tokens::FlowchartLexicalEvent<Text>;
+use tokens::LexError;
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
+pub use tokens::Tok as FlowchartToken;
+#[cfg(any(feature = "editor-facts", test))]
+use tokens::Tok;
+
+#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
+#[test]
+fn public_token_infers_identifier_type() {
+    use FlowchartToken::Id;
+    let token = FlowchartToken::Id("A");
+    assert!(matches!(token, FlowchartToken::Id("A")));
+    assert!(matches!(token, Id("A")));
+}
 
 #[cfg(any(
     feature = "lean-flowchart",
@@ -232,6 +246,7 @@ pub fn lex_presentation_statement(
     source: &str,
     control: &merman_model::OperationControl,
 ) -> merman_model::OperationControlResult<Option<PresentationLexResult>> {
+    use tokens::ScannedTok as Tok;
     let lexer = Lexer::new(source);
     if !["style", "classDef", "class", "click", "linkStyle"]
         .iter()

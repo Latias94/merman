@@ -2,14 +2,14 @@
 
 use super::ast::{EdgeSegment, NodeAttributes, StatementArena};
 use super::statement_sink::{AstSink, FlowchartHeader, StatementSink};
-use super::{
-    FlowchartAst, FlowchartLexicalEvent, LexError, NodeLabelToken, Stmt, SubgraphHeader, Tok,
-};
+use super::{FlowchartAst, LexError, Stmt, SubgraphHeader};
 use merman_core_preprocess::scan::TokenStream;
 use merman_model::config::CompatibilityPolicy;
 use merman_model::{OperationCancelled, OperationControl, OperationControlResult, SourceSpan};
 
-use super::tokens::Lexeme;
+use super::tokens::{FlowchartLexicalEvent, Lexeme, NodeLabelToken, ScannedTok as Tok};
+
+type ParserEvent<Text, Label> = Result<Lexeme<Text, Label>, LexError>;
 
 macro_rules! terminals {
     ($($variant:ident $(($payload:tt))? => $name:literal),+ $(,)?) => {
@@ -26,7 +26,7 @@ macro_rules! terminals {
                 }
             }
 
-            const fn of<Text>(token: &Tok<Text>) -> Self {
+            const fn of<Text, Label>(token: &Tok<Text, Label>) -> Self {
                 match token {
                     $(Tok::$variant $(($payload))? => Self::$variant),+
                 }
@@ -183,11 +183,12 @@ pub fn parse_flowchart_with_policy<Text: AsRef<str>>(
     source_len: usize,
     policy: CompatibilityPolicy,
 ) -> OperationControlResult<Result<FlowchartAst<Text>, FlowchartSyntaxDiagnostic>> {
-    parse_into::<Text, AstSink>(events, control, max_edges, source_len, policy)
+    let events = events.map(|event| event.map(|(start, token, end)| (start, token.into(), end)));
+    parse_into::<Text, String, AstSink>(events, control, max_edges, source_len, policy)
 }
 
-pub(super) fn parse_into<Text: AsRef<str>, Sink: StatementSink<Text>>(
-    events: impl Iterator<Item = FlowchartLexicalEvent<Text>>,
+pub(super) fn parse_into<Text: AsRef<str>, Label, Sink: StatementSink<Text, Label>>(
+    events: impl Iterator<Item = ParserEvent<Text, Label>>,
     control: &OperationControl,
     max_edges: usize,
     source_len: usize,
@@ -238,15 +239,17 @@ impl BodyPosition {
     }
 }
 
-struct Parser<'a, I: Iterator, Text> {
+struct Parser<'a, I: Iterator, Text, Label> {
     input: TokenStream<'a, I>,
-    statements: StatementArena<Text>,
+    statements: StatementArena<Text, Label>,
     control: &'a OperationControl,
     remaining_edges: usize,
     source_len: usize,
 }
 
-impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'_, I, Text> {
+impl<Text: AsRef<str>, Label, I: Iterator<Item = ParserEvent<Text, Label>>>
+    Parser<'_, I, Text, Label>
+{
     fn peek(&mut self) -> ParseResult<Option<Terminal>> {
         match self.input.peek()? {
             Some(Ok((_, token, _))) => Ok(Some(Terminal::of(token))),
@@ -269,7 +272,7 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
         }
     }
 
-    fn require(&mut self, expected: Expected) -> ParseResult<Lexeme<Text>> {
+    fn require(&mut self, expected: Expected) -> ParseResult<Lexeme<Text, Label>> {
         match self.input.bump()? {
             Some(Ok(token)) if expected.contains(Terminal::of(&token.1)) => Ok(token),
             event => Err(self.failed(event, expected)),
@@ -281,7 +284,7 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
         Err(self.failed(event, expected))
     }
 
-    fn failed(&self, event: Option<FlowchartLexicalEvent<Text>>, expected: Expected) -> Failure {
+    fn failed(&self, event: Option<ParserEvent<Text, Label>>, expected: Expected) -> Failure {
         Failure::Syntax(match event {
             Some(Ok((start, token, end))) => FlowchartSyntaxDiagnostic::UnexpectedToken {
                 token: Terminal::of(&token).variant_name(),
@@ -338,7 +341,10 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
         })
     }
 
-    fn document<Sink: StatementSink<Text>>(mut self, mut sink: Sink) -> ParseResult<Sink::Output> {
+    fn document<Sink: StatementSink<Text, Label>>(
+        mut self,
+        mut sink: Sink,
+    ) -> ParseResult<Sink::Output> {
         let header = self.header()?;
         let mut depth = 0usize;
         let mut body = BodyPosition::Start;
@@ -455,7 +461,11 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
         Ok(())
     }
 
-    fn node_attributes(&mut self, id_end: usize, nested: bool) -> ParseResult<NodeAttributes> {
+    fn node_attributes(
+        &mut self,
+        id_end: usize,
+        nested: bool,
+    ) -> ParseResult<NodeAttributes<Label>> {
         let mut next = self.peek()?;
         // flow.jison `vertex` requires the node shape opener to immediately follow `idString`
         // with no intervening whitespace (`withShape` only admits whitespace before `@{...}`).
@@ -571,6 +581,7 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
             self.statements
                 .push_occurrence(target, SourceSpan::new(start, end), attributes);
         self.node_group(first, nested)?;
+        self.statements.edge_name_risk |= id.is_some();
         self.statements.segments.push(EdgeSegment {
             id,
             link: arrow.link,
@@ -604,9 +615,8 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
         self.statements.edge_count += requested;
 
         // The arena counts each admitted pair as a construction step before replay.
-        for _ in 0..requested {
-            self.statements.checkpoint(self.control)?;
-        }
+        self.statements
+            .advance_construction(requested, self.control)?;
         Ok(requested)
     }
 }

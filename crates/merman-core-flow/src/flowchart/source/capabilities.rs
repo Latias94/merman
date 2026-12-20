@@ -30,7 +30,7 @@ pub(super) fn validate_statements<Text: AsRef<str>>(
         {
             let label = attributes.and_then(|attributes| attributes.label.as_ref());
             if let Err(capability) = validate_label(
-                label.map_or_else(|| node.id.as_ref(), |label| label.text.as_str()),
+                label.map_or_else(|| node.id.as_ref(), |label| label.text.as_ref()),
                 label.is_some_and(|label| label.kind == TitleKind::Markdown),
                 control,
             )? {

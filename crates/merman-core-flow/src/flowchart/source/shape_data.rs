@@ -114,13 +114,12 @@ pub(super) fn apply_shape_data_value_to_node(
                 if !is_valid_pinned_shape(shape) {
                     return Err(format!("No such shape: {shape}."));
                 }
-                node.shape = Some(shape.to_string());
+                node.shape = Some(Cow::Owned(shape.to_string()));
             }
             "label" => {
                 if let Some(label) = metadata_string(v) {
                     provided_label = Some(label.clone());
                     node.label = Some(Cow::Owned(label));
-                    node.label_span = None;
                 }
             }
             "labelType" => {
@@ -184,7 +183,6 @@ pub(super) fn apply_shape_data_value_to_node(
         let current_text = node.label.as_deref().unwrap_or(node.id.as_ref());
         if current_text == node.id {
             node.label = Some(Cow::Borrowed(""));
-            node.label_span = None;
         }
     }
 

@@ -432,7 +432,7 @@ impl Scene {
             });
             let direct = chain.len() == 2 && g.rank[to as usize] - g.rank[from as usize] > 1;
             g.direct.push(direct);
-            g.chains.push(chain.to_vec());
+            g.chains.push(chain.to_vec().into());
             if !direct {
                 for pair in chain.windows(2) {
                     g.from.push(pair[0]);

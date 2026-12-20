@@ -265,6 +265,8 @@ impl Entry {
             + capacity_bytes(&self.graph.edges)
             + capacity_bytes(&self.graph.rank_constraints)
             + self.expanded.retained_bytes()
+            // Keep the original two-u32 payload in the leaf admission calculation.
+            + self.expanded.chains.iter().filter(|c| matches!(c, flat::EdgeChain::Pair(_))).count() * 8
             + self.prepared.as_ref().map_or(0, |order| {
                 capacity_bytes(&order.orientation.topo)
                     + capacity_bytes(&order.orientation.reversed)
@@ -291,6 +293,10 @@ impl Expanded {
         run: impl FnOnce(&mut Self) -> T,
     ) -> T {
         let exchange = |leaf: &mut Self, shared: &mut Self| {
+            swap(&mut leaf.rank_order, &mut shared.rank_order);
+            swap(&mut leaf.occupied, &mut shared.occupied);
+            swap(&mut leaf.split_ranks, &mut shared.split_ranks);
+            swap(&mut leaf.real_ranks, &mut shared.real_ranks);
             swap(&mut leaf.order_scratch, &mut shared.order_scratch);
             leaf.position_scratch
                 .swap_temporaries(&mut shared.position_scratch);

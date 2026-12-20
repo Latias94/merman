@@ -3,7 +3,9 @@ use super::FlowchartLexicalExpectation;
 #[cfg(any(test, feature = "editor-facts"))]
 use super::LexError;
 #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
-use super::{LabeledText, LinkToken, SubgraphHeader};
+use super::tokens::LabeledText;
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
+use super::{LinkToken, SubgraphHeader};
 use merman_model::SourceSpan;
 #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 use std::num::NonZeroUsize;
@@ -190,9 +192,9 @@ pub struct NodeAction<Text = String> {
 
 #[derive(Debug, Clone)]
 #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
-pub struct NodeAttributes {
-    pub label: Option<LabeledText>,
-    pub shape: Option<String>,
+pub struct NodeAttributes<Label = String> {
+    pub label: Option<LabeledText<Label>>,
+    pub shape: Option<Label>,
     pub shape_data: Option<ShapeData>,
     pub classes: Vec<String>,
 }
@@ -304,14 +306,15 @@ struct StatementRecord<Text> {
 /// Each parser fragment owns only IDs; the arena owns every statement exactly once.
 #[derive(Debug, Clone)]
 #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
-pub(super) struct StatementArena<Text> {
+pub(super) struct StatementArena<Text, Label = String> {
     pub(super) compatibility_policy: merman_model::config::CompatibilityPolicy,
     records: Vec<StatementRecord<Text>>,
     pub(super) occurrences: Vec<NodeAction<Text>>,
-    node_attributes: Vec<NodeAttributes>,
+    node_attributes: Vec<NodeAttributes<Label>>,
     pub(super) groups: Vec<Range<usize>>,
     pub(super) segments: Vec<EdgeSegment<Text>>,
     pub(super) edge_count: usize,
+    pub(super) edge_name_risk: bool,
     construction_steps: usize,
     subgraph_count: usize,
     shape_data_chain_checkpoints: usize,
@@ -354,7 +357,7 @@ impl StatementListBuilder {
 }
 
 #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
-impl<Text> StatementArena<Text> {
+impl<Text, Label> StatementArena<Text, Label> {
     pub(super) fn new(compatibility_policy: merman_model::config::CompatibilityPolicy) -> Self {
         Self {
             compatibility_policy,
@@ -365,6 +368,7 @@ impl<Text> StatementArena<Text> {
             segments: Vec::new(),
             edge_count: 0,
             construction_steps: 0,
+            edge_name_risk: false,
             subgraph_count: 0,
             shape_data_chain_checkpoints: 0,
             has_shape_data: false,
@@ -375,8 +379,12 @@ impl<Text> StatementArena<Text> {
         &mut self,
         id: Text,
         span: SourceSpan,
-        attributes: NodeAttributes,
-    ) -> usize {
+        attributes: NodeAttributes<Label>,
+    ) -> usize
+    where
+        Text: AsRef<str>,
+    {
+        self.edge_name_risk |= id.as_ref().as_bytes().contains(&b'_');
         let attributes = if attributes.label.is_some()
             || attributes.shape_data.is_some()
             || !attributes.classes.is_empty()
@@ -411,21 +419,37 @@ impl<Text> StatementArena<Text> {
         &mut self,
         control: &merman_model::OperationControl,
     ) -> merman_model::OperationControlResult<()> {
-        if self.construction_steps.is_multiple_of(128) {
-            control.checkpoint()?;
+        self.advance_construction(1, control)
+    }
+
+    pub(super) fn advance_construction(
+        &mut self,
+        mut count: usize,
+        control: &merman_model::OperationControl,
+    ) -> merman_model::OperationControlResult<()> {
+        while count > 0 {
+            let offset = self.construction_steps % 128;
+            if offset == 0 {
+                control.checkpoint()?;
+            }
+            let batch = count.min(128 - offset);
+            self.construction_steps = self.construction_steps.saturating_add(batch);
+            count -= batch;
         }
-        self.construction_steps = self.construction_steps.saturating_add(1);
         Ok(())
     }
 }
 
 #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
-impl<Text> StatementArena<Text> {
+impl<Text, Label> StatementArena<Text, Label> {
     pub(super) fn node(&self, index: usize) -> &NodeAction<Text> {
         &self.occurrences[index]
     }
 
-    pub(super) fn node_attributes(&self, node: &NodeAction<Text>) -> Option<&NodeAttributes> {
+    pub(super) fn node_attributes(
+        &self,
+        node: &NodeAction<Text>,
+    ) -> Option<&NodeAttributes<Label>> {
         node.attributes
             .map(|index| &self.node_attributes[index.get() - 1])
     }
@@ -547,6 +571,36 @@ impl<'a, Text: 'a> Iterator for StatementWalk<'a, Text> {
 mod tests {
     use super::*;
     use merman_model::{CancelReason, OperationControl};
+
+    #[test]
+    fn batched_construction_stops_before_the_same_pair_as_single_steps() {
+        for start in [0, 1, 127, 128, 129, usize::MAX - 130] {
+            for count in [0, 1, 127, 128, 129, 385] {
+                for allowed in 0..=4 {
+                    let mut arena = syntax("flowchart TD\nA\n").statements;
+                    arena.construction_steps = start;
+                    let control = OperationControl::new();
+                    control.cancel_after_checkpoints(allowed);
+                    let mut expected = start;
+                    let mut polls = 0;
+                    for _ in 0..count {
+                        if expected.is_multiple_of(128) {
+                            polls += 1;
+                            if polls > allowed {
+                                break;
+                            }
+                        }
+                        expected = expected.saturating_add(1);
+                    }
+                    assert_eq!(
+                        arena.advance_construction(count, &control).is_err(),
+                        polls > allowed
+                    );
+                    assert_eq!(arena.construction_steps, expected);
+                }
+            }
+        }
+    }
 
     fn syntax(source: &str) -> FlowchartAst {
         use super::super::{Lexer, parse_flowchart};
