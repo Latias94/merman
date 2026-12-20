@@ -7,8 +7,8 @@ use merman_bindings_core::{
 use serde::Serialize;
 
 use super::{
-    JsonByteCount, OPERATION_OPTIONS_JSON_LABEL, binding_boundary, caller_options_error,
-    decode_operation_request_options, direct_draw_list_response, direct_svg_response, ensure_field,
+    JsonByteCount, OPERATION_OPTIONS_JSON_LABEL, admitted_options, binding_boundary,
+    caller_options_error, direct_draw_list_response, direct_svg_response, ensure_field,
     ensure_field_bytes, node_wire_contract, response_data_utf8_error, validate_document_bytes,
 };
 
@@ -52,10 +52,7 @@ pub(crate) fn execute_svg_with_admitted_control(
                 options
             }
         };
-        let decoded = decode_operation_request_options(options.json())?;
-        control
-            .checkpoint_at(OperationPhase::Admission)
-            .map_err(BindingError::cancelled)?;
+        let decoded = admitted_options(options.json(), &control)?;
         let data = match options {
             DirectSvgOptions::Json(_) => {
                 engine.execute_svg_text_with_decoded_options(source.as_bytes(), decoded, control)?
@@ -188,10 +185,7 @@ pub(crate) fn execute_draw_list_with_admitted_control(
         control
             .checkpoint_at(OperationPhase::Admission)
             .map_err(BindingError::cancelled)?;
-        let decoded = decode_operation_request_options(options_json)?;
-        control
-            .checkpoint_at(OperationPhase::Admission)
-            .map_err(BindingError::cancelled)?;
+        let decoded = admitted_options(options_json, &control)?;
         let request =
             BindingOperationRequest::new(OperationKey::DrawListJson.id(), source.as_bytes())
                 .with_control(control);

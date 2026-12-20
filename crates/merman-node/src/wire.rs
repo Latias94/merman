@@ -19,8 +19,9 @@ use std::time::Duration;
 use merman_bindings_core::transport_boundary::catch_transport_unwind;
 use merman_bindings_core::{
     BINDING_OPERATION_SCHEMA_VERSION, BindingEngine, BindingEngineServices, BindingError,
-    BindingErrorBody, BindingErrorKind, BindingStatus, BoundPreparedSource, OperationControl,
-    OperationKey, OperationPhase, RUNTIME_CATALOG_MAX_SAFE_INTEGER, build_icon_registry_from_json,
+    BindingErrorBody, BindingErrorKind, BindingStatus, BoundPreparedSource,
+    DecodedOperationOptions, OperationControl, OperationKey, OperationPhase,
+    RUNTIME_CATALOG_MAX_SAFE_INTEGER, build_icon_registry_from_json,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -365,25 +366,18 @@ fn execute_framed_request(
     admitted_timeout_ms: Option<u32>,
     success_response: SuccessResponse,
 ) -> Result<String, BindingError> {
-    let operation_request = request.binding_request();
-    let operation = operation_request.resolve_operation()?;
-    validate_wire_control(&request, &control, admitted_timeout_ms)?;
-    let options = decode_operation_request_options(request.options_json.as_deref())?;
-    control
-        .checkpoint_at(OperationPhase::Admission)
-        .map_err(BindingError::cancelled)?;
+    let (key, options) = admit_framed_request(&request, &control, admitted_timeout_ms)?;
     if matches!(success_response, SuccessResponse::Svg)
-        && (request.include_metadata || operation.key() != OperationKey::Svg)
+        && (request.include_metadata || key != OperationKey::Svg)
     {
         return Err(BindingError::invalid_argument(
             "Node direct SVG response requires a data-only SVG request",
         ));
     }
-    let operation_request = operation_request.with_control(control);
+    let operation_request = request.binding_request().with_control(control);
     if request.include_metadata {
         return success_envelope(&engine.execute_with_decoded_options(operation_request, options)?);
     }
-    let key = operation.key();
     let data =
         engine.execute_data_text_with_decoded_options(operation_request, options, |error| {
             response_data_utf8_error(key, error)
@@ -392,6 +386,55 @@ fn execute_framed_request(
         SuccessResponse::Envelope => success_data_envelope(key, &data, None),
         SuccessResponse::Svg => direct_svg_response(data),
     }
+}
+
+fn admit_framed_request<'a>(
+    request: &'a NodeOperationRequest,
+    control: &OperationControl,
+    admitted_timeout_ms: Option<u32>,
+) -> Result<(OperationKey, Option<DecodedOperationOptions<'a>>), BindingError> {
+    let operation = request.binding_request().resolve_operation()?;
+    validate_wire_control(request, control, admitted_timeout_ms)?;
+    let options = admitted_options(request.options_json.as_deref(), control)?;
+    Ok((operation.key(), options))
+}
+
+fn admitted_options<'a>(
+    options_json: Option<&'a str>,
+    control: &OperationControl,
+) -> Result<Option<DecodedOperationOptions<'a>>, BindingError> {
+    let options = decode_operation_request_options(options_json)?;
+    control
+        .checkpoint_at(OperationPhase::Admission)
+        .map_err(BindingError::cancelled)?;
+    Ok(options)
+}
+
+// Both producers accept the same bounded data-only frame. Binary is an alternate
+// encoding of draw-list-json and never enters the UTF-8 success envelope.
+#[cfg(feature = "draw-list")]
+pub(crate) fn execute_draw_list_binary(
+    engine: &BindingEngine,
+    request_json: &str,
+    control: OperationControl,
+    admitted_timeout_ms: Option<u32>,
+) -> Result<Vec<u8>, BindingError> {
+    binding_boundary(|| {
+        let request = parse_operation_request_framing(request_json)?;
+        let (key, options) = admit_framed_request(&request, &control, admitted_timeout_ms)?;
+        if request.include_metadata || key != OperationKey::DrawListJson {
+            return Err(BindingError::invalid_argument(
+                "Node binary DrawList requires a data-only draw-list-json request",
+            ));
+        }
+        let data = engine.execute_draw_list_binary_with_decoded_options(
+            request.binding_request().source(),
+            options,
+            control,
+        )?;
+        validate_response_data_bytes(data.len())?;
+        Ok(data)
+    })
 }
 
 fn validate_wire_control(
@@ -494,7 +537,7 @@ fn success_data_envelope(
     data: &str,
     metadata_json: Option<&str>,
 ) -> Result<String, BindingError> {
-    validate_response_data_field(data)?;
+    validate_response_data_bytes(data.len())?;
     serialize_bounded_json(
         &SuccessEnvelope::new(operation, data, metadata_json),
         "response",
@@ -510,9 +553,9 @@ fn response_data_utf8_error(operation: OperationKey, error: Utf8Error) -> Bindin
     ))
 }
 
-fn validate_response_data_field(data: &str) -> Result<(), BindingError> {
-    ensure_field(
-        data,
+fn validate_response_data_bytes(bytes: usize) -> Result<(), BindingError> {
+    json::ensure_field_bytes(
+        bytes,
         "response data",
         node_wire_contract().fields.data_utf8_bytes,
     )
@@ -554,7 +597,7 @@ fn direct_operation_response(
     empty_envelope: &(usize, Result<(), String>),
     data: String,
 ) -> Result<String, BindingError> {
-    validate_response_data_field(&data)?;
+    validate_response_data_bytes(data.len())?;
     let (envelope_bytes, shape) = empty_envelope;
     let limits = node_wire_contract().documents.response;
     // serde_json emits at most six bytes per UTF-8 byte (an ASCII control becomes \u00XX).

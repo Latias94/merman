@@ -106,21 +106,21 @@ impl NativeEngine {
         timeout_ms: Option<u32>,
     ) -> napi::Result<PromiseRaw<'_, String>> {
         self.engine()?;
-        let request_json = match read_request_json(request_json)? {
+        let request_json = match read_async_request_json(request_json, signal.as_ref())? {
             Ok(request_json) => request_json,
-            Err(error) => {
-                if let Some(signal) = signal.as_ref() {
-                    let _ = inspect_abort_signal(signal)?;
-                }
-                return PromiseRaw::resolve(&env, wire::error_envelope(&error));
-            }
+            Err(error) => return PromiseRaw::resolve(&env, wire::error_envelope(&error)),
         };
         let task = self.admit_task(
             &env,
             signal,
             timeout_ms,
             move |engine: &BindingEngine, control| {
-                wire::execute_wire_with_admitted_control(engine, &request_json, control, timeout_ms)
+                Ok(wire::execute_wire_with_admitted_control(
+                    engine,
+                    &request_json,
+                    control,
+                    timeout_ms,
+                ))
             },
         )?;
         spawn_task(&env, task)
@@ -142,13 +142,13 @@ impl NativeEngine {
             signal,
             timeout_ms,
             move |engine: &BindingEngine, control| {
-                execute_direct_svg(
+                Ok(execute_direct_svg(
                     engine,
                     &source,
                     wire::DirectSvgOptions::Json(options_json.as_deref()),
                     control,
                     timeout_ms,
-                )
+                ))
             },
         )?;
         spawn_task(&env, task)
@@ -170,13 +170,13 @@ impl NativeEngine {
             signal,
             timeout_ms,
             move |engine: &BindingEngine, control| {
-                execute_direct_svg(
+                Ok(execute_direct_svg(
                     engine,
                     &source,
                     wire::DirectSvgOptions::DiagramId(&diagram_id),
                     control,
                     timeout_ms,
-                )
+                ))
             },
         )?;
         spawn_task(&env, task)
@@ -198,16 +198,56 @@ impl NativeEngine {
             signal,
             timeout_ms,
             move |engine: &BindingEngine, control| {
-                execute_direct_draw_list(
+                Ok(execute_direct_draw_list(
                     engine,
                     &source,
                     options_json.as_deref(),
                     control,
                     timeout_ms,
-                )
+                ))
             },
         )?;
         spawn_task(&env, task)
+    }
+
+    #[cfg(feature = "draw-list")]
+    #[napi(js_name = "executeDrawListBinary")]
+    pub fn execute_draw_list_binary(
+        &self,
+        env: Env,
+        request_json: JsString<'_>,
+        signal: Option<Object<'_>>,
+        timeout_ms: Option<u32>,
+    ) -> napi::Result<PromiseRaw<'_, Buffer>> {
+        self.engine()?;
+        let request_json =
+            read_async_request_json(request_json, signal.as_ref())?.map_err(napi_binding_error)?;
+        let task = self.admit_task(
+            &env,
+            signal,
+            timeout_ms,
+            move |engine: &BindingEngine, control| {
+                draw_list_buffer(engine, &request_json, control, timeout_ms)
+            },
+        )?;
+        spawn_task(&env, task)
+    }
+
+    #[cfg(feature = "draw-list")]
+    #[napi(js_name = "executeDrawListBinarySync")]
+    pub fn execute_draw_list_binary_sync(
+        &self,
+        request_json: JsString<'_>,
+        timeout_ms: Option<u32>,
+    ) -> napi::Result<Buffer> {
+        let engine = self.engine()?;
+        let request_json = read_request_json(request_json)?.map_err(napi_binding_error)?;
+        draw_list_buffer(
+            engine,
+            &request_json,
+            wire::admitted_operation_control(timeout_ms),
+            timeout_ms,
+        )
     }
 
     #[napi(js_name = "runtimeCatalogJson")]
@@ -333,7 +373,7 @@ impl NativeEngine {
             &env,
             signal,
             timeout_ms,
-            move |engine: &BindingEngine, control| svg_result(input.render(engine, control)),
+            move |engine: &BindingEngine, control| Ok(svg_result(input.render(engine, control))),
         )?;
         spawn_task(&env, task)
     }
@@ -411,7 +451,7 @@ impl NativeEngine {
             &env,
             signal,
             None,
-            move |engine: &BindingEngine, control| batch_result(engine, &requests, control),
+            move |engine: &BindingEngine, control| Ok(batch_result(engine, &requests, control)),
         )?;
         spawn_task(&env, task)
     }
@@ -433,6 +473,18 @@ fn svg_result<T>(result: Result<T, BindingError>) -> SvgResult<T> {
             error_json: wire::error_envelope(&error),
         }),
     }
+}
+
+#[cfg(feature = "draw-list")]
+fn draw_list_buffer(
+    engine: &BindingEngine,
+    request: &str,
+    control: OperationControl,
+    timeout_ms: Option<u32>,
+) -> napi::Result<Buffer> {
+    wire::execute_draw_list_binary(engine, request, control, timeout_ms)
+        .map(Buffer::from)
+        .map_err(napi_binding_error)
 }
 
 fn svg_buffer(result: Result<String, BindingError>) -> SvgResult<Buffer> {
@@ -834,7 +886,7 @@ fn attach_abort_signal(
 
 fn spawn_task<'env, F, T>(env: &Env, task: ExecuteTask<F>) -> napi::Result<PromiseRaw<'env, T>>
 where
-    F: Fn(&BindingEngine, OperationControl) -> T + Send + 'static,
+    F: Fn(&BindingEngine, OperationControl) -> napi::Result<T> + Send + 'static,
     T: ToNapiValue + TypeName + Send + 'static,
 {
     let abort_cleanup = task.abort_cleanup.clone();
@@ -856,14 +908,14 @@ struct ExecuteTask<F> {
 
 impl<F, T> Task for ExecuteTask<F>
 where
-    F: Fn(&BindingEngine, OperationControl) -> T + Send + 'static,
+    F: Fn(&BindingEngine, OperationControl) -> napi::Result<T> + Send + 'static,
     T: ToNapiValue + TypeName + Send + 'static,
 {
     type Output = T;
     type JsValue = T;
 
     fn compute(&mut self) -> napi::Result<Self::Output> {
-        Ok((self.execute)(self.engine.as_ref(), self.control.clone()))
+        (self.execute)(self.engine.as_ref(), self.control.clone())
     }
 
     fn resolve(&mut self, env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
@@ -988,6 +1040,19 @@ fn read_icon_packs_json(value: JsString<'_>) -> napi::Result<String> {
     read_bounded_js_string(value, limit)?
         .map_err(map_icon_packs_rejection)
         .map_err(napi_binding_error)
+}
+
+fn read_async_request_json(
+    value: JsString<'_>,
+    signal: Option<&Object<'_>>,
+) -> napi::Result<Result<String, BindingError>> {
+    let request = read_request_json(value)?;
+    if request.is_err()
+        && let Some(signal) = signal
+    {
+        inspect_abort_signal(signal)?;
+    }
+    Ok(request)
 }
 
 fn read_request_json(value: JsString<'_>) -> napi::Result<Result<String, BindingError>> {
@@ -1192,6 +1257,26 @@ mod tests {
         );
     }
 
+    #[cfg(all(feature = "draw-list", feature = "all-diagrams"))]
+    #[test]
+    fn binary_task_rejects_with_the_wire_cancellation_after_dispose() {
+        let mut engine = NativeEngine::from_wire_options("", None).unwrap();
+        let frame = r#"{"operation_id":"draw-list-json","source":"bad","include_metadata":false}"#;
+        let mut task = engine
+            .admit_task_without_signal(None, |engine: &BindingEngine, control| {
+                super::draw_list_buffer(engine, frame, control, None)
+            })
+            .unwrap();
+        task.control.cancel();
+        engine.dispose();
+        let expected =
+            execute_wire_with_admitted_control(&task.engine, frame, task.control.clone(), None);
+        let Err(error) = task.compute() else {
+            panic!("cancelled task returned bytes")
+        };
+        assert_eq!(error.reason, expected);
+    }
+
     #[test]
     fn async_tasks_share_the_retained_engine_until_their_final_release() {
         let mut engine = NativeEngine::from_wire_options("", None).expect("construct NativeEngine");
@@ -1226,7 +1311,9 @@ mod tests {
             r#"{"operation_id":"semantic-json","source":"flowchart TD\nA --> B","uri":null}"#;
         let admit = || {
             engine.admit_task_without_signal(None, |engine: &BindingEngine, control| {
-                execute_wire_with_admitted_control(engine, request, control, None)
+                Ok(execute_wire_with_admitted_control(
+                    engine, request, control, None,
+                ))
             })
         };
         let mut cancelled = admit().unwrap();

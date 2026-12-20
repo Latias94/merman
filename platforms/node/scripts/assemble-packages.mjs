@@ -11,6 +11,7 @@ import {
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import ts from "typescript";
 import { readBuildReceipt } from "./build-receipt.mjs";
 import { candidateArtifactDirectory, localArtifactRoot, resolveCandidateRecipe } from "./build-candidate.mjs";
 import { readLocalLayoutFlag } from "./local-layout.mjs";
@@ -19,6 +20,8 @@ import { replaceDirectory } from "./replace-directory.mjs";
 const nodeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repositoryRoot = path.resolve(nodeRoot, "..", "..");
 const descriptor = JSON.parse(readFileSync(path.join(nodeRoot, "package-surfaces.json"), "utf8"));
+
+let decoderFiles;
 
 if (isMainModule()) {
   try {
@@ -146,6 +149,34 @@ export function assembleWasmPackage(
   }
 }
 
+// Compile the canonical Web decoder at assembly time. Installed packages need
+// neither TypeScript nor a dependency on the browser SDK.
+export function drawListDecoderFiles() {
+  if (decoderFiles) return decoderFiles;
+  const source = path.join(repositoryRoot, "platforms/web/src/draw-list-binary.ts");
+  const program = ts.createProgram([source], {
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, strict: true,
+    declaration: true, skipLibCheck: true, types: [], noEmitOnError: true,
+    newLine: ts.NewLineKind.LineFeed,
+  });
+  const files = new Map();
+  const result = program.emit(undefined, (name, text) => {
+    files.set(name.endsWith(".d.ts") ? "draw-list-binary.d.mts" : "draw-list-binary.mjs", text);
+  });
+  if (result.emitSkipped || files.size !== 2) {
+    const message = ts.formatDiagnostics(result.diagnostics, {
+      ...ts.sys, getCanonicalFileName: (name) => name,
+    });
+    throw new Error(message || "Missing DrawList decoder output.");
+  }
+  decoderFiles = files;
+  return files;
+}
+
+export function assembleDrawListDecoder(output) {
+  for (const [name, text] of drawListDecoderFiles()) writeFileSync(path.join(output, name), text);
+}
+
 function assembleLoaderPackage(output) {
   const source = path.join(nodeRoot, descriptor.root.directory);
   mkdirSync(path.join(output, "dist", "candidates"), { recursive: true });
@@ -183,6 +214,7 @@ function assembleLoaderPackage(output) {
     path.join(nodeRoot, "src", "generated", "node-wire-contract.json"),
     path.join(output, "dist", "generated", "node-wire-contract.json"),
   );
+  assembleDrawListDecoder(path.join(output, "dist"));
   cpSync(path.join(nodeRoot, "src", "index.d.ts"), path.join(output, "dist", "index.d.ts"));
   projectLegalMaterial(output);
 }
@@ -228,6 +260,7 @@ function assembleWasmPackageContents(packageDescriptor, loader, wasm, output) {
     path.join(nodeRoot, "src", "generated", "node-wire-contract.json"),
     path.join(output, "dist", "generated", "node-wire-contract.json"),
   );
+  assembleDrawListDecoder(path.join(output, "dist"));
   cpSync(path.join(nodeRoot, "src", "index.d.ts"), path.join(output, "dist", "index.d.ts"));
   cpSync(loader, path.join(output, packageDescriptor.artifact_directory, packageDescriptor.node_artifact));
   cpSync(wasm, path.join(output, packageDescriptor.artifact_directory, packageDescriptor.wasm_artifact));

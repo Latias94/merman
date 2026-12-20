@@ -746,6 +746,121 @@ fn draw_list_wire_follows_the_node_artifact() {
     }
 }
 
+#[cfg(all(feature = "draw-list", feature = "all-diagrams"))]
+#[test]
+fn binary_draw_list_preserves_v1_options_and_constructor_ceiling() {
+    let source = include_str!("../../../../fixtures/bindings/draw-list-flowchart.mmd");
+    let engine = create_engine("").unwrap();
+    let limited = create_engine(r#"{"resources":{"limits":{"max_layout_json_bytes":1}}}"#).unwrap();
+    for expand in [false, true] {
+        let options = serde_json::json!({"draw_list":{"expand_markers":expand}}).to_string();
+        let frame = serde_json::json!({"operation_id":"draw-list-json", "source":source,
+            "options_json":options, "include_metadata":false})
+        .to_string();
+        let run = |engine| {
+            super::execute_draw_list_binary(engine, &frame, admitted_operation_control(None), None)
+        };
+        let data = run(&engine).unwrap();
+        assert_eq!(&data[..4], b"MDLB");
+        assert_eq!(
+            data,
+            merman_bindings_core::draw_list_binary(source.as_bytes(), options.as_bytes()).unwrap()
+        );
+        let wire: serde_json::Value = serde_json::from_str(&execute_wire(&engine, &frame)).unwrap();
+        let decoded = merman_bindings_core::DrawList::from_binary(&data).unwrap();
+        assert_eq!(
+            serde_json::to_string(&decoded).unwrap(),
+            wire["result"]["data"]
+        );
+        assert_eq!(decoded.to_binary().unwrap(), data);
+        let err = run(&limited).unwrap_err();
+        assert_eq!(err.resource_details().unwrap().max, 1);
+    }
+    let limit = 16 * 1024 * 1024;
+    assert_eq!(node_wire_contract().fields.data_utf8_bytes, limit);
+    super::validate_response_data_bytes(limit).unwrap();
+    assert!(super::validate_response_data_bytes(limit + 1).is_err());
+}
+
+#[cfg(feature = "draw-list")]
+#[test]
+fn binary_draw_list_matches_missing_diagram_envelopes() {
+    let engine = create_engine("").unwrap();
+    for source in ["bad", "%% only comment"] {
+        for (options, code) in [
+            ("{}", "MERMAN_PARSE_ERROR"),
+            (r#"{"parse":{"suppress_errors":true}}"#, "MERMAN_NO_DIAGRAM"),
+        ] {
+            let frame = serde_json::json!({"operation_id":"draw-list-json", "source":source,
+                "options_json":options, "include_metadata":false})
+            .to_string();
+            let error = super::execute_draw_list_binary(
+                &engine,
+                &frame,
+                admitted_operation_control(None),
+                None,
+            )
+            .unwrap_err();
+            let envelope = error_envelope(&error);
+            assert_eq!(envelope, execute_wire(&engine, &frame));
+            let wire: serde_json::Value = serde_json::from_str(&envelope).unwrap();
+            assert_eq!(wire["error"]["code_name"], code);
+            if code == "MERMAN_PARSE_ERROR" {
+                assert_eq!(
+                    wire["error"]["details"]["diagnostic"]["code"],
+                    "merman.parse.no_diagram_detected"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(feature = "draw-list")]
+#[test]
+fn binary_draw_list_keeps_wire_errors_and_control_precedence() {
+    let engine = create_engine("").unwrap();
+    let invalid = r#"{"operation_id":"draw-list-json","source":"bad","options_json":"{","include_metadata":false}"#;
+    let deadline = r#"{"operation_id":"draw-list-json","source":"bad","options_json":"{","operation_control":{"timeout_ms":0},"include_metadata":false}"#;
+    for (frame, timeout, cancel) in [
+        ("{", None, false),
+        (invalid, None, false),
+        (invalid, None, true),
+        (deadline, None, false),
+        (deadline, Some(0), false),
+        (
+            r#"{"operation_id":"draw-list-json","source":"flowchart LR\nA --> B","include_metadata":false}"#,
+            None,
+            false,
+        ),
+    ] {
+        let control = admitted_operation_control(timeout);
+        if cancel {
+            control.cancel();
+        }
+        let error =
+            super::execute_draw_list_binary(&engine, frame, control.clone(), timeout).unwrap_err();
+        assert_eq!(
+            error_envelope(&error),
+            execute_wire_with_admitted_control(&engine, frame, control, timeout)
+        );
+        if cancel || timeout == Some(0) {
+            assert_eq!(
+                error.status(),
+                merman_bindings_core::BindingStatus::Cancelled
+            );
+        }
+    }
+    for frame in [
+        r#"{"operation_id":"draw-list-json","source":"bad"}"#,
+        r#"{"operation_id":"svg","source":"bad","include_metadata":false}"#,
+    ] {
+        let err =
+            super::execute_draw_list_binary(&engine, frame, admitted_operation_control(None), None)
+                .unwrap_err();
+        assert!(err.message().contains("data-only draw-list-json"));
+    }
+}
+
 #[test]
 fn error_wire_preserves_structured_resource_details() {
     let error = merman_bindings_core::BindingError::resource_limit(

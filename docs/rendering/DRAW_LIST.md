@@ -68,10 +68,11 @@ how unavailable formulas are handled before layout.
   and `layout-*` features. Neither feature implicitly selects diagram families or layout engines.
 - **CLI (`merman-cli`):** enabled by default (`draw-list` feature in both `default` and
   `cli-release`). Select `--format draw-list-json` (alias `draw-list`) on single-diagram `render`.
-- **Web (`@mermanjs/web`, `@mermanjs/web-render`):** bundled; use `drawListJson` /
-  `drawListObject` / `drawListJsonWithTextMeasurer` (and prepared-source equivalents).
-- **Node (`@mermanjs/node`, `@mermanjs/node-wasm`):** bundled; use `drawListJson` /
-  `drawListJsonSync` on the engine or prepared source.
+- **Web (`@mermanjs/web`, `@mermanjs/web-render`)** offers `drawListJson()`, `drawListBinary()`,
+  their `WithTextMeasurer` variants and corresponding prepared-source and render-session methods.
+- **Node (`@mermanjs/node`, `@mermanjs/node-wasm`)** offers `drawListJson()`, `drawListJsonSync()`,
+  `drawListBinary()` and `drawListBinarySync()` on the engine. Node `MermanPreparedSource` only
+  renders SVG strings and buffers.
 - **Native C / WASI / Flutter / Python / Apple / Android SDKs:** bundled in ABI 4 / UniFFI API 8 /
   Android JNI API 2 artifacts through the `draw-list-json` operation (or typed wrapper helpers).
 
@@ -161,6 +162,75 @@ For Flowchart with Dagre, set `look: classic`, `htmlLabels: false`, and `flowcha
 in diagram or site configuration to satisfy compact admission. For file inputs, omitting `-o`
 replaces the input suffix with `.json`. `--layout`, `--theme`, `--appearance`, `--background`, and
 `--native-math-fallback` work the same way as SVG rendering.
+
+## DrawListBin v1 (MDLB)
+
+DrawListBin encodes the same drawing as JSON schema v1. It preserves painter order, marker
+slots, optional fields and double-precision coordinates. The [Rust codec](../../crates/merman-render-core/src/paint_scene/draw_list/binary.rs)
+uses a 32-byte little-endian header with magic `MDLB`, binary version 1, schema version 1,
+total byte length and a directory of 14 sections. Each 16-byte directory entry holds the
+one-based kind, byte offset, byte length and record count as four `u32` values. Sections start
+on eight-byte boundaries with zero padding. In order, they contain the root, UTF-8 strings,
+colors, paints, styles, effects, clips, markers, groups, items, commands, geometry, text runs
+and edge layers. Variable-length tables start with `count + 1` offsets relative to the end of
+the offset table. Shared resources use zero-based indices with `0xffffffff` for absent references.
+
+Rust callers can use `Renderer::render_draw_list_binary`, `render_draw_list_binary_with` or
+`render_prepared_draw_list_binary`. For an existing drawing, `DrawList::to_binary_bounded(&meter)`
+charges the entire frame against `max_layout_json_bytes`. Reload with `DrawList::from_binary` or
+`from_binary_with_limit`. Binding hosts can use `merman_bindings_core::draw_list_binary`,
+`BindingEngine::draw_list_binary` or `draw_list_binary_with_options`. Request overrides inherit
+constructor defaults and cannot raise the constructor's resource ceiling.
+
+On Web, `drawListBinary(source, { drawList: { expandMarkers: true } })` and
+`drawListBinaryWithTextMeasurer(source, measurer, options)` return a `Uint8Array`. On Node,
+`await engine.drawListBinary(source, options)` and `engine.drawListBinarySync(source, options)`
+return a `Buffer`. Node-WASM wraps the returned byte range without another copy. Binary success
+bypasses the JSON result envelope and retains the 16 MiB Node data limit. Transport API 3
+keeps `draw-list-json` as the catalog operation and uses binding result v1 errors. Older API 3
+producers without the optional methods still support their existing calls. Binary calls report
+`MERMAN_UNSUPPORTED_OPERATION` with `capabilityId` set to `draw-list`.
+
+### Streaming commands in JavaScript
+
+Both SDKs export `openDrawList(bytes)`. It validates the supplied byte range and keeps a view
+of it, so keep the backing memory immutable and attached. Use `readDrawing()` for a single pass
+through groups with decoded styles and text. Expand markers for direct painting. This Node
+example visits path coordinates without allocating an object per command.
+
+```js
+import { createNodeEngine, openDrawList } from "@mermanjs/node";
+
+const engine = await createNodeEngine();
+try {
+  const source = "---\nconfig:\n  look: classic\n  theme: default\n---\nsequenceDiagram\nAlice->>Bob: Ready";
+  const bytes = await engine.drawListBinary(source, {
+    options: { draw_list: { expand_markers: true } },
+  });
+  const view = openDrawList(bytes);
+  for (const group of view.readDrawing().groups) {
+    for (const item of group.items) {
+      const path = item.kind === "windowedPath" ? item.path : item;
+      if (!("commands" in path)) continue;
+      view.forEachPathCommand(path.commands.item, (opcode, flags, offset, arity) => {
+        for (let i = 0; i < arity; i++) {
+          console.log(opcode, flags, view.data.getFloat64(offset + 8 * i, true));
+        }
+      });
+    }
+  }
+} finally {
+  await engine.dispose();
+}
+```
+
+For lower-level traversal, `forEachGroup` and `forEachItem` expose numeric handles and byte
+offsets. Command opcodes 0–5 denote move, line, quadratic, cubic, arc and close. Arc flag
+bits 0 and 1 indicate large arc and clockwise. Offsets are relative to `view.data`, including
+when the supplied buffer is a slice. Use `view.toObject()` for a complete JSON v1 object with
+marker definitions and command arrays. Both `readDrawing()` and `toObject()` default to a
+**64 MiB estimated materialization limit**. Set `maxMaterializedBytes` in either call's options
+to change it. The estimate counts repeated uses of shared resources and can exceed the wire size.
 
 ## Schema v1 painting model
 

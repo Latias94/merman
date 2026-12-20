@@ -1,4 +1,4 @@
-import { MermanDisposedError, MermanInvalidTransportError } from "../errors.mjs";
+import { MermanDisposedError, MermanInvalidTransportError, NODE_TRANSPORT_FIELD_LIMITS } from "../errors.mjs";
 
 const candidateTransports = new WeakSet();
 
@@ -54,6 +54,32 @@ export function wrapCandidateEngine(
     },
   };
   candidateTransports.add(transport);
+  // Binary output is optional on API 3 and independent of the native SVG ABI.
+  const binary = optionalMethod(engine, "executeDrawListBinary");
+  const binarySync = optionalMethod(engine, "executeDrawListBinarySync");
+  if (binary) {
+    transport.executeDrawListBinary = async (request, signal, timeoutMs) => {
+      const current = currentEngine();
+      try {
+        const bytes = forwardsAbortSignal
+          ? await binary.call(current, request, signal, timeoutMs)
+          : await binary.call(current, request, timeoutMs);
+        return drawListBuffer(bytes);
+      } catch (cause) {
+        return binaryFailure(cause);
+      }
+    };
+  }
+  if (binarySync) {
+    transport.executeDrawListBinarySync = (request, timeoutMs) => {
+      const current = currentEngine();
+      try {
+        return drawListBuffer(binarySync.call(current, request, timeoutMs));
+      } catch (cause) {
+        return binaryFailure(cause);
+      }
+    };
+  }
   if (typeof engine.warmupEngine === "function") {
     transport.warmupEngine = () => currentEngine().warmupEngine();
   }
@@ -130,4 +156,26 @@ function wasmSvgResult(render) {
     if (typeof cause === "string") return { errorJson: cause };
     throw cause;
   }
+}
+
+function optionalMethod(engine, name) {
+  for (let owner = engine; owner && owner !== Object.prototype; owner = Object.getPrototypeOf(owner)) {
+    const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+    if (descriptor) return typeof descriptor.value === "function" ? descriptor.value : undefined;
+  }
+}
+
+function drawListBuffer(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength > NODE_TRANSPORT_FIELD_LIMITS.data_utf8_bytes) {
+    throw new MermanInvalidTransportError("Expected DrawList binary bytes.");
+  }
+  return Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+// Keep thrown envelopes on the operation decoder so cancellation is checked
+// against the caller's actual signal and deadline.
+function binaryFailure(cause) {
+  const text = cause instanceof Error ? cause.message : cause;
+  if (typeof text === "string" && text.startsWith("{")) return { errorJson: text };
+  throw cause;
 }

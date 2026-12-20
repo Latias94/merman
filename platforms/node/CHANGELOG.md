@@ -4,6 +4,10 @@ All notable changes to the `@mermanjs/node` package group will be documented in 
 
 ## [Unreleased]
 
+### Added
+
+- Both Node packages return DrawListBin v1 buffers through `drawListBinary()` and `drawListBinarySync()`. Use `openDrawList()` to stream commands or materialize the JSON v1 object.
+
 ### Changed
 
 - Native addon builds use the dedicated `node-release` Cargo profile with `strip = "symbols"` to reduce symbol overhead in Unix `.node` files. The addon retains all features, the JavaScript API, runtime performance, and panic unwinding for `MERMAN_PANIC`.

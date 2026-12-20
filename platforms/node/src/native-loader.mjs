@@ -52,7 +52,9 @@ export function cacheRuntimeCatalog(transport) {
       `The Merman runtime package version ${JSON.stringify(catalog?.package_version)} does not match the loader package version ${JSON.stringify(loaderPackageVersion)}.`,
     );
   }
+  // Preserve the wrapper's null prototype so absent optional methods stay absent.
   const wrapped = {
+    __proto__: null,
     ...transport,
     runtimeCatalogJson: () => text,
     dispose: () => {

@@ -6,6 +6,10 @@ The format is based on *Keep a Changelog*, and this project adheres to *Semantic
 
 ## [Unreleased]
 
+### Added
+
+- Rust, Web and Node can emit [DrawListBin v1](docs/rendering/DRAW_LIST.md#drawlistbin-v1-mdlb). Web and Node can stream path commands or recover the full DrawList JSON v1 object.
+
 ### Changed
 
 - Native `@mermanjs/node` builds use the dedicated `node-release` Cargo profile with `strip = "symbols"` to reduce symbol overhead in Unix `.node` files. The addon retains all features, the JavaScript API, runtime performance, and panic unwinding for `MERMAN_PANIC`.

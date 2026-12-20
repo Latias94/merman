@@ -10,7 +10,7 @@ use semantic_analysis::analysis_projection_options;
 use semantic_analysis::{SemanticOperationConfig, SemanticOperationEngine};
 
 use crate::artifact_contract::{ValidatedArtifactContract, default_artifact_contract};
-use crate::operation::{AdmittedArtifactOperation, BindingOperationOutput};
+use crate::operation::{AdmittedArtifactOperation, BindingOperationOutput, RenderOutputMode};
 #[cfg(feature = "svg-slim")]
 use crate::svg_options::{SvgOutputProfileSelection, SvgOverrides, ValidatedSvgOverrides};
 use crate::{
@@ -457,8 +457,9 @@ impl BindingEngine {
         source: &[u8],
         uri: Option<&[u8]>,
         control: OperationControl,
-        include_metadata: bool,
+        mode: RenderOutputMode,
     ) -> Result<BindingOperationOutput, BindingError> {
+        let include_metadata = mode.metadata();
         #[cfg(not(any(feature = "ascii", feature = "svg-slim")))]
         let _ = include_metadata;
         control
@@ -549,11 +550,7 @@ impl BindingEngine {
                             .layout_json(source, control.clone())
                             .map(BindingOperationOutput::plain),
                         crate::OperationKey::DrawListJson => render
-                            .draw_list(
-                                source,
-                                control.clone(),
-                                crate::render::RenderOutputMode::Data,
-                            )
+                            .draw_list(source, control.clone(), mode)
                             .map(BindingOperationOutput::plain),
                         crate::OperationKey::EdgeGeometryJson => render
                             .edge_geometry_json(source, control.clone())
@@ -865,22 +862,6 @@ impl BindingEngine {
         self.draw_list_binary_with_options(source, b"", OperationControl::new())
     }
 
-    #[cfg(feature = "draw-list")]
-    pub(crate) fn draw_list_overlay_config(
-        &self,
-        operation: crate::BindingOperationKind,
-        options_json: &[u8],
-    ) -> Result<Option<crate::render::RenderOperationConfig>, BindingError> {
-        let options = common::BindingRequestOptions::Raw(options_json);
-        match self.prepare_request_overlay(operation, options)? {
-            PreparedRequestOverlay::Unchanged => Ok(None),
-            PreparedRequestOverlay::Override(configs) => {
-                Ok(Some(self.inherit_session_render_defaults(configs.render)))
-            }
-            PreparedRequestOverlay::Svg(_) => unreachable!("SVG overrides require the SVG scope"),
-        }
-    }
-
     pub fn edge_geometry_json(&self, source: &[u8]) -> Result<Vec<u8>, BindingError> {
         self.execute_data(crate::BindingOperationRequest::new(
             "edge-geometry-json",
@@ -905,20 +886,20 @@ impl BindingEngine {
         }
     }
 
-    pub(crate) fn draw_list_json_data(
+    pub(crate) fn draw_list_data(
         &self,
         source: &[u8],
         control: OperationControl,
+        mode: RenderOutputMode,
     ) -> Result<Vec<u8>, BindingError> {
         #[cfg(feature = "svg-slim")]
         {
-            self.render_engine()
-                .draw_list(source, control, crate::render::RenderOutputMode::Data)
+            self.render_engine().draw_list(source, control, mode)
         }
 
         #[cfg(not(feature = "svg-slim"))]
         {
-            let _ = (source, control);
+            let _ = (source, control, mode);
             Err(common::feature_required_error(
                 "draw_list_json",
                 "draw-list",

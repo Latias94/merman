@@ -407,6 +407,63 @@ fn full_binding_operations_materialize_only_the_requested_engine_once() {
     assert_eq!(full_engine_materializations(), (before.0 + 3, before.1 + 3));
 }
 
+#[cfg(feature = "draw-list")]
+#[test]
+fn draw_list_overlay_deadlines_share_admission_and_layout_checkpoints() {
+    use std::time::{Duration, Instant};
+    let engine = BindingEngine::new(b"").unwrap();
+    let source = b"bad";
+    let json = r#"{"draw_list":{"expand_markers":true}}"#;
+    let decoded = || {
+        Some(
+            crate::DecodedOperationOptions::decode(json, |error| {
+                BindingError::invalid_options_json(error.to_string())
+            })
+            .unwrap(),
+        )
+    };
+    // Clock reads start with deadline setup and initial admission. Expire at
+    // the post-overlay admission or the following layout checkpoint.
+    for (expire_at, phase) in [(2, "admission"), (3, "layout")] {
+        let control = || {
+            let reads = AtomicUsize::new(0);
+            let base = Instant::now();
+            OperationControl::with_test_clock(Arc::new(move || {
+                if reads.fetch_add(1, Ordering::SeqCst) >= expire_at {
+                    base + Duration::from_millis(2)
+                } else {
+                    base
+                }
+            }))
+            .with_deadline(Duration::from_millis(1))
+        };
+        let request =
+            crate::BindingOperationRequest::new("draw-list-json", source).with_control(control());
+        let expected = engine
+            .execute_data_with_decoded_options(request, decoded())
+            .unwrap_err();
+        assert_eq!(
+            expected.cancellation_details(),
+            Some(crate::BindingCancellationErrorDetails {
+                reason: "deadline_exceeded",
+                phase,
+            })
+        );
+        assert_eq!(
+            engine
+                .execute_draw_list_binary_with_decoded_options(source, decoded(), control())
+                .unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            engine
+                .draw_list_binary_with_options(source, json.as_bytes(), control())
+                .unwrap_err(),
+            expected
+        );
+    }
+}
+
 #[cfg(all(feature = "svg-slim", feature = "diagram-flowchart"))]
 #[test]
 fn shared_cold_render_initialization_rechecks_request_deadlines_and_cancellation() {

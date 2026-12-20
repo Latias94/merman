@@ -1,3 +1,4 @@
+import { deepStrictEqual } from "node:assert";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -16,6 +17,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { openDrawList } from "../src/draw-list-binary.mjs";
 import { validateTransportIdentityJson } from "../src/errors.mjs";
 import { BINDING_OPTIONS_SCHEMA_VERSION } from "../src/generated/binding-contract.mjs";
 import { nodeLoaderPackageVersion, resolveNodeTarget } from "../src/native-loader.mjs";
@@ -38,7 +40,6 @@ const capabilityDescriptorPath = path.join(
   descriptor.capability_recipe.descriptor,
 );
 const capabilitySurface = readJson(capabilityDescriptorPath);
-const artifactsRoot = path.join(nodeRoot, "artifacts");
 const cargoPackage = "merman-node-candidate";
 export const cargoLockPath = path.join(repositoryRoot, "Cargo.lock");
 const requireFromBuild = createRequire(import.meta.url);
@@ -90,10 +91,12 @@ export function buildCandidate({ candidate, target = null, localLayout = null })
   }
 }
 
-export function candidateArtifactDirectory(recipe) {
+export function candidateArtifactDirectory(recipe, environment = process.env) {
   if (recipe.localLayout !== null) {
     return path.join(localArtifactRoot(recipe.localLayout), "artifacts", recipe.targetId ?? recipe.candidate);
   }
+  const override = environment.MERMAN_NODE_ARTIFACT_ROOT;
+  const artifactsRoot = override ? path.resolve(override) : path.join(nodeRoot, "artifacts");
   if (recipe.candidate === "napi") return path.join(artifactsRoot, "napi", recipe.targetId);
   return path.join(artifactsRoot, "node-wasm");
 }
@@ -499,11 +502,12 @@ export function probeCandidateRuntime(stage, recipe) {
     }
     const drawListSource = readFileSync(path.join(repositoryRoot, "fixtures/bindings/draw-list-flowchart.mmd"), "utf8");
     for (const expandMarkers of [false, true]) {
-      const response = parseWireResponse(engine.executeSync(JSON.stringify({
+      const request = {
         operation_id: "draw-list-json",
         source: drawListSource,
         options_json: JSON.stringify({ draw_list: { expand_markers: expandMarkers } }),
-      })));
+      };
+      const response = parseWireResponse(engine.executeSync(JSON.stringify(request)));
       if (
         response.ok !== true || response.result?.operation_id !== "draw-list-json" ||
         response.result.media_type !== "application/json"
@@ -511,6 +515,8 @@ export function probeCandidateRuntime(stage, recipe) {
         throw new Error(`${recipe.candidate} runtime DrawList probe failed.`);
       }
       const drawList = JSON.parse(response.result.data);
+      const bytes = engine.executeDrawListBinarySync(JSON.stringify({ ...request, include_metadata: false }));
+      deepStrictEqual(openDrawList(bytes).toObject(), drawList);
       if (drawList.schemaVersion !== 1 || !Array.isArray(drawList.markers) ||
           (drawList.markers.length === 0) !== expandMarkers) {
         throw new Error(`${recipe.candidate} runtime DrawList marker expansion drifted.`);
@@ -718,7 +724,7 @@ function sortedUniqueStrings(value, label, { allowEmpty = false } = {}) {
 function collectBindingContractEntries(inputEntries) {
   // A candidate receipt keeps its complete artifact closure separately. This digest
   // intentionally excludes transport wrappers and binds the shared Rust behavior.
-  const transportPrefixes = ["crates/merman-node/", "platforms/node/"];
+  const transportPrefixes = ["crates/merman-node/", "platforms/node/", "platforms/web/"];
   const entries = inputEntries.filter(
     (entry) => !transportPrefixes.some((prefix) => entry.path.startsWith(prefix)),
   );
@@ -765,6 +771,7 @@ export function collectLocalInputEntries(dependencyClosure) {
     path.join(repositoryRoot, "Cargo.toml"),
     cargoLockPath,
     capabilityDescriptorPath,
+    path.join(repositoryRoot, "platforms/web/src/draw-list-binary.ts"),
     path.join(nodeRoot, "candidate-builds.json"),
     packageSurfacePath,
     path.join(nodeRoot, "package.json"),

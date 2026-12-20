@@ -6,6 +6,17 @@ use merman_bindings_core::{
 
 use crate::wire;
 
+// Node-WASM executes on the caller thread. Use the host Promise directly so
+// the async producer has the same admission point as its synchronous peer.
+#[cfg(feature = "draw-list")]
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(js_namespace = Promise, js_name = resolve)]
+    fn resolve_bytes(bytes: Vec<u8>) -> JsValue;
+    #[wasm_bindgen(js_namespace = Promise, js_name = reject)]
+    fn reject_error(error: JsValue) -> JsValue;
+}
+
 #[wasm_bindgen(js_name = "WasmEngine")]
 pub struct WasmEngine {
     engine: Option<(BindingEngine, BindingEngineServices)>,
@@ -75,6 +86,33 @@ impl WasmEngine {
             wire::admitted_operation_control(timeout_ms),
             timeout_ms,
         ))
+    }
+
+    #[cfg(feature = "draw-list")]
+    #[wasm_bindgen(js_name = "executeDrawListBinary")]
+    pub fn execute_draw_list_binary(
+        &self,
+        request_json: String,
+        timeout_ms: Option<u32>,
+    ) -> JsValue {
+        self.execute_draw_list_binary_sync(request_json, timeout_ms)
+            .map_or_else(reject_error, resolve_bytes)
+    }
+
+    #[cfg(feature = "draw-list")]
+    #[wasm_bindgen(js_name = "executeDrawListBinarySync")]
+    pub fn execute_draw_list_binary_sync(
+        &self,
+        request_json: String,
+        timeout_ms: Option<u32>,
+    ) -> Result<Vec<u8>, JsValue> {
+        wire::execute_draw_list_binary(
+            self.engine()?,
+            &request_json,
+            wire::admitted_operation_control(timeout_ms),
+            timeout_ms,
+        )
+        .map_err(wasm_binding_error)
     }
 
     #[wasm_bindgen(js_name = "executeSvgResponseSync")]
@@ -163,6 +201,25 @@ pub fn transport_identity_json() -> Result<String, JsValue> {
 #[cfg(test)]
 mod tests {
     use super::WasmEngine;
+
+    #[cfg(all(feature = "draw-list", feature = "all-diagrams"))]
+    #[test]
+    fn wasm_returns_raw_draw_list_bytes() {
+        let engine = WasmEngine::new(String::new(), None).unwrap();
+        let source = include_str!("../../../fixtures/bindings/draw-list-flowchart.mmd");
+        let frame = serde_json::json!({"operation_id":"draw-list-json","source":source,"include_metadata":false});
+        let bytes = engine
+            .execute_draw_list_binary_sync(frame.to_string(), None)
+            .unwrap();
+        assert_eq!(
+            bytes,
+            engine
+                .engine()
+                .unwrap()
+                .draw_list_binary(source.as_bytes())
+                .unwrap()
+        );
+    }
 
     #[test]
     fn dispose_is_idempotent_and_removes_the_engine() {

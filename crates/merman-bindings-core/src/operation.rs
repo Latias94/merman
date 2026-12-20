@@ -16,6 +16,21 @@ use std::fmt;
 use std::str::Utf8Error;
 use std::sync::Arc;
 
+/// Binary projection is available only to dedicated data-only entry points.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RenderOutputMode {
+    Data,
+    WithMetadata,
+    #[cfg(feature = "draw-list")]
+    DrawListBinary,
+}
+
+impl RenderOutputMode {
+    pub(crate) fn metadata(self) -> bool {
+        self == Self::WithMetadata
+    }
+}
+
 mod output_plan;
 
 use output_plan::parse_output_plan;
@@ -1192,7 +1207,7 @@ impl ValidatedArtifactContract {
         request: BindingOperationRequest<'_>,
         services: BindingEngineServices,
     ) -> Result<BindingOperationResult, BindingError> {
-        self.execute_once_request(request, services, true)
+        self.execute_once_request(request, services, RenderOutputMode::WithMetadata)
             .and_then(|(execution, runtime_policy)| execution.into_result(runtime_policy))
     }
 
@@ -1200,7 +1215,7 @@ impl ValidatedArtifactContract {
         &self,
         request: BindingOperationRequest<'_>,
         services: BindingEngineServices,
-        include_metadata: bool,
+        mode: RenderOutputMode,
     ) -> Result<(BindingOperationExecution, &'static str), BindingError> {
         let (operation, control) = resolve_one_shot_request(&request)?;
         let (output, runtime_policy) = if operation.is_theme_operation() {
@@ -1221,7 +1236,7 @@ impl ValidatedArtifactContract {
                 request.source,
                 request.uri,
                 control,
-                include_metadata,
+                mode,
             )?;
             (output, engine.runtime_policy_id())
         };
@@ -1273,7 +1288,7 @@ impl ValidatedArtifactContract {
         request: BindingOperationRequest<'_>,
         services: BindingEngineServices,
     ) -> Result<Vec<u8>, BindingError> {
-        self.execute_once_request(request, services, false)
+        self.execute_once_request(request, services, RenderOutputMode::Data)
             .map(|(execution, _)| execution.into_data())
     }
 
@@ -1328,7 +1343,11 @@ impl ValidatedArtifactContract {
             request.source,
             request.uri,
             control,
-            include_theme_outcome,
+            if include_theme_outcome {
+                RenderOutputMode::WithMetadata
+            } else {
+                RenderOutputMode::Data
+            },
         )?;
         Ok((output.data.into_bytes(), output.details.theme_outcome))
     }
@@ -1355,7 +1374,7 @@ impl ValidatedArtifactContract {
             admitted,
         } = self.prepare_engine_execution(operation, options_json, services, control)?;
         engine
-            .execute_admitted_output(admitted, source, None, control, false)
+            .execute_admitted_output(admitted, source, None, control, RenderOutputMode::Data)
             .map(BindingOperationOutput::into_data)
     }
 
@@ -1395,7 +1414,7 @@ impl BindingEngine {
         &self,
         request: BindingOperationRequest<'_>,
     ) -> Result<Vec<u8>, BindingError> {
-        self.execute_session_render(request, crate::render::RenderOutputMode::Data)
+        self.execute_session_render(request, RenderOutputMode::Data)
             .map(BindingOperationExecution::into_data)
     }
 
@@ -1406,7 +1425,7 @@ impl BindingEngine {
         &self,
         request: BindingOperationRequest<'_>,
     ) -> Result<BindingOperationResult, BindingError> {
-        self.execute_session_render(request, crate::render::RenderOutputMode::WithMetadata)
+        self.execute_session_render(request, RenderOutputMode::WithMetadata)
             .and_then(|execution| execution.into_result(self.runtime_policy_id()))
     }
 
@@ -1414,7 +1433,7 @@ impl BindingEngine {
     fn execute_session_render(
         &self,
         request: BindingOperationRequest<'_>,
-        mode: crate::render::RenderOutputMode,
+        mode: RenderOutputMode,
     ) -> Result<BindingOperationExecution, BindingError> {
         let (operation, control) = resolve_one_shot_request(&request)?;
         let (_, config) = operation.prepare_with_admission(
@@ -1477,7 +1496,7 @@ impl BindingEngine {
         request: BindingOperationRequest<'a>,
         options: Option<DecodedOperationOptions<'a>>,
     ) -> Result<BindingOperationResult, BindingError> {
-        self.execute_request(request, options, true)
+        self.execute_request(request, options, RenderOutputMode::WithMetadata)
             .and_then(|execution| execution.into_result(self.runtime_policy_id()))
     }
 
@@ -1496,7 +1515,7 @@ impl BindingEngine {
         request: BindingOperationRequest<'a>,
         options: Option<DecodedOperationOptions<'a>>,
     ) -> Result<Vec<u8>, BindingError> {
-        self.execute_request(request, options, false)
+        self.execute_request(request, options, RenderOutputMode::Data)
             .map(BindingOperationExecution::into_data)
     }
 
@@ -1509,7 +1528,7 @@ impl BindingEngine {
         options: Option<DecodedOperationOptions<'a>>,
         invalid_utf8: impl FnOnce(Utf8Error) -> BindingError,
     ) -> Result<String, BindingError> {
-        self.execute_request(request, options, false)?
+        self.execute_request(request, options, RenderOutputMode::Data)?
             .output
             .data
             .into_text()
@@ -1527,7 +1546,7 @@ impl BindingEngine {
     ) -> Result<String, BindingError> {
         let request =
             BindingOperationRequest::new(OperationKey::Svg.id(), source).with_control(control);
-        self.execute_request(request, options, false)
+        self.execute_request(request, options, RenderOutputMode::Data)
             .and_then(BindingOperationExecution::into_svg_text)
     }
 
@@ -1592,7 +1611,7 @@ impl BindingEngine {
         let control = options.control(control)?;
         let request =
             BindingOperationRequest::new(OperationKey::Svg.id(), source).with_control(control);
-        self.execute_request_with_options(request, false, |_| {
+        self.execute_request_with_options(request, RenderOutputMode::Data, |_| {
             self.prepare_direct_svg_request(options, profile)
         })
         .and_then(BindingOperationExecution::into_svg_text)
@@ -1602,7 +1621,7 @@ impl BindingEngine {
         &self,
         request: BindingOperationRequest<'a>,
         options: Option<DecodedOperationOptions<'a>>,
-        include_metadata: bool,
+        mode: RenderOutputMode,
     ) -> Result<BindingOperationExecution, BindingError> {
         let (request, options) = match options {
             Some(options) => (
@@ -1614,7 +1633,7 @@ impl BindingEngine {
                 (request, options)
             }
         };
-        self.execute_request_with_options(request, include_metadata, |operation| {
+        self.execute_request_with_options(request, mode, |operation| {
             self.prepare_request_overlay(operation, options)
         })
     }
@@ -1622,7 +1641,7 @@ impl BindingEngine {
     fn execute_request_with_options(
         &self,
         request: BindingOperationRequest<'_>,
-        include_metadata: bool,
+        mode: RenderOutputMode,
         prepare_options: impl FnOnce(
             BindingOperationKind,
         )
@@ -1649,15 +1668,12 @@ impl BindingEngine {
                 request.source,
                 request.uri,
                 control.clone(),
-                include_metadata,
+                mode,
             ),
             #[cfg(feature = "svg-slim")]
-            crate::engine::PreparedRequestOverlay::Svg(overlay) => self.execute_svg_override(
-                overlay,
-                request.source,
-                control.clone(),
-                include_metadata,
-            ),
+            crate::engine::PreparedRequestOverlay::Svg(overlay) => {
+                self.execute_svg_override(overlay, request.source, control.clone(), mode.metadata())
+            }
             crate::engine::PreparedRequestOverlay::Override(configs) => self
                 .execute_request_projection(
                     admitted,
@@ -1665,7 +1681,7 @@ impl BindingEngine {
                     request.source,
                     request.uri,
                     control.clone(),
-                    include_metadata,
+                    mode,
                 ),
         }?;
         control
@@ -1680,8 +1696,9 @@ impl BindingEngine {
         source: &[u8],
         uri: Option<&[u8]>,
         control: OperationControl,
-        include_metadata: bool,
+        mode: RenderOutputMode,
     ) -> Result<BindingOperationOutput, BindingError> {
+        let include_metadata = mode.metadata();
         #[cfg(feature = "svg-slim")]
         self.validate_svg_outlines(admitted.operation().key())?;
         execute_controlled_output(&control, || match admitted.operation().key() {
@@ -1718,7 +1735,7 @@ impl BindingEngine {
                 .layout_json_data(source, control.clone())
                 .map(BindingOperationOutput::plain),
             OperationKey::DrawListJson => self
-                .draw_list_json_data(source, control.clone())
+                .draw_list_data(source, control.clone(), mode)
                 .map(BindingOperationOutput::plain),
             OperationKey::EdgeGeometryJson => self
                 .edge_geometry_json_data(source, control.clone())
@@ -1795,14 +1812,11 @@ impl ValidatedArtifactContract {
         services: BindingEngineServices,
         control: OperationControl,
     ) -> Result<Vec<u8>, BindingError> {
-        let request = BindingOperationRequest::new("draw-list-json", source).with_control(control);
-        let (operation, control) = resolve_one_shot_request(&request)?;
-        let PreparedEngineExecution {
-            engine,
-            admitted,
-            control,
-        } = self.prepare_engine_execution(operation, options_json, services, control)?;
-        engine.execute_admitted_draw_list_binary(admitted, source, None, control)
+        let request = BindingOperationRequest::new(OperationKey::DrawListJson.id(), source)
+            .with_options_json(options_json)
+            .with_control(control);
+        self.execute_once_request(request, services, RenderOutputMode::DrawListBinary)
+            .map(|(execution, _)| execution.into_data())
     }
 }
 
@@ -1815,41 +1829,25 @@ impl BindingEngine {
         options_json: &[u8],
         control: OperationControl,
     ) -> Result<Vec<u8>, BindingError> {
-        let request = BindingOperationRequest::new("draw-list-json", source).with_control(control);
-        let (operation, control) = resolve_one_shot_request(&request)?;
-        let (admitted, config) = operation.prepare_with_admission(
-            || self.admit_operation(operation),
-            || self.draw_list_overlay_config(operation, options_json),
-        )?;
-        self.execute_admitted_draw_list_binary(admitted, source, config, control)
+        let request = BindingOperationRequest::new(OperationKey::DrawListJson.id(), source)
+            .with_options_json(options_json)
+            .with_control(control);
+        self.execute_request(request, None, RenderOutputMode::DrawListBinary)
+            .map(BindingOperationExecution::into_data)
     }
 
-    fn execute_admitted_draw_list_binary(
+    /// Project the admitted DrawList request as MDLB using the transport's decoded options.
+    #[doc(hidden)]
+    pub fn execute_draw_list_binary_with_decoded_options<'a>(
         &self,
-        admitted: AdmittedArtifactOperation,
-        source: &[u8],
-        config: Option<crate::render::RenderOperationConfig>,
+        source: &'a [u8],
+        options: Option<DecodedOperationOptions<'a>>,
         control: OperationControl,
     ) -> Result<Vec<u8>, BindingError> {
-        let key = admitted.operation().key();
-        let renderer;
-        let render = if let Some(config) = config {
-            renderer = self.materialize_session_render(config, key)?;
-            &renderer
-        } else {
-            self.validate_svg_outlines(key)?;
-            self.render_engine()
-        };
-        execute_controlled_output(&control, || {
-            render
-                .draw_list(
-                    source,
-                    control.clone(),
-                    crate::render::RenderOutputMode::DrawListBinary,
-                )
-                .map(BindingOperationOutput::plain)
-        })
-        .map(BindingOperationOutput::into_data)
+        let request = BindingOperationRequest::new(OperationKey::DrawListJson.id(), source)
+            .with_control(control);
+        self.execute_request(request, options, RenderOutputMode::DrawListBinary)
+            .map(BindingOperationExecution::into_data)
     }
 
     /// Web render sessions use one-shot option semantics for every output.
@@ -1863,7 +1861,7 @@ impl BindingEngine {
         let request = BindingOperationRequest::new("draw-list-json", source)
             .with_options_json(options_json)
             .with_control(control);
-        self.execute_session_render(request, crate::render::RenderOutputMode::DrawListBinary)
+        self.execute_session_render(request, RenderOutputMode::DrawListBinary)
             .map(BindingOperationExecution::into_data)
     }
 }

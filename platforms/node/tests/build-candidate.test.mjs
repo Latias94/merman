@@ -25,6 +25,20 @@ const PACKAGE_VERSION = JSON.parse(
   await readFile(path.join(nodeRoot, "package-surfaces.json"), "utf8"),
 ).version;
 
+test("relative artifact roots resolve from the caller for both candidate loaders", () => {
+  for (const [candidate, target, suffix] of [
+    ["napi", "win32-x64-msvc", ["napi", "win32-x64-msvc"]],
+    ["node-wasm", null, ["node-wasm"]],
+  ]) {
+    const recipe = resolveCandidateRecipe(candidate, target);
+    const relative = path.join("relative", "artifacts");
+    assert.equal(candidateArtifactDirectory(recipe, { MERMAN_NODE_ARTIFACT_ROOT: relative }),
+      path.resolve(relative, ...suffix));
+    assert.equal(candidateArtifactDirectory(recipe, { MERMAN_NODE_ARTIFACT_ROOT: "" }),
+      path.join(nodeRoot, "artifacts", ...suffix));
+  }
+});
+
 test("candidate builds project diagram selection, capabilities, and one transport", async () => {
   const descriptor = await readJson(path.join(nodeRoot, "candidate-builds.json"));
   const featureSurface = await readJson(
