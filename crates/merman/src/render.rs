@@ -1823,6 +1823,28 @@ impl Renderer {
         self.with_draw_list(source, request, control, project_draw_list_json)
     }
 
+    /// Renders DrawListBin v1 under the configured layout JSON byte ceiling.
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
+    pub fn render_draw_list_binary(&self, source: &str) -> Result<Vec<u8>, RenderError> {
+        self.render_draw_list_binary_with(
+            source,
+            self.default_draw_list_request(),
+            OperationControl::new(),
+        )
+    }
+
+    /// Renders DrawListBin v1 with explicit layout, theme, resources, and cancellation.
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
+    pub fn render_draw_list_binary_with(
+        &self,
+        source: &str,
+        request: DrawListRequest,
+        control: OperationControl,
+    ) -> Result<Vec<u8>, RenderError> {
+        let project = project_draw_list_binary(request.expand_markers());
+        self.with_draw_list(source, request.with_expand_markers(false), control, project)
+    }
+
     /// Writes compact JSON after byte admission and cancellation checks. Once writing starts,
     /// only a writer failure can interrupt publication. The writer is left unflushed.
     #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
@@ -2467,6 +2489,22 @@ impl PresentationArtifact {
             )
             .into()),
         }
+    }
+}
+
+#[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
+fn project_draw_list_binary(
+    expand_markers: bool,
+) -> impl FnOnce(DrawList, &merman_render::resources::OperationWorkMeter) -> Result<Vec<u8>, RenderError>
+{
+    // Defer expansion until the projection knows the wire format, on both render backends.
+    move |draw_list, meter| {
+        let drawing = if expand_markers {
+            draw_list.into_expanded_markers_for_binary(meter)?
+        } else {
+            draw_list
+        };
+        Ok(drawing.to_binary_bounded(meter)?)
     }
 }
 

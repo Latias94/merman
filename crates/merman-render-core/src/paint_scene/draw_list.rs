@@ -7,7 +7,10 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use super::*;
 use crate::json_output::{buffer_layout_json, write_bounded_layout_json};
 
+pub mod binary;
 mod expand_markers;
+
+pub use binary::decode_draw_list_binary;
 
 pub use super::{SceneLineCap as DrawLineCap, SceneLineJoin as DrawLineJoin};
 
@@ -1399,7 +1402,7 @@ impl Projection<'_> {
         for &cutout in window.cutouts {
             self.meter.charge_emit_work(1)?;
             let projected = rect(cutout)?;
-            if cutout.x0 < cutout.x1 && cutout.y0 < cutout.y1 {
+            if projected.min[0] < projected.max[0] && projected.min[1] < projected.max[1] {
                 frame = frame.union(cutout);
                 cutouts.push(projected);
             }

@@ -275,6 +275,33 @@ impl Renderer {
         super::render_svg_data_target(semantic, request)
     }
 
+    /// Renders frozen semantics to DrawListBin v1 under the request's layout JSON byte limit.
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
+    pub fn render_prepared_draw_list_binary(
+        &self,
+        prepared: &PreparedSource,
+        request: super::DrawListRequest,
+        control: OperationControl,
+    ) -> Result<Vec<u8>, RenderError> {
+        let target = RenderTarget::DrawListJson(request);
+        let resources = if self.resources_explicit {
+            self.resources
+        } else {
+            target.svg_input_resource_policy().unwrap_or(self.resources)
+        };
+        let semantic = Operation::resume_prepared(
+            self.presentation_engine().runtime_policy(),
+            prepared,
+            control,
+            resources,
+        )?;
+        let RenderTarget::DrawListJson(request) = semantic.admit_target(target)? else {
+            unreachable!("prepared DrawList retains its admitted target");
+        };
+        let project = super::project_draw_list_binary(request.expand_markers());
+        super::render_draw_list_target(semantic, request.with_expand_markers(false), project)
+    }
+
     /// Renders frozen semantics to DrawList JSON under the request's output byte limit.
     #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
     pub fn render_prepared_draw_list_json(

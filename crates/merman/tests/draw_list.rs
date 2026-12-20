@@ -1,5 +1,142 @@
 #![cfg(feature = "native-compact")]
 
+#[cfg(feature = "diagram-radar")]
+#[test]
+fn binary_expanded_radar_observes_exact_wire_limit() {
+    use merman::draw_list::DrawItem;
+    use merman::svg::{RenderResourcePolicy, ResourceLimitId};
+    use merman::{DrawList, OperationControl, PrepareSourceRequest, RenderError, Renderer};
+
+    let renderer = Renderer::new();
+    let source = "radar-beta\nticks 32\n";
+    let prepared = renderer
+        .prepare_source(PrepareSourceRequest::new(source, OperationControl::new()))
+        .unwrap()
+        .unwrap();
+    let request = renderer
+        .default_draw_list_request()
+        .with_expand_markers(true);
+    let bytes = renderer
+        .render_draw_list_binary_with(source, request.clone(), OperationControl::new())
+        .unwrap();
+    let draw = DrawList::from_binary(&bytes).unwrap();
+    let circles = draw
+        .groups()
+        .iter()
+        .flat_map(|g| &g.items)
+        .filter(|item| matches!(item, DrawItem::Circle { .. }))
+        .count();
+    assert!(
+        circles >= 32 && bytes.len() < circles * 76,
+        "{circles} circles, {} bytes",
+        bytes.len()
+    );
+    for limit in [bytes.len(), bytes.len() - 1] {
+        let mut capped = request.clone();
+        capped.environment = capped.environment.with_resource_policy(
+            RenderResourcePolicy::default()
+                .with_limit(ResourceLimitId::MaxLayoutJsonBytes, limit)
+                .unwrap(),
+        );
+        for result in [
+            renderer.render_draw_list_binary_with(source, capped.clone(), OperationControl::new()),
+            renderer.render_prepared_draw_list_binary(&prepared, capped, OperationControl::new()),
+        ] {
+            if limit == bytes.len() {
+                assert_eq!(result.unwrap(), bytes);
+            } else {
+                assert!(
+                    matches!(result, Err(RenderError::ResourceLimitExceeded(details))
+                    if details.id == "max_layout_json_bytes")
+                );
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "all-diagrams", feature = "layout-shoal"))]
+#[test]
+fn binary_family_roundtrips() {
+    use merman::{DrawList, OperationControl, PrepareSourceRequest, Renderer};
+    use std::fmt::Write as _;
+
+    let renderer = Renderer::new();
+    let graph = "---\nconfig:\n  layout: shoal\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\n";
+    let sequence = format!(
+        "{SEQUENCE_CONFIG}sequenceDiagram\n{}",
+        "A->>B: 交付 🚀\n".repeat(100)
+    );
+    for (prefix, body) in [
+        (
+            graph,
+            "flowchart LR\nsubgraph S[Bay]\nA[In] -->|Review| B[Out]\nend\nX[Start] --> A",
+        ),
+        ("", SEQUENCE_MARKERS),
+        ("", sequence.as_str()),
+        (graph, "classDiagram\nAlpha --> Beta : uses"),
+        (graph, "stateDiagram-v2\nAlpha --> Beta : next"),
+        (graph, "erDiagram\nAlpha ||--o{ Beta : owns"),
+        ("", "pie title Delivery\n\"Ready\" : 3\n\"Pending\" : 2"),
+        (
+            "",
+            "C4Context\n Person(a, \"User\")\n System(b, \"App\")\n Rel(a, b, \"Uses\")",
+        ),
+        (
+            "",
+            "xychart\nx-axis [Q1, Q2, Q3]\ny-axis -10 --> 10\nbar [-10, 5, 10]\nline [3, 7, 10]",
+        ),
+        (
+            "",
+            "kanban\n  ready[Ready]\n    task[Ship]\n  review[Review]\n    check[Check layout]",
+        ),
+        (
+            "",
+            "packet-beta\ntitle Header\n0-3: \"Flags\"\n4-31: \"Payload\"",
+        ),
+        (
+            "",
+            "quadrantChart\nSearch: [0.22, 0.74]\nExports: [0.77, 0.09]",
+        ),
+    ] {
+        let source = format!("{prefix}{body}\n");
+        let prepared = renderer
+            .prepare_source(PrepareSourceRequest::new(&source, OperationControl::new()))
+            .unwrap()
+            .unwrap();
+        for expand in [false, true] {
+            let request = renderer
+                .default_draw_list_request()
+                .with_expand_markers(expand);
+            let json = renderer
+                .render_draw_list_json_with(&source, request.clone(), OperationControl::new())
+                .unwrap_or_else(|err| panic!("{body}: {err:?}"));
+            let bytes = renderer
+                .render_draw_list_binary_with(&source, request.clone(), OperationControl::new())
+                .unwrap();
+            let decoded = DrawList::from_binary(&bytes).unwrap();
+            assert_eq!(serde_json::to_string(&decoded).unwrap(), json);
+            assert_eq!(decoded.to_binary().unwrap(), bytes);
+            assert_eq!(
+                renderer
+                    .render_prepared_draw_list_binary(&prepared, request, OperationControl::new())
+                    .unwrap(),
+                bytes
+            );
+            if !expand {
+                assert_eq!(renderer.render_draw_list_binary(&source).unwrap(), bytes);
+            }
+            // The standalone Node test consumes fresh Rust output via stdout.
+            if std::env::var_os("MERMAN_DRAW_LIST_GOLDENS").is_some() {
+                let mut hex = String::new();
+                for byte in bytes {
+                    write!(hex, "{byte:02x}").unwrap();
+                }
+                println!("MDLB {hex} {json}");
+            }
+        }
+    }
+}
+
 #[cfg(all(feature = "draw-list", feature = "diagram-sequence"))]
 #[test]
 fn published_draw_list_feature_still_exports_parity_svg() {
@@ -89,6 +226,20 @@ fn marker_expansion_preserves_default_v1_bytes_and_matches_prepared_source() {
                 json
             );
             assert_eq!(DrawList::from_json(&json).unwrap(), draw);
+            let binary = draw.to_binary().unwrap();
+            let mut binary_request = request.clone();
+            binary_request.environment = binary_request.environment.with_resource_policy(
+                RenderResourcePolicy::default()
+                    .with_limit(ResourceLimitId::MaxLayoutJsonBytes, binary.len() - 1)
+                    .unwrap(),
+            );
+            assert!(matches!(
+                renderer.render_prepared_draw_list_binary(
+                    &prepared, binary_request, OperationControl::new()
+                ),
+                Err(merman::RenderError::ResourceLimitExceeded(details))
+                    if details.id == "max_layout_json_bytes"
+            ));
             assert_eq!(draw.markers().is_empty(), expand);
             let items = draw.groups().iter().flat_map(|group| &group.items);
             assert_eq!(

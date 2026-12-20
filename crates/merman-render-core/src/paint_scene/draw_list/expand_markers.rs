@@ -34,14 +34,27 @@ impl DrawList {
     ///
     /// Returns an error if edge-layer invariants fail, expanded geometry exceeds memory or layout
     /// JSON byte budgets, post-expansion validation fails, or `meter` reports cancellation.
-    pub fn into_expanded_markers(mut self, meter: &OperationWorkMeter) -> Result<Self> {
+    pub fn into_expanded_markers(self, meter: &OperationWorkMeter) -> Result<Self> {
+        self.expand(meter, Encoding::Json)
+    }
+
+    /// Expands markers under the MDLB output lower bound and the shared memory ceiling.
+    pub fn into_expanded_markers_for_binary(self, meter: &OperationWorkMeter) -> Result<Self> {
+        self.expand(meter, Encoding::Binary)
+    }
+
+    fn expand(mut self, meter: &OperationWorkMeter, encoding: Encoding) -> Result<Self> {
         meter.checkpoint(OperationPhase::Emit)?;
         let DrawEdgeLayers { paths, clips } = mem::take(&mut self.0.edge_layers);
         let mut rows = (!paths.is_empty()).then(|| paths.into_iter());
         let mut expansion = Expansion {
             markers: &self.0.markers,
             meter,
-            budget: ExpansionBudget::default(),
+            budget: ExpansionBudget {
+                encoding,
+                bytes: 0,
+                minimum_output_bytes: 0,
+            },
         };
         for group in &mut self.0.groups {
             meter.checkpoint(OperationPhase::Emit)?;
@@ -75,10 +88,15 @@ struct Expansion<'a> {
     budget: ExpansionBudget,
 }
 
-#[derive(Default)]
+enum Encoding {
+    Json,
+    Binary,
+}
+
 struct ExpansionBudget {
+    encoding: Encoding,
     bytes: usize,
-    minimum_json_bytes: usize,
+    minimum_output_bytes: usize,
 }
 
 #[derive(Default)]
@@ -130,7 +148,7 @@ impl ExpansionBudget {
         geometry: &PathSize,
         copy_geometry: bool,
     ) -> Result<()> {
-        const MEMORY_BYTES_PER_JSON_BYTE: usize = 8;
+        const MEMORY_BYTES_PER_OUTPUT_BYTE: usize = 8;
         const UNBOUNDED_POLICY_MEMORY_CEILING: usize = 128 * 1024 * 1024;
         let additional_slots = if items.len() == items.capacity() {
             items.len().max(1)
@@ -143,17 +161,26 @@ impl ExpansionBudget {
             .bytes
             .saturating_add(slot_bytes)
             .saturating_add(geometry_bytes);
-        let json_bytes =
-            r#"{"kind":"path","commands":[],"paint":{},"startMarker":null,"endMarker":null}"#
-                .len()
-                .saturating_add(geometry.minimum_json_bytes());
-        meter.preflight_layout_json_bytes(self.minimum_json_bytes, json_bytes)?;
+        let minimum = match self.encoding {
+            Encoding::Json => {
+                r#"{"kind":"path","commands":[],"paint":{},"startMarker":null,"endMarker":null}"#
+                    .len()
+                    .saturating_add(geometry.minimum_json_bytes())
+            }
+            // The smallest non-path item is a circle (32 bytes + 4-byte offset).
+            // A path owns its commands and local clip ids. Window definitions may be shared.
+            Encoding::Binary if geometry.commands == 0 => 36,
+            Encoding::Binary => 28usize
+                .saturating_add(geometry.commands.saturating_mul(8))
+                .saturating_add(geometry.clips.saturating_mul(4)),
+        };
+        meter.preflight_layout_json_bytes(self.minimum_output_bytes, minimum)?;
         if meter
             .policy()
             .value(ResourceLimitId::MaxLayoutJsonBytes)
             .is_some()
         {
-            meter.preflight_layout_json_bytes(0, bytes.div_ceil(MEMORY_BYTES_PER_JSON_BYTE))?;
+            meter.preflight_layout_json_bytes(0, bytes.div_ceil(MEMORY_BYTES_PER_OUTPUT_BYTE))?;
         } else if bytes > UNBOUNDED_POLICY_MEMORY_CEILING {
             return Err(invalid(
                 "expanded DrawList exceeds the standalone allocation ceiling",
@@ -163,7 +190,7 @@ impl ExpansionBudget {
             .try_reserve_exact(additional_slots)
             .map_err(|_| invalid("expanded DrawList item capacity"))?;
         self.bytes = bytes;
-        self.minimum_json_bytes += json_bytes;
+        self.minimum_output_bytes += minimum;
         Ok(())
     }
 }

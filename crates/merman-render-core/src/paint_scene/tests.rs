@@ -4,6 +4,335 @@ use crate::resources::{RenderResourcePolicy, ResourceLimitId};
 use crate::svg_css::SvgDiagramIdProjection;
 use merman_model::OperationControl;
 
+fn binary_fixture() -> DrawList {
+    use serde_json::json;
+    let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+    let mut data = with_compound_marker_scene(true, |scene, layers| {
+        serde_json::to_value(DrawList::from_paint_scene("fixture", scene, layers, &meter).unwrap())
+            .unwrap()
+    });
+    let node = with_sequence_paint(|scene| {
+        serde_json::to_value(
+            DrawList::from_paint_scene("sequence", scene, SceneEdgeLayers::default(), &meter)
+                .unwrap(),
+        )
+        .unwrap()
+    });
+    let mut group = node["groups"][0].clone();
+    let paint = group["items"][0]["paint"].clone();
+    let bounds = group["items"][0]["bounds"].clone();
+    let style = group["items"][1]["style"].clone();
+    group["interaction"] =
+        json!({"href":"https://example.org/", "target":null, "tooltip":"\u{feff}铅笔 🚀"});
+    group["items"].as_array_mut().unwrap().extend([
+        json!({"kind":"circle","center":[-3,4],"radius":1.5,"paint":paint}),
+        json!({"kind":"ellipse","center":[1,0],"radii":[1,2],"paint":paint}),
+        json!({"kind":"polygon","points":[[1,2],[3,4],[5,6]],"paint":paint}),
+        json!({"kind":"textRuns","runs":[{"text":"\u{feff}铅笔 🚀","position":[-0.0,0],"dy":-1.5},
+            {"text":"","position":[1,3],"dy":0}],"anchor":"end","baseline":"middle","style":style,
+            "textLength":21.25,"reservedBounds":bounds}),
+    ]);
+    let mut path = node["groups"][1]["items"][0].clone();
+    path["commands"].as_array_mut().unwrap().extend([
+        json!({"op":"quadTo","control":[1,2],"end":[3,4]}),
+        json!({"op":"cubicTo","control1":[1,2],"control2":[3,4],"end":[5,6]}),
+        json!({"op":"arcTo","radii":[0,3],"xAxisRotationDeg":-17.5,"largeArc":true,"clockwise":false,"end":[1,2]}),
+        json!({"op":"close"}),
+    ]);
+    path["clips"] = json!([{"kind":"rect","bounds":bounds,"radius":1},
+        {"kind":"transformedRect","bounds":bounds,"transform":data["groups"][0]["effects"]["transform"]}]);
+    data["groups"][0]["effects"]["clip"] = bounds;
+    data["groups"][0]["items"]
+        .as_array_mut()
+        .unwrap()
+        .push(path);
+    data["groups"].as_array_mut().unwrap().push(group);
+    data["edgeLayers"]["paths"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!([]));
+    data["edgeLayers"]["clips"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!(null));
+    data["edgeLayers"]["paths"][0][0]["clip"] = json!(1);
+    let mut fixed = data["markers"][0].clone();
+    fixed["orient"] = json!({"angle":-45.25});
+    data["markers"]
+        .as_array_mut()
+        .unwrap()
+        .extend([fixed.clone(), fixed]);
+    data["groups"][0]["items"][1]["endMarker"] = json!(3);
+    data["metadata"] = json!({"title":"図 🪶","description":""});
+    serde_json::from_value(data).unwrap()
+}
+
+fn binary_word(bytes: &[u8], at: usize) -> usize {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
+}
+
+fn binary_marker_scene(slots: usize, command_count: usize) -> DrawList {
+    with_compound_marker_scene(true, |source, _| {
+        let mut commands = vec![ScenePathCommand::Close; command_count];
+        commands[0] = ScenePathCommand::MoveTo([0.0, 0.0]);
+        let parts = [SceneMarkerPart {
+            commands: &commands,
+            paint: source.markers[0].paint,
+        }];
+        let markers = vec![
+            SceneMarker {
+                extra_parts: &parts,
+                ..source.markers[0]
+            };
+            slots
+        ];
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        DrawList::from_paint_scene(
+            "markers",
+            &scene(&markers, source.groups),
+            SceneEdgeLayers::default(),
+            &meter,
+        )
+        .unwrap()
+    })
+}
+
+fn binary_window_scene(cutouts: &[kurbo::Rect], count: usize) -> DrawList {
+    with_compound_marker_scene(true, |source, _| {
+        let SceneItem::WindowedPath { path, window } = source.groups[0].items[0] else {
+            panic!("expected windowed path")
+        };
+        let items = vec![
+            SceneItem::WindowedPath {
+                path,
+                window: SceneClipWindow { cutouts, ..window },
+            };
+            count
+        ];
+        let groups = [SceneGroup {
+            items: &items,
+            ..source.groups[0]
+        }];
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        DrawList::from_paint_scene(
+            "windows",
+            &scene(source.markers, &groups),
+            SceneEdgeLayers::default(),
+            &meter,
+        )
+        .unwrap()
+    })
+}
+
+fn binary_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut hex = String::new();
+    for byte in bytes {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    hex
+}
+
+#[test]
+fn binary_materialization_preflights_shared_contours_and_cutouts() {
+    let markers = binary_marker_scene(512, 512).to_binary().unwrap();
+    let windows = binary_window_scene(&[kurbo::Rect::new(1., 1., 2., 2.); 704], 512)
+        .to_binary()
+        .unwrap();
+    for (name, bytes) in [("markers", markers), ("windows", windows)] {
+        assert!(bytes.len() < 80 * 1024);
+        assert!(
+            DrawList::from_binary(&bytes)
+                .unwrap_err()
+                .to_string()
+                .contains("materialization budget")
+        );
+        let decoded = DrawList::from_binary_with_limit(&bytes, 80 * 1024 * 1024).unwrap();
+        assert_eq!(decoded.to_binary().unwrap(), bytes);
+        if std::env::var_os("MERMAN_DRAW_LIST_GOLDENS").is_some() {
+            println!("AMPLIFIED {name} {}", binary_hex(&bytes));
+        }
+    }
+}
+
+#[test]
+fn binary_work_includes_every_interned_marker_key() {
+    let limited = || {
+        OperationWorkMeter::new(
+            RenderResourcePolicy::interactive()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 512)
+                .unwrap(),
+        )
+    };
+    binary_marker_scene(1, 64)
+        .to_binary_bounded(&limited())
+        .unwrap();
+    let repeated = binary_marker_scene(32, 64);
+    assert!(
+        matches!(repeated.to_binary_bounded(&limited()), Err(Error::ResourceLimitExceeded(error))
+        if error.limit == ResourceLimitId::MaxLayoutWorkUnits.as_str())
+    );
+}
+
+#[test]
+fn binary_window_filters_cutouts_collapsed_by_coordinate_snapping() {
+    let eps = crate::number_format::SVG_INTEGER_SNAP_EPS;
+    let draw = binary_window_scene(
+        &[
+            kurbo::Rect::new(0., 0., eps * 0.5, 1.),
+            kurbo::Rect::new(0., 0., 1., eps * 0.5),
+            kurbo::Rect::new(0., 0., eps, 1.),
+        ],
+        1,
+    );
+    let DrawItem::WindowedPath { window, .. } = &draw.groups()[0].items[0] else {
+        panic!("expected windowed path")
+    };
+    assert_eq!(window.cutouts.len(), 1);
+    assert_eq!(window.cutouts[0].max, [eps, 1.]);
+    let bytes = draw.to_binary().unwrap();
+    assert_eq!(DrawList::from_binary(&bytes).unwrap(), draw);
+    let json = serde_json::to_string(&draw).unwrap();
+    assert_eq!(DrawList::from_json(&json).unwrap(), draw);
+    if std::env::var_os("MERMAN_DRAW_LIST_GOLDENS").is_some() {
+        println!("SNAPPED {} {json}", binary_hex(&bytes));
+    }
+}
+
+#[test]
+fn binary_all_primitives() {
+    let draw = binary_fixture();
+    let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+    for drawing in [&draw, &draw.clone().into_expanded_markers(&meter).unwrap()] {
+        let bytes = drawing.to_binary_bounded(&meter).unwrap();
+        let json = drawing.to_json_bounded(&meter).unwrap();
+        let decoded = draw_list::decode_draw_list_binary(&bytes).unwrap();
+        assert_eq!(&decoded, drawing);
+        assert_eq!(decoded.to_json_bounded(&meter).unwrap(), json);
+        assert_eq!(decoded.to_binary().unwrap(), bytes);
+        assert_eq!(drawing.to_binary().unwrap(), bytes);
+        if std::env::var_os("MERMAN_DRAW_LIST_GOLDENS").is_some() {
+            println!("MDLB {} {json}", binary_hex(&bytes));
+        }
+    }
+    let bytes = draw.to_binary().unwrap();
+    assert_eq!(binary_word(&bytes, 32 + 7 * 16 + 12), 3);
+    assert_eq!(binary_word(&bytes, 32 + 4 * 16 + 12), 1);
+}
+
+#[test]
+fn binary_exact_ceiling_and_cancellation() {
+    let draw = binary_fixture();
+    let bytes = draw.to_binary().unwrap();
+    let meter = |limit| {
+        OperationWorkMeter::new(
+            RenderResourcePolicy::interactive()
+                .with_limit(ResourceLimitId::MaxLayoutJsonBytes, limit)
+                .unwrap(),
+        )
+    };
+    assert_eq!(draw.to_binary_bounded(&meter(bytes.len())).unwrap(), bytes);
+    let limited = RenderResourcePolicy::interactive()
+        .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 1)
+        .unwrap();
+    assert!(matches!(
+        draw.to_binary_bounded(&OperationWorkMeter::new(limited)),
+        Err(Error::ResourceLimitExceeded(error))
+            if error.limit == ResourceLimitId::MaxLayoutWorkUnits.as_str()
+    ));
+    let result = draw.to_binary_bounded(&meter(bytes.len() - 1));
+    assert!(matches!(result, Err(Error::ResourceLimitExceeded(error))
+        if error.limit == ResourceLimitId::MaxLayoutJsonBytes.as_str() && error.actual == bytes.len()));
+    let cancelled = meter(1);
+    cancelled.control().cancel();
+    assert!(matches!(
+        draw.to_binary_bounded(&cancelled),
+        Err(Error::Cancelled(_))
+    ));
+}
+
+#[test]
+fn binary_rejects_malformed_records_and_every_truncation() {
+    let bytes = binary_fixture().to_binary().unwrap();
+    for end in 0..bytes.len() {
+        assert!(
+            DrawList::from_binary(&bytes[..end]).is_err(),
+            "truncated at {end}"
+        );
+    }
+    let start = |section: usize| binary_word(&bytes, 36 + section * 16);
+    let length = |section: usize| binary_word(&bytes, 40 + section * 16);
+    let pool = |section: usize| start(section) + (binary_word(&bytes, 44 + section * 16) + 1) * 4;
+    let reject = |offset: usize, replacement: &[u8]| {
+        let mut corrupt = bytes.clone();
+        corrupt[offset..offset + replacement.len()].copy_from_slice(replacement);
+        assert_ne!(corrupt, bytes);
+        assert!(
+            DrawList::from_binary(&corrupt).is_err(),
+            "corruption at {offset}"
+        );
+    };
+    for at in [
+        0,
+        4,
+        6,
+        8,
+        12,
+        16,
+        20,
+        24,
+        28,
+        32,
+        34,
+        36,
+        40,
+        44,
+        52,
+        56,
+        60,
+        start(0),
+        start(1),
+        start(8) + 24,
+        start(10) + 4,
+        pool(9) + 12,
+        pool(13) + 8,
+    ] {
+        reject(at, &u32::MAX.to_le_bytes());
+    }
+    reject(52, &(start(0) as u32).to_le_bytes());
+    reject(52, &((start(1) + 1) as u32).to_le_bytes());
+    reject(pool(1), &[0xff]);
+    reject(start(0) + length(0), &[1]);
+    reject(start(2), &f64::NAN.to_le_bytes());
+    reject(start(11), &f64::INFINITY.to_le_bytes());
+    reject(start(10), &[6]);
+    reject(start(10), &[2]);
+    reject(start(10) + 1, &[1]);
+    reject(start(10) + 2, &[1]);
+    reject(start(10) + 9, &[4]);
+    reject(start(3) + 12, &[1]);
+    reject(pool(13) + 8, &[0]);
+    // A deterministic mutation at every byte must either fail or survive a second round trip.
+    let mut mutated = bytes.clone();
+    let mut accepted = String::new();
+    for i in 0..bytes.len() {
+        mutated[i] ^= 0x80;
+        if let Ok(decoded) = DrawList::from_binary(&mutated) {
+            assert_eq!(
+                DrawList::from_binary(&decoded.to_binary().unwrap()).unwrap(),
+                decoded
+            );
+            accepted.push('1');
+        } else {
+            accepted.push('0');
+        }
+        mutated[i] ^= 0x80;
+    }
+    if std::env::var_os("MERMAN_DRAW_LIST_GOLDENS").is_some() {
+        println!("MUTATIONS {accepted}");
+    }
+}
+
 const INK: SceneColor = SceneColor {
     red: 14.0,
     green: 32.0,
