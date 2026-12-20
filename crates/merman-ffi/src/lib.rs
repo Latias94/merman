@@ -10,18 +10,18 @@ use merman::OperationControl;
 #[cfg(feature = "svg")]
 use merman_bindings_core::HostMeasurementResult;
 use merman_bindings_core::transport_boundary::catch_transport_unwind;
-use merman_bindings_core::transport_handles::{HandleRegistry, OperationControlRegistry};
+use merman_bindings_core::transport_handles::{
+    HandleRegistry, OperationControlRegistry, operation_control_from_timeout_ms,
+};
 use merman_bindings_core::{
-    BindingEngine, BindingEngineAdmission, BindingEngineAdmissionError, BindingEngineAdmissionMode,
-    BindingEngineServices, BindingError, BindingErrorKind, BindingOperationAdmission,
-    BindingOperationRequest, BindingResourceErrorDetails, BindingStatus, OperationKey,
-    ValidatedArtifactContract,
+    BindingEngine, BindingEngineAdmission, BindingEngineAdmissionError, BindingEngineServices,
+    BindingError, BindingErrorKind, BindingOperationAdmission, BindingOperationRequest,
+    BindingResourceErrorDetails, BindingStatus, OperationKey, ValidatedArtifactContract,
 };
 use sha2::{Digest, Sha256};
 use std::mem::size_of;
 use std::ptr;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
 
 use self::engine_config::{
     native_engine_new, native_engine_new_with_fonts, native_engine_new_with_services,
@@ -502,26 +502,19 @@ impl NativeHostTextMeasurer {
         }
 
         use merman_bindings_core::HostTextMeasurementResultKind as ResultKind;
-        let kind = ResultKind::from_external_code(native_result.result_kind);
-        let metrics = matches!(
-            kind,
-            Some(ResultKind::Metrics | ResultKind::WrappedWithRawWidth)
-        );
-        let length = matches!(kind, Some(ResultKind::Length));
-        let extents = matches!(kind, Some(ResultKind::HorizontalExtents));
-        let record = merman_bindings_core::HostTextMeasurementRecord {
-            result_kind: kind,
-            width: metrics.then_some(native_result.width),
-            height: metrics.then_some(native_result.height),
-            line_count: metrics.then_some(
-                i128::try_from(native_result.line_count)
-                    .expect("C size_t line counts fit in an i128"),
+        let record = merman_bindings_core::HostTextMeasurementRecord::from_fields(
+            ResultKind::from_external_code(native_result.result_kind),
+            native_result.width,
+            native_result.height,
+            i128::try_from(native_result.line_count).expect("C size_t line counts fit in an i128"),
+            native_result.length,
+            (
+                Some(native_result.bbox_left),
+                Some(native_result.bbox_right),
             ),
-            length: length.then_some(native_result.length),
-            bbox_left: extents.then_some(native_result.bbox_left),
-            bbox_right: extents.then_some(native_result.bbox_right),
-            raw_width: (native_result.has_raw_width != 0).then_some(native_result.raw_width),
-        };
+            (native_result.has_raw_width != 0).then_some(native_result.raw_width),
+        )
+        .select_result_fields();
         merman_bindings_core::decode_host_text_measurement(request, record).map(Some)
     }
 }
@@ -756,11 +749,7 @@ fn create_native_engine_state(
     options_json: &[u8],
     mut services: BindingEngineServices,
 ) -> Result<Arc<NativeEngineState>, NativeFailure> {
-    let admission = BindingEngineAdmission::new(if config.text_measure.is_some() {
-        BindingEngineAdmissionMode::HostCallback
-    } else {
-        BindingEngineAdmissionMode::Concurrent
-    });
+    let admission = BindingEngineAdmission::for_host_callback(config.text_measure.is_some());
 
     #[cfg(feature = "svg")]
     if let Some(callback) = config.text_measure {
@@ -1015,12 +1004,8 @@ unsafe fn operation_control_new_impl(
     }
     let issued = {
         let mut registry = operation_control_registry();
-        let control = OperationControl::new();
-        let control = if has_timeout_ms == 1 {
-            control.with_deadline(Duration::from_millis(timeout_ms))
-        } else {
-            control
-        };
+        let control =
+            operation_control_from_timeout_ms((has_timeout_ms == 1).then_some(timeout_ms));
         registry.try_insert(control)
     };
     let Ok(counter) = issued else {

@@ -247,8 +247,14 @@ impl<'a> BindingOperationRequest<'a> {
     /// cancellation and deadline changes remain visible without leaking one request's terminal
     /// resource outcome into later requests that reuse the caller's control token.
     #[must_use]
-    pub fn with_control(mut self, control: OperationControl) -> Self {
-        self.operation_control = Some(control);
+    pub fn with_control(self, control: OperationControl) -> Self {
+        self.with_optional_control(Some(control))
+    }
+
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_optional_control(mut self, control: Option<OperationControl>) -> Self {
+        self.operation_control = control;
         self
     }
 

@@ -25,13 +25,14 @@ use jni::{
 use merman_bindings_core::transport_boundary::catch_transport_unwind;
 use merman_bindings_core::transport_handles::HandleRegistry;
 use merman_bindings_core::{
-    BindingEngineAdmission, BindingEngineAdmissionMode, BindingEngineServices, BindingEngineSlot,
-    BindingError, BindingOperationRequest, BindingOperationResult, BindingStatus, OperationControl,
+    BindingEngineAdmission, BindingEngineServices, BindingEngineSlot, BindingError,
+    BindingOperationRequest, BindingOperationResult, BindingStatus, OperationControl,
 };
 #[cfg(feature = "svg")]
 use merman_bindings_core::{
-    BindingIconRegistry, IconPack, IconRegistryResourceLimitId, build_icon_registry,
-    preflight_icon_pack_json_bytes, preflight_icon_pack_registration_name_bytes,
+    BindingIconRegistry, IconRegistryResourceLimitId, build_icon_registry,
+    icon_pack_with_optional_name, preflight_icon_pack_json_bytes,
+    preflight_icon_pack_registration_name_bytes,
 };
 use operation_control::JniOperationControlRegistry;
 #[cfg(feature = "svg")]
@@ -170,19 +171,15 @@ impl JniHostTextMeasurer {
                         return Ok(None);
                     };
 
-                    Ok(Some(merman_bindings_core::HostTextMeasurementRecord {
-                        result_kind:
-                            merman_bindings_core::HostTextMeasurementResultKind::from_external_code(
-                                result_kind,
-                            ),
-                        width: Some(width),
-                        height: Some(height),
-                        line_count: Some(i128::from(line_count)),
-                        length: Some(length),
-                        bbox_left: Some(bbox_left),
-                        bbox_right: Some(bbox_right),
-                        raw_width: has_raw_width.then_some(raw_width),
-                    }))
+                    Ok(Some(merman_bindings_core::HostTextMeasurementRecord::from_fields(
+                        merman_bindings_core::HostTextMeasurementResultKind::from_external_code(result_kind),
+                        width,
+                        height,
+                        i128::from(line_count),
+                        length,
+                        (Some(bbox_left), Some(bbox_right)),
+                        has_raw_width.then_some(raw_width),
+                    )))
                 },
             )
             .map_err(|error| {
@@ -513,7 +510,7 @@ fn native_execute<'local>(
     options_json: JString<'local>,
     uri: JString<'local>,
 ) -> JniResult<JObject<'local>> {
-    native_execute_impl(env, operation_id, source, options_json, uri, None)
+    decode_and_execute_request(env, None, operation_id, source, options_json, uri, None)
 }
 
 fn native_execute_controlled<'local>(
@@ -528,8 +525,9 @@ fn native_execute_controlled<'local>(
     let Some(operation_control) = operation_control_for_execution(env, control_token) else {
         return Ok(JObject::null());
     };
-    native_execute_impl(
+    decode_and_execute_request(
         env,
+        None,
         operation_id,
         source,
         options_json,
@@ -538,8 +536,9 @@ fn native_execute_controlled<'local>(
     )
 }
 
-fn native_execute_impl<'local>(
+fn decode_and_execute_request<'local>(
     env: &mut Env<'local>,
+    token: Option<u64>,
     operation_id: JString<'local>,
     source: JString<'local>,
     options_json: JString<'local>,
@@ -566,7 +565,19 @@ fn native_execute_impl<'local>(
         uri.as_deref(),
         operation_control,
     );
-    result_to_java_operation_result(env, android_artifact_contract().execute_once(request))
+    let Some(token) = token else {
+        return result_to_java_operation_result(
+            env,
+            android_artifact_contract().execute_once(request),
+        );
+    };
+    let Some(state) = acquire_engine_state(env, token) else {
+        return Ok(JObject::null());
+    };
+    let result = state
+        .with_operation(|engine| engine.execute(request))
+        .unwrap_or_else(|error| Err(error.into()));
+    result_to_java_operation_result(env, result)
 }
 
 fn native_operation_control_new<'local>(
@@ -655,11 +666,7 @@ fn native_engine_new<'local>(
             return Ok(0);
         }
     };
-    let admission = BindingEngineAdmission::new(if measurer.is_null() {
-        BindingEngineAdmissionMode::Concurrent
-    } else {
-        BindingEngineAdmissionMode::HostCallback
-    });
+    let admission = BindingEngineAdmission::for_host_callback(!measurer.is_null());
 
     let result = (|| {
         #[cfg(feature = "svg")]
@@ -792,35 +799,15 @@ fn native_engine_execute_impl<'local>(
     let Some(token) = engine_token(env, handle) else {
         return Ok(JObject::null());
     };
-    let Some(operation_id) = required_java_string(env, operation_id, "operationId") else {
-        return Ok(JObject::null());
-    };
-    let Some(source) = required_java_string(env, source, "source") else {
-        return Ok(JObject::null());
-    };
-    let options_json = match bounded_options_java_string(env, options_json) {
-        Ok(options_json) => options_json,
-        Err(error) => return result_to_java_operation_result(env, Err(error)),
-    };
-    let Some(uri) = nullable_java_string(env, uri, "uri") else {
-        return Ok(JObject::null());
-    };
-    let Some(state) = acquire_engine_state(env, token) else {
-        return Ok(JObject::null());
-    };
-    let result = state
-        .with_operation(|engine| {
-            let request = binding_operation_request(
-                &operation_id,
-                &source,
-                &options_json,
-                uri.as_deref(),
-                operation_control,
-            );
-            engine.execute(request)
-        })
-        .unwrap_or_else(|error| Err(error.into()));
-    result_to_java_operation_result(env, result)
+    decode_and_execute_request(
+        env,
+        Some(token),
+        operation_id,
+        source,
+        options_json,
+        uri,
+        operation_control,
+    )
 }
 
 fn binding_operation_request<'a>(
@@ -830,13 +817,10 @@ fn binding_operation_request<'a>(
     uri: Option<&'a str>,
     operation_control: Option<OperationControl>,
 ) -> BindingOperationRequest<'a> {
-    let request = BindingOperationRequest::new(operation_id, source.as_bytes())
+    BindingOperationRequest::new(operation_id, source.as_bytes())
         .with_optional_uri(uri.map(str::as_bytes))
-        .with_options_json(options_json.as_bytes());
-    match operation_control {
-        Some(operation_control) => request.with_control(operation_control),
-        None => request,
-    }
+        .with_options_json(options_json.as_bytes())
+        .with_optional_control(operation_control)
 }
 
 fn engine_registry() -> MutexGuard<'static, HandleRegistry<Arc<BindingEngineSlot>>> {
@@ -1093,11 +1077,7 @@ fn build_jni_icon_registry<'local>(
         })??;
 
     build_icon_registry(inputs.iter().map(|input| {
-        let pack = IconPack::new(input.json.as_bytes());
-        match input.registration_name.as_deref() {
-            Some(registration_name) => pack.with_registration_name(registration_name),
-            None => pack,
-        }
+        icon_pack_with_optional_name(input.json.as_bytes(), input.registration_name.as_deref())
     }))
     .map(Some)
 }

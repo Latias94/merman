@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[cfg(feature = "svg")]
 use std::sync::{Barrier, Condvar, Mutex as StdMutex, Weak, mpsc};
 use std::thread;
+#[cfg(feature = "svg")]
+use std::time::Duration;
 
 fn engine() -> Arc<Merman> {
     Merman::new()
@@ -306,7 +308,7 @@ fn data_execution_preserves_resource_limits_and_reusable_output() {
 #[test]
 fn data_execution_preserves_admission_and_service_error_order() {
     let measurer = CountingTextMeasurer::new();
-    let admission = BindingEngineAdmission::new(BindingEngineAdmissionMode::HostCallback);
+    let admission = BindingEngineAdmission::for_host_callback(true);
     let services = MermanEngineServices::new().with_text_measurer(measurer.clone());
     let reusable =
         MermanEngine::from_services(None, Some(&services), Arc::clone(&admission)).unwrap();
@@ -980,39 +982,68 @@ fn generic_operation_uses_the_descriptor_owned_semantic_path() {
     assert_eq!(result.metadata.output_plan, None);
 }
 
-#[cfg(feature = "svg")]
+#[cfg(all(
+    feature = "svg",
+    any(feature = "diagram-usecase", feature = "diagram-flowchart")
+))]
 #[test]
 fn generic_new_family_svg_error_keeps_reusable_engine_usable() {
     let engine = reusable_engine(None);
+    let invalid_source = if cfg!(feature = "diagram-agentflow") {
+        "agentflow-beta\nend\n"
+    } else if cfg!(feature = "diagram-usecase") {
+        "usecase-beta\nend\n"
+    } else {
+        "flowchart TD\nA -->\n"
+    };
     let error = engine
-        .execute(MermanOperationRequestV4 {
-            operation_id: "svg".to_string(),
-            source: "agentflow-beta\nend\n".to_string(),
-            uri: None,
-            options_json: None,
-            control: None,
-        })
-        .expect_err("invalid Agentflow must return an error without an output result");
+        .execute(operation_request(
+            OperationKey::Svg,
+            invalid_source.to_owned(),
+            None,
+        ))
+        .expect_err("invalid syntax must fail during diagram parsing");
     let MermanError::Binding {
-        code, code_name, ..
+        code,
+        code_name,
+        diagnostic,
+        ..
     } = error;
     assert_eq!(code, BindingStatus::ParseError.code());
     assert_eq!(code_name, BindingStatus::ParseError.code_name());
+    assert_eq!(
+        diagnostic.expect("parse diagnostic").code,
+        "merman.parse.diagram_parse"
+    );
 
+    let source = if cfg!(feature = "diagram-usecase") {
+        "usecase-beta\nactor User(\"Customer\")\nTask(\"Checkout\")\nUser --> Task\n"
+    } else {
+        "flowchart TD\nUser[Customer] --> Task[Checkout]\n"
+    };
+    if !cfg!(any(
+        feature = "layout-shoal",
+        feature = "layout-dagre",
+        feature = "layout-elk"
+    )) {
+        let json = engine
+            .parse_json(source.to_owned(), None)
+            .expect("the same engine must parse a valid diagram without a layout backend");
+        assert!(json.contains("Checkout"));
+        return;
+    }
     let result = engine
-        .execute(MermanOperationRequestV4 {
-            operation_id: "svg".to_string(),
-            source: "usecase-beta\nactor User(\"Customer\")\nTask(\"Checkout\")\nUser --> Task\n"
-                .to_string(),
-            uri: None,
-            options_json: None,
-            control: None,
-        })
-        .expect("the same engine must render Usecase after a failed Agentflow operation");
+        .execute(operation_request(
+            OperationKey::Svg,
+            source.to_owned(),
+            None,
+        ))
+        .expect("the same engine must render a valid diagram after a parse error");
     assert_eq!(result.operation_id, "svg");
     assert_eq!(result.media_type, "image/svg+xml");
     let svg = String::from_utf8(result.data).expect("UTF-8 SVG");
     assert!(svg.contains("<svg"));
+    #[cfg(feature = "diagram-usecase")]
     assert!(svg.contains(r#"data-usecase-id="Task""#));
     assert!(svg.contains("Checkout"));
     assert_eq!(result.metadata.operation_id, "svg");
@@ -1341,7 +1372,7 @@ fn uniffi_host_request_preserves_tspan_whitespace_and_wrap_contract() {
     }
 
     let callback = Arc::new(CapturingTextMeasurer::default());
-    let admission = BindingEngineAdmission::new(BindingEngineAdmissionMode::HostCallback);
+    let admission = BindingEngineAdmission::for_host_callback(true);
     let _operation = admission.enter_operation().expect("operation admission");
     let host = UniffiHostTextMeasurer::new(callback.clone(), admission);
     let style = TextStyle {
@@ -1477,7 +1508,7 @@ fn uniffi_preserves_exact_host_measurement_operations() {
     );
 
     let callback = CountingTextMeasurer::new();
-    let admission = BindingEngineAdmission::new(BindingEngineAdmissionMode::HostCallback);
+    let admission = BindingEngineAdmission::for_host_callback(true);
     let _operation = admission.enter_operation().expect("operation admission");
     let host = UniffiHostTextMeasurer::new(callback, admission);
     let style = merman_bindings_core::TextStyle::default();
@@ -1518,7 +1549,7 @@ fn uniffi_preserves_exact_host_measurement_operations() {
 #[test]
 fn uniffi_checked_decoder_rejects_oversized_counts_and_half_extents() {
     let style = merman_bindings_core::TextStyle::default();
-    let admission = BindingEngineAdmission::new(BindingEngineAdmissionMode::HostCallback);
+    let admission = BindingEngineAdmission::for_host_callback(true);
     let _operation = admission.enter_operation().expect("operation admission");
     let request = |operation| merman_bindings_core::HostTextMeasurementRequest {
         operation,
@@ -2094,76 +2125,58 @@ fn engine_exposes_metadata() {
     );
     let ascii_capabilities = engine.ascii_capabilities();
     if has_ascii {
-        let sequence = ascii_capabilities
-            .iter()
-            .find(|capability| capability.diagram_type == "sequence")
-            .expect("expected UniFFI ASCII capabilities to include sequence");
-        assert_eq!(sequence.semantic_coverage.as_deref(), Some("partial"));
-        assert_eq!(sequence.primary_projection, "diagrammatic");
-        assert_eq!(sequence.support_level, "partial");
-        assert_eq!(sequence.layout_profiles, ["canonical", "compact", "auto"]);
-        assert_eq!(sequence.graph_presentations, ["strict"]);
-        assert_eq!(sequence.width_profiles, ["unicode", "cjk"]);
-        assert_eq!(
-            sequence.encodings,
-            ["plain", "ansi16", "ansi256", "truecolor", "html"]
-        );
-        assert_eq!(sequence.fallback_encodings, ["plain"]);
-
-        let gantt = ascii_capabilities
-            .iter()
-            .find(|capability| capability.diagram_type == "gantt")
-            .expect("expected UniFFI ASCII capabilities to include gantt");
-        assert_eq!(gantt.support_level, "partial");
-        assert_eq!(gantt.semantic_coverage.as_deref(), Some("partial"));
-        assert_eq!(gantt.primary_projection, "diagrammatic");
-        assert!(gantt.structured_text_fallback);
-
-        let class = ascii_capabilities
-            .iter()
-            .find(|capability| capability.diagram_type == "class")
-            .expect("expected UniFFI ASCII capabilities to include class");
-        assert_eq!(class.support_level, "partial");
-        assert!(class.structured_text_fallback);
-        assert_eq!(class.graph_presentations, ["strict"]);
-
-        for canonical in merman_bindings_core::ascii_capabilities() {
-            let projected = ascii_capabilities
+        let capability = |family: &str| {
+            ascii_capabilities
                 .iter()
-                .find(|capability| capability.diagram_type == canonical.diagram_type)
-                .expect("canonical ASCII family must have a UniFFI projection");
+                .find(|capability| capability.diagram_type == family)
+                .unwrap_or_else(|| panic!("missing UniFFI ASCII capability for {family}"))
+        };
+        let canonical = merman_bindings_core::ascii_capabilities();
+        assert_eq!(ascii_capabilities.len(), canonical.len());
+        for family in canonical {
             assert_eq!(
-                projected.graph_presentations, canonical.graph_presentations,
+                capability(family.diagram_type).graph_presentations,
+                family.graph_presentations,
                 "graph presentation admission must follow the canonical family contract"
             );
         }
 
-        let mut ascii_diagrams = ascii_capabilities
-            .iter()
-            .map(|capability| capability.diagram_type.clone())
-            .collect::<Vec<_>>();
-        ascii_diagrams.sort();
-        let mut declared_diagrams = merman_bindings_core::ascii_capabilities()
-            .into_iter()
-            .map(|capability| capability.diagram_type.to_string())
-            .collect::<Vec<_>>();
-        declared_diagrams.sort();
-        assert_eq!(ascii_diagrams, declared_diagrams);
-        let zenuml = ascii_capabilities
-            .iter()
-            .find(|capability| capability.diagram_type == "zenuml")
-            .expect("expected UniFFI ASCII capabilities to include ZenUML");
-        assert_eq!(zenuml.semantic_coverage.as_deref(), Some("partial"));
-        assert_eq!(zenuml.primary_projection, "diagrammatic");
-        assert_eq!(zenuml.support_level, "partial");
-        assert_eq!(zenuml.layout_profiles, ["canonical"]);
-        assert_eq!(zenuml.graph_presentations, ["strict"]);
-        assert_eq!(zenuml.width_profiles, ["unicode", "cjk"]);
-        assert_eq!(
-            zenuml.encodings,
-            ["plain", "ansi16", "ansi256", "truecolor", "html"]
-        );
-        assert_eq!(zenuml.fallback_encodings, ["plain"]);
+        let layouts = ["canonical", "compact", "auto"];
+        for (family, profiles, presentations) in [
+            ("flowchart", &layouts[..], &["strict", "adaptive"][..]),
+            #[cfg(feature = "diagram-sequence")]
+            ("sequence", &layouts[..], &["strict"][..]),
+            #[cfg(feature = "diagram-zenuml")]
+            ("zenuml", &["canonical"][..], &["strict"][..]),
+        ] {
+            let projected = capability(family);
+            assert_eq!(projected.semantic_coverage.as_deref(), Some("partial"));
+            assert_eq!(projected.primary_projection, "diagrammatic");
+            assert_eq!(projected.support_level, "partial");
+            assert_eq!(projected.layout_profiles, profiles);
+            assert_eq!(projected.graph_presentations, presentations);
+            assert_eq!(projected.width_profiles, ["unicode", "cjk"]);
+            assert_eq!(
+                projected.encodings,
+                ["plain", "ansi16", "ansi256", "truecolor", "html"]
+            );
+            assert_eq!(projected.fallback_encodings, ["plain"]);
+        }
+        #[cfg(feature = "diagram-gantt")]
+        {
+            let gantt = capability("gantt");
+            assert_eq!(gantt.support_level, "partial");
+            assert_eq!(gantt.semantic_coverage.as_deref(), Some("partial"));
+            assert_eq!(gantt.primary_projection, "diagrammatic");
+            assert!(gantt.structured_text_fallback);
+        }
+        #[cfg(feature = "diagram-class")]
+        {
+            let class = capability("class");
+            assert_eq!(class.support_level, "partial");
+            assert!(class.structured_text_fallback);
+            assert_eq!(class.graph_presentations, ["strict"]);
+        }
     } else {
         assert!(ascii_capabilities.is_empty());
     }
@@ -2175,6 +2188,10 @@ fn engine_exposes_metadata() {
         theme_catalog["presets"].as_array().unwrap().len(),
         if has_svg { 21 } else { 0 }
     );
+    let flowchart = merman_bindings_core::diagram_family_capabilities()
+        .into_iter()
+        .find(|family| family.diagram_type == "flowchart")
+        .expect("canonical flowchart family");
     let capabilities = engine.diagram_family_capabilities();
     assert!(capabilities.iter().any(|capability| {
         capability.diagram_type == "flowchart"
@@ -2182,8 +2199,8 @@ fn engine_exposes_metadata() {
             && capability.metadata_id.as_deref() == Some("flowchart")
             && !capability.has_detector
             && capability.has_semantic_parser
-            && capability.has_editor_parser
-            && capability.has_combined_parser
+            && capability.has_editor_parser == flowchart.has_editor_parser
+            && capability.has_combined_parser == flowchart.has_combined_parser
             && capability.has_render_parser
             && !capability.has_header
             && capability.config_namespace.as_deref() == Some("flowchart")

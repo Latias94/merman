@@ -9,20 +9,22 @@
 //! not replace the canonical C ABI in `merman-ffi`.
 
 use merman::OperationControl;
-use merman_bindings_core::BindingEngineServices;
+use merman_bindings_core::transport_handles::operation_control_from_timeout_ms;
 use merman_bindings_core::{
     BindingAsciiOutputPlan, BindingEngine, BindingEngineAdmission, BindingEngineAdmissionError,
-    BindingEngineAdmissionMode, BindingEngineSlot, BindingError, BindingErrorKind,
+    BindingEngineServices, BindingEngineSlot, BindingError, BindingErrorKind,
     BindingOperationMetadata, BindingOutputPlan, BindingStatus, OperationKey,
     ValidatedArtifactContract,
 };
 #[cfg(feature = "svg")]
 use merman_bindings_core::{
-    BindingIconRegistry, HostTextMeasurementError, HostTextMeasurer, IconPack, build_icon_registry,
+    BindingIconRegistry, HostTextMeasurementError, HostTextMeasurer, build_icon_registry,
+    icon_pack_with_optional_name,
 };
 use serde_json::Value;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+
+mod operations;
 
 /// Version of the direct UniFFI binding API.
 ///
@@ -167,12 +169,7 @@ impl MermanError {
                 reason: details.reason.to_string(),
                 phase: details.phase.to_string(),
             });
-        let details_json = match merman_bindings_core::binding_error_js_details_json(&error)
-            .and_then(|details| {
-                details
-                    .map(|details| serde_json::to_string(&details))
-                    .transpose()
-            }) {
+        let details_json = match error.js_details_json_string() {
             Ok(details_json) => details_json,
             Err(error) => {
                 return Self::internal(format!("failed to encode binding error details: {error}"));
@@ -265,11 +262,9 @@ impl MermanOperationControl {
     /// Creates a control with an optional relative timeout in milliseconds.
     #[uniffi::constructor]
     pub fn new(timeout_ms: Option<u64>) -> Arc<Self> {
-        let control = OperationControl::new();
-        if let Some(timeout_ms) = timeout_ms {
-            control.set_deadline(Duration::from_millis(timeout_ms));
-        }
-        Arc::new(Self { control })
+        Arc::new(Self {
+            control: operation_control_from_timeout_ms(timeout_ms),
+        })
     }
 
     /// Requests cooperative cancellation. This method is safe to call from another thread while
@@ -553,13 +548,12 @@ impl MermanIconRegistry {
     pub fn from_packs(packs: Vec<Arc<MermanIconPack>>) -> Result<Arc<Self>, MermanError> {
         #[cfg(feature = "svg")]
         {
-            let packs = packs
-                .iter()
-                .map(|pack| match pack.registration_name.as_deref() {
-                    Some(name) => IconPack::new(pack.json.as_bytes()).with_registration_name(name),
-                    None => IconPack::new(pack.json.as_bytes()),
-                })
-                .collect::<Vec<_>>();
+            let packs = packs.iter().map(|pack| {
+                icon_pack_with_optional_name(
+                    pack.json.as_bytes(),
+                    pack.registration_name.as_deref(),
+                )
+            });
             let registry = build_icon_registry(packs).map_err(MermanError::from_binding)?;
             Ok(Arc::new(Self { registry }))
         }
@@ -668,16 +662,15 @@ impl UniffiHostTextMeasurer {
 
         merman_bindings_core::decode_host_text_measurement(
             request,
-            merman_bindings_core::HostTextMeasurementRecord {
-                result_kind: Some(uniffi_result_kind(result.result_kind)),
-                width: Some(result.width),
-                height: Some(result.height),
-                line_count: Some(i128::from(result.line_count)),
-                length: Some(result.length),
-                bbox_left: result.bbox_left,
-                bbox_right: result.bbox_right,
-                raw_width: result.raw_width,
-            },
+            merman_bindings_core::HostTextMeasurementRecord::from_fields(
+                Some(uniffi_result_kind(result.result_kind)),
+                result.width,
+                result.height,
+                i128::from(result.line_count),
+                result.length,
+                (result.bbox_left, result.bbox_right),
+                result.raw_width,
+            ),
         )
         .map(Some)
     }
@@ -752,211 +745,10 @@ impl Merman {
         &self,
         request: MermanOperationRequestV4,
     ) -> Result<MermanOperationResult, MermanError> {
-        execute_once_operation(&request)
-    }
-
-    pub fn render_svg(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::Svg,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn render_png(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<Vec<u8>, MermanError> {
-        self.execute_data(operation_request(OperationKey::Png, source, options_json))
-    }
-
-    pub fn render_png_result(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<MermanOperationResult, MermanError> {
-        self.execute(operation_request(OperationKey::Png, source, options_json))
-    }
-
-    pub fn render_jpeg(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<Vec<u8>, MermanError> {
-        self.execute_data(operation_request(OperationKey::Jpeg, source, options_json))
-    }
-
-    pub fn render_jpeg_result(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<MermanOperationResult, MermanError> {
-        self.execute(operation_request(OperationKey::Jpeg, source, options_json))
-    }
-
-    pub fn render_pdf(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<Vec<u8>, MermanError> {
-        self.execute_data(operation_request(OperationKey::Pdf, source, options_json))
-    }
-
-    pub fn render_pdf_result(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<MermanOperationResult, MermanError> {
-        self.execute(operation_request(OperationKey::Pdf, source, options_json))
-    }
-
-    pub fn render_ascii(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::Ascii,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn render_ascii_result(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<MermanOperationResult, MermanError> {
-        self.execute(operation_request(OperationKey::Ascii, source, options_json))
-    }
-
-    pub fn parse_json(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::SemanticJson,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn layout_json(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::LayoutJson,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn draw_list_json(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::DrawListJson,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn edge_geometry_json(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::EdgeGeometryJson,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn svg_plan_json(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::SvgPlanJson,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn analyze_json(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::AnalysisJson,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn analysis_facts_json(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::AnalysisFactsJson,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn analyze_document_json(
-        &self,
-        source: String,
-        uri: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request_with_uri(
-            OperationKey::DocumentAnalysisJson,
-            source,
-            uri,
-            options_json,
-        )))
-    }
-
-    pub fn analyze_document_facts_json(
-        &self,
-        source: String,
-        uri: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request_with_uri(
-            OperationKey::DocumentAnalysisFactsJson,
-            source,
-            uri,
-            options_json,
-        )))
-    }
-
-    pub fn validate(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<MermanValidationResult, MermanError> {
-        validation_operation_output(self.execute_data(operation_request(
-            OperationKey::ValidationJson,
-            source,
-            options_json,
-        )))
+        let result = native_artifact_contract()
+            .execute_once(binding_operation_request(&request))
+            .map_err(MermanError::from_binding)?;
+        operation_result(result)
     }
 
     pub fn supported_diagrams(&self) -> Vec<String> {
@@ -1096,39 +888,13 @@ impl Merman {
 impl Merman {
     fn execute_data(&self, request: MermanOperationRequestV4) -> Result<Vec<u8>, MermanError> {
         native_artifact_contract()
-            .execute_once_data(binding_operation_request(
-                &request,
-                options_bytes(request.options_json.as_deref()),
-            ))
+            .execute_once_data(binding_operation_request(&request))
             .map_err(MermanError::from_binding)
     }
 }
 
-#[uniffi::export]
-impl Merman {
-    /// Renders SVG and returns its bytes and operation metadata.
-    #[uniffi::method(default(options_json = None))]
-    pub fn render_svg_result(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<MermanOperationResult, MermanError> {
-        self.execute(operation_request(OperationKey::Svg, source, options_json))
-    }
-}
-
-#[uniffi::export]
-impl MermanEngine {
-    /// Renders SVG and returns its bytes and operation metadata.
-    #[uniffi::method(default(options_json = None))]
-    pub fn render_svg_result(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<MermanOperationResult, MermanError> {
-        self.execute(operation_request(OperationKey::Svg, source, options_json))
-    }
-}
+operations::export_operations!(Merman);
+operations::export_operations!(MermanEngine);
 
 #[uniffi::export]
 impl MermanEngine {
@@ -1137,77 +903,12 @@ impl MermanEngine {
         options_json: Option<String>,
         services: Option<Arc<MermanEngineServices>>,
     ) -> Result<Arc<Self>, MermanError> {
-        let admission_mode = if services
-            .as_ref()
-            .and_then(|services| services.text_measurer.as_ref())
-            .is_some()
-        {
-            BindingEngineAdmissionMode::HostCallback
-        } else {
-            BindingEngineAdmissionMode::Concurrent
-        };
-        let admission = BindingEngineAdmission::new(admission_mode);
+        let admission = BindingEngineAdmission::for_host_callback(
+            services
+                .as_ref()
+                .is_some_and(|services| services.text_measurer.is_some()),
+        );
         Self::from_services(options_json.as_deref(), services.as_deref(), admission).map(Arc::new)
-    }
-
-    pub fn render_svg(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::Svg,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn render_png(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<Vec<u8>, MermanError> {
-        self.execute_data(operation_request(OperationKey::Png, source, options_json))
-    }
-
-    pub fn render_png_result(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<MermanOperationResult, MermanError> {
-        self.execute(operation_request(OperationKey::Png, source, options_json))
-    }
-
-    pub fn render_jpeg(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<Vec<u8>, MermanError> {
-        self.execute_data(operation_request(OperationKey::Jpeg, source, options_json))
-    }
-
-    pub fn render_jpeg_result(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<MermanOperationResult, MermanError> {
-        self.execute(operation_request(OperationKey::Jpeg, source, options_json))
-    }
-
-    pub fn render_pdf(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<Vec<u8>, MermanError> {
-        self.execute_data(operation_request(OperationKey::Pdf, source, options_json))
-    }
-
-    pub fn render_pdf_result(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<MermanOperationResult, MermanError> {
-        self.execute(operation_request(OperationKey::Pdf, source, options_json))
     }
 
     /// Executes an operation using the reusable baseline plus request-local option overrides.
@@ -1216,11 +917,10 @@ impl MermanEngine {
         request: MermanOperationRequestV4,
     ) -> Result<MermanOperationResult, MermanError> {
         self.with_reusable_operation(|engine| {
-            execute_operation(
-                engine,
-                &request,
-                options_bytes(request.options_json.as_deref()),
-            )
+            let result = engine
+                .execute(binding_operation_request(&request))
+                .map_err(MermanError::from_binding)?;
+            operation_result(result)
         })
     }
 
@@ -1231,150 +931,6 @@ impl MermanEngine {
 
     pub fn theme_catalog_json(&self) -> Result<String, MermanError> {
         self.metadata_json("theme-catalog".to_string())
-    }
-
-    pub fn render_ascii(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::Ascii,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn render_ascii_result(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<MermanOperationResult, MermanError> {
-        self.execute(operation_request(OperationKey::Ascii, source, options_json))
-    }
-
-    pub fn parse_json(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::SemanticJson,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn layout_json(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::LayoutJson,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn draw_list_json(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::DrawListJson,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn edge_geometry_json(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::EdgeGeometryJson,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn svg_plan_json(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::SvgPlanJson,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn analyze_json(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::AnalysisJson,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn analysis_facts_json(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request(
-            OperationKey::AnalysisFactsJson,
-            source,
-            options_json,
-        )))
-    }
-
-    pub fn analyze_document_json(
-        &self,
-        source: String,
-        uri: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request_with_uri(
-            OperationKey::DocumentAnalysisJson,
-            source,
-            uri,
-            options_json,
-        )))
-    }
-
-    pub fn analyze_document_facts_json(
-        &self,
-        source: String,
-        uri: String,
-        options_json: Option<String>,
-    ) -> Result<String, MermanError> {
-        string_operation_output(self.execute_data(operation_request_with_uri(
-            OperationKey::DocumentAnalysisFactsJson,
-            source,
-            uri,
-            options_json,
-        )))
-    }
-
-    pub fn validate(
-        &self,
-        source: String,
-        options_json: Option<String>,
-    ) -> Result<MermanValidationResult, MermanError> {
-        validation_operation_output(self.execute_data(operation_request(
-            OperationKey::ValidationJson,
-            source,
-            options_json,
-        )))
     }
 
     /// Closes this engine without waiting for active operations.
@@ -1409,10 +965,7 @@ impl MermanEngine {
     fn execute_data(&self, request: MermanOperationRequestV4) -> Result<Vec<u8>, MermanError> {
         self.with_reusable_operation(|engine| {
             engine
-                .execute_data(binding_operation_request(
-                    &request,
-                    options_bytes(request.options_json.as_deref()),
-                ))
+                .execute_data(binding_operation_request(&request))
                 .map_err(MermanError::from_binding)
         })
     }
@@ -1479,18 +1032,6 @@ fn native_artifact_contract() -> &'static ValidatedArtifactContract {
     &ARTIFACT_CONTRACT
 }
 
-fn execute_once_operation(
-    request: &MermanOperationRequestV4,
-) -> Result<MermanOperationResult, MermanError> {
-    let result = native_artifact_contract()
-        .execute_once(binding_operation_request(
-            request,
-            options_bytes(request.options_json.as_deref()),
-        ))
-        .map_err(MermanError::from_binding)?;
-    operation_result(result)
-}
-
 fn operation_request(
     operation: OperationKey,
     source: String,
@@ -1516,35 +1057,21 @@ fn operation_request_with_uri(
     request
 }
 
-fn execute_operation(
-    engine: &BindingEngine,
+fn binding_operation_request(
     request: &MermanOperationRequestV4,
-    options_json: &[u8],
-) -> Result<MermanOperationResult, MermanError> {
-    let result = engine
-        .execute(binding_operation_request(request, options_json))
-        .map_err(MermanError::from_binding)?;
-    operation_result(result)
-}
-
-fn binding_operation_request<'a>(
-    request: &'a MermanOperationRequestV4,
-    options_json: &'a [u8],
-) -> merman_bindings_core::BindingOperationRequest<'a> {
-    let binding_request = merman_bindings_core::BindingOperationRequest::new(
+) -> merman_bindings_core::BindingOperationRequest<'_> {
+    merman_bindings_core::BindingOperationRequest::new(
         &request.operation_id,
         request.source.as_bytes(),
     )
     .with_optional_uri(request.uri.as_deref().map(str::as_bytes))
-    .with_options_json(options_json);
-    match request
-        .control
-        .as_ref()
-        .map(|control| control.clone_control())
-    {
-        Some(control) => binding_request.with_control(control),
-        None => binding_request,
-    }
+    .with_options_json(options_bytes(request.options_json.as_deref()))
+    .with_optional_control(
+        request
+            .control
+            .as_deref()
+            .map(MermanOperationControl::clone_control),
+    )
 }
 
 fn operation_result(

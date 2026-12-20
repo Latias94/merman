@@ -11,7 +11,7 @@ use merman_bindings_core::BindingEngineServices;
 use merman_bindings_core::BindingResourceLimitCause;
 #[cfg(feature = "svg")]
 use merman_bindings_core::{
-    BindingError, IconPack, IconRegistryResourceLimitId, build_icon_registry,
+    BindingError, IconRegistryResourceLimitId, build_icon_registry, icon_pack_with_optional_name,
     preflight_icon_pack_json_bytes, preflight_icon_pack_registration_name_bytes,
 };
 use std::mem::size_of;
@@ -938,11 +938,7 @@ unsafe fn engine_new_with_services_impl(
                     }
                 }
             };
-            let pack = match registration_name {
-                Some(name) => IconPack::new(json).with_registration_name(name),
-                None => IconPack::new(json),
-            };
-            packs.push(pack);
+            packs.push(icon_pack_with_optional_name(json, registration_name));
         }
         packs
     };

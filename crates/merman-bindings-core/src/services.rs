@@ -266,6 +266,20 @@ pub fn preflight_icon_pack_registration_name_bytes(
     Ok(())
 }
 
+#[cfg(feature = "svg-slim")]
+#[doc(hidden)]
+#[must_use]
+pub fn icon_pack_with_optional_name<'a>(
+    json: &'a [u8],
+    registration_name: Option<&'a str>,
+) -> crate::IconPack<'a> {
+    let pack = crate::IconPack::new(json);
+    match registration_name {
+        Some(name) => pack.with_registration_name(name),
+        None => pack,
+    }
+}
+
 /// Builds one immutable registry through the canonical binding error-mapping seam.
 #[cfg(feature = "svg-slim")]
 pub fn build_icon_registry<'a>(
@@ -290,7 +304,9 @@ pub fn build_icon_registry_from_json(
 #[cfg(feature = "svg-slim")]
 mod icon_pack_wire {
     use super::{BindingError, BindingIconRegistry, preflight_icon_pack_json_bytes};
-    use crate::{BindingStatus, IconPack, IconRegistryResourceLimitId as Limit};
+    use crate::{
+        BindingStatus, IconRegistryResourceLimitId as Limit, icon_pack_with_optional_name,
+    };
     use merman::svg::IconRegistryBuilder;
     use serde::de::{DeserializeSeed, Error, SeqAccess, Visitor};
     use serde::{Deserialize, Deserializer};
@@ -593,10 +609,7 @@ mod icon_pack_wire {
                 decoded = pack.json.decode().map_err(|_| invalid_envelope())?;
                 decoded.as_bytes()
             };
-            let mut icon_pack = IconPack::new(json);
-            if let Some(name) = name.as_deref() {
-                icon_pack = icon_pack.with_registration_name(name);
-            }
+            let icon_pack = icon_pack_with_optional_name(json, name.as_deref());
             builder = builder.add_pack(icon_pack).map_err(BindingError::from)?;
         }
 

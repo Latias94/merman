@@ -79,6 +79,55 @@ pub struct HostTextMeasurementRecord {
     pub raw_width: Option<f64>,
 }
 
+impl HostTextMeasurementRecord {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_fields(
+        result_kind: Option<HostTextMeasurementResultKind>,
+        width: f64,
+        height: f64,
+        line_count: i128,
+        length: f64,
+        (bbox_left, bbox_right): (Option<f64>, Option<f64>),
+        raw_width: Option<f64>,
+    ) -> Self {
+        Self {
+            result_kind,
+            width: Some(width),
+            height: Some(height),
+            line_count: Some(line_count),
+            length: Some(length),
+            bbox_left,
+            bbox_right,
+            raw_width,
+        }
+    }
+
+    /// Fixed-layout records use the discriminator for field presence. Raw width has
+    /// its own presence flag and must reach validation even for an incompatible kind.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn select_result_fields(mut self) -> Self {
+        use HostTextMeasurementResultKind as Kind;
+        if !matches!(
+            self.result_kind,
+            Some(Kind::Metrics | Kind::WrappedWithRawWidth)
+        ) {
+            self.width = None;
+            self.height = None;
+            self.line_count = None;
+        }
+        if self.result_kind != Some(Kind::Length) {
+            self.length = None;
+        }
+        if self.result_kind != Some(Kind::HorizontalExtents) {
+            self.bbox_left = None;
+            self.bbox_right = None;
+        }
+        self
+    }
+}
+
 pub fn decode_host_text_measurement(
     request: HostTextMeasurementRequest<'_>,
     record: HostTextMeasurementRecord,
@@ -180,16 +229,39 @@ mod tests {
     }
 
     fn record(result_kind: Option<HostTextMeasurementResultKind>) -> HostTextMeasurementRecord {
-        HostTextMeasurementRecord {
+        HostTextMeasurementRecord::from_fields(
             result_kind,
-            width: Some(21.0),
-            height: Some(13.0),
-            line_count: Some(2),
-            length: Some(17.0),
-            bbox_left: Some(3.0),
-            bbox_right: Some(18.0),
-            raw_width: Some(34.0),
-        }
+            21.0,
+            13.0,
+            2,
+            17.0,
+            (Some(3.0), Some(18.0)),
+            Some(34.0),
+        )
+    }
+
+    #[test]
+    fn zero_measurements_preserve_presence_until_field_selection() {
+        let fields = HostTextMeasurementRecord::from_fields(
+            Some(HostTextMeasurementResultKind::Length),
+            0.0,
+            0.0,
+            0,
+            0.0,
+            (Some(0.0), None),
+            Some(0.0),
+        );
+        assert_eq!((fields.bbox_left, fields.bbox_right), (Some(0.0), None));
+        assert_eq!((fields.width, fields.line_count), (Some(0.0), Some(0)));
+
+        let selected = fields.select_result_fields();
+        assert_eq!(selected.length, Some(0.0));
+        assert_eq!(selected.raw_width, Some(0.0));
+        assert_eq!((selected.bbox_left, selected.bbox_right), (None, None));
+        assert_eq!(
+            (selected.width, selected.height, selected.line_count),
+            (None, None, None)
+        );
     }
 
     #[test]

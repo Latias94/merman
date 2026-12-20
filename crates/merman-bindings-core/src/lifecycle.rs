@@ -81,6 +81,16 @@ pub struct BindingEngineAdmission {
 }
 
 impl BindingEngineAdmission {
+    #[doc(hidden)]
+    #[must_use]
+    pub fn for_host_callback(has_callback: bool) -> Arc<Self> {
+        Self::new(if has_callback {
+            BindingEngineAdmissionMode::HostCallback
+        } else {
+            BindingEngineAdmissionMode::Concurrent
+        })
+    }
+
     #[must_use]
     pub fn new(mode: BindingEngineAdmissionMode) -> Arc<Self> {
         Arc::new(Self {
