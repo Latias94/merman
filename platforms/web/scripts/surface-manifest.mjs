@@ -54,7 +54,11 @@ const analysisMetadataWasmExportNames = ["lintRuleCatalog"];
 
 const mountRuntimeExportNames = ["mountDiagram"];
 
+const optionalRenderWasmExportNames = ["drawListBinary", "drawListBinaryWithTextMeasurer"];
+const drawListValueExportNames = ["openDrawList", "DrawListView", "DEFAULT_MATERIALIZATION_BYTES"];
+
 const renderRuntimeExportNames = [
+  ...optionalRenderWasmExportNames,
   "createRenderSession",
   "prepareSource",
   "exportThemePreset",
@@ -178,6 +182,7 @@ export const packageStableValueExportNames = [
 ];
 
 export const packageRenderValueExportNames = [
+  ...drawListValueExportNames,
   "assertNavigableSvgForDom",
   "assertSelfContainedSvgForDom",
   "prepareNavigableSvgForDomMount",
@@ -218,12 +223,17 @@ export const surfaceModules = defineSurfaceModules([
     runtimeExportNames: asciiRuntimeExportNames,
   },
   {
+    specifier: "../draw-list-binary.js",
+    owner: "render",
+    valueExportNames: drawListValueExportNames,
+  },
+  {
     id: "render",
     specifier: "../runtime-render.js",
     owner: "render",
     runtimeExportNames: renderRuntimeExportNames.filter(name => name !== "createRenderSession"),
     valueExportNames: ["createBrowserTextMeasurementSession"],
-    internalValueExportNames: ["encodeDrawListOptions"],
+    internalValueExportNames: ["encodeDrawListOptions", "requireDrawListBinary"],
   },
   {
     id: "render-session",
@@ -352,6 +362,7 @@ const analysisProfile = {
 };
 
 const renderProfile = {
+  optionalWasmExportNames: optionalRenderWasmExportNames,
   runtimeExportNames: [
     ...lifecycleRuntimeExportNames,
     ...metadataRuntimeExportNames,
@@ -404,6 +415,7 @@ const runtimeProfiles = Object.freeze({
     ],
   },
   full: {
+    optionalWasmExportNames: optionalRenderWasmExportNames,
     runtimeExportNames: [
       ...analysisProfile.runtimeExportNames,
       ...renderRuntimeExportNames,
@@ -445,6 +457,7 @@ export const webPackages = webPackageDescriptors.map((descriptor) => {
       `${descriptor.id} value export`,
     ),
     wasmExportNames: unique(profile.wasmExportNames),
+    optionalWasmExportNames: unique(profile.optionalWasmExportNames ?? []),
   });
 });
 
@@ -461,7 +474,7 @@ export const allPackageValueExportNames = unique(
 );
 
 export const allPackageWasmExportNames = unique(
-  webPackages.flatMap((item) => item.wasmExportNames),
+  webPackages.flatMap((item) => [...item.wasmExportNames, ...item.optionalWasmExportNames]),
 );
 
 function unique(names) {

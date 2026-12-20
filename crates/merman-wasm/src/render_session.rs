@@ -104,6 +104,16 @@ impl WasmRenderSession {
         self.with_operation(|| self.output("draw-list-json", source, options_json, &self.engine))
     }
 
+    #[cfg(feature = "draw-list")]
+    #[wasm_bindgen(js_name = drawListBinary)]
+    pub fn draw_list_binary(
+        &self,
+        source: &str,
+        options_json: Option<String>,
+    ) -> Result<Vec<u8>, JsValue> {
+        self.with_operation(|| Self::binary_output(source, options_json, &self.engine))
+    }
+
     #[wasm_bindgen(js_name = edgeGeometryJson)]
     pub fn edge_geometry_json(
         &self,
@@ -179,6 +189,22 @@ impl WasmRenderSession {
         })
     }
 
+    #[cfg(all(feature = "draw-list", target_arch = "wasm32"))]
+    #[wasm_bindgen(js_name = drawListBinaryWithTextMeasurer)]
+    pub fn draw_list_binary_with_text_measurer(
+        &self,
+        source: &str,
+        options_json: Option<String>,
+        callback: js_sys::Function,
+    ) -> Result<Vec<u8>, JsValue> {
+        let callback = validate_host_text_measure_callback(callback)?;
+        self.with_operation(|| {
+            self.with_measurer(callback, |engine| {
+                Self::binary_output(source, options_json, engine)
+            })
+        })
+    }
+
     #[cfg(target_arch = "wasm32")]
     #[wasm_bindgen(js_name = edgeGeometryJsonWithTextMeasurer)]
     pub fn edge_geometry_json_with_text_measurer(
@@ -213,6 +239,23 @@ impl WasmRenderSession {
             },
             wasm_operation_control(None),
         )
+    }
+
+    #[cfg(feature = "draw-list")]
+    fn binary_output(
+        source: &str,
+        options_json: Option<String>,
+        engine: &BindingEngine,
+    ) -> Result<Vec<u8>, JsValue> {
+        let (options, timeout) =
+            wasm_options(options_bytes(options_json.as_deref())).map_err(binding_error_to_js)?;
+        engine
+            .execute_session_draw_list_binary(
+                source.as_bytes(),
+                &options,
+                wasm_operation_control(timeout),
+            )
+            .map_err(binding_error_to_js)
     }
 
     fn output(

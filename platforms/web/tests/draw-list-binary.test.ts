@@ -42,6 +42,76 @@ test("Rust goldens preserve every JSON v1 field, omission and signed zero", () =
   assert.deepEqual(fixtures[1].expected.markers, []);
 });
 
+test("streaming groups keep path commands in the original byte view", () => {
+  for (const { bytes, expected } of [...fixtures, ...families]) {
+    const view = openDrawList(bytes);
+    const drawing = view.readDrawing();
+    assert.equal(drawing.groupCount, expected.groups.length);
+    assert.equal(drawing.markerCount, expected.markers.length);
+    assert.deepEqual(drawing.edgeLayers, expected.edgeLayers);
+    let itemIndex = 0;
+    let groupIndex = 0;
+    for (const group of drawing.groups) {
+      const reference = expected.groups[groupIndex++];
+      assert.equal(group.items.length, reference.items.length);
+      for (const item of group.items) {
+        const path = "path" in item ? item.path : item;
+        if (path && "commands" in path) {
+          assert.equal(path.commands.view, view);
+          assert.equal(path.commands.item, itemIndex);
+        }
+        itemIndex++;
+      }
+    }
+    assert.equal(groupIndex, drawing.groupCount);
+    assert.throws(() => view.readDrawing({ maxMaterializedBytes: 0 }), /materialization budget/);
+  }
+});
+
+test("streaming a large path charges the view but not per-command objects", () => {
+  // Extend the final path in the Rust fixture with lineTo commands. All later
+  // sections retain their alignment, and all existing indices stay unchanged.
+  const extra = 270_000;
+  const commandBytes = extra * 8, geometryBytes = extra * 16;
+  const commandEnd = start(11), geometryEnd = start(12);
+  const large = Buffer.concat([
+    bytes.subarray(0, commandEnd), Buffer.alloc(commandBytes),
+    bytes.subarray(commandEnd, geometryEnd), Buffer.alloc(geometryBytes),
+    bytes.subarray(geometryEnd),
+  ]);
+  large.writeUInt32LE(large.length, 16);
+  for (const [section, added] of [[10, commandBytes], [11, geometryBytes]]) {
+    large.writeUInt32LE(size(section) + added, 40 + section * 16);
+    large.writeUInt32LE(count(section) + added / 8, 44 + section * 16);
+  }
+  large.writeUInt32LE(commandEnd + commandBytes, 36 + 11 * 16);
+  for (const section of [12, 13]) {
+    large.writeUInt32LE(start(section) + commandBytes + geometryBytes, 36 + section * 16);
+  }
+  let last = count(9) - 1;
+  while (last >= 0 && ![4, 5].includes(bytes.readUInt32LE(at(9, last)))) last--;
+  assert.ok(last >= 0);
+  const length = at(9, last) + 12;
+  large.writeUInt32LE(bytes.readUInt32LE(length) + extra, length);
+  for (let i = 0; i < extra; i++) {
+    large.writeUInt32LE(1, commandEnd + i * 8);
+    large.writeUInt32LE(count(11) + i * 2, commandEnd + i * 8 + 4);
+    large.writeDoubleLE(i, geometryEnd + commandBytes + i * 16);
+  }
+  const view = openDrawList(large);
+  assert.throws(() => view.toObject(), /materialization budget/);
+  let visited = 0;
+  for (const group of view.readDrawing().groups) {
+    for (const item of group.items) {
+      const path = item.kind === "windowedPath" ? item.path : item.kind === "path" ? item : null;
+      if (path?.commands.item === last) {
+        path.commands.view.forEachPathCommand(last, () => visited++);
+      }
+    }
+  }
+  assert.equal(visited, bytes.readUInt32LE(length) + extra);
+});
+
 test("shared markers and windows remain traversable above the materialization budget", () => {
   const amplified = Array.from(core.matchAll(/AMPLIFIED (markers|windows) ([0-9a-f]+)/g));
   assert.equal(amplified.length, 2);
@@ -50,6 +120,11 @@ test("shared markers and windows remain traversable above the materialization bu
     assert.ok(bytes.length < 80 * 1024);
     const view = openDrawList(bytes);
     assert.throws(() => view.toObject(), /materialization budget/);
+    if (name === "markers") {
+      assert.equal(view.readDrawing().markerCount, 512);
+    } else {
+      assert.throws(() => view.readDrawing(), /materialization budget/);
+    }
     let paths = 0, commands = 0;
     view.forEachGroup(group => view.forEachItem(group, item => {
       paths++;

@@ -1,4 +1,4 @@
-import { callWasm } from "./binding-error.js";
+import { callWasm, MermanBindingError } from "./binding-error.js";
 import { currentRuntimeState, encodeOptions, getMerman } from "./runtime-core.js";
 import { type MermanRuntimeState, withMermanRuntimeState } from "./runtime-state.js";
 import { encodeJsonInput } from "./json-input.js";
@@ -26,6 +26,30 @@ import type {
   ThemeResolution,
   ThemeResolveOptions,
 } from "./public-types.js";
+
+/** API 12 modules may predate the optional DrawListBin exports. */
+export function requireDrawListBinary<
+  T extends object,
+  K extends keyof T & ("drawListBinary" | "drawListBinaryWithTextMeasurer"),
+>(
+  owner: T,
+  name: K,
+  prefix: "" | "rendersession_" | "preparedsource_",
+): asserts owner is T & Required<Pick<T, K>> {
+  const { wasmExports } = currentRuntimeState();
+  if (typeof Reflect.get(owner, name) !== "function" ||
+      (wasmExports !== null && typeof Reflect.get(wasmExports, prefix + name) !== "function")) {
+    throw new MermanBindingError({
+      version: 1,
+      ok: false,
+      code: 7,
+      code_name: "MERMAN_UNSUPPORTED_OPERATION",
+      kind: "missing-capability",
+      capability_id: "draw-list",
+      message: `This WASM module lacks ${name}(). Load a matching DrawListBin-enabled Web package or use drawListJson().`,
+    });
+  }
+}
 
 const disposeSymbol = typeof Symbol.dispose === "symbol" ? Symbol.dispose : undefined;
 
@@ -60,6 +84,12 @@ class BrowserPreparedSourceImpl implements BrowserPreparedSource {
   drawListJson(options?: PreparedSourceDrawListOptions | string): string {
     return this.withNative(native => native.drawListJson(encodeDrawListOptions(options)));
   }
+  drawListBinary(options?: PreparedSourceDrawListOptions | string): Uint8Array {
+    return this.withNative(native => {
+      requireDrawListBinary(native, "drawListBinary", "preparedsource_");
+      return native.drawListBinary(encodeDrawListOptions(options));
+    });
+  }
   edgeGeometryJson(options?: PreparedSourceOutputOptions | string): string {
     return this.withNative(native => native.edgeGeometryJson(encodeOptions(options)));
   }
@@ -74,6 +104,12 @@ class BrowserPreparedSourceImpl implements BrowserPreparedSource {
   }
   drawListJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceDrawListOptions | string): string {
     return this.withNative(native => native.drawListJsonWithTextMeasurer(encodeDrawListOptions(options), measurer));
+  }
+  drawListBinaryWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceDrawListOptions | string): Uint8Array {
+    return this.withNative(native => {
+      requireDrawListBinary(native, "drawListBinaryWithTextMeasurer", "preparedsource_");
+      return native.drawListBinaryWithTextMeasurer(encodeDrawListOptions(options), measurer);
+    });
   }
   edgeGeometryJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceOutputOptions | string): string {
     return this.withNative(native => native.edgeGeometryJsonWithTextMeasurer(encodeOptions(options), measurer));
@@ -1027,6 +1063,27 @@ export function layoutJson(source: string, options?: SvgBindingOptions | string)
  */
 export function drawListJson(source: string, options?: DrawListBindingOptions | string): string {
   return callWasm(() => getMerman().drawListJson(source, encodeDrawListOptions(options)));
+}
+
+/** Return DrawListBin v1 bytes for openDrawList(). */
+export function drawListBinary(source: string, options?: DrawListBindingOptions | string): Uint8Array {
+  return callWasm(() => {
+    const wasm = getMerman();
+    requireDrawListBinary(wasm, "drawListBinary", "");
+    return wasm.drawListBinary(source, encodeDrawListOptions(options));
+  });
+}
+
+export function drawListBinaryWithTextMeasurer(
+  source: string,
+  measurer: HostTextMeasurer,
+  options?: HostTextMeasurerDrawListBindingOptions | string,
+): Uint8Array {
+  return callWasm(() => {
+    const wasm = getMerman();
+    requireDrawListBinary(wasm, "drawListBinaryWithTextMeasurer", "");
+    return wasm.drawListBinaryWithTextMeasurer(source, encodeDrawListOptions(options), measurer);
+  });
 }
 
 export function encodeDrawListOptions(

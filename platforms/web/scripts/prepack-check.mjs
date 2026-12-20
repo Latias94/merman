@@ -26,6 +26,7 @@ import {
 } from "./wasm-runtime-files.mjs";
 
 const webRoot = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+const allOptionalWasmExports = new Set(webPackages.flatMap(item => item.optionalWasmExportNames));
 const PACKAGE_FILE_ALLOWLIST = Object.freeze([
   "LICENSE",
   "README.md",
@@ -76,6 +77,17 @@ function verifyPackage(descriptor) {
     wasmPath,
   ]) {
     assertFile(file);
+  }
+
+  const module = new WebAssembly.Module(readFileSync(wasmPath));
+  const wasmExports = new Set(WebAssembly.Module.exports(module).map(({ name }) => name));
+  for (const name of allOptionalWasmExports) {
+    const expected = descriptor.optionalWasmExportNames.includes(name);
+    for (const prefix of ["", "rendersession_", "preparedsource_"]) {
+      if (wasmExports.has(prefix + name) !== expected) {
+        throw new Error(`${descriptor.name} has unexpected availability of ${prefix}${name}.`);
+      }
+    }
   }
 
   const wasmFiles = walkFiles(artifactRoot).filter((file) => file.endsWith(".wasm"));
@@ -395,7 +407,14 @@ function assertPackageTypeConsumers(checked) {
         `async function checkModule${index}(): Promise<void> {`,
         `  const ${moduleName} = await init${index}();`,
       );
-      const enabled = new Set(item.descriptor.wasmExportNames);
+      const enabled = new Set([...item.descriptor.wasmExportNames, ...item.descriptor.optionalWasmExportNames]);
+      for (const name of item.descriptor.optionalWasmExportNames) {
+        imports.push(
+          `  const oldModule_${name}: Omit<typeof ${moduleName}, "${name}"> = ${moduleName};`,
+          `  const compatible_${name}: typeof ${moduleName} = oldModule_${name};`,
+          `  void compatible_${name};`,
+        );
+      }
       for (const exportName of allPackageWasmExportNames) {
         if (enabled.has(exportName)) {
           imports.push(`  void ${moduleName}.${exportName};`);

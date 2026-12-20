@@ -2,7 +2,7 @@
 
 use super::BindingEngine;
 use crate::operation::{BindingOperationOutput, operation_result};
-use crate::render::RenderOperationConfig;
+use crate::render::{RenderOperationConfig, RenderOutputMode};
 use crate::{
     BindingEngineServices, BindingError, BindingOperationKind, BindingOperationResult,
     OperationControl, OperationPhase, common,
@@ -71,7 +71,7 @@ impl BindingPreparedSource {
         control: OperationControl,
         services: &BindingEngineServices,
     ) -> Result<Vec<u8>, BindingError> {
-        self.output("svg", options, control, services, false)
+        self.output("svg", options, control, services, RenderOutputMode::Data)
             .map(|output| output.into_data())
     }
 
@@ -84,7 +84,13 @@ impl BindingPreparedSource {
         operation_result(
             BindingOperationKind::from_id("svg")?,
             self.runtime_policy_id,
-            self.output("svg", options, control, services, true)?,
+            self.output(
+                "svg",
+                options,
+                control,
+                services,
+                RenderOutputMode::WithMetadata,
+            )?,
         )
     }
 
@@ -94,8 +100,14 @@ impl BindingPreparedSource {
         control: OperationControl,
         services: &BindingEngineServices,
     ) -> Result<Vec<u8>, BindingError> {
-        self.output("layout-json", options, control, services, false)
-            .map(|output| output.into_data())
+        self.output(
+            "layout-json",
+            options,
+            control,
+            services,
+            RenderOutputMode::Data,
+        )
+        .map(|output| output.into_data())
     }
 
     pub fn draw_list_json(
@@ -104,8 +116,31 @@ impl BindingPreparedSource {
         control: OperationControl,
         services: &BindingEngineServices,
     ) -> Result<Vec<u8>, BindingError> {
-        self.output("draw-list-json", options, control, services, false)
-            .map(|output| output.into_data())
+        self.output(
+            "draw-list-json",
+            options,
+            control,
+            services,
+            RenderOutputMode::Data,
+        )
+        .map(|output| output.into_data())
+    }
+
+    #[cfg(feature = "draw-list")]
+    pub fn draw_list_binary(
+        &self,
+        options: &[u8],
+        control: OperationControl,
+        services: &BindingEngineServices,
+    ) -> Result<Vec<u8>, BindingError> {
+        self.output(
+            "draw-list-json",
+            options,
+            control,
+            services,
+            RenderOutputMode::DrawListBinary,
+        )
+        .map(BindingOperationOutput::into_data)
     }
 
     pub fn edge_geometry_json(
@@ -114,8 +149,14 @@ impl BindingPreparedSource {
         control: OperationControl,
         services: &BindingEngineServices,
     ) -> Result<Vec<u8>, BindingError> {
-        self.output("edge-geometry-json", options, control, services, false)
-            .map(|output| output.into_data())
+        self.output(
+            "edge-geometry-json",
+            options,
+            control,
+            services,
+            RenderOutputMode::Data,
+        )
+        .map(|output| output.into_data())
     }
 
     fn output(
@@ -124,7 +165,7 @@ impl BindingPreparedSource {
         options: &[u8],
         control: OperationControl,
         services: &BindingEngineServices,
-        metadata: bool,
+        mode: RenderOutputMode,
     ) -> Result<BindingOperationOutput, BindingError> {
         let operation = BindingOperationKind::from_id(id)?;
         self.artifact.admit_operation(operation)?;
@@ -144,7 +185,7 @@ impl BindingPreparedSource {
         config.validate_svg_outlines(operation.key(), &self.artifact)?;
         let output = config
             .materialize(services, &self.artifact)
-            .render_prepared_output(&self.source, operation.key(), control.clone(), metadata)?;
+            .render_prepared_output(&self.source, operation.key(), control.clone(), mode)?;
         control
             .checkpoint_at(OperationPhase::Postprocess)
             .map_err(BindingError::cancelled)?;

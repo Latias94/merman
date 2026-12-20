@@ -7,7 +7,6 @@ const NONE = 0xffffffff;
 const strides = [1, 0, 32, 40, 0, 0, 0, 0, 32, 0, 8, 8, 28, 0];
 const arity = [2, 2, 4, 6, 5, 0];
 const roles = ["depth", "node", "edge", "edge-label", "cluster", "note", "activation", "annotation"];
-const kinds = ["rect", "circle", "ellipse", "polygon", "path", "windowedPath", "text", "textRuns"];
 const operations = ["moveTo", "lineTo", "quadTo", "cubicTo", "arcTo", "close"];
 const genericFonts = ["serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui"];
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -536,9 +535,9 @@ export class DrawListView {
     };
   }
 
-  private item(item: number) {
+  private item<T>(item: number, pathCommands: (item: number, offset: number) => T) {
     const p = this.at(ITEMS, item), stop = this.at(ITEMS, item + 1);
-    const tag = this.u(p), kind = kinds[tag], id = this.u(p + 4);
+    const tag = this.u(p), id = this.u(p + 4);
     if (tag >= 6) {
       const flags = this.u(p + 16);
       const shared = {
@@ -549,17 +548,17 @@ export class DrawListView {
       };
       const runs: { text: string; position: number[]; dy: number }[] = [];
       this.forEachTextRun(item, (text, x, y, dy) => runs.push({ text: this.string(text), position: [x, y], dy }));
-      if (tag === 6) return { kind, ...runs[0], ...shared };
-      return { kind, runs, ...shared, textLength: flags & 16 ? this.f(p + 20) : null };
+      if (tag === 6) return { kind: "text" as const, ...runs[0], ...shared };
+      return { kind: "textRuns" as const, runs, ...shared, textLength: flags & 16 ? this.f(p + 20) : null };
     }
     const paint = this.paint(id);
-    if (tag === 0) return { kind, bounds: this.box(p + 8), radius: this.f(p + 40), paint };
-    if (tag === 1) return { kind, center: this.point(p + 8), radius: this.f(p + 24), paint };
-    if (tag === 2) return { kind, center: this.point(p + 8), radii: this.point(p + 24), paint };
+    if (tag === 0) return { kind: "rect" as const, bounds: this.box(p + 8), radius: this.f(p + 40), paint };
+    if (tag === 1) return { kind: "circle" as const, center: this.point(p + 8), radius: this.f(p + 24), paint };
+    if (tag === 2) return { kind: "ellipse" as const, center: this.point(p + 8), radii: this.point(p + 24), paint };
     if (tag === 3) {
       const points = [];
       for (let j = p + 8; j < stop; j += 16) points.push(this.point(j));
-      return { kind, points, paint };
+      return { kind: "polygon" as const, points, paint };
     }
     const clips = [];
     for (let j = p + (tag === 5 ? 28 : 24); j < stop; j += 4) {
@@ -569,18 +568,18 @@ export class DrawListView {
         : { kind: "transformedRect", bounds, transform: this.transform(c + 36) });
     }
     const path = {
-      commands: this.commands(this.u(p + 8), this.u(p + 12)), paint,
+      commands: pathCommands(item, p), paint,
       startMarker: this.index(this.u(p + 16)), endMarker: this.index(this.u(p + 20)),
       ...(clips.length && { clips }),
     };
-    return tag === 5 ? { kind, path, window: this.window(this.u(p + 24)) } : { kind, ...path };
+    return tag === 5 ? { kind: "windowedPath" as const, path, window: this.window(this.u(p + 24)) } : { kind: "path" as const, ...path };
   }
 
-  private group(i: number) {
+  private group<T>(i: number, pathCommands: (item: number, offset: number) => T) {
     const g = this.at(GROUPS, i);
     const items = [];
     const start = this.u(g + 24), end = start + this.u(g + 28);
-    for (let j = start; j < end; j++) items.push(this.item(j));
+    for (let j = start; j < end; j++) items.push(this.item(j, pathCommands));
     return {
       id: this.optionalString(this.u(g + 4)), role: roles[this.u(g) & 7],
       effects: this.effects(this.u(g + 8)),
@@ -615,9 +614,9 @@ export class DrawListView {
     return { clips, paths };
   }
 
-  // Match Rust's MaterializationBudget. Walk the validated records before decoding
-  // strings or building objects. All counts originate from u32-sized sections.
-  private preflightMaterialization(limit: number) {
+  // Full objects match Rust's MaterializationBudget. Streaming still decodes groups,
+  // text, windows and edge layers, but leaves path commands and marker definitions in MDLB.
+  private preflightMaterialization(limit: number, mode: "object" | "stream") {
     if (!Number.isSafeInteger(limit) || limit < 0) throw new RangeError("Invalid maxMaterializedBytes");
     let remaining = limit;
     const charge = (count: number, weight: number) => {
@@ -650,7 +649,7 @@ export class DrawListView {
     charge(this.count[EDGES], 64);
     const root = this.base[ROOT];
     for (let j = root; j < root + 12; j += 4) string(this.u(j));
-    const slots = this.u(root + 64);
+    const slots = mode === "object" ? this.u(root + 64) : 0;
     charge(slots, 256);
     for (let i = 0; i < slots; i++) {
       const p = this.at(MARKERS, this.u(root + 68 + i * 4));
@@ -672,7 +671,7 @@ export class DrawListView {
       const tag = this.u(p);
       if (tag === 3) charge((end - p - 8) / 16, 64);
       if (tag === 4 || tag === 5) {
-        charge(this.u(p + 12), 256);
+        if (mode === "object") charge(this.u(p + 12), 256);
         if (tag === 5) clip(this.u(p + 24));
         charge((end - p - (tag === 5 ? 28 : 24)) / 4, 192);
       }
@@ -685,13 +684,8 @@ export class DrawListView {
     }
   }
 
-  /** Materialize the complete JSON schema v1 object, including optional-field omissions. */
-  toObject({ maxMaterializedBytes = DEFAULT_MATERIALIZATION_BYTES }: DrawListMaterializationOptions = {}) {
-    this.preflightMaterialization(maxMaterializedBytes);
+  private header() {
     const p = this.base[ROOT];
-    const markers = [], groups = [];
-    for (let i = 0; i < this.u(p + 64); i++) markers.push(this.marker(this.u(p + 68 + 4 * i)));
-    for (let i = 0; i < this.count[GROUPS]; i++) groups.push(this.group(i));
     return {
       schemaVersion: 1, family: this.string(this.u(p)),
       viewport: {
@@ -699,7 +693,36 @@ export class DrawListView {
         canvas: this.optionalColor(this.u(p + 12)),
       },
       metadata: { title: this.optionalString(this.u(p + 4)), description: this.optionalString(this.u(p + 8)) },
-      markers, groups, edgeLayers: this.edges(),
     };
+  }
+
+  private *groups<T>(pathCommands: (item: number, offset: number) => T) {
+    for (let i = 0; i < this.count[GROUPS]; i++) yield this.group(i, pathCommands);
+  }
+
+  /**
+   * Stream one group at a time. Each path's commands field holds its view and item index for
+   * forEachPathCommand(). Request expanded markers when painting directly.
+   */
+  readDrawing({ maxMaterializedBytes = DEFAULT_MATERIALIZATION_BYTES }: DrawListMaterializationOptions = {}) {
+    this.preflightMaterialization(maxMaterializedBytes, "stream");
+    return {
+      ...this.header(),
+      markerCount: this.u(this.base[ROOT] + 64),
+      groupCount: this.count[GROUPS],
+      groups: this.groups<{ view: DrawListView; item: number }>(item => ({ view: this, item })),
+      edgeLayers: this.edges(),
+    };
+  }
+
+  /** Materialize the complete JSON schema v1 object, including optional-field omissions. */
+  toObject({ maxMaterializedBytes = DEFAULT_MATERIALIZATION_BYTES }: DrawListMaterializationOptions = {}) {
+    this.preflightMaterialization(maxMaterializedBytes, "object");
+    const p = this.base[ROOT];
+    const markers = [];
+    for (let i = 0; i < this.u(p + 64); i++) markers.push(this.marker(this.u(p + 68 + 4 * i)));
+    const groups = Array.from(this.groups((_, offset) =>
+      this.commands(this.u(offset + 8), this.u(offset + 12))));
+    return { ...this.header(), markers, groups, edgeLayers: this.edges() };
   }
 }

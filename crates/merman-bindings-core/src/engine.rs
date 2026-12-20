@@ -549,7 +549,11 @@ impl BindingEngine {
                             .layout_json(source, control.clone())
                             .map(BindingOperationOutput::plain),
                         crate::OperationKey::DrawListJson => render
-                            .draw_list_json(source, control.clone())
+                            .draw_list(
+                                source,
+                                control.clone(),
+                                crate::render::RenderOutputMode::Data,
+                            )
                             .map(BindingOperationOutput::plain),
                         crate::OperationKey::EdgeGeometryJson => render
                             .edge_geometry_json(source, control.clone())
@@ -856,6 +860,27 @@ impl BindingEngine {
         ))
     }
 
+    #[cfg(feature = "draw-list")]
+    pub fn draw_list_binary(&self, source: &[u8]) -> Result<Vec<u8>, BindingError> {
+        self.draw_list_binary_with_options(source, b"", OperationControl::new())
+    }
+
+    #[cfg(feature = "draw-list")]
+    pub(crate) fn draw_list_overlay_config(
+        &self,
+        operation: crate::BindingOperationKind,
+        options_json: &[u8],
+    ) -> Result<Option<crate::render::RenderOperationConfig>, BindingError> {
+        let options = common::BindingRequestOptions::Raw(options_json);
+        match self.prepare_request_overlay(operation, options)? {
+            PreparedRequestOverlay::Unchanged => Ok(None),
+            PreparedRequestOverlay::Override(configs) => {
+                Ok(Some(self.inherit_session_render_defaults(configs.render)))
+            }
+            PreparedRequestOverlay::Svg(_) => unreachable!("SVG overrides require the SVG scope"),
+        }
+    }
+
     pub fn edge_geometry_json(&self, source: &[u8]) -> Result<Vec<u8>, BindingError> {
         self.execute_data(crate::BindingOperationRequest::new(
             "edge-geometry-json",
@@ -887,7 +912,8 @@ impl BindingEngine {
     ) -> Result<Vec<u8>, BindingError> {
         #[cfg(feature = "svg-slim")]
         {
-            self.render_engine().draw_list_json(source, control)
+            self.render_engine()
+                .draw_list(source, control, crate::render::RenderOutputMode::Data)
         }
 
         #[cfg(not(feature = "svg-slim"))]

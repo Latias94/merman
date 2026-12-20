@@ -1373,6 +1373,7 @@ fn compact_svg_rejects_unsupported_families_and_constructs() {
     let compact = br#"{"svg":{"profile":"compact"}}"#;
     for source in [
         b"sankey-beta\nA,B,10".as_slice(),
+        #[cfg(feature = "rough-svg")]
         b"---\nconfig:\n  layout: dagre\n  look: handDrawn\n---\nflowchart LR\nA --> B",
         b"---\nconfig:\n  layout: dagre\n  htmlLabels: true\n  flowchart:\n    htmlLabels: true\n---\nflowchart LR\nA[Start] --> B[End]",
     ] {

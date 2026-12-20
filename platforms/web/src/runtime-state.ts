@@ -13,6 +13,7 @@ import type {
 export interface MermanRuntimeState {
   defaultLoader: MermanWasmLoader;
   wasmModule: MermanWasmModule | null;
+  wasmExports: object | null;
   requiredWasmExports: readonly string[];
   initPromise: Promise<MermanWasmModule> | null;
   supportedDiagramsCache: DiagramType[] | null;
@@ -32,6 +33,7 @@ export function createMermanRuntimeState(
     defaultLoader,
     requiredWasmExports,
     wasmModule: null,
+    wasmExports: null,
     initPromise: null,
     supportedDiagramsCache: null,
     diagramFamilyCapabilitiesCache: null,

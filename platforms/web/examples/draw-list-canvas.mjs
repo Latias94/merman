@@ -1,7 +1,7 @@
 /**
- * Minimal, dependency-free HTML5 Canvas 2D consumer for Merman DrawList v1 JSON.
+ * Minimal, dependency-free HTML5 Canvas 2D consumer for DrawListBin v1 and DrawList JSON v1.
  *
- * Pair with `@mermanjs/web`'s `drawListJson` or `drawListJsonWithTextMeasurer`
+ * Pass `openDrawList(drawListBinary(source, options))` or `drawListJson(source, options)`
  * using `{ draw_list: { expand_markers: true } }` so every arrowhead, UML/ER
  * marker, and RaTeX math expression arrives as plain vector paths with resolved
  * paints, transforms, clips, and text runs.
@@ -280,18 +280,18 @@ function wrapLines(text, maxWidth, measureLineWidth) {
  * }} [options]
  */
 export function paintDrawListToCanvas(ctx, drawListOrJson, options = {}) {
-  const drawList = typeof drawListOrJson === "string"
-    ? JSON.parse(drawListOrJson)
-    : drawListOrJson;
+  const input = typeof drawListOrJson === "string" ? JSON.parse(drawListOrJson) : drawListOrJson;
+  const drawList = input?.readDrawing ? input.readDrawing() : input;
 
   if (!drawList || drawList.schemaVersion !== DRAW_LIST_SCHEMA_VERSION) {
     throw new Error(
       `Unsupported DrawList schemaVersion ${drawList?.schemaVersion}; expected ${DRAW_LIST_SCHEMA_VERSION}`
     );
   }
-  if (!options.allowUnexpandedMarkers && Array.isArray(drawList.markers) && drawList.markers.length > 0) {
+  const markerCount = drawList.markerCount ?? drawList.markers?.length ?? 0;
+  if (!options.allowUnexpandedMarkers && markerCount > 0) {
     throw new Error(
-      `DrawList contains ${drawList.markers.length} unexpanded marker definition(s); ` +
+      `DrawList contains ${markerCount} unexpanded marker definition(s); ` +
       `pass { draw_list: { expand_markers: true } } to expand markers into plain paths.`
     );
   }
@@ -449,9 +449,9 @@ export function paintDrawListToCanvas(ctx, drawListOrJson, options = {}) {
       width: logicalWidth,
       height: logicalHeight,
       viewBox,
-      groupCount: (drawList.groups ?? []).length,
+      groupCount: drawList.groupCount ?? drawList.groups?.length ?? 0,
       itemCount,
-      markerCount: (drawList.markers ?? []).length,
+      markerCount,
     };
   } finally {
     ctx.restore();
@@ -694,7 +694,42 @@ function applyLocalClip(ctx, clip) {
   ctx.clip();
 }
 
+// Keep path geometry in the original MDLB buffer, including on edge-layer replay.
+function traceBinaryCommands(ctx, { view, item }) {
+  const number = offset => view.data.getFloat64(offset, true);
+  let x = 0, y = 0, startX = 0, startY = 0;
+  view.forEachPathCommand(item, (op, flags, offset, arity) => {
+    if (op === 5) {
+      ctx.closePath();
+      x = startX;
+      y = startY;
+      return;
+    }
+    const endX = number(offset + (arity - 2) * 8);
+    const endY = number(offset + (arity - 1) * 8);
+    switch (op) {
+      case 0:
+        ctx.moveTo(endX, endY);
+        startX = endX;
+        startY = endY;
+        break;
+      case 1: ctx.lineTo(endX, endY); break;
+      case 2: ctx.quadraticCurveTo(number(offset), number(offset + 8), endX, endY); break;
+      case 3:
+        ctx.bezierCurveTo(number(offset), number(offset + 8), number(offset + 16), number(offset + 24), endX, endY);
+        break;
+      case 4:
+        traceSvgArc(ctx, x, y, number(offset), number(offset + 8), number(offset + 16),
+          Boolean(flags & 1), Boolean(flags & 2), endX, endY);
+        break;
+    }
+    x = endX;
+    y = endY;
+  });
+}
+
 function traceCommands(ctx, commands) {
+  if (commands.view) return traceBinaryCommands(ctx, commands);
   let curX = 0;
   let curY = 0;
   let startX = 0;

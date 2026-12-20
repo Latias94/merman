@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 
 import { initMerman as initMermanCore, WEB_TRANSPORT_API_VERSION } from "../dist/runtime-core.js";
 import { bindSurfaceRuntime } from "../dist/surface-runtime.js";
+import { packageRuntimeDistClosure } from "./package-dist-closure.mjs";
 import { packageEntrySource, replaceDirectory } from "./build-surface-packages.mjs";
 import {
   resourceContractValueExportNames,
@@ -183,6 +184,69 @@ describe("browser package assembly", () => {
 
     assert.equal(loaded, module);
     assert.deepEqual(receivedInput, { module_or_path: wasmUrl });
+  });
+
+  it("keeps DrawListBin out of every non-rendering JavaScript closure", () => {
+    const dist = path.join(webRoot, "dist");
+    for (const id of ["analysis", "editor", "ascii"]) {
+      for (const file of packageRuntimeDistClosure(dist, id).javascriptModules) {
+        const source = readFileSync(path.join(dist, file), "utf8");
+        assert.doesNotMatch(source, /requireDrawListBinary|drawListBinary/, id + " " + file);
+      }
+    }
+  });
+
+  it("allows API 12 loaders without DrawListBin on both render surfaces", async (context) => {
+    Object.assign(globalThis, { window: {}, document: {} });
+    context.after(() => {
+      delete globalThis.window;
+      delete globalThis.document;
+    });
+    for (const descriptor of webPackages.filter(item => item.optionalWasmExportNames.length)) {
+      class LegacyHandle {
+        drawListJson() { return '{"schemaVersion":1}'; }
+        renderSvg() { return "<svg/>"; }
+        free() {}
+      }
+      const legacy = Object.fromEntries(descriptor.wasmExportNames.map(name => [name, () => {}]));
+      Object.assign(legacy, {
+        transportApiVersion: () => 12,
+        RenderSession: LegacyHandle,
+        PreparedSource: LegacyHandle,
+        drawListJson: LegacyHandle.prototype.drawListJson,
+        renderSvg: LegacyHandle.prototype.renderSvg,
+      });
+      for (const variant of ["legacy", "new-glue-old-wasm", "custom-void"]) {
+        const api = await import(`../dist/package-entries/${descriptor.id}.js?${variant}`);
+        const raw = { transportApiVersion: () => 12 };
+        class Handle extends LegacyHandle {}
+        const glue = { ...legacy, RenderSession: Handle, PreparedSource: Handle };
+        if (variant !== "legacy") {
+          // Current glue exposes methods even when the underlying API 12 exports are absent.
+          glue.default = async () => variant === "custom-void" ? undefined : raw;
+          for (const name of descriptor.optionalWasmExportNames) {
+            glue[name] = Handle.prototype[name] = () =>
+              variant === "custom-void" ? new Uint8Array([42]) : raw[name]();
+          }
+        }
+        await api.initMerman(async () => glue);
+        const handles = [api.createRenderSession(), api.prepareSource("flowchart LR\nA")];
+        for (const [owner, args] of [[api, ["A"]], [handles[0], ["A"]], [handles[1], []]]) {
+          assert.equal(owner.renderSvg(...args), "<svg/>");
+          assert.equal(JSON.parse(owner.drawListJson(...args)).schemaVersion, 1);
+          for (const name of descriptor.optionalWasmExportNames) {
+            const call = () => owner[name](...args, ...(name.endsWith("Measurer") ? [() => undefined] : []));
+            if (variant === "custom-void") assert.deepEqual(call(), new Uint8Array([42]));
+            else assert.throws(call, error =>
+              error instanceof api.MermanBindingError && api.isBindingErrorPayload(error) &&
+              error.code_name === "MERMAN_UNSUPPORTED_OPERATION" &&
+              error.kind === "missing-capability" && error.capability_id === "draw-list" &&
+              error.message.includes(name));
+          }
+        }
+        for (const handle of handles) handle.dispose();
+      }
+    }
   });
 
   it("retries a transient package loader rejection and shares the successful attempt", async (context) => {

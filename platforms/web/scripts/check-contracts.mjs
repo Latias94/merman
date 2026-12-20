@@ -67,6 +67,7 @@ const runtimeWrapperOnlyExports = new Set([
 ]);
 const canonicalOperationFacades = new Set(["svgPlanJson"]);
 const stableWrapperOnlyExports = new Set([
+  "openDrawList", "DrawListView", "DEFAULT_MATERIALIZATION_BYTES",
   "MermanBindingError",
   "createBrowserTextMeasurementSession",
   "encodeOptions",
@@ -78,6 +79,7 @@ const stableWrapperOnlyExports = new Set([
   "normalizeThemeName",
 ]);
 const stablePublicTypes = new Set([
+  "DrawListMaterializationOptions", "DrawListView",
   "HostTextMeasurementOperation",
   "HostTextMeasurementResultKind",
 ]);
@@ -115,9 +117,9 @@ const requiredRuntimeBindings = [
 ];
 
 const retainedRenderMethods = [
-  "renderSvg", "renderSvgResult", "layoutJson", "drawListJson", "edgeGeometryJson",
+  "renderSvg", "renderSvgResult", "layoutJson", "drawListJson", "drawListBinary", "edgeGeometryJson",
   "renderSvgWithTextMeasurer", "renderSvgResultWithTextMeasurer", "layoutJsonWithTextMeasurer",
-  "drawListJsonWithTextMeasurer", "edgeGeometryJsonWithTextMeasurer",
+  "drawListJsonWithTextMeasurer", "drawListBinaryWithTextMeasurer", "edgeGeometryJsonWithTextMeasurer",
 ];
 const requiredTypeProperties = new Map([
   [
@@ -270,6 +272,10 @@ const requiredTypePropertyAnnotations = [
 
 let failed = false;
 failed ||= reportMissing(
+  "check-contracts: current WASM build is missing optional DrawListBin exports",
+  webPackages.find(item => item.id === "full").optionalWasmExportNames.filter(name => !rawWasmExports.has(name)),
+);
+failed ||= reportMissing(
   "check-contracts: wasm-bindgen RenderSession is missing scoped outputs",
   [...retainedRenderMethods, "free"].filter(name => !rawRenderSessionProperties.has(name)),
 );
@@ -381,6 +387,7 @@ const expectedRuntimeStateProperties = new Set([
   "requiredWasmExports",
   "defaultLoader",
   "wasmModule",
+  "wasmExports",
   "initPromise",
   "supportedDiagramsCache",
   "diagramFamilyCapabilitiesCache",

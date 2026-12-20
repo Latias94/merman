@@ -133,16 +133,16 @@ async function doInit(
   const loader = typeof init === "function" ? init : init?.loader;
   const wasm = typeof init === "function" ? undefined : init?.wasm;
   const module = loader ? await loader() : await state.defaultLoader();
-  if (wasm === undefined) {
-    await module.default();
-  } else {
-    await module.default({ module_or_path: wasm });
-  }
+  const exports = wasm === undefined
+    ? await module.default()
+    : await module.default({ module_or_path: wasm });
   assertWebTransportApiVersion(module);
   const missing = state.requiredWasmExports.filter(name => typeof (module as unknown as Record<string, unknown>)[name] !== "function");
   if (missing.length > 0) {
     throw new Error(`Merman WASM is missing required exports: ${missing.join(", ")}. Rebuild the matching browser package.`);
   }
+  // wasm-bindgen returns the instance exports. A custom loader may return void.
+  state.wasmExports = typeof exports === "object" && exports !== null ? exports : null;
   state.wasmModule = module;
   return module;
 }
