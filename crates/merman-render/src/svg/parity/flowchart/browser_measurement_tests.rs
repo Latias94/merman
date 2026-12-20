@@ -332,6 +332,7 @@ fn flowchart_browser_measured_terminals_preserve_upstream_geometry() {
         let RenderSemanticModel::Flowchart(model) = semantic else {
             panic!("Flowchart")
         };
+        let model = merman_model::families::flowchart::render_graph::RenderGraph::from(model);
         let mut semantic_node_ids = model
             .nodes
             .iter()

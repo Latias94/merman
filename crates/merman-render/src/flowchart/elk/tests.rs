@@ -321,7 +321,7 @@ A -->|boundary| D
         .unwrap()
         .unwrap()
         .into_presentation();
-    let merman_model::presentation::RenderSemanticModel::Flowchart(model) = parsed.model() else {
+    let Some(model) = parsed.render_graph() else {
         panic!("Flowchart model");
     };
     let node_index = model.nodes.iter().position(|node| node.id == "C").unwrap();
@@ -668,7 +668,7 @@ fn edge(id: &str, from: &str, to: &str, label: Option<&str>) -> FlowEdge {
 }
 
 fn model(nodes: Vec<FlowNode>, edges: Vec<FlowEdge>) -> FlowchartModel {
-    FlowchartModel {
+    merman_model::families::flowchart::FlowchartModel {
         keyword: "graph".to_string(),
         acc_descr: None,
         acc_title: None,
@@ -685,6 +685,7 @@ fn model(nodes: Vec<FlowNode>, edges: Vec<FlowEdge>) -> FlowchartModel {
         tooltips: Default::default(),
         warning_facts: Vec::new(),
     }
+    .into()
 }
 
 fn subgraph(id: String, nodes: Vec<String>) -> FlowSubgraph {
@@ -731,7 +732,7 @@ fn nested_model(depth: usize, target: Option<&str>) -> FlowchartModel {
 fn nested_model_with_repeated_cross_edges(depth: usize, edge_count: usize) -> FlowchartModel {
     let mut nested = nested_model(depth, None);
     nested.edges = (0..edge_count)
-        .map(|index| edge(&format!("cross-{index}"), "leaf", "outside", None))
+        .map(|index| edge(&format!("cross-{index}"), "leaf", "outside", None).into())
         .collect();
     nested
 }
@@ -869,7 +870,7 @@ fn flowchart_elk_contracts_group_frames_without_moving_owned_routes() {
 fn flowchart_elk_small_nodes_align_to_routes_before_projection() {
     for vertical in [false, true] {
         let (mut model, graph, mut layout) = projection_fixture();
-        model.nodes[1].layout_shape = Some("anchor".to_string());
+        model.nodes[1].layout_shape = Some("anchor".into());
         let target = &mut layout.nodes[1];
         target.width = 2.0;
         target.height = 2.0;
@@ -918,7 +919,7 @@ fn flowchart_elk_small_node_alignment_preserves_first_anchor_even_for_small_delt
     for first_delta in [0.005, 3.0] {
         let (mut model, mut graph, mut layout) = projection_fixture();
         let mut semantic_edge = model.edges[0].clone();
-        semantic_edge.id = "second".to_string();
+        semantic_edge.id = "second".into();
         model.edges.push(semantic_edge);
         layout.edges[0].points[1].y = first_delta;
         let mut second_source = graph.edges[0].clone();
@@ -959,7 +960,7 @@ fn flowchart_elk_small_node_alignment_skips_rect33_and_missing_sections() {
         if missing_section {
             layout.edges[0].points.clear();
         } else {
-            model.nodes[1].layout_shape = Some("rect33".to_string());
+            model.nodes[1].layout_shape = Some("rect33".into());
             layout.edges[0].points[1].y = 8.0;
         }
         let projected =
@@ -1312,7 +1313,7 @@ fn flowchart_elk_projection_rejects_the_complete_edge_tranche_atomically() {
 
     let (mut model, _, mut layout) = projection_fixture();
     let mut second_source = model.edges[0].clone();
-    second_source.id = "L-A-B-2".to_string();
+    second_source.id = "L-A-B-2".into();
     model.edges.push(second_source);
     let graph = build_flowchart_elk_graph(
         &model,

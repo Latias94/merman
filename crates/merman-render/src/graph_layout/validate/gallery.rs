@@ -14,8 +14,10 @@ use super::{
     Body, CrossAxis, Edge, End, Endpoint, FLATNESS, Label, LabelOwner, PointMarker, Report, Scene,
     Shaft, Violation, fork_join_offsets, validate,
 };
+#[cfg(feature = "parity-svg")]
+use crate::LayoutAdaptation;
 use crate::{
-    LayoutAdaptation, LayoutAdaptationObservation, LayoutOptions, RenderCapability,
+    LayoutAdaptationObservation, LayoutOptions, RenderCapability,
     environment::RenderEnvironment,
     family,
     model::{FlowchartLayout, LayoutNode, LayoutPoint},
@@ -29,18 +31,23 @@ use merman_core::{MermaidEngine, ParseOptions, presentation::SourcePresentationC
 use merman_model::families::flowchart::{FlowEdgeMarker, FlowchartModel};
 use roxmltree::{Document, Node};
 use serde_json::json;
+#[cfg(feature = "parity-svg")]
+use std::fmt::Write as _;
 use std::{
     collections::HashMap,
-    fmt::Write as _,
     fs,
     path::{Path, PathBuf},
 };
 
+#[cfg(feature = "parity-svg")]
 const RELEASE: &str = include_str!("../../../tests/fixtures/shoal-release.mmd");
+#[cfg(feature = "parity-svg")]
 const CYCLE_LOOPS: &str = include_str!("../../../tests/fixtures/shoal-cycle-loops.mmd");
+#[cfg(feature = "parity-svg")]
 const CYCLE: &str = include_str!(
     "../../../../merman-ascii/tests/testdata/local-semantic/flowchart/scene_planning/labelled-cycle-capacity.mmd"
 );
+#[cfg(feature = "parity-svg")]
 const PORTS_HEAVY: &str =
     include_str!("../../../../merman/benches/fixtures/flowchart_ports_heavy.mmd");
 
@@ -62,6 +69,7 @@ fn render(source: &str, diagram_id: &str) -> crate::Result<Drawing> {
 }
 
 #[cfg(feature = "diagram-agentflow")]
+#[cfg(feature = "parity-svg")]
 fn render_studio(source: &str, diagram_id: &str, html_labels: bool) -> crate::Result<Drawing> {
     render_studio_with_options(
         source,
@@ -72,6 +80,7 @@ fn render_studio(source: &str, diagram_id: &str, html_labels: bool) -> crate::Re
 }
 
 #[cfg(feature = "diagram-agentflow")]
+#[cfg(feature = "parity-svg")]
 fn render_studio_with_options(
     source: &str,
     diagram_id: &str,
@@ -559,7 +568,7 @@ impl Drawing {
                 to_frame,
             ));
             edge.transform = to_viewport(path, frame);
-            let (start, end) = crate::svg::flowchart_marker_metrics(semantic);
+            let (start, end) = crate::svg::flowchart_marker_metrics(&semantic.clone().into());
             read_marker(
                 path,
                 &markers,
@@ -1116,6 +1125,7 @@ fn viewport_and_nested_svg_transforms_preserve_capture() {
     }
 }
 
+#[cfg(feature = "parity-svg")]
 fn close_rect(a: Rect, b: Rect) {
     assert!(
         a.origin().distance(b.origin()) < 1e-8
@@ -1125,6 +1135,7 @@ fn close_rect(a: Rect, b: Rect) {
     );
 }
 
+#[cfg(feature = "parity-svg")]
 fn wrap_in_transform(svg: &str, node: Node<'_, '_>, transform: &str) -> String {
     let mut wrapped = svg.to_owned();
     wrapped.insert_str(node.range().end, "</g>");
@@ -1274,6 +1285,7 @@ fn read_json(path: &Path) -> serde_json::Value {
     serde_json::from_slice(&bytes).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
+#[cfg(feature = "parity-svg")]
 fn for_each_visual_fixture(mut check: impl FnMut(&str, &str, &str, &str, (usize, usize, usize))) {
     macro_rules! gallery_source {
         ($name:literal) => {

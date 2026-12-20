@@ -48,6 +48,7 @@ fn with_context<T>(
     let merman_model::presentation::RenderSemanticModel::Flowchart(model) = semantic else {
         panic!("Flowchart")
     };
+    let model = merman_model::families::flowchart::render_graph::RenderGraph::from(model);
     let layout = crate::model::FlowchartLayout {
         shape_geometries: Vec::new(),
         nodes: vec![crate::model::LayoutNode {

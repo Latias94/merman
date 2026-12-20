@@ -1,6 +1,9 @@
 //! Flowchart render configuration preparation.
 
-use merman_model::{families::flowchart::FlowchartModel, presentation::PresentationConfig};
+use merman_model::{
+    families::flowchart::render_graph::RenderGraph as FlowchartModel,
+    presentation::PresentationConfig,
+};
 use merman_render_core::{
     config::ResolvedRootConfig,
     text::{TextStyle, WrapMode},

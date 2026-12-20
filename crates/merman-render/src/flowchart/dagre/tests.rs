@@ -5,9 +5,6 @@ use crate::{Error, resources::RenderResourcePolicy};
 #[cfg(feature = "diagram-flowchart")]
 use merman_core::{MermaidEngine, ParseOptions};
 #[cfg(feature = "diagram-flowchart")]
-use merman_model::presentation::RenderSemanticModel;
-
-#[cfg(feature = "diagram-flowchart")]
 const NON_LATTICE_COMPUTED_LENGTH_PX: f64 = 73.123_456_789;
 
 #[cfg(feature = "diagram-flowchart")]
@@ -43,7 +40,7 @@ flowchart TD
             )
             .expect("parse ok")
             .expect("diagram detected").into_presentation();
-    let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+    let Some(model) = parsed.render_graph() else {
         panic!("expected Flowchart render model");
     };
     let measurer = crate::text::DeterministicTextMeasurer::default()
@@ -101,7 +98,7 @@ fn dagre_preserves_operation_computed_length_precision() {
             )
             .expect("parse ok")
             .expect("diagram detected").into_presentation();
-    let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+    let Some(model) = parsed.render_graph() else {
         panic!("expected Flowchart render model");
     };
     let layout = layout_flowchart_typed(
@@ -130,7 +127,7 @@ fn dagre_nonempty_subgraph_title_reuses_its_prepared_layout_measurement() {
             )
             .expect("parse ok")
             .expect("diagram detected").into_presentation();
-    let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+    let Some(model) = parsed.render_graph() else {
         panic!("expected Flowchart render model");
     };
     let labels = FlowchartRenderContext::default();
@@ -179,7 +176,7 @@ fn dagre_html_nbsp_only_edge_labels_respect_source_provenance() {
         .expect("parse ok")
         .expect("diagram detected")
         .into_presentation();
-    let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+    let Some(model) = parsed.render_graph() else {
         panic!("expected Flowchart render model");
     };
     let layout = layout_flowchart_typed(
@@ -219,7 +216,7 @@ fn dagre_operation_meter_honors_below_equal_and_above_boundaries() {
         .expect("parse ok")
         .expect("diagram detected")
         .into_presentation();
-    let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+    let Some(model) = parsed.render_graph() else {
         panic!("expected Flowchart render model");
     };
     let config = &parsed.metadata().effective_config;
@@ -294,7 +291,7 @@ fn dagre_kernel_arithmetic_overflow_maps_to_the_resource_contract() {
         .expect("parse ok")
         .expect("diagram detected")
         .into_presentation();
-    let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+    let Some(model) = parsed.render_graph() else {
         panic!("expected Flowchart render model");
     };
     let mut model = model.clone();
@@ -324,11 +321,11 @@ fn unknown_shape_is_rejected_instead_of_becoming_a_rectangle() {
         .expect("parse ok")
         .expect("diagram detected")
         .into_presentation();
-    let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+    let Some(model) = parsed.render_graph() else {
         panic!("expected Flowchart render model");
     };
     let mut model = model.clone();
-    model.nodes[0].layout_shape = Some("definitely-unknown".to_string());
+    model.nodes[0].layout_shape = Some("definitely-unknown".into());
     let error = layout_flowchart_typed(
         &model,
         &parsed.metadata().effective_config,
@@ -356,11 +353,11 @@ fn shape_validation_scan_is_admitted_before_invalid_model_reporting() {
         .expect("parse ok")
         .expect("diagram detected")
         .into_presentation();
-    let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+    let Some(model) = parsed.render_graph() else {
         panic!("expected Flowchart render model");
     };
     let mut model = model.clone();
-    model.nodes[1].layout_shape = Some("definitely-unknown".to_string());
+    model.nodes[1].layout_shape = Some("definitely-unknown".into());
 
     let error = layout_flowchart_typed_with_work_meter(
         &model,

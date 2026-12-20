@@ -14,6 +14,134 @@ use crate::families::flowchart::FlowchartModel;
 #[cfg(feature = "diagram-zenuml")]
 use crate::families::zenuml::{ZenumlDiagramModel, ZenumlStatementKind};
 
+#[cfg(any(
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-agentflow"
+))]
+macro_rules! flowchart_text_bytes {
+    ($model:ident) => {{
+        let mut total = [
+            Some($model.keyword.as_str()),
+            $model.acc_title.as_deref(),
+            $model.acc_descr.as_deref(),
+            $model.direction.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .fold(0usize, |subtotal, value| {
+            subtotal.saturating_add(value.len())
+        });
+        for (id, styles) in &$model.class_defs {
+            total = styles
+                .iter()
+                .fold(total.saturating_add(id.len()), |subtotal, value| {
+                    subtotal.saturating_add(value.len())
+                });
+        }
+        total = $model.vertex_calls.iter().fold(total, |subtotal, value| {
+            subtotal.saturating_add(value.len())
+        });
+        if let Some(defaults) = &$model.edge_defaults {
+            total = total.saturating_add(defaults.interpolate.as_deref().map_or(0, str::len));
+            total = defaults.style.iter().fold(total, |subtotal, value| {
+                subtotal.saturating_add(value.len())
+            });
+        }
+        for node in &$model.nodes {
+            for value in [
+                Some(node.id.as_str()),
+                node.label.as_deref(),
+                node.label_type.as_deref(),
+                node.layout_shape.as_deref(),
+                node.shape.as_deref(),
+                node.icon.as_deref(),
+                node.form.as_deref(),
+                node.pos.as_deref(),
+                node.img.as_deref(),
+                node.constraint.as_deref(),
+                node.link.as_deref(),
+                node.link_target.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                total = total.saturating_add(value.len());
+            }
+            total = node
+                .classes
+                .iter()
+                .chain(&node.styles)
+                .fold(total, |subtotal, value| {
+                    subtotal.saturating_add(value.len())
+                });
+        }
+        for edge in &$model.edges {
+            for value in [
+                Some(edge.id.as_str()),
+                Some(edge.from.as_str()),
+                Some(edge.to.as_str()),
+                edge.label.as_deref(),
+                edge.label_type.as_deref(),
+                edge.edge_type.as_deref(),
+                Some(edge.arrow.as_str()),
+                edge.stroke.as_deref(),
+                edge.interpolate.as_deref(),
+                edge.animation.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                total = total.saturating_add(value.len());
+            }
+            total = edge
+                .classes
+                .iter()
+                .chain(&edge.style)
+                .fold(total, |subtotal, value| {
+                    subtotal.saturating_add(value.len())
+                });
+        }
+        for subgraph in &$model.subgraphs {
+            for value in [
+                Some(subgraph.id.as_str()),
+                Some(subgraph.title.as_str()),
+                subgraph.dir.as_deref(),
+                subgraph.label_type.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                total = total.saturating_add(value.len());
+            }
+            total = subgraph
+                .classes
+                .iter()
+                .chain(&subgraph.styles)
+                .chain(&subgraph.nodes)
+                .fold(total, |subtotal, value| {
+                    subtotal.saturating_add(value.len())
+                });
+        }
+        total = $model
+            .dropped_subgraph_members
+            .iter()
+            .fold(total, |subtotal, member| {
+                subtotal
+                    .saturating_add(member.node.len())
+                    .saturating_add(member.kept_by.len())
+                    .saturating_add(member.dropped_from.len())
+            });
+        total = $model.tooltips.iter().fold(total, |subtotal, (id, value)| {
+            subtotal
+                .saturating_add(id.len())
+                .saturating_add(value.len())
+        });
+        total
+            .saturating_add($model.subgraph_vertex_styles.retained_bytes())
+            .saturating_add($model.label_sources.retained_bytes())
+    }};
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg(any(
     feature = "diagram-flowchart",
@@ -34,6 +162,25 @@ pub struct FlowchartComplexity {
     feature = "diagram-agentflow"
 ))]
 impl FlowchartComplexity {
+    #[cfg(feature = "presentation-data")]
+    pub(crate) fn from_render_graph(
+        model: &crate::families::flowchart::render_graph::RenderGraph,
+    ) -> Self {
+        Self {
+            nodes: model.nodes.len().saturating_add(model.subgraphs.len()),
+            edges: model.edges.len(),
+            subgraphs: model.subgraphs.len(),
+            label_bytes: flowchart_text_bytes!(model),
+            subgraph_depth: 0,
+        }
+    }
+    #[cfg(feature = "presentation-data")]
+    pub(crate) fn render_graph_depth(
+        model: &crate::families::flowchart::render_graph::RenderGraph,
+        control: &crate::OperationControl,
+    ) -> crate::OperationControlResult<usize> {
+        flowchart_depth(&model.subgraphs, Some(control))
+    }
     pub fn from_model(model: &FlowchartModel) -> Self {
         let mut complexity = Self::without_depth(model);
         complexity.subgraph_depth =
@@ -451,125 +598,7 @@ mod zenuml_tests {
     feature = "diagram-agentflow"
 ))]
 fn flowchart_text_bytes(model: &FlowchartModel) -> usize {
-    let mut total = [
-        Some(model.keyword.as_str()),
-        model.acc_title.as_deref(),
-        model.acc_descr.as_deref(),
-        model.direction.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .fold(0usize, |subtotal, value| {
-        subtotal.saturating_add(value.len())
-    });
-    for (id, styles) in &model.class_defs {
-        total = styles
-            .iter()
-            .fold(total.saturating_add(id.len()), |subtotal, value| {
-                subtotal.saturating_add(value.len())
-            });
-    }
-    total = model.vertex_calls.iter().fold(total, |subtotal, value| {
-        subtotal.saturating_add(value.len())
-    });
-    if let Some(defaults) = &model.edge_defaults {
-        total = total.saturating_add(defaults.interpolate.as_deref().map_or(0, str::len));
-        total = defaults.style.iter().fold(total, |subtotal, value| {
-            subtotal.saturating_add(value.len())
-        });
-    }
-    for node in &model.nodes {
-        for value in [
-            Some(node.id.as_str()),
-            node.label.as_deref(),
-            node.label_type.as_deref(),
-            node.layout_shape.as_deref(),
-            node.shape.as_deref(),
-            node.icon.as_deref(),
-            node.form.as_deref(),
-            node.pos.as_deref(),
-            node.img.as_deref(),
-            node.constraint.as_deref(),
-            node.link.as_deref(),
-            node.link_target.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            total = total.saturating_add(value.len());
-        }
-        total = node
-            .classes
-            .iter()
-            .chain(&node.styles)
-            .fold(total, |subtotal, value| {
-                subtotal.saturating_add(value.len())
-            });
-    }
-    for edge in &model.edges {
-        for value in [
-            Some(edge.id.as_str()),
-            Some(edge.from.as_str()),
-            Some(edge.to.as_str()),
-            edge.label.as_deref(),
-            edge.label_type.as_deref(),
-            edge.edge_type.as_deref(),
-            Some(edge.arrow.as_str()),
-            edge.stroke.as_deref(),
-            edge.interpolate.as_deref(),
-            edge.animation.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            total = total.saturating_add(value.len());
-        }
-        total = edge
-            .classes
-            .iter()
-            .chain(&edge.style)
-            .fold(total, |subtotal, value| {
-                subtotal.saturating_add(value.len())
-            });
-    }
-    for subgraph in &model.subgraphs {
-        for value in [
-            Some(subgraph.id.as_str()),
-            Some(subgraph.title.as_str()),
-            subgraph.dir.as_deref(),
-            subgraph.label_type.as_deref(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            total = total.saturating_add(value.len());
-        }
-        total = subgraph
-            .classes
-            .iter()
-            .chain(&subgraph.styles)
-            .chain(&subgraph.nodes)
-            .fold(total, |subtotal, value| {
-                subtotal.saturating_add(value.len())
-            });
-    }
-    total = model
-        .dropped_subgraph_members
-        .iter()
-        .fold(total, |subtotal, member| {
-            subtotal
-                .saturating_add(member.node.len())
-                .saturating_add(member.kept_by.len())
-                .saturating_add(member.dropped_from.len())
-        });
-    total = model.tooltips.iter().fold(total, |subtotal, (id, value)| {
-        subtotal
-            .saturating_add(id.len())
-            .saturating_add(value.len())
-    });
-    total
-        .saturating_add(model.subgraph_vertex_styles.retained_bytes())
-        .saturating_add(model.label_sources.retained_bytes())
+    flowchart_text_bytes!(model)
 }
 
 #[cfg(all(
@@ -621,21 +650,32 @@ pub(super) fn flowchart_subgraph_depth_with_control(
     model: &FlowchartModel,
     control: Option<&crate::OperationControl>,
 ) -> crate::OperationControlResult<usize> {
+    flowchart_depth(&model.subgraphs, control)
+}
+#[cfg(any(
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-agentflow"
+))]
+fn flowchart_depth(
+    subgraphs: &[crate::families::flowchart::FlowSubgraph],
+    control: Option<&crate::OperationControl>,
+) -> crate::OperationControlResult<usize> {
     if let Some(control) = control {
         control.checkpoint()?;
     }
-    if model.subgraphs.is_empty() {
+    if subgraphs.is_empty() {
         return Ok(0);
     }
-    let mut indices = std::collections::HashMap::with_capacity(model.subgraphs.len());
-    for (index, subgraph) in model.subgraphs.iter().enumerate() {
+    let mut indices = std::collections::HashMap::with_capacity(subgraphs.len());
+    for (index, subgraph) in subgraphs.iter().enumerate() {
         if let Some(control) = control {
             control.checkpoint()?;
         }
         indices.insert(subgraph.id.as_str(), index);
     }
-    let mut incoming = vec![0usize; model.subgraphs.len()];
-    for subgraph in &model.subgraphs {
+    let mut incoming = vec![0usize; subgraphs.len()];
+    for subgraph in subgraphs {
         for member in &subgraph.nodes {
             if let Some(control) = control {
                 control.checkpoint()?;
@@ -647,7 +687,7 @@ pub(super) fn flowchart_subgraph_depth_with_control(
         }
     }
     let mut queue = std::collections::VecDeque::new();
-    let mut depths = vec![1usize; model.subgraphs.len()];
+    let mut depths = vec![1usize; subgraphs.len()];
     for (index, incoming) in incoming.iter().enumerate() {
         if let Some(control) = control {
             control.checkpoint()?;
@@ -658,7 +698,7 @@ pub(super) fn flowchart_subgraph_depth_with_control(
     }
     while let Some(parent) = queue.pop_front() {
         // Traverse existing members instead of copying an adjacency table into scratch.
-        for member in &model.subgraphs[parent].nodes {
+        for member in &subgraphs[parent].nodes {
             if let Some(control) = control {
                 control.checkpoint()?;
             }

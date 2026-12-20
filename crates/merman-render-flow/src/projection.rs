@@ -1,8 +1,9 @@
 //! Borrowed semantic projections and layout edge identities for the flow families.
 
 use merman_model::families::flowchart::{
-    FlowEdge, FlowNode, FlowSubgraph, FlowchartLabelSourceOwner, FlowchartModel,
-    FlowchartRenderContext,
+    FlowSubgraph, FlowchartLabelSourceOwner, FlowchartRenderContext,
+    render_graph::RenderEdge as FlowEdge, render_graph::RenderGraph as FlowchartModel,
+    render_graph::RenderNode as FlowNode,
 };
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -176,7 +177,7 @@ impl<'a> FlowchartRenderModelRef<'a> {
         {
             return Some(source);
         }
-        self.render_context.node_label_for_render(node)
+        self.render_context.render_node_label(node)
     }
 
     pub fn edge_label_for_render<'b>(
@@ -191,8 +192,7 @@ impl<'a> FlowchartRenderModelRef<'a> {
         {
             return Some(source);
         }
-        self.render_context
-            .edge_label_for_render(semantic_index, edge)
+        self.render_context.render_edge_label(semantic_index, edge)
     }
 
     pub fn edge_label_for_occurrence<'b>(
@@ -307,40 +307,51 @@ pub struct ProjectedFlowchartEdge<'a> {
     pub semantic: &'a FlowEdge,
     pub from: &'a str,
     pub to: &'a str,
+    redirected: bool,
 }
 
 impl<'a> ProjectedFlowchartEdge<'a> {
+    #[inline]
     pub fn into_render_edge(self) -> Cow<'a, FlowEdge> {
-        if self.from == self.semantic.from && self.to == self.semantic.to {
+        if !self.redirected {
             return Cow::Borrowed(self.semantic);
         }
 
         let mut edge = self.semantic.clone();
-        self.from.clone_into(&mut edge.from);
-        self.to.clone_into(&mut edge.to);
+        edge.from = self.from.into();
+        edge.to = self.to.into();
         Cow::Owned(edge)
     }
 }
 
 /// Keeps the semantic edge intact while redirecting boundary edges to visible collapsed nodes.
 /// Edges that collapse onto one endpoint are hidden, while unchanged self-loops survive.
+#[inline]
 pub fn project_flowchart_edge<'a>(
     edge: &'a FlowEdge,
     render_context: &'a FlowchartRenderContext,
 ) -> Option<ProjectedFlowchartEdge<'a>> {
-    let from = render_context
-        .collapsed_replacement(edge.from.as_str())
-        .unwrap_or(edge.from.as_str());
-    let to = render_context
-        .collapsed_replacement(edge.to.as_str())
-        .unwrap_or(edge.to.as_str());
-    if from == to && (from != edge.from || to != edge.to) {
-        return None;
+    let mut from = edge.from.as_str();
+    let mut to = edge.to.as_str();
+    let mut redirected = false;
+    if render_context.has_collapsed_replacements() {
+        if let Some(replacement) = render_context.collapsed_replacement(from) {
+            redirected = replacement != from;
+            from = replacement;
+        }
+        if let Some(replacement) = render_context.collapsed_replacement(to) {
+            redirected |= replacement != to;
+            to = replacement;
+        }
+        if redirected && from == to {
+            return None;
+        }
     }
     Some(ProjectedFlowchartEdge {
         semantic: edge,
         from,
         to,
+        redirected,
     })
 }
 

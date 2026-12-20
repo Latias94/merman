@@ -4,9 +4,10 @@ use super::{
     FlowchartEdgeName, FlowchartLabelSourceOwner, FlowchartModel, FlowchartRenderLabelSources,
     FlowchartSubgraphStyles,
 };
-use crate::SourceSpan;
 use crate::grid::{GridPlacementOwner, GridPlacementSpec};
+use crate::resources::{InputResourceLimitId, InputResourceLimitPhase};
 use crate::warnings::DiagramWarningFact;
+use crate::{OperationControl, OperationLedgerError, OperationPhase, SourceSpan};
 use std::sync::Arc;
 
 /// A dense vertex slot, or a name-only endpoint after the last real vertex.
@@ -32,17 +33,19 @@ pub struct TextRef {
 
 impl TextRef {
     fn new(start: usize, text: &str, transformed: bool) -> Self {
-        let end = start
-            .checked_add(text.len())
-            .and_then(|end| u32::try_from(end).ok())
-            .expect("flowchart text exceeds the arena address range");
+        Self::try_new(start, text, transformed)
+            .expect("flowchart text exceeds the arena address range")
+    }
+
+    fn try_new(start: usize, text: &str, transformed: bool) -> Option<Self> {
+        let end = u32::try_from(start.checked_add(text.len())?).ok()?;
         let start = start as u32;
-        Self {
+        Some(Self {
             start,
             len: end - start,
             transformed,
             ascii: text.is_ascii(),
-        }
+        })
     }
 
     /// Describes the stored bytes only. This does not certify any sanitization policy.
@@ -96,6 +99,7 @@ impl TextArena {
         reference
     }
 
+    #[inline]
     pub fn get(&self, reference: TextRef) -> &str {
         let text = if reference.transformed {
             self.transformed.as_str()
@@ -177,18 +181,23 @@ pub enum IndexedFlowNodeLink {
 
 impl IndexedFlowNodeLink {
     pub(super) fn resolve(self, text: &TextArena) -> (Option<&str>, Option<&str>, bool) {
+        let (href, target, callback) = self.references();
+        (text.resolve(href), text.resolve(target), callback)
+    }
+
+    fn references(self) -> (Option<TextRef>, Option<TextRef>, bool) {
         match self {
             Self::None => (None, None, false),
             Self::Callback => (None, None, true),
             Self::Url { href, target } | Self::UrlAndCallback { href, target } => (
-                Some(text.get(href)),
-                text.resolve(target),
+                Some(href),
+                target,
                 matches!(self, Self::UrlAndCallback { .. }),
             ),
             Self::TargetOnly {
                 target,
                 have_callback,
-            } => (None, Some(text.get(target)), have_callback),
+            } => (None, Some(target), have_callback),
         }
     }
 }
@@ -334,6 +343,35 @@ pub struct IndexedFlowchart {
     pub subgraph_declaration_owners: Vec<SubgraphId>,
 }
 
+const MAX_GENERATED_BYTES: usize = if usize::BITS > 32 {
+    u32::MAX as usize
+} else {
+    isize::MAX as usize
+};
+
+#[cold]
+fn name_capacity_error(control: &OperationControl, requested: u64) -> OperationLedgerError {
+    let policy = control.input_resource_policy();
+    control.terminate_resource_overflow(
+        InputResourceLimitId::MaxModelTextBytes.as_str(),
+        OperationPhase::Semantic,
+        InputResourceLimitPhase::Model.as_str(),
+        requested,
+        MAX_GENERATED_BYTES as u64,
+        crate::OperationResourceProvenance::new(
+            crate::OperationResourceDomain::Input,
+            policy.map(|policy| policy.profile()),
+            policy
+                .into_iter()
+                .flat_map(|policy| policy.explicit_overrides())
+                .map(|(id, value)| crate::OperationResourceOverride {
+                    id: id.as_str(),
+                    value: value as u64,
+                }),
+        ),
+    )
+}
+
 impl IndexedFlowchart {
     pub fn new(text: TextArena, keyword: TextRef) -> Self {
         Self {
@@ -378,6 +416,222 @@ impl IndexedFlowchart {
                 suffix,
             },
         }
+    }
+
+    /// Admit generated names before allocating their shared, u32-addressed arena.
+    /// A short input can repeat a long endpoint many times.
+    fn generated_name_bytes(
+        &self,
+        control: &OperationControl,
+    ) -> Result<usize, OperationLedgerError> {
+        let mut bytes = 0usize;
+        for edge in &self.edges {
+            control.terminal_checkpoint_at(OperationPhase::Semantic)?;
+            if let FlowchartEdgeName::Generated { from, to, suffix } = self.edge_name(edge) {
+                let digits = suffix.checked_ilog10().unwrap_or(0) as usize + 1;
+                bytes = bytes
+                    .checked_add(from.len())
+                    .and_then(|n| n.checked_add(to.len()))
+                    .and_then(|n| n.checked_add(4 + digits))
+                    .ok_or_else(|| name_capacity_error(control, u64::MAX))?;
+            }
+        }
+        let items = self
+            .nodes
+            .len()
+            .checked_add(self.edges.len())
+            .and_then(|n| n.checked_add(self.subgraphs.len()));
+        crate::operation::ModelMaterializationBudget::new(control).charge(
+            control,
+            items,
+            Some(bytes),
+        )?;
+        if bytes > MAX_GENERATED_BYTES {
+            return Err(name_capacity_error(control, bytes as u64));
+        }
+        Ok(bytes)
+    }
+
+    /// Freeze dense endpoints and source spans for the graphical consumers.
+    pub fn into_render_graph(
+        self,
+        control: &OperationControl,
+    ) -> Result<super::render_graph::RenderGraph, OperationLedgerError> {
+        use super::render_graph::{RenderEdge, RenderGraph, RenderNode, RenderText};
+        use std::fmt::Write;
+        let bytes = self.generated_name_bytes(control)?;
+        let mut generated = String::new();
+        let mut ids = Vec::new();
+        generated
+            .try_reserve_exact(bytes)
+            .map_err(|_| name_capacity_error(control, bytes as u64))?;
+        ids.try_reserve_exact(self.edges.len())
+            .map_err(|_| name_capacity_error(control, bytes as u64))?;
+        for edge in &self.edges {
+            control.terminal_checkpoint_at(OperationPhase::Semantic)?;
+            ids.push(match edge.id {
+                IndexedFlowEdgeName::Authored(id) => id,
+                IndexedFlowEdgeName::Generated(_) => {
+                    let start = generated.len();
+                    write!(generated, "{}", self.edge_name(edge))
+                        .map_err(|_| name_capacity_error(control, bytes as u64))?;
+                    TextRef::try_new(start, &generated[start..], true)
+                        .ok_or_else(|| name_capacity_error(control, generated.len() as u64))?
+                }
+            });
+        }
+        let generated = Arc::new(TextArena {
+            source: Arc::from(""),
+            transformed: generated,
+        });
+        let mut label_sources = FlowchartRenderLabelSources::default();
+        let (subgraphs, subgraph_vertex_styles) = self.project_subgraphs(&mut label_sources);
+        let text = Arc::new(self.text);
+        let span = |id| RenderText::Span(Arc::clone(&text), id);
+        let labels = |labels: &mut FlowchartRenderLabelSources,
+                      owner: FlowchartLabelSourceOwner<'_>,
+                      sources: IndexedFlowLabelSources| {
+            if let Some(id) = sources.render {
+                labels.insert_text(owner, span(id), false);
+            }
+            if let Some(id) = sources.svg {
+                labels.insert_text(owner, span(id), true);
+            }
+        };
+        let name = |id: NodeId| {
+            let i = id.0 as usize;
+            span(if i < self.nodes.len() {
+                self.nodes[i].id
+            } else {
+                self.dangling_endpoints[i - self.nodes.len()]
+            })
+        };
+        let kind = |k: FlowLabelKind| RenderText::Static(k.as_str());
+        let nodes = self
+            .nodes
+            .iter()
+            .map(|n| {
+                let id = text.get(n.id);
+                if let Some(pin) = n.pin {
+                    label_sources.insert_node_pin(id.to_owned(), pin);
+                }
+                labels(
+                    &mut label_sources,
+                    FlowchartLabelSourceOwner::Node(id),
+                    n.label_sources,
+                );
+                let (link, link_target, have_callback) = n.link.references();
+                RenderNode {
+                    id: span(n.id),
+                    provenance: n.provenance,
+                    label: n.label.map(span),
+                    label_type: n.label_type.map(kind),
+                    layout_shape: n.layout_shape.map(span),
+                    shape: n.shape.map(span),
+                    icon: n.icon.map(span),
+                    form: n.form.map(span),
+                    pos: n.pos.map(span),
+                    img: n.img.map(span),
+                    constraint: n.constraint.map(span),
+                    asset_width: n.asset_width,
+                    asset_height: n.asset_height,
+                    classes: text.owned_list(&n.classes),
+                    styles: text.owned_list(&n.styles),
+                    link: link.map(span),
+                    link_target: link_target.map(span),
+                    have_callback,
+                }
+            })
+            .collect();
+        let edges = self
+            .edges
+            .iter()
+            .zip(ids)
+            .map(|(e, id)| {
+                labels(
+                    &mut label_sources,
+                    FlowchartLabelSourceOwner::Edge(e.semantic_edge_ordinal.0 as usize),
+                    e.label_sources,
+                );
+                let authored = matches!(e.id, IndexedFlowEdgeName::Authored(_));
+                RenderEdge {
+                    id: if authored {
+                        span(id)
+                    } else {
+                        RenderText::Span(Arc::clone(&generated), id)
+                    },
+                    from: name(e.from),
+                    to: name(e.to),
+                    label: e.label.map(span),
+                    label_type: e.label_type.map(kind),
+                    edge_type: e.edge_type.map(span),
+                    arrow: span(e.arrow),
+                    start_marker: e.start_marker,
+                    end_marker: e.end_marker,
+                    is_user_defined_id: authored,
+                    stroke: Some(RenderText::Static(e.compatibility_stroke())),
+                    stroke_kind: e.stroke_kind,
+                    visibility: e.visibility,
+                    interpolate: e.interpolate.map(span),
+                    classes: text.owned_list(&e.classes),
+                    style: text.owned_list(&e.style),
+                    animate: e.animate,
+                    animation: e.animation.map(span),
+                    step: e.step,
+                    length: e.length,
+                }
+            })
+            .collect();
+        Ok(RenderGraph {
+            node_index: Default::default(),
+            indexed_endpoints: Some(self.edges.iter().map(|e| [e.from.0, e.to.0]).collect()),
+            keyword: text.owned(self.keyword),
+            acc_descr: text.owned_optional(self.acc_descr),
+            acc_title: text.owned_optional(self.acc_title),
+            class_defs: self
+                .class_defs
+                .iter()
+                .map(|(id, styles)| (text.owned(*id), text.owned_list(styles)))
+                .collect(),
+            direction: text.owned_optional(self.direction),
+            edge_defaults: self
+                .edge_defaults
+                .as_ref()
+                .map(|defaults| FlowEdgeDefaults {
+                    interpolate: text.owned_optional(defaults.interpolate),
+                    style: text.owned_list(&defaults.style),
+                }),
+            vertex_calls: self.vertex_calls.iter().map(|&id| name(id)).collect(),
+            nodes,
+            edges,
+            subgraphs,
+            label_sources,
+            dropped_subgraph_members: self
+                .dropped_subgraph_members
+                .iter()
+                .map(|member| FlowDroppedSubgraphMember {
+                    node: text.owned(member.node),
+                    kept_by: text.owned(member.kept_by),
+                    dropped_from: text.owned(member.dropped_from),
+                })
+                .collect(),
+            subgraph_vertex_styles,
+            tooltips: self
+                .tooltips
+                .iter()
+                .map(|&(id, value)| (text.owned(id), text.owned(value)))
+                .collect(),
+            warning_facts: self
+                .warning_facts
+                .iter()
+                .map(|fact| DiagramWarningFact {
+                    rule_id: text.owned(fact.rule_id),
+                    message: text.owned(fact.message),
+                    span: fact.span,
+                    fix_span: fact.fix_span,
+                })
+                .collect(),
+        })
     }
 
     pub fn to_flowchart_model(&self) -> FlowchartModel {
@@ -452,42 +706,7 @@ impl IndexedFlowchart {
                 }
             })
             .collect();
-        let subgraphs = self
-            .subgraphs
-            .iter()
-            .map(|group| {
-                let id = text.get(group.id);
-                self.project_label_sources(
-                    FlowchartLabelSourceOwner::Subgraph(group.declaration_ordinal.0 as usize, id),
-                    group.label_sources,
-                    &mut label_sources,
-                );
-                FlowSubgraph {
-                    id: id.to_owned(),
-                    title: text.owned(group.title),
-                    dir: text.owned_optional(group.dir),
-                    has_explicit_dir: group.has_explicit_dir,
-                    label_type: project_label_kind(group.label_type),
-                    classes: text.owned_list(&group.classes),
-                    styles: text.owned_list(&group.styles),
-                    nodes: text.owned_list(&group.nodes),
-                    metadata: group.metadata.clone(),
-                }
-            })
-            .collect();
-        let mut subgraph_vertex_styles = FlowchartSubgraphStyles::default();
-        for (ordinal, style) in &self.subgraph_vertex_styles {
-            let ordinal = ordinal.0 as usize;
-            subgraph_vertex_styles.insert(
-                text.owned(self.subgraphs[ordinal].id),
-                ordinal,
-                FlowSubgraphVertexStyle {
-                    classes: text.owned_list(&style.classes),
-                    styles: text.owned_list(&style.styles),
-                },
-            );
-        }
-
+        let (subgraphs, subgraph_vertex_styles) = self.project_subgraphs(&mut label_sources);
         FlowchartModel {
             keyword: text.owned(self.keyword),
             acc_descr: text.owned_optional(self.acc_descr),
@@ -540,6 +759,50 @@ impl IndexedFlowchart {
                 })
                 .collect(),
         }
+    }
+
+    fn project_subgraphs(
+        &self,
+        label_sources: &mut FlowchartRenderLabelSources,
+    ) -> (Vec<FlowSubgraph>, FlowchartSubgraphStyles) {
+        let text = &self.text;
+        let subgraphs = self
+            .subgraphs
+            .iter()
+            .map(|group| {
+                let id = text.get(group.id);
+                self.project_label_sources(
+                    FlowchartLabelSourceOwner::Subgraph(group.declaration_ordinal.0 as usize, id),
+                    group.label_sources,
+                    label_sources,
+                );
+                FlowSubgraph {
+                    id: id.to_owned(),
+                    title: text.owned(group.title),
+                    dir: text.owned_optional(group.dir),
+                    has_explicit_dir: group.has_explicit_dir,
+                    label_type: project_label_kind(group.label_type),
+                    classes: text.owned_list(&group.classes),
+                    styles: text.owned_list(&group.styles),
+                    nodes: text.owned_list(&group.nodes),
+                    metadata: group.metadata.clone(),
+                }
+            })
+            .collect();
+        let mut subgraph_vertex_styles = FlowchartSubgraphStyles::default();
+        for (ordinal, style) in &self.subgraph_vertex_styles {
+            let ordinal = ordinal.0 as usize;
+            subgraph_vertex_styles.insert(
+                text.owned(self.subgraphs[ordinal].id),
+                ordinal,
+                FlowSubgraphVertexStyle {
+                    classes: text.owned_list(&style.classes),
+                    styles: text.owned_list(&style.styles),
+                },
+            );
+        }
+
+        (subgraphs, subgraph_vertex_styles)
     }
 
     fn project_label_sources(

@@ -667,11 +667,7 @@ impl RenderResourcePolicy {
         &self,
         parsed: &PresentationDiagram,
     ) -> Result<(), ResourceLimitExceeded> {
-        let mut complexity =
-            merman_model::resources::model_complexity_from_render_model(parsed.model());
-        complexity.text_bytes = complexity
-            .text_bytes
-            .saturating_add(parsed.retained_render_context_bytes());
+        let complexity = merman_model::resources::model_complexity_from_presentation(parsed);
         self.check_model_complexity(complexity)?;
         Ok(())
     }

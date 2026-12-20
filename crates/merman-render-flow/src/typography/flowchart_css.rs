@@ -9,7 +9,9 @@ use crate::{
     },
 };
 use indexmap::IndexMap;
-use merman_model::families::flowchart::{FlowchartModel, FlowchartRenderContext};
+use merman_model::families::flowchart::{
+    FlowchartRenderContext, render_graph::RenderGraph as FlowchartModel,
+};
 use merman_model::presentation::PresentationConfig;
 use merman_model::{OperationControl, OperationPhase};
 use merman_render_core::mermaid_style::{
@@ -201,7 +203,7 @@ pub fn unsupported_source_style_with_meter(
             continue;
         }
         let shape = node.layout_shape.as_deref().unwrap_or("squareRect");
-        let label = context.node_label_for_render(node).unwrap_or(&node.id);
+        let label = context.render_node_label(node).unwrap_or(&node.id);
         let label_type = node.label_type.as_deref().unwrap_or("text");
         let supported_html = node_html
             && node.img.is_none()
@@ -254,7 +256,7 @@ pub fn unsupported_source_style_with_meter(
             continue;
         }
         let Some(label) = context
-            .edge_label_for_render(ordinal, edge)
+            .render_edge_label(ordinal, edge)
             .filter(|label| !label.is_empty())
         else {
             continue;
@@ -425,7 +427,7 @@ fn class_typography_admission_reuses_the_winning_font_size() {
         "edges": [],
     }))
     .unwrap();
-    let context = FlowchartRenderContext::from_model(&model);
+    let context = FlowchartRenderContext::from_render_graph(&model);
     let config = PresentationConfig::default();
     let meter = |maximum| {
         OperationWorkMeter::new(
@@ -464,7 +466,7 @@ fn font_size_cascade_keeps_node_and_label_targets_separate() {
     let config = PresentationConfig::default();
     let meter = OperationWorkMeter::new(Default::default());
     let inspect = |model: &FlowchartModel| {
-        let context = FlowchartRenderContext::from_model(model);
+        let context = FlowchartRenderContext::from_render_graph(model);
         unsupported_source_style_with_meter(model, &context, &config, &meter).unwrap()
     };
     assert_eq!(

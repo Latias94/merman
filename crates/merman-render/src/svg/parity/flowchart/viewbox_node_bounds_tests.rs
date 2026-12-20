@@ -30,6 +30,7 @@ fn render_measured_shape(
     let RenderSemanticModel::Flowchart(model) = semantic else {
         panic!("expected Flowchart");
     };
+    let model = merman_model::families::flowchart::render_graph::RenderGraph::from(model);
     let (width, height) =
         crate::flowchart::flowchart_node_render_dimensions(Some(shape), metrics, padding, neo);
     let layout = FlowchartLayout {

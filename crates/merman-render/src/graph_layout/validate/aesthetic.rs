@@ -904,3 +904,26 @@ fn clip(shaft: &Shaft, from: f64, to: f64) -> impl Iterator<Item = PathSeg> + '_
             (high - low > JOIN_EPSILON).then(|| segment.subsegment(low..high))
         })
 }
+
+#[test]
+fn straight_shaft_crosses_one_group_boundary_without_a_bump() {
+    let scene = Scene {
+        edges: vec![Edge::new(0, 1, "M0 0L0 60", CrossAxis::X)],
+        ..Scene::default()
+    };
+    let seam = Seam {
+        edge: 0,
+        landmarks: vec![
+            Landmark::ShaftEndpoint("source", End::Start),
+            Landmark::Plane("group.bottom", 30.),
+            Landmark::ShaftEndpoint("target", End::End),
+        ],
+    };
+    let metrics = emit("straight", "TB", &scene, &["a", "b"], &["a-b"], &[seam]);
+    assert_eq!(metrics.seams[0].legs.len(), 2);
+    assert_eq!(metrics.border_seam_bump, Some(0.));
+    assert_eq!(metrics.max_commands_per_edge, 2);
+    assert!(metrics.marker_faces.is_empty());
+    assert_eq!(metrics.max_s_curve_flatness, None);
+    assert_eq!(metrics.large_fan_cubic_ratio, None);
+}

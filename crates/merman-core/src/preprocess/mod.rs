@@ -97,12 +97,12 @@ thread_local! {
     static PREPROCESS_COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
-#[cfg(all(test, feature = "all-diagrams"))]
+#[cfg(all(test, feature = "all-diagrams", feature = "editor-facts"))]
 pub(crate) fn reset_preprocess_count() {
     PREPROCESS_COUNT.set(0);
 }
 
-#[cfg(all(test, feature = "all-diagrams"))]
+#[cfg(all(test, feature = "all-diagrams", feature = "editor-facts"))]
 pub(crate) fn preprocess_count() -> usize {
     PREPROCESS_COUNT.get()
 }

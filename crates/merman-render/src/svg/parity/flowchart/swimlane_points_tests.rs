@@ -36,6 +36,7 @@ fn actual_swimlane_renderer_clips_two_point_routes_when_config_names_elk() {
     let RenderSemanticModel::Flowchart(model) = semantic else {
         panic!("expected Flowchart semantic model");
     };
+    let model = merman_model::families::flowchart::render_graph::RenderGraph::from(model);
     let edge = &model.edges[0];
     let layout = FlowchartLayout {
         shape_geometries: Vec::new(),

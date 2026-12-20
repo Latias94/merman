@@ -100,7 +100,7 @@ use crate::environment::RenderSession;
 use crate::math::{PreparedMathEvidenceLease, PreparedMathTerminalReceipt};
 use crate::svg::SvgOutputProfile;
 use crate::{Error, Result};
-#[cfg(feature = "math")]
+#[cfg(all(feature = "math", feature = "svg-inline-contract"))]
 use merman_model::OperationPhase;
 use std::borrow::Cow;
 use std::fmt;

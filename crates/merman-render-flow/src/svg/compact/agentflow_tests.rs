@@ -134,6 +134,7 @@ fn with_request<T>(
     visit: impl FnOnce(FlowchartSvgModelRequest<'_>, &FlowchartSvgServices<'_>) -> T,
 ) -> T {
     let (model, render_context) = source.to_flowchart_model();
+    let model = merman_model::families::flowchart::render_graph::RenderGraph::from(model);
     let control = OperationControl::new();
     let meter = Arc::new(OperationWorkMeter::new_with_control(
         RenderResourcePolicy::default(),

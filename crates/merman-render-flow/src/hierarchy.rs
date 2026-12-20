@@ -2,7 +2,7 @@
 
 use merman_model::{
     OperationPhase,
-    families::flowchart::{FlowchartModel, FlowchartRenderContext},
+    families::flowchart::{FlowchartRenderContext, render_graph::RenderGraph as FlowchartModel},
 };
 use merman_render_core::{Error, LayoutCluster, LayoutNode, Result, resources::OperationWorkMeter};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -120,10 +120,25 @@ pub fn flowchart_node_dom_indices<'a>(model: &'a FlowchartModel) -> FxHashMap<&'
     out
 }
 
+pub(crate) fn frozen_dom_index<'a>(
+    model: &'a FlowchartModel,
+    context: &FlowchartRenderContext,
+) -> Option<&'a merman_model::families::flowchart::render_graph::RenderNodeIndex> {
+    if context.has_node_dom_indices() {
+        return None;
+    }
+    model.dom_index()
+}
+
 pub(crate) fn flowchart_inventory_dom_indices<'a>(
     model: &'a FlowchartModel,
     context: &FlowchartRenderContext,
 ) -> FxHashMap<&'a str, usize> {
+    // Frozen inputs share one lookup for node slots and first vertex calls.
+    // Family-specific ordinals (notably Agentflow) retain override precedence.
+    if frozen_dom_index(model, context).is_some() {
+        return FxHashMap::default();
+    }
     let mut indices = flowchart_node_dom_indices(model);
     for node in &model.nodes {
         if let Some(ordinal) = context.node_dom_index(&node.id) {

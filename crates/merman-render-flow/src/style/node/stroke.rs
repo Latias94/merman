@@ -363,7 +363,7 @@ impl<'a> NodeStrokeClassStyles<'a> {
     #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn shoal_pen(
         &mut self,
-        node: &merman_model::families::flowchart::FlowNode,
+        node: &merman_model::families::flowchart::render_graph::RenderNode,
         shape: FlowchartShape,
         local: &FlowchartCompiledStyles,
         compatibility: &FlowchartCompatibilityBinding,

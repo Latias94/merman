@@ -383,7 +383,18 @@ pub struct RenderSession {
     font_source_policy: FontSourcePolicy,
     #[cfg(feature = "svg-runtime")]
     #[cfg_attr(
-        not(any(feature = "parity-svg", feature = "native-compact")),
+        not(any(
+            feature = "parity-svg",
+            all(
+                feature = "native-compact",
+                any(
+                    feature = "layout-dagre",
+                    feature = "layout-elk",
+                    feature = "layout-shoal-flat",
+                    feature = "diagram-swimlane"
+                )
+            )
+        )),
         allow(dead_code)
     )]
     trusted_theme_css: bool,
@@ -441,7 +452,15 @@ impl RenderSession {
         self.native_math_fallback
     }
 
-    #[cfg(feature = "layout-shoal-flat")]
+    #[cfg(all(
+        feature = "layout-shoal-flat",
+        any(
+            test,
+            feature = "svg-runtime",
+            feature = "lean-draw-list",
+            feature = "lean-compact-svg"
+        )
+    ))]
     pub(crate) fn use_shoal_text_widths(&mut self) {
         self.text_measurement.use_shoal_text_widths();
     }
@@ -525,9 +544,10 @@ impl RenderSession {
     }
 
     #[cfg(any(
+        test,
         feature = "svg-runtime",
-        feature = "lean-flowchart",
-        feature = "lean-sequence"
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
     ))]
     pub(crate) fn controlled_text_measurer(
         &self,
@@ -638,7 +658,18 @@ impl RenderSession {
 
     #[cfg(feature = "svg-runtime")]
     #[cfg_attr(
-        not(any(feature = "parity-svg", feature = "native-compact")),
+        not(any(
+            feature = "parity-svg",
+            all(
+                feature = "native-compact",
+                any(
+                    feature = "layout-dagre",
+                    feature = "layout-elk",
+                    feature = "layout-shoal-flat",
+                    feature = "diagram-swimlane"
+                )
+            )
+        )),
         allow(dead_code)
     )]
     pub(crate) const fn allows_trusted_theme_css(&self) -> bool {
@@ -694,9 +725,10 @@ impl RenderSession {
 
     /// Checks the operation-owned control at an SVG/render phase boundary.
     #[cfg(any(
+        test,
         feature = "svg-runtime",
-        feature = "lean-flowchart",
-        feature = "lean-sequence"
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
     ))]
     pub(crate) fn checkpoint(&self, phase: OperationPhase) -> crate::Result<()> {
         self.work_meter().checkpoint(phase).map_err(Into::into)

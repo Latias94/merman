@@ -1244,6 +1244,7 @@ fn layout_architecture_shoal_with_work(
     )))
 }
 
+#[cfg(feature = "parity-svg")]
 #[cfg(test)]
 mod compact_spacing_tests {
     use crate::environment::RenderEnvironment;

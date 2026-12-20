@@ -571,12 +571,7 @@ impl<'a> ParsePipeline<'a> {
             operation,
             operation_context,
             Self::parse_render_semantic_model_controlled,
-            |output, meta| {
-                crate::presentation::diagram::sanitize_common_db_fields(
-                    output.model_mut(),
-                    meta.effective_config.as_config(),
-                )
-            },
+            |output, meta| output.sanitize(meta.effective_config.as_config()),
             |meta, error, control| {
                 control.checkpoint()?;
                 error_diagram::suppressed_error_render_diagram_controlled(meta, error, control)
@@ -586,21 +581,11 @@ impl<'a> ParsePipeline<'a> {
                 ParsedDiagramRender::from_parse_output_controlled(meta, output, control)
             },
             |mut output, source_map, _meta, control| {
-                let (line_offset, column_offset) = source_map.source.parser_position_offset();
-                crate::presentation::diagram::offset_parser_diagnostic_positions(
-                    output.model_mut(),
-                    line_offset,
-                    column_offset,
-                );
-                crate::presentation::diagram::remap_warning_fact_spans_controlled(
-                    output.model_mut(),
-                    source_map.source,
-                    control,
-                )?;
+                output.remap(source_map.source, control)?;
                 control.checkpoint()?;
                 Ok(Ok(output))
             },
-            |output| Some(output.model().kind()),
+            |output| Some(output.kind()),
         )
     }
 
@@ -942,10 +927,7 @@ impl<'a> ParsePipeline<'a> {
             Ok(graph) => graph,
             Err(error) => return Ok(Err(error)),
         };
-        // PresentationDiagram and the layout providers currently consume the public DTO.
         let view = FlowchartGraphView::from(&graph);
-        let model = graph.to_flowchart_model();
-        let mut context = FlowchartRenderContext::from_source_model_controlled(&model, control)?;
         let mut placements = Vec::with_capacity(graph.grid_placements.len());
         for &(owner, placement) in &graph.grid_placements {
             control.checkpoint()?;
@@ -962,9 +944,15 @@ impl<'a> ParsePipeline<'a> {
                 placement,
             });
         }
+        let graph = match graph.into_render_graph(control) {
+            Ok(graph) => graph,
+            Err(merman_model::OperationLedgerError::Cancelled(error)) => return Err(error),
+            Err(error) => return Ok(Err(Error::OperationResourceTerminal(error))),
+        };
+        let mut context = FlowchartRenderContext::from_render_graph_controlled(&graph, control)?;
         context.set_grid_placements(GridInlinePlacements::from_entries(placements));
         control.checkpoint()?;
-        Ok(Ok(RenderSemanticParseOutput::flowchart(model, context)))
+        Ok(Ok(RenderSemanticParseOutput::indexed(graph, context)))
     }
 
     fn preprocess_for_with_directive_recovery_controlled(

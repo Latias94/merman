@@ -1,7 +1,7 @@
 //! Flowchart's measured paint geometry, including local transforms and caption bands.
 
 use kurbo::{Arc, Point, SvgArc, Vec2};
-use merman_model::families::flowchart::FlowNode;
+use merman_model::families::flowchart::render_graph::RenderNode as FlowNode;
 use merman_render_core::graph_layout::contour::{
     Edge, Outline, ROUNDED_PORT_FRACTION, ShapePortProfile,
 };

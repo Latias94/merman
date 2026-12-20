@@ -3,7 +3,10 @@
 use std::sync::Arc;
 
 use merman_model::{
-    families::flowchart::{FlowNode, FlowchartModel, FlowchartRenderContext},
+    families::flowchart::{
+        FlowchartRenderContext, render_graph::RenderGraph as FlowchartModel,
+        render_graph::RenderNode as FlowNode,
+    },
     presentation::{PresentationConfig, PresentationMetadata},
 };
 use merman_render_core::{

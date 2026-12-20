@@ -46,6 +46,7 @@ fn render(html: bool, delegated: bool) -> Result<String> {
         "subgraphs": [{"id": "lane", "title": "Team", "nodes": ["A", "B"]}]
     })).unwrap();
     let context = FlowchartRenderContext::from_model(&model);
+    let model = merman_model::families::flowchart::render_graph::RenderGraph::from(model);
     let classes = FlowchartClassDefinitions::new(&model.class_defs);
     let work = Arc::new(OperationWorkMeter::new(
         RenderResourcePolicy::unbounded_for_trusted_input(),

@@ -13,7 +13,7 @@ pub(crate) use parse::parse_class_json_and_editor_facts;
 pub(crate) use parse::parse_class_semantic_model_controlled;
 #[cfg(feature = "lean-presentation")]
 pub(crate) use parse::parse_class_typed_with_render_context_controlled;
-#[cfg(test)]
+#[cfg(all(test, feature = "editor-facts"))]
 pub(crate) use parse::{class_syntax_construction_count, reset_class_syntax_construction_count};
 
 #[cfg(feature = "editor-facts")]

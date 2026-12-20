@@ -73,20 +73,8 @@ pub(crate) fn unsupported_native_text_style_with_meter(
 ) -> Result<Option<String>, OperationWorkError> {
     meter.checkpoint(OperationPhase::Semantic)?;
     let control = meter.control().for_phase(OperationPhase::Semantic);
-    #[cfg(feature = "diagram-gantt")]
-    if let RenderSemanticModel::Gantt(model) = parsed.model() {
-        return Ok(crate::gantt::unsupported_native_font_size(
-            model, config, &control,
-        )?);
-    }
-    #[cfg(feature = "diagram-git-graph")]
-    if let RenderSemanticModel::GitGraph(model) = parsed.model() {
-        return Ok(crate::gitgraph::unsupported_native_font_size(
-            model, config, &control,
-        )?);
-    }
     #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-    if let RenderSemanticModel::Flowchart(model) = parsed.model() {
+    if let Some(model) = parsed.render_graph() {
         let default_context = Default::default();
         let context = parsed
             .render_context()
@@ -108,6 +96,23 @@ pub(crate) fn unsupported_native_text_style_with_meter(
             }
         }
         charge_style_lists(flowchart_style_lists(model), meter)?;
+        control.checkpoint()?;
+        return Ok(declaration_scan::style_lists(
+            flowchart_style_lists(model),
+            &control,
+        )?);
+    }
+    #[cfg(feature = "diagram-gantt")]
+    if let RenderSemanticModel::Gantt(model) = parsed.model() {
+        return Ok(crate::gantt::unsupported_native_font_size(
+            model, config, &control,
+        )?);
+    }
+    #[cfg(feature = "diagram-git-graph")]
+    if let RenderSemanticModel::GitGraph(model) = parsed.model() {
+        return Ok(crate::gitgraph::unsupported_native_font_size(
+            model, config, &control,
+        )?);
     }
     #[cfg(feature = "diagram-agentflow")]
     if let RenderSemanticModel::Agentflow(model) = parsed.model() {
@@ -139,7 +144,7 @@ fn charge_style_lists<'a>(
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 fn flowchart_style_lists(
-    model: &merman_model::families::flowchart::FlowchartModel,
+    model: &merman_model::families::flowchart::render_graph::RenderGraph,
 ) -> impl Iterator<Item = &[String]> {
     model
         .class_defs
@@ -158,8 +163,8 @@ fn unsupported_native_model_text_style(
     control.checkpoint()?;
     match model {
         #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-        RenderSemanticModel::Flowchart(model) => {
-            declaration_scan::style_lists(flowchart_style_lists(model), &control)
+        RenderSemanticModel::Flowchart(_) => {
+            unreachable!("Flowchart admission uses its prepared graph")
         }
         #[cfg(feature = "diagram-mindmap")]
         RenderSemanticModel::Mindmap(model) => declaration_scan::style_lists(
@@ -420,22 +425,23 @@ pub(crate) fn unsupported_native_html_style_with_meter(
         feature = "diagram-requirement"
     ))]
     let control = meter.control().for_phase(OperationPhase::Semantic);
+
+    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    if let Some(model) = parsed.render_graph() {
+        let default_context = Default::default();
+        return merman_render_flow::typography::unsupported_flowchart_html_style_with_meter(
+            model,
+            parsed
+                .render_context()
+                .flowchart_render_context()
+                .unwrap_or(&default_context),
+            config,
+            parsed.metadata().diagram_type == "swimlane"
+                || config.get_str("layout") == Some("swimlane"),
+            meter,
+        );
+    }
     match parsed.model() {
-        #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-        RenderSemanticModel::Flowchart(model) => {
-            let default_context = Default::default();
-            merman_render_flow::typography::unsupported_flowchart_html_style_with_meter(
-                model,
-                parsed
-                    .render_context()
-                    .flowchart_render_context()
-                    .unwrap_or(&default_context),
-                config,
-                parsed.metadata().diagram_type == "swimlane"
-                    || config.get_str("layout") == Some("swimlane"),
-                meter,
-            )
-        }
         #[cfg(feature = "diagram-mindmap")]
         RenderSemanticModel::Mindmap(model) => Ok(
             merman_render_graph::mindmap::unsupported_html_style(model, config, &control)?,

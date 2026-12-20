@@ -314,7 +314,7 @@ pub(crate) fn render_model_to_compat_json(
         .map_err(crate::Error::from)
 }
 
-#[cfg(all(test, feature = "lean-presentation"))]
+#[cfg(all(test, feature = "lean-presentation", feature = "editor-facts"))]
 pub(crate) fn parse_kanban_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -390,10 +390,9 @@ mod tests {
     use super::*;
     #[cfg(feature = "editor-facts")]
     use crate::EditorSemanticCompleteness;
-    use crate::{
-        MermaidConfig, MermaidEngine, ParseDiagnosticSpanKind, ParseOptions,
-        SourcePresentationMetadata,
-    };
+    #[cfg(feature = "editor-facts")]
+    use crate::{MermaidConfig, SourcePresentationMetadata};
+    use crate::{MermaidEngine, ParseDiagnosticSpanKind, ParseOptions};
     use futures::executor::block_on;
 
     fn parse(text: &str) -> crate::ManagedSemanticJson {
@@ -412,6 +411,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "editor-facts")]
     fn meta() -> SourcePresentationMetadata {
         SourcePresentationMetadata {
             diagram_type: "kanban".to_string(),

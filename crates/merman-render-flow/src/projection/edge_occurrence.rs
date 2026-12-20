@@ -1,4 +1,4 @@
-use merman_model::families::flowchart::FlowEdge;
+use merman_model::families::flowchart::render_graph::RenderEdge as FlowEdge;
 use merman_render_core::{Error, LayoutEdge, Result};
 
 use super::FlowchartEdgeKey;
@@ -201,13 +201,13 @@ mod tests {
 
     fn semantic_edge(id: &str) -> FlowEdge {
         FlowEdge {
-            id: id.to_string(),
-            from: format!("{id}-from"),
-            to: format!("{id}-to"),
+            id: id.into(),
+            from: format!("{id}-from").into(),
+            to: format!("{id}-to").into(),
             label: None,
             label_type: None,
             edge_type: None,
-            arrow: String::new(),
+            arrow: String::new().into(),
             start_marker: Default::default(),
             end_marker: Default::default(),
             is_user_defined_id: false,
@@ -303,15 +303,15 @@ mod tests {
 
     fn self_loop_layout() -> (FlowEdge, Vec<LayoutEdge>) {
         let mut semantic = semantic_edge("loop");
-        semantic.from = "A".to_owned();
-        semantic.to = "A".to_owned();
+        semantic.from = "A".into();
+        semantic.to = "A".into();
         let helpers = super::super::flowchart_self_loop_helper_edges(&semantic);
         let layout = [helpers.edge1, helpers.edge_mid, helpers.edge2]
             .into_iter()
             .map(|helper| {
                 let mut layout = layout_edge(&helper.id);
-                layout.from = helper.from;
-                layout.to = helper.to;
+                layout.from = helper.from.into();
+                layout.to = helper.to.into();
                 layout
             })
             .collect();

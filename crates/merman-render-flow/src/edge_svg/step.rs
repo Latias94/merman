@@ -1,7 +1,9 @@
 //! Flow Step clock, ink selection, and adjacent SVG marks.
 
 use merman_model::{
-    families::flowchart::{FlowEdge, FlowchartModel},
+    families::flowchart::{
+        render_graph::RenderEdge as FlowEdge, render_graph::RenderGraph as FlowchartModel,
+    },
     presentation::PresentationConfig,
 };
 use merman_render_core::{

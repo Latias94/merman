@@ -36,7 +36,7 @@ pub use typography::{FlowchartBaseTypographyPlan, FlowchartBaseTypographyStyles}
 
 use std::borrow::Cow;
 
-use merman_model::families::flowchart::FlowchartModel;
+use merman_model::families::flowchart::render_graph::RenderGraph as FlowchartModel;
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::config::{
     self, ConfigLookup, FontFamilyPolicy, HtmlLabelsPolicy, ResolvedRootConfig, config_bool,

@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use merman_layout_elk as elk;
 use merman_model::{
-    families::flowchart::{FlowSubgraph, FlowchartModel, FlowchartRenderContext},
+    families::flowchart::{
+        FlowSubgraph, FlowchartRenderContext, render_graph::RenderGraph as FlowchartModel,
+    },
     presentation::PresentationConfig,
 };
 use merman_render_core::{
@@ -347,13 +349,13 @@ fn build_flowchart_elk_graph_with_render_labels_and_work_control_inner(
             |units| charge_adapter_work(&mut work_control, units),
         )?;
         graph.nodes.push(elk::Node {
-            id: node.id.clone(),
+            id: node.id.to_string(),
             kind: elk::NodeKind::Leaf,
             container: Default::default(),
             label_text: None,
             width: measured.width,
             height: measured.height,
-            parent: parent_by_id.get(&node.id).cloned(),
+            parent: parent_by_id.get(node.id.as_str()).cloned(),
             direction: None,
             hierarchy_handling: None,
             layer_constraint: None,
@@ -389,9 +391,9 @@ fn build_flowchart_elk_graph_with_render_labels_and_work_control_inner(
                 height: label.height,
             });
         edges.push(elk::Edge {
-            id: edge.id.clone(),
-            source: edge.from.clone(),
-            target: edge.to.clone(),
+            id: edge.id.to_string(),
+            source: edge.from.to_string(),
+            target: edge.to.to_string(),
             label,
             minlen: edge.length.max(1),
             inside_self_loops_yo: false,

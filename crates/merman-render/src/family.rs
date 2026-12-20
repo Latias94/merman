@@ -525,7 +525,7 @@ where
     feature = "diagram-agentflow"
 ))]
 pub(crate) struct FlowchartFamilyArtifact<'parsed, L> {
-    pair: FamilyPair<std::borrow::Cow<'parsed, diagrams::flowchart::FlowchartModel>, L>,
+    pair: FamilyPair<std::borrow::Cow<'parsed, diagrams::flowchart::render_graph::RenderGraph>, L>,
     render_context: std::borrow::Cow<'parsed, diagrams::flowchart::FlowchartRenderContext>,
     paint: merman_render_flow::preparation::FlowchartPreparedPaint,
 }
@@ -538,7 +538,8 @@ pub(crate) struct FlowchartFamilyArtifact<'parsed, L> {
 impl<'parsed, L> FlowchartFamilyArtifact<'parsed, L> {
     pub(crate) fn pair(
         &self,
-    ) -> &FamilyPair<std::borrow::Cow<'parsed, diagrams::flowchart::FlowchartModel>, L> {
+    ) -> &FamilyPair<std::borrow::Cow<'parsed, diagrams::flowchart::render_graph::RenderGraph>, L>
+    {
         &self.pair
     }
 

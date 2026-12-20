@@ -110,7 +110,7 @@ use json_value::ManagedJson as ManagedSemanticJson;
 pub use merman_model::config::CompatibilityPolicy;
 use merman_model::config::{MermaidConfig, MermaidThemeId};
 use merman_model::family::DiagramHeaderFact;
-#[cfg(all(test, feature = "lean-presentation"))]
+#[cfg(all(test, feature = "lean-presentation", feature = "editor-facts"))]
 use merman_model::presentation::CustomJsonProvenance;
 #[cfg(all(test, feature = "lean-presentation"))]
 use merman_model::presentation::CustomJsonRenderModel;
@@ -145,7 +145,7 @@ pub use semantic::SemanticParser;
 #[cfg(feature = "editor-facts")]
 pub use semantic::{SemanticDiagramSnapshot, SemanticParseOutcome, SemanticSnapshotCapture};
 
-#[cfg(all(test, feature = "lean-presentation"))]
+#[cfg(all(test, feature = "lean-presentation", feature = "editor-facts"))]
 pub(crate) use presentation::engine::parse_pipeline;
 #[cfg(feature = "lean-presentation")]
 pub use presentation::{MermaidEngine, SourcePresentationMetadata};

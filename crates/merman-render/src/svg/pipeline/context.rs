@@ -364,7 +364,9 @@ impl<'a> SvgPostprocessContext<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "parity-svg")]
     use crate::environment::RenderEnvironment;
+    #[cfg(feature = "parity-svg")]
     use crate::svg::pipeline::{ScopedCssPostprocessor, SvgPipeline};
 
     #[test]

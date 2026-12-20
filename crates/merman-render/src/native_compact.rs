@@ -738,10 +738,7 @@ use crate::{
     scene_options::{SvgRenderOptions as SceneOptions, normalize_svg_render_options},
 };
 #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
-use merman_model::{
-    OperationPhase,
-    presentation::{PresentationDiagram, RenderSemanticModel},
-};
+use merman_model::{OperationPhase, presentation::PresentationDiagram};
 #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
 use merman_render_core::{
     paint_scene::{PaintScene, SceneEdgeLayers},
@@ -814,9 +811,16 @@ pub fn with_lean_family_scene<T>(
         }
         LayoutAdaptation::FitWidth => return Err(crate::Error::InvalidAdaptationWidth),
     };
-    let result = match parsed.model() {
+    // Output-only builds still validate scene options before reporting a missing family.
+    #[cfg(not(any(
+        all(feature = "lean-flowchart", feature = "layout-shoal-flat"),
+        feature = "lean-sequence"
+    )))]
+    let _ = (&visit, metadata, &diagram_id, &layout_measurer, fit_width);
+    let result = match parsed.model_kind() {
         #[cfg(all(feature = "lean-flowchart", feature = "layout-shoal-flat"))]
-        RenderSemanticModel::Flowchart(model) => {
+        "flowchart" => {
+            let model = parsed.render_graph().expect("paired Flowchart graph");
             if metadata
                 .effective_config
                 .get_str("layout")
@@ -855,12 +859,16 @@ pub fn with_lean_family_scene<T>(
             )
         }
         #[cfg(all(feature = "lean-flowchart", not(feature = "layout-shoal-flat")))]
-        RenderSemanticModel::Flowchart(_) => Err(crate::Error::MissingCapability {
+        "flowchart" => Err(crate::Error::MissingCapability {
             capability: crate::RenderCapability::LayoutShoal,
             diagram_type: metadata.diagram_type.clone(),
         }),
         #[cfg(feature = "lean-sequence")]
-        RenderSemanticModel::Sequence(model) => {
+        "sequence" => {
+            let merman_model::presentation::RenderSemanticModel::Sequence(model) = parsed.model()
+            else {
+                unreachable!()
+            };
             if fit_width.is_some() && !layout.adaptation_if_supported {
                 return Err(crate::Error::UnsupportedLayoutAdaptation {
                     adaptation: "fit-width",

@@ -134,7 +134,7 @@ fn admit(
         if let Some(owner) = request
             .svg_label_sidecar
             .node_owner(&node.id, request.swimlane_layout.is_some())
-            && let Some(source) = request.render_context.node_label_for_render(node)
+            && let Some(source) = request.render_context.render_node_label(node)
             && request
                 .svg_label_sidecar
                 .compact_math(owner, source)
@@ -145,7 +145,10 @@ fn admit(
     }
     for (index, group) in request.model.subgraphs.iter().enumerate() {
         meter.charge_emit_work(1)?;
-        let (_, styles) = request.model.effective_subgraph_css(index, group);
+        let (_, styles) = request
+            .model
+            .subgraph_vertex_styles
+            .effective_subgraph_css(index, group);
         if !styles.is_empty() {
             return Err(unsupported("swimlane authored CSS"));
         }
@@ -463,7 +466,7 @@ fn project<T>(
     let security = ctx.root.navigation_security();
     for node in request.layout.nodes {
         work.charge_emit_work(1)?;
-        let authored = ctx.nodes_by_id.get(node.id.as_str()).copied();
+        let authored = ctx.node_by_id(node.id.as_str());
         let raw = authored
             .and_then(|node| ctx.model.node_label_for_render(node))
             .unwrap_or(&node.id);
@@ -498,7 +501,7 @@ fn project<T>(
         if node.is_cluster {
             continue;
         }
-        let authored = ctx.nodes_by_id.get(node.id.as_str()).copied();
+        let authored = ctx.node_by_id(node.id.as_str());
         let shape = node_shapes
             .get(node.id.as_str())
             .copied()
@@ -513,7 +516,7 @@ fn project<T>(
         let node_colors = ctx.native.and_then(|native| {
             native.node_colors(
                 Some(shape),
-                ctx.node_dom_index.get(node.id.as_str()).copied(),
+                ctx.dom_ordinal(node.id.as_str()),
                 authored.map_or(&[], |node| node.classes.as_slice()),
             )
         });

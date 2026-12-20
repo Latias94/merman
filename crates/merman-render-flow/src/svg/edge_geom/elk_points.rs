@@ -12,7 +12,7 @@ use super::{BoundaryNode, boundary_for_node, intersect_for_layout_shape};
 
 pub(in crate::svg) fn missing_section_points(
     ctx: &FlowchartRenderCtx<'_>,
-    edge: &merman_model::families::flowchart::FlowEdge,
+    edge: &merman_model::families::flowchart::render_graph::RenderEdge,
     origin_x: f64,
     origin_y: f64,
 ) -> Option<Vec<merman_render_core::LayoutPoint>> {
@@ -61,7 +61,7 @@ pub(in crate::svg) fn missing_section_label_position(
 
 pub(in crate::svg) fn apply_flowchart_elk_endpoint_cutter(
     ctx: &FlowchartRenderCtx<'_>,
-    edge: &merman_model::families::flowchart::FlowEdge,
+    edge: &merman_model::families::flowchart::render_graph::RenderEdge,
     origin_x: f64,
     origin_y: f64,
     base_points: &[merman_render_core::LayoutPoint],
@@ -75,7 +75,7 @@ pub(in crate::svg) fn apply_flowchart_elk_endpoint_cutter(
 #[allow(clippy::too_many_arguments)]
 fn sanitize_flowchart_elk_points(
     ctx: &FlowchartRenderCtx<'_>,
-    edge: &merman_model::families::flowchart::FlowEdge,
+    edge: &merman_model::families::flowchart::render_graph::RenderEdge,
     origin_x: f64,
     origin_y: f64,
     base_points: &[merman_render_core::LayoutPoint],
@@ -105,12 +105,10 @@ fn sanitize_flowchart_elk_points(
     let start_node = layout_node(&edge.from, &start_bounds);
     let end_node = layout_node(&edge.to, &end_bounds);
     let start_shape = ctx
-        .nodes_by_id
-        .get(edge.from.as_str())
+        .node_by_id(edge.from.as_str())
         .and_then(|node| node.layout_shape.as_deref());
     let end_shape = ctx
-        .nodes_by_id
-        .get(edge.to.as_str())
+        .node_by_id(edge.to.as_str())
         .and_then(|node| node.layout_shape.as_deref());
     let start_intersection = |point: &merman_render_core::LayoutPoint| {
         intersect_for_layout_shape(ctx, &edge.from, &start_bounds, start_shape, point)

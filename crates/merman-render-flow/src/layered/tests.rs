@@ -1,6 +1,6 @@
 use merman_model::{
     MermaidConfig, OperationControl,
-    families::flowchart::{FlowchartModel, FlowchartRenderContext},
+    families::flowchart::{FlowchartRenderContext, render_graph::RenderGraph as FlowchartModel},
     resources::{InputResourcePolicy, ResourceProfile},
 };
 use merman_render_core::graph_layout::Endpoint;
@@ -154,7 +154,7 @@ fn measured_slots_keep_collapse_routes_labels_and_dom_order() {
 fn input_failures_are_typed_and_do_not_terminate_the_meter() {
     let (mut model, context) = fixture();
     let meter = OperationWorkMeter::new(RenderResourcePolicy::trusted_native());
-    model.edges[4].id = "inside".to_owned();
+    model.edges[4].id = "inside".into();
     let error = run(&model, &context, &meter).unwrap_err();
     assert!(matches!(&error, FlowLayeredError::DuplicateEdgeId { id } if id == "inside"));
     assert!(error.is_recoverable());
@@ -209,7 +209,7 @@ fn adapter_and_solver_charge_the_same_meter_and_keep_terminal_errors() {
 #[test]
 fn sidecar_resource_failure_precedes_a_recoverable_layout_failure() {
     let (mut model, context) = fixture();
-    model.edges[4].id = "inside".to_owned();
+    model.edges[4].id = "inside".into();
     let work = std::sync::Arc::new(OperationWorkMeter::new(
         RenderResourcePolicy::trusted_native()
             .with_limit(ResourceLimitId::MaxPreparedTextRetainedBytes, 1)

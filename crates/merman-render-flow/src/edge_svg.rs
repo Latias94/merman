@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::{fmt, sync::Arc};
 
 use base64::Engine as _;
-use merman_model::{OperationPhase, families::flowchart::FlowEdge};
+use merman_model::{OperationPhase, families::flowchart::render_graph::RenderEdge as FlowEdge};
 use merman_render_core::{
     Error, LayoutPoint, Result,
     config::DiagramLook,
@@ -591,13 +591,13 @@ mod tests {
 
     fn edge(edge_type: &str, stroke: &str) -> FlowEdge {
         FlowEdge {
-            id: "edge".to_string(),
-            from: "A".to_string(),
-            to: "B".to_string(),
+            id: "edge".into(),
+            from: "A".into(),
+            to: "B".into(),
             label: None,
             label_type: None,
-            edge_type: Some(edge_type.to_string()),
-            arrow: String::new(),
+            edge_type: Some(edge_type.into()),
+            arrow: String::new().into(),
             start_marker: FlowEdgeMarker::None,
             end_marker: if edge_type.starts_with("arrow_open") {
                 FlowEdgeMarker::None
@@ -605,7 +605,7 @@ mod tests {
                 FlowEdgeMarker::Point
             },
             is_user_defined_id: false,
-            stroke: Some(stroke.to_string()),
+            stroke: Some(stroke.into()),
             stroke_kind: match stroke {
                 "dotted" => FlowEdgeStroke::Dotted,
                 "thick" => FlowEdgeStroke::Thick,
@@ -794,7 +794,7 @@ mod tests {
             IndexMap::from([("accent".to_string(), vec!["stroke:#2563eb".to_string()])]);
         let default_edge_style = vec!["opacity:0.5".to_string()];
         let mut edge = edge("arrow_open", "dotted");
-        edge.id = "\u{8fb9}#quot;&<]\u{1}]>".to_string();
+        edge.id = "\u{8fb9}#quot;&<]\u{1}]>".into();
         edge.classes.push("accent".to_string());
         edge.style.push("stroke:#ef4444".to_string());
         let emitted_styles =

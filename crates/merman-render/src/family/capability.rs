@@ -117,7 +117,9 @@ fn visible_flowchart_requires_math(model: crate::flowchart::FlowchartRenderModel
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-fn semantic_flowchart_requires_math(model: &diagrams::flowchart::FlowchartModel) -> bool {
+fn semantic_flowchart_requires_math(
+    model: &diagrams::flowchart::render_graph::RenderGraph,
+) -> bool {
     model
         .nodes
         .iter()
@@ -154,6 +156,21 @@ fn mindmap_requires_math(model: &diagrams::mindmap::MindmapDiagramRenderModel) -
 
 #[doc(hidden)]
 pub fn parsed_render_requires_math(parsed: &PresentationDiagram) -> bool {
+    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    if let Some(model) = parsed.render_graph() {
+        return parsed
+            .render_context()
+            .flowchart_render_context()
+            .map_or_else(
+                || semantic_flowchart_requires_math(model),
+                |render_context| {
+                    visible_flowchart_requires_math(crate::flowchart::FlowchartRenderModelRef::new(
+                        model,
+                        render_context,
+                    ))
+                },
+            );
+    }
     match parsed.model() {
         #[cfg(feature = "diagram-usecase")]
         RenderSemanticModel::Usecase(model) => {
@@ -180,19 +197,6 @@ pub fn parsed_render_requires_math(parsed: &PresentationDiagram) -> bool {
             .any(crate::math::contains_delimited_math),
         #[cfg(feature = "diagram-class")]
         RenderSemanticModel::Class(model) => crate::class::class_requires_math(model),
-        #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-        RenderSemanticModel::Flowchart(model) => parsed
-            .render_context()
-            .flowchart_render_context()
-            .map_or_else(
-                || semantic_flowchart_requires_math(model),
-                |render_context| {
-                    visible_flowchart_requires_math(crate::flowchart::FlowchartRenderModelRef::new(
-                        model,
-                        render_context,
-                    ))
-                },
-            ),
         #[cfg(feature = "diagram-mindmap")]
         RenderSemanticModel::Mindmap(model) => {
             crate::config::config_effective_html_labels(&parsed.metadata().effective_config)
@@ -295,22 +299,14 @@ pub fn supports_diagram_type(diagram_type: &str) -> bool {
 
 fn validate_paired_render_model(parsed: &PresentationDiagram) -> Result<DiagramFamilyId> {
     let meta = parsed.metadata();
-    let model = parsed.model();
     let diagram_type = meta.diagram_type.as_str();
-    if let RenderSemanticModel::CustomJson(custom) = model {
+    if parsed.model_kind() == "custom-json"
+        && let RenderSemanticModel::CustomJson(custom) = parsed.model()
+    {
         return Err(Error::NonRenderableCustomModel {
             diagram_type: meta.diagram_type.clone(),
             model_name: custom.model_name().to_string(),
             provenance: custom.provenance(),
-        });
-    }
-
-    if !model.matches_diagram_type(diagram_type) {
-        return Err(Error::InvalidModel {
-            message: format!(
-                "unexpected render model variant {} for diagram type: {diagram_type}",
-                model.kind()
-            ),
         });
     }
 
@@ -322,7 +318,7 @@ fn validate_paired_render_model(parsed: &PresentationDiagram) -> Result<DiagramF
     parsed.family_id().ok_or_else(|| Error::InvalidModel {
         message: format!(
             "render model variant {} has no built-in family for diagram type: {diagram_type}",
-            model.kind()
+            parsed.model_kind()
         ),
     })
 }

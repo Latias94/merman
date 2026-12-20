@@ -15,7 +15,7 @@ pub(crate) use parse::parse_mindmap_model_for_render;
 #[cfg(feature = "lean-presentation")]
 pub(crate) use parse::parse_mindmap_model_for_render_controlled;
 pub(crate) use parse::parse_mindmap_semantic_model_controlled;
-#[cfg(test)]
+#[cfg(all(test, feature = "editor-facts"))]
 pub(crate) use parse::{
     mindmap_syntax_construction_count, reset_mindmap_syntax_construction_count,
 };

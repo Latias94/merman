@@ -9,7 +9,22 @@ pub fn project(
     model: &FlowchartModel,
     meta: &CompatJsonMetadata<'_>,
 ) -> Result<Value, CompatProjectionError> {
-    let step_count = model.step_count();
+    project_value(model, model.step_count(), &model.warning_facts, meta)
+}
+
+pub(crate) fn project_graph(
+    model: &super::render_graph::RenderGraph,
+    meta: &CompatJsonMetadata<'_>,
+) -> Result<Value, CompatProjectionError> {
+    project_value(model, model.step_count(), &model.warning_facts, meta)
+}
+
+fn project_value(
+    model: &impl serde::Serialize,
+    step_count: f64,
+    warning_facts: &[crate::warnings::DiagramWarningFact],
+    meta: &CompatJsonMetadata<'_>,
+) -> Result<Value, CompatProjectionError> {
     let flowchart_config = meta.config.as_value().get("flowchart");
     let step_duration = flowchart_config
         .and_then(|config| config.get("stepDuration"))
@@ -69,17 +84,16 @@ pub fn project(
         "type".to_string(),
         Value::String(meta.diagram_type.to_string()),
     );
-    if model
-        .warning_facts
+    if warning_facts
         .iter()
         .any(|fact| fact.rule_id == FLOWCHART_EXPLICIT_DIRECTION_WARNING_RULE_ID)
     {
         root.insert("direction".to_string(), Value::Null);
     }
-    if !model.warning_facts.is_empty() {
+    if !warning_facts.is_empty() {
         root.insert(
             "warnings".to_string(),
-            json!(legacy_warning_messages(&model.warning_facts)),
+            json!(legacy_warning_messages(warning_facts)),
         );
     }
     Ok(value)

@@ -9,7 +9,9 @@ use std::sync::Arc;
 ))]
 use merman_model::families::flowchart::FlowSubgraph;
 use merman_model::{
-    families::flowchart::{FlowEdge, FlowNode},
+    families::flowchart::{
+        render_graph::RenderEdge as FlowEdge, render_graph::RenderNode as FlowNode,
+    },
     presentation::PresentationConfig,
 };
 #[cfg(any(

@@ -1,9 +1,13 @@
 use super::super::aesthetic::emit;
+use super::{Affine, Body, CrossAxis, Edge, Label, LabelOwner, PointMarker, Rect, Scene, Vec2};
+#[cfg(feature = "parity-svg")]
 use super::{
-    Affine, Body, CrossAxis, Document, Edge, Label, LabelOwner, PointMarker, Rect, Scene, Shaft,
-    Vec2, attr, number, render, render_studio, render_studio_with_options, to_viewport, view_box,
+    Document, Shaft, attr, number, render, render_studio, render_studio_with_options, to_viewport,
+    view_box,
 };
+#[cfg(feature = "parity-svg")]
 use crate::{LayoutAdaptation, LayoutOptions};
+#[cfg(feature = "parity-svg")]
 use std::fmt::Write as _;
 
 #[test]
@@ -57,6 +61,7 @@ fn painted_decision_branch_metrics() {
     }
 }
 
+#[cfg(feature = "parity-svg")]
 fn assert_label_balance(
     metrics: &super::super::aesthetic::Metrics<'_>,
     case: &str,
@@ -71,6 +76,7 @@ fn assert_label_balance(
     }
 }
 
+#[cfg(feature = "parity-svg")]
 pub(super) fn assert_balanced_branches(
     metrics: &super::super::aesthetic::Metrics<'_>,
     decision: &str,

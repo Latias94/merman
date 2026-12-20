@@ -550,13 +550,13 @@ fn remove_node_numeric_child_promotion_curve_charges_the_logarithmic_term() {
 #[test]
 fn flowchart_third_self_loop_segment_uses_mermaid_11_16_graph_key() {
     let edge = FlowEdge {
-        id: "A-cyclic-special-2".to_string(),
-        from: "A---A---2".to_string(),
-        to: "A".to_string(),
-        label: Some(String::new()),
+        id: "A-cyclic-special-2".into(),
+        from: "A---A---2".into(),
+        to: "A".into(),
+        label: Some(String::new().into()),
         label_type: None,
         edge_type: None,
-        arrow: "-->".to_string(),
+        arrow: "-->".into(),
         start_marker: FlowEdgeMarker::None,
         end_marker: FlowEdgeMarker::Point,
         is_user_defined_id: false,

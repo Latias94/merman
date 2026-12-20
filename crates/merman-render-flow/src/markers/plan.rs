@@ -3,7 +3,7 @@
 use std::fmt;
 
 use indexmap::IndexMap;
-use merman_model::families::flowchart::FlowEdge;
+use merman_model::families::flowchart::render_graph::RenderEdge as FlowEdge;
 use merman_render_core::{Error, Result, resources::OperationWorkMeter, svg_output::SvgOutput};
 use merman_theme_contract::v2::{Color, MarkerStyle};
 use rustc_hash::FxHashMap;

@@ -69,8 +69,7 @@ pub(in crate::svg) fn prepare_edge_route(
             if ctx.is_subgraph_collapsed(id) {
                 Some("collapsedGroup")
             } else {
-                ctx.nodes_by_id
-                    .get(id)
+                ctx.node_by_id(id)
                     .and_then(|node| node.layout_shape.as_deref())
             }
         };
@@ -121,15 +120,13 @@ pub(in crate::svg) fn prepare_edge_route(
         let tail_shape = if ctx.is_subgraph_collapsed(layout_from) {
             Some("collapsedGroup")
         } else {
-            ctx.nodes_by_id
-                .get(layout_from)
+            ctx.node_by_id(layout_from)
                 .and_then(|n| n.layout_shape.as_deref())
         };
         let head_shape = if ctx.is_subgraph_collapsed(layout_to) {
             Some("collapsedGroup")
         } else {
-            ctx.nodes_by_id
-                .get(layout_to)
+            ctx.node_by_id(layout_to)
                 .and_then(|n| n.layout_shape.as_deref())
         };
         if let (Some(tail), Some(head)) = (
@@ -207,7 +204,7 @@ struct PreparedEdgePaint<'a> {
 
 pub(in crate::svg) fn elk_edge_curve<'a>(
     ctx: &'a FlowchartRenderCtx<'_>,
-    edge: &'a merman_model::families::flowchart::FlowEdge,
+    edge: &'a merman_model::families::flowchart::render_graph::RenderEdge,
 ) -> &'a str {
     if ctx.native.is_some_and(|native| {
         native.form.edge_style == merman_theme_contract::v2::EdgeStyle::Sketch

@@ -61,22 +61,38 @@ thread_local! {
     static FLOWCHART_ACCESSIBILITY_SCAN_COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
-#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
+#[cfg(all(
+    test,
+    any(feature = "lean-flowchart", feature = "diagram-swimlane"),
+    feature = "editor-facts"
+))]
 pub(crate) fn reset_flowchart_token_trace_construction_count() {
     FLOWCHART_TOKEN_TRACE_CONSTRUCTION_COUNT.set(0);
 }
 
-#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
+#[cfg(all(
+    test,
+    any(feature = "lean-flowchart", feature = "diagram-swimlane"),
+    feature = "editor-facts"
+))]
 pub(crate) fn flowchart_token_trace_construction_count() -> usize {
     FLOWCHART_TOKEN_TRACE_CONSTRUCTION_COUNT.get()
 }
 
-#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
+#[cfg(all(
+    test,
+    any(feature = "lean-flowchart", feature = "diagram-swimlane"),
+    feature = "editor-facts"
+))]
 pub(crate) fn reset_flowchart_accessibility_scan_count() {
     FLOWCHART_ACCESSIBILITY_SCAN_COUNT.set(0);
 }
 
-#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
+#[cfg(all(
+    test,
+    any(feature = "lean-flowchart", feature = "diagram-swimlane"),
+    feature = "editor-facts"
+))]
 pub(crate) fn flowchart_accessibility_scan_count() -> usize {
     FLOWCHART_ACCESSIBILITY_SCAN_COUNT.get()
 }

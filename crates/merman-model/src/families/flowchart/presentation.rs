@@ -22,9 +22,27 @@ pub struct FlowchartRenderContext {
     agentflow_connector_start: Option<usize>,
 }
 
+use super::render_graph::{RenderEdge, RenderGraph, RenderNode};
 impl FlowchartRenderContext {
+    #[inline]
+    pub fn render_node_label<'a>(&'a self, node: &'a RenderNode) -> Option<&'a str> {
+        self.labels.node_source(&node.id).or(node.label.as_deref())
+    }
+    #[inline]
+    pub fn render_edge_label<'a>(&'a self, i: usize, edge: &'a RenderEdge) -> Option<&'a str> {
+        self.labels.edge_source(i).or(edge.label.as_deref())
+    }
+
     /// Inherits canonical labels and CSS without adding collapse facts or source-assigned IDs.
     /// The canonical model already accounts for the shared allocations.
+    pub fn from_render_graph(model: &RenderGraph) -> Self {
+        Self {
+            labels: model.label_sources.clone(),
+            styles: model.subgraph_vertex_styles.clone(),
+            ..Self::default()
+        }
+    }
+
     pub fn from_model(model: &FlowchartModel) -> Self {
         Self {
             labels: model.label_sources.clone(),
@@ -43,16 +61,55 @@ impl FlowchartRenderContext {
         model: &FlowchartModel,
         control: &OperationControl,
     ) -> OperationControlResult<Result<(), &'static str>> {
+        self.validate_rows(
+            &model.nodes,
+            |node| node.id.as_str(),
+            model.edges.len(),
+            &model.subgraphs,
+            &model.label_sources,
+            &model.subgraph_vertex_styles,
+            control,
+        )
+    }
+    pub(crate) fn validate_for_graph_controlled(
+        &self,
+        model: &RenderGraph,
+        control: &OperationControl,
+    ) -> OperationControlResult<Result<(), &'static str>> {
+        self.validate_rows(
+            &model.nodes,
+            |node| node.id.as_str(),
+            model.edges.len(),
+            &model.subgraphs,
+            &model.label_sources,
+            &model.subgraph_vertex_styles,
+            control,
+        )
+    }
+    pub(crate) fn retained_bytes_for_graph(&self, model: &RenderGraph) -> usize {
+        self.retained_bytes_with_labels(self.labels.unshared_retained_bytes(&model.label_sources))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn validate_rows<N>(
+        &self,
+        nodes: &[N],
+        id: impl Fn(&N) -> &str,
+        edge_count: usize,
+        subgraphs: &[FlowSubgraph],
+        labels: &FlowchartRenderLabelSources,
+        styles: &FlowchartSubgraphStyles,
+        control: &OperationControl,
+    ) -> OperationControlResult<Result<(), &'static str>> {
         control.checkpoint()?;
         let mut node_ids = FxHashSet::default();
-        if model.label_sources.has_node_sources()
+        if labels.has_node_sources()
             || self.labels.has_node_sources()
             || !self.collapsed_replacements.is_empty()
             || !self.node_dom_indices.is_empty()
         {
-            for node in &model.nodes {
+            for node in nodes {
                 control.checkpoint()?;
-                node_ids.insert(node.id.as_str());
+                node_ids.insert(id(node));
             }
         }
         let mut subgraph_ids = FxHashSet::default();
@@ -61,39 +118,38 @@ impl FlowchartRenderContext {
             || !self.subgraph_color_ordinals.is_empty()
             || !self.node_dom_indices.is_empty()
         {
-            for subgraph in &model.subgraphs {
+            for subgraph in subgraphs {
                 control.checkpoint()?;
                 subgraph_ids.insert(subgraph.id.as_str());
             }
         }
 
-        if let Err(message) = model
-            .label_sources
-            .validate_with_node_ids(model, &node_ids, control)?
+        if let Err(message) =
+            labels.validate_with_node_ids(edge_count, subgraphs, &node_ids, control)?
         {
             return Ok(Err(message));
         }
-        if !self.labels.shares_storage_with(&model.label_sources) {
+        if !self.labels.shares_storage_with(labels) {
             if let Err(message) = self
                 .labels
-                .validate_with_node_ids(model, &node_ids, control)?
+                .validate_with_node_ids(edge_count, subgraphs, &node_ids, control)?
             {
                 return Ok(Err(message));
             }
             if let Err(message) = self
                 .labels
-                .validate_compatible_with_controlled(&model.label_sources, control)?
+                .validate_compatible_with_controlled(labels, control)?
             {
                 return Ok(Err(message));
             }
         }
-        if let Err(message) = model
-            .subgraph_vertex_styles
-            .validate_for_model_controlled(model, control)?
-        {
+        if let Err(message) = styles.validate_subgraphs_controlled(subgraphs, control)? {
             return Ok(Err(message));
         }
-        if let Err(message) = self.styles.validate_for_model_controlled(model, control)? {
+        if let Err(message) = self
+            .styles
+            .validate_subgraphs_controlled(subgraphs, control)?
+        {
             return Ok(Err(message));
         }
 
@@ -152,16 +208,16 @@ impl FlowchartRenderContext {
         }
         let id_for_owner = |owner| match owner {
             GridPlacementOwner::Vertex(slot) if self.grid_node_owner(slot) == owner => {
-                model.nodes.get(slot).map(|node| node.id.as_str())
+                nodes.get(slot).map(&id)
             }
             GridPlacementOwner::Vertex(_) => None,
             GridPlacementOwner::Connector(slot) => self
                 .agentflow_connector_start
                 .and_then(|start| start.checked_add(slot))
-                .and_then(|slot| model.nodes.get(slot))
-                .map(|node| node.id.as_str()),
+                .and_then(|slot| nodes.get(slot))
+                .map(&id),
             GridPlacementOwner::Subgraph(slot) => {
-                model.subgraphs.get(slot).map(|graph| graph.id.as_str())
+                subgraphs.get(slot).map(|graph| graph.id.as_str())
             }
         };
         if let Err(message) = self
@@ -176,12 +232,38 @@ impl FlowchartRenderContext {
 
     /// Freezes source-authored collapse facts alongside the model's shared label and CSS tables.
     #[doc(hidden)]
+    pub fn from_render_graph_controlled(
+        model: &RenderGraph,
+        control: &OperationControl,
+    ) -> OperationControlResult<Self> {
+        Self::from_source(
+            &model.label_sources,
+            &model.subgraph_vertex_styles,
+            &model.subgraphs,
+            control,
+        )
+    }
+    /// Freezes source-authored collapse facts alongside the model's shared label and CSS tables.
+    #[doc(hidden)]
     pub fn from_source_model_controlled(
         model: &FlowchartModel,
         control: &OperationControl,
     ) -> OperationControlResult<Self> {
+        Self::from_source(
+            &model.label_sources,
+            &model.subgraph_vertex_styles,
+            &model.subgraphs,
+            control,
+        )
+    }
+    fn from_source(
+        labels: &FlowchartRenderLabelSources,
+        styles: &FlowchartSubgraphStyles,
+        subgraphs: &[FlowSubgraph],
+        control: &OperationControl,
+    ) -> OperationControlResult<Self> {
         let mut collapsed = FxHashSet::default();
-        for group in &model.subgraphs {
+        for group in subgraphs {
             control.checkpoint()?;
             if group
                 .metadata
@@ -194,10 +276,10 @@ impl FlowchartRenderContext {
             }
         }
         Ok(Self::new(
-            model.label_sources.clone(),
-            model.subgraph_vertex_styles.clone(),
+            labels.clone(),
+            styles.clone(),
             collapsed,
-            &model.subgraphs,
+            subgraphs,
         ))
     }
 
@@ -250,6 +332,16 @@ impl FlowchartRenderContext {
         self.agentflow_connector_start = Some(connector_start);
     }
 
+    #[inline]
+    pub fn has_node_dom_indices(&self) -> bool {
+        !self.node_dom_indices.is_empty()
+    }
+
+    #[inline]
+    pub fn has_collapsed_replacements(&self) -> bool {
+        !self.collapsed_replacements.is_empty()
+    }
+
     /// Replaces the family-assigned DOM ordinals as one complete indexed data set.
     pub fn set_node_dom_indices(&mut self, indices: impl IntoIterator<Item = (String, usize)>) {
         self.node_dom_indices = indices.into_iter().collect();
@@ -257,6 +349,7 @@ impl FlowchartRenderContext {
 
     /// Returns a parser-assigned DOM ordinal when the family owns node registration.
     #[doc(hidden)]
+    #[inline]
     pub fn node_dom_index(&self, id: &str) -> Option<usize> {
         self.node_dom_indices.get(id).copied()
     }
@@ -339,6 +432,7 @@ impl FlowchartRenderContext {
     /// Returns the visible collapsed subgraph that replaces this node, when the node is hidden
     /// beneath a collapsed subgraph. The visible collapsed subgraph itself is not replaced.
     #[doc(hidden)]
+    #[inline]
     pub fn collapsed_replacement(&self, id: &str) -> Option<&str> {
         self.collapsed_replacements.get(id).map(String::as_str)
     }

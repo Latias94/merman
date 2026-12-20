@@ -291,12 +291,10 @@ mod railroad_tests {
 
 /// Counts full model data and its retained family context, without changing metadata accounting.
 pub fn model_complexity_from_presentation(diagram: &PresentationDiagram) -> ModelComplexity {
-    let mut complexity = model_complexity_from_render_model(diagram.model());
-    complexity.text_bytes = complexity.text_bytes.saturating_add(
-        diagram
-            .render_context()
-            .retained_text_bytes_for_model(diagram.model()),
-    );
+    let mut complexity = diagram.model_complexity();
+    complexity.text_bytes = complexity
+        .text_bytes
+        .saturating_add(diagram.retained_render_context_bytes());
     complexity
 }
 

@@ -117,6 +117,17 @@
     "../docs/generated/merman-rustdoc/crate-overview.md"
 )]
 
+// A lean family may select the provider solely for feature forwarding without an emitter.
+#[cfg(all(
+    feature = "lean-flowchart",
+    not(any(
+        feature = "svg",
+        feature = "lean-compact-svg",
+        feature = "lean-draw-list"
+    ))
+))]
+use merman_render as _;
+
 /// Canonical family data and shared configuration, runtime, and resource contracts.
 pub use merman_model as model;
 

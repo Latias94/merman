@@ -1,7 +1,9 @@
 use crate::layout_config::FlowchartLayoutSettings;
 use crate::projection::{FlowchartEdgeKey, FlowchartRenderModelRef, ProjectedFlowchartEdge};
 use merman_layout_elk as elk;
-use merman_model::families::flowchart::{FlowSubgraph, FlowchartModel};
+use merman_model::families::flowchart::{
+    FlowSubgraph, render_graph::RenderGraph as FlowchartModel,
+};
 use merman_render_core::elk_adapter::{
     drawing_group_frames,
     hierarchy::{charge_adapter_work, checked_adapter_add, checked_adapter_mul},
@@ -307,7 +309,7 @@ fn project_layout_inner(
                 .or_else(|| edge_label_position(&points, source_label))
         });
         out_edges.push(LayoutEdge {
-            id: projected_edge.semantic.id.clone(),
+            id: projected_edge.semantic.id.to_string(),
             from: projected_edge.from.to_owned(),
             to: projected_edge.to.to_owned(),
             from_cluster: endpoint_cluster(projected_edge.from, &layout_node_by_id),

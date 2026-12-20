@@ -366,7 +366,10 @@ mod tests {
         projection::FlowchartEdgeKey,
         style::FlowchartEdgeStylePlan,
     };
-    use merman_model::{families::flowchart::FlowchartModel, presentation::PresentationConfig};
+    use merman_model::{
+        families::flowchart::render_graph::RenderGraph as FlowchartModel,
+        presentation::PresentationConfig,
+    };
     use merman_render_core::{
         LayoutNode,
         resources::{OperationWorkMeter, RenderResourcePolicy},

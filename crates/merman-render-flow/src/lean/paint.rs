@@ -2,7 +2,9 @@ use kurbo::{Point, Rect, Vec2};
 use merman_layout_shoal as shoal;
 use merman_model::{
     OperationPhase,
-    families::flowchart::{FlowEdgeMarker, FlowEdgeStroke, FlowchartModel},
+    families::flowchart::{
+        FlowEdgeMarker, FlowEdgeStroke, render_graph::RenderGraph as FlowchartModel,
+    },
     presentation::PresentationConfig,
 };
 use merman_render_core::{

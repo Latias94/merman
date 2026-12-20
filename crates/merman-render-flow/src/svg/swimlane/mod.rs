@@ -62,7 +62,7 @@ pub(super) fn apply_swimlane_edge_curves<'a>(
         let Some(curve) = curve_by_owner.get(&edge.key).copied() else {
             continue;
         };
-        edge.edge.to_mut().interpolate = Some(curve.to_string());
+        edge.edge.to_mut().interpolate = Some(curve.into());
     }
 }
 
@@ -72,7 +72,9 @@ pub(super) fn apply_line_hops_to_edge_geometries<'a>(
     effective_config: &merman_model::presentation::PresentationConfig,
     work_meter: &merman_render_core::resources::OperationWorkMeter,
     uses_elk_adapter_dom: bool,
-    curve_for_edge: impl Fn(&'a merman_model::families::flowchart::FlowEdge) -> Option<&'a str>,
+    curve_for_edge: impl Fn(
+        &'a merman_model::families::flowchart::render_graph::RenderEdge,
+    ) -> Option<&'a str>,
     preserve_dash_mask_length: impl Fn(&super::render_input::FlowchartRenderEdge<'_>) -> bool,
 ) -> Result<()> {
     use merman_render_core::svg_edge_parity::line_hops::{
@@ -205,22 +207,22 @@ mod tests {
         }
     }
 
-    fn semantic_edge(id: &str) -> merman_model::families::flowchart::FlowEdge {
-        merman_model::families::flowchart::FlowEdge {
-            id: id.to_string(),
-            from: format!("{id}-from"),
-            to: format!("{id}-to"),
+    fn semantic_edge(id: &str) -> merman_model::families::flowchart::render_graph::RenderEdge {
+        merman_model::families::flowchart::render_graph::RenderEdge {
+            id: id.into(),
+            from: format!("{id}-from").into(),
+            to: format!("{id}-to").into(),
             label: None,
             label_type: None,
-            edge_type: Some("arrow_open".to_string()),
-            arrow: String::new(),
+            edge_type: Some("arrow_open".into()),
+            arrow: String::new().into(),
             start_marker: FlowEdgeMarker::None,
             end_marker: FlowEdgeMarker::None,
             is_user_defined_id: false,
-            stroke: Some("normal".to_string()),
+            stroke: Some("normal".into()),
             stroke_kind: FlowEdgeStroke::Normal,
             visibility: FlowEdgeVisibility::Visible,
-            interpolate: Some("linear".to_string()),
+            interpolate: Some("linear".into()),
             classes: Vec::new(),
             style: Vec::new(),
             animate: None,
@@ -271,11 +273,11 @@ mod tests {
     #[test]
     fn line_hops_keep_duplicate_raw_ids_bound_to_their_occurrence_keys() {
         let mut vertical = semantic_edge("duplicate");
-        vertical.from = "vertical-from".to_string();
-        vertical.to = "vertical-to".to_string();
+        vertical.from = "vertical-from".into();
+        vertical.to = "vertical-to".into();
         let mut horizontal = semantic_edge("duplicate");
-        horizontal.from = "horizontal-from".to_string();
-        horizontal.to = "horizontal-to".to_string();
+        horizontal.from = "horizontal-from".into();
+        horizontal.to = "horizontal-to".into();
         let render_edges = vec![
             super::super::render_input::FlowchartRenderEdge {
                 key: crate::projection::FlowchartEdgeKey::new(0),

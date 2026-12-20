@@ -6,10 +6,12 @@ use crate::{
 use crate::{Result, model::FlowchartLayout};
 #[cfg(test)]
 use merman_layout_elk as elk;
-use merman_model::families::flowchart::{FlowchartModel, FlowchartRenderContext};
+use merman_model::families::flowchart::{
+    FlowchartRenderContext, render_graph::RenderGraph as FlowchartModel,
+};
 use merman_model::presentation::PresentationConfig;
 #[cfg(test)]
-use merman_model::presentation::{PresentationDiagram, RenderSemanticModel};
+use merman_model::presentation::PresentationDiagram;
 #[cfg(test)]
 use merman_render_core::layout_work::OperationLayoutWorkControl;
 pub(crate) use merman_render_flow::elk::FlowchartElkLayoutExecution;
@@ -168,7 +170,7 @@ pub(crate) fn build_flowchart_elk_graph(
     measurer: &dyn TextMeasurer,
     math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
 ) -> Result<elk::Graph> {
-    let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+    let Some(model) = parsed.render_graph() else {
         return Err(Error::InvalidModel {
             message: format!(
                 "expected Flowchart render model, got {}",

@@ -35,8 +35,7 @@ pub(super) fn intersect_node_outline(
     let layout_shape = if ctx.is_subgraph_collapsed(node_id) {
         Some("collapsedGroup")
     } else {
-        ctx.nodes_by_id
-            .get(node_id)
+        ctx.node_by_id(node_id)
             .and_then(|node| node.layout_shape.as_deref())
     };
     let label_metrics = ctx.layout_nodes_by_id.get(node_id).and_then(|node| {

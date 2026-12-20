@@ -163,6 +163,16 @@ simple_projection!(
     crate::families::flowchart::compat::project
 );
 
+#[cfg(any(
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-agentflow"
+))]
+simple_projection!(
+    crate::families::flowchart::render_graph::RenderGraph,
+    crate::families::flowchart::compat::project_graph
+);
+
 #[cfg(feature = "diagram-agentflow")]
 simple_projection!(
     crate::families::agentflow::AgentflowDiagramRenderModel,
@@ -663,6 +673,22 @@ impl PresentationDiagram {
         &self,
         control: &OperationControl,
     ) -> OperationControlResult<Result<ManagedJson, CompatProjectionError>> {
+        #[cfg(any(
+            feature = "diagram-flowchart",
+            feature = "diagram-agentflow",
+            feature = "diagram-swimlane"
+        ))]
+        if let Some(graph) = self.indexed_render_graph() {
+            let control = control.for_phase(OperationPhase::Semantic);
+            control.checkpoint()?;
+            let result = graph.compatibility_json_with_context_controlled(
+                self.metadata(),
+                self.render_context(),
+                &control,
+            )?;
+            control.checkpoint()?;
+            return Ok(result);
+        }
         self.model().compatibility_json_with_context_controlled(
             self.metadata(),
             self.render_context(),

@@ -378,7 +378,7 @@ use merman_model::OperationPhase;
     feature = "diagram-swimlane",
     feature = "diagram-agentflow"
 ))]
-use merman_model::families::flowchart::FlowchartModel;
+use merman_model::families::flowchart::render_graph::RenderGraph as FlowchartModel;
 
 pub use resources::{
     CLI_DEFAULT_RESOURCE_PROFILE, GENERAL_BINDING_DEFAULT_RESOURCE_PROFILE, RenderResourceLimitId,
@@ -911,7 +911,7 @@ mod tests {
         options: &LayoutOptions,
         session: &RenderSession,
     ) -> model::FlowchartLayout {
-        let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+        let Some(model) = parsed.render_graph() else {
             panic!("expected flowchart render model");
         };
         layout_flowchart_typed_by_engine(

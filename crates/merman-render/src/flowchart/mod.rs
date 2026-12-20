@@ -22,7 +22,9 @@ pub(crate) mod shoal;
     feature = "layout-grid",
     feature = "layout-layered"
 ))]
-pub(crate) use merman_model::families::flowchart::{FlowchartModel, FlowchartRenderContext};
+pub(crate) use merman_model::families::flowchart::{
+    FlowchartRenderContext, render_graph::RenderGraph as FlowchartModel,
+};
 
 pub(crate) use class_style::FlowchartClassDefinitions;
 #[cfg(any(
@@ -85,7 +87,7 @@ pub(crate) use merman_render_flow::svg_label::FlowchartSvgLabelSidecarBuilder;
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub(crate) fn presentation_context<'a>(
     parsed: &'a merman_model::presentation::PresentationDiagram,
-    model: &merman_model::families::flowchart::FlowchartModel,
+    model: &merman_model::families::flowchart::render_graph::RenderGraph,
 ) -> std::borrow::Cow<'a, merman_model::families::flowchart::FlowchartRenderContext> {
     parsed
         .render_context()
@@ -93,7 +95,7 @@ pub(crate) fn presentation_context<'a>(
         .map(std::borrow::Cow::Borrowed)
         .unwrap_or_else(|| {
             std::borrow::Cow::Owned(
-                merman_model::families::flowchart::FlowchartRenderContext::from_model(model),
+                merman_model::families::flowchart::FlowchartRenderContext::from_render_graph(model),
             )
         })
 }
