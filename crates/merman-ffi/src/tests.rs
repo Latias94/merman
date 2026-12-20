@@ -2495,7 +2495,7 @@ pub(super) fn test_engine_state() -> Arc<NativeEngineState> {
         engine: native_artifact_contract()
             .create_engine(&[])
             .expect("test engine"),
-        admission: BindingEngineAdmission::new(BindingEngineAdmissionMode::Concurrent),
+        admission: BindingEngineAdmission::for_host_callback(false),
     })
 }
 

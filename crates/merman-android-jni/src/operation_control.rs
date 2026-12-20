@@ -1,8 +1,7 @@
 use merman_bindings_core::transport_handles::{
-    OperationControlHandleError, OperationControlRegistry,
+    OperationControlHandleError, OperationControlRegistry, operation_control_from_timeout_ms,
 };
 use merman_bindings_core::{BindingError, OperationControl};
-use std::time::Duration;
 
 pub(crate) struct JniOperationControlRegistry(OperationControlRegistry);
 
@@ -12,11 +11,7 @@ impl JniOperationControlRegistry {
     }
 
     pub(crate) fn issue(&mut self, timeout_ms: Option<u64>) -> Result<u64, BindingError> {
-        let control = OperationControl::new();
-        let control = match timeout_ms {
-            Some(timeout_ms) => control.with_deadline(Duration::from_millis(timeout_ms)),
-            None => control,
-        };
+        let control = operation_control_from_timeout_ms(timeout_ms);
         self.0.try_insert(control).map_err(|_| {
             BindingError::internal("Android operation-control token space is exhausted")
         })

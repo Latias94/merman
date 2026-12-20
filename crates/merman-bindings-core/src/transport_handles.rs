@@ -75,6 +75,17 @@ impl<T> HandleRegistry<T> {
 
 pub type OperationControlRegistry = HandleRegistry<OperationControl>;
 
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[doc(hidden)]
+#[must_use]
+pub fn operation_control_from_timeout_ms(timeout_ms: Option<u64>) -> OperationControl {
+    let control = OperationControl::new();
+    if let Some(timeout_ms) = timeout_ms {
+        control.set_deadline(std::time::Duration::from_millis(timeout_ms));
+    }
+    control
+}
+
 /// Why an operation control is unavailable for acquisition or retirement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationControlHandleError {

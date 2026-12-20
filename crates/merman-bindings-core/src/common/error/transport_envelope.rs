@@ -125,6 +125,15 @@ pub fn binding_error_js_details_json(
         .transpose()
 }
 
+impl BindingError {
+    #[doc(hidden)]
+    pub fn js_details_json_string(&self) -> Result<Option<String>, serde_json::Error> {
+        binding_error_js_details_json(self)?
+            .map(|details| serde_json::to_string(&details))
+            .transpose()
+    }
+}
+
 fn project_details<R>(
     error: &BindingError,
     resource: impl FnOnce(BindingResourceErrorDetails) -> R,
