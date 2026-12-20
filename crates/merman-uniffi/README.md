@@ -88,9 +88,11 @@ API 5 replaced the API 4 `transport_api_version()` probe with
 `binding_api_version_v5()` for its capability and structured-error record changes. API 6 replaces
 that probe with `binding_api_version_v6()`, API 7 replaced it with
 `binding_api_version_v7()` for ASCII selection fields, and API 8 replaces it with
-`binding_api_version_v8()` for nullable primary geometry and presentation evidence. UniFFI 0.32 method checksums include a record's type name
+`binding_api_version_v8()` for nullable primary geometry and presentation evidence. UniFFI method checksums include a record's type name
 but not its fields, so each symbol change forces stale generated bindings to fail before
-decoding changed record layouts.
+decoding changed record layouts. Upgrading UniFFI from `0.32` to `0.33.0` also advances the
+underlying UniFFI scaffolding contract from `30` to `33` while keeping Merman's binding API at `8`,
+so generated wrappers and native libraries must still be upgraded together from the same revision.
 
 Call `Merman.runtime_catalog_json()` to inspect the atomic runtime catalog before constructing reusable engines. It contains flat schema `1`, including the loaded transport API and package identity, supported options and binding-payload schema IDs, named metadata IDs, sorted transport-callable capability/output/operation/system-adapter IDs, constructor services, text-measurement providers, registry facts, and the resource descriptor with per-limit operation applicability. The native clock, time-zone, and random adapters appear only as a complete selectable set, and timing instrumentation is never exposed through binding JSON. Validate local relations and tolerate newly added stable IDs; do not maintain a second language-specific copy of Merman's global vocabulary. This is the authoritative source for profile values. Every artifact reports the shared resource descriptor because source limits apply before an output backend is selected.
 

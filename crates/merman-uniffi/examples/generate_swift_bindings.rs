@@ -93,6 +93,7 @@ fn generate(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
         format: false,
         crate_filter: Some("merman_uniffi".to_string()),
         metadata_no_deps: false,
+        ..Default::default()
     })?;
 
     apply_swift_5_9_compatibility(&args.output_dir.join("Merman.swift"))?;
@@ -129,6 +130,14 @@ fn apply_swift_5_9_compatibility(path: &Path) -> Result<(), Box<dyn std::error::
 }
 
 fn swift_5_9_compatible_source(source: &str) -> Result<String, String> {
+    // The synchronous callback passes makeCall to a nonescaping, non-Sendable
+    // parameter. Keep the RustBuffer capture local, as in the API 8 wrapper.
+    const GENERATED_CALL: &str = r#"            nonisolated(unsafe) let request = request
+
+            let makeCall: @Sendable () throws -> MermanTextMeasureResult? = {
+                () throws -> MermanTextMeasureResult? in"#;
+    const COMPATIBLE_CALL: &str = r#"            let makeCall = {
+                () throws -> MermanTextMeasureResult? in"#;
     const GENERATED_BLOCK: &str = r#"    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
     // This is safe because the pointee is initialized once during static init
     // and never mutated by either side of the FFI.  Its fields are C function pointers.
@@ -159,15 +168,36 @@ fn swift_5_9_compatible_source(source: &str) -> Result<String, String> {
         vtableStorage.pointer
     }"#;
 
-    let generated_count = source.matches(GENERATED_BLOCK).count();
-    let compatible_count = source.matches(COMPATIBLE_BLOCK).count();
-    match (generated_count, compatible_count) {
-        (1, 0) => Ok(source.replacen(GENERATED_BLOCK, COMPATIBLE_BLOCK, 1)),
-        (0, 1) => Ok(source.to_string()),
-        _ => Err(format!(
-            "expected exactly one generated or compatible callback vtable block, found generated={generated_count} compatible={compatible_count}"
-        )),
+    let mut compatible = source.to_string();
+    for (name, original, replacement) in [
+        ("callback vtable", GENERATED_BLOCK, COMPATIBLE_BLOCK),
+        ("measurement callback", GENERATED_CALL, COMPATIBLE_CALL),
+    ] {
+        match (
+            source.matches(original).count(),
+            source.matches(replacement).count(),
+        ) {
+            (1, 0) => compatible = compatible.replacen(original, replacement, 1),
+            (0, 1) => {}
+            _ => {
+                return Err(format!(
+                    "expected exactly one generated or compatible {name} block"
+                ));
+            }
+        }
     }
+    if compatible
+        .lines()
+        .any(|line| line.trim_start().starts_with("nonisolated(unsafe)"))
+    {
+        return Err("unexpected nonisolated(unsafe) declaration".into());
+    }
+
+    // Retain the API 8 function types for UniFFI's public lowering helpers.
+    Ok(compatible.replace(
+        "@Sendable public func FfiConverterTypeMerman",
+        "public func FfiConverterTypeMerman",
+    ))
 }
 
 fn normalize_generated_text(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -189,6 +219,11 @@ mod tests {
     use super::{swift_5_9_compatible_source, workspace_root};
 
     const GENERATED: &str = r#"before
+            nonisolated(unsafe) let request = request
+
+            let makeCall: @Sendable () throws -> MermanTextMeasureResult? = {
+                () throws -> MermanTextMeasureResult? in
+            }
     // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
     // This is safe because the pointee is initialized once during static init
     // and never mutated by either side of the FFI.  Its fields are C function pointers.
@@ -197,6 +232,7 @@ mod tests {
         ptr.initialize(to: vtable)
         return UnsafePointer(ptr)
     }()
+@Sendable public func FfiConverterTypeMerman_lower(_ value: Merman) -> UInt64 {
 after"#;
 
     #[test]
@@ -205,6 +241,9 @@ after"#;
 
         assert!(compatible.contains("private final class VTableStorage: @unchecked Sendable"));
         assert!(!compatible.contains("nonisolated(unsafe) static let vtablePtr"));
+        assert!(!compatible.contains("nonisolated(unsafe) let request"));
+        assert!(compatible.contains("let makeCall = {"));
+        assert!(compatible.contains("\npublic func FfiConverterTypeMerman_lower("));
     }
 
     #[test]
@@ -216,6 +255,16 @@ after"#;
             compatible
         );
         assert!(swift_5_9_compatible_source("unrelated output").is_err());
+        assert!(
+            swift_5_9_compatible_source(&GENERATED.replace("let request", "let other")).is_err()
+        );
+        assert!(swift_5_9_compatible_source(&format!("{GENERATED}\n{GENERATED}")).is_err());
+        assert!(
+            swift_5_9_compatible_source(&format!(
+                "{GENERATED}\n    nonisolated(unsafe) let other = other"
+            ))
+            .is_err()
+        );
     }
 
     #[test]
@@ -225,6 +274,7 @@ after"#;
         )
         .expect("read checked-in Swift binding");
 
+        assert!(generated.contains("let bindings_contract_version = 33"));
         assert!(generated.contains("MermanOperationRequestV4"));
         assert!(generated.contains("bindingApiVersionV8"));
         assert!(!generated.contains("bindingApiVersionV7"));
@@ -249,10 +299,9 @@ after"#;
             2
         );
         assert!(!generated.contains("Swift.Error, Equatable, Hashable, Foundation.LocalizedError"));
-        assert!(
-            generated
-                .contains("uniffi_merman_uniffi_checksum_method_merman_binding_api_version_v8()")
-        );
+        assert!(generated.contains(
+            "uniffi_merman_uniffi_checksum_method_merman_binding_api_version_v8() != 1098"
+        ));
         assert!(
             !generated
                 .contains("uniffi_merman_uniffi_checksum_method_merman_binding_api_version_v7()")
@@ -266,11 +315,11 @@ after"#;
                 .contains("uniffi_merman_uniffi_checksum_method_merman_transport_api_version()")
         );
         assert!(
-            generated.contains("uniffi_merman_uniffi_checksum_method_merman_execute() != 18404")
+            generated.contains("uniffi_merman_uniffi_checksum_method_merman_execute() != 26942")
         );
         assert!(
             generated
-                .contains("uniffi_merman_uniffi_checksum_method_mermanengine_execute() != 12806")
+                .contains("uniffi_merman_uniffi_checksum_method_mermanengine_execute() != 12988")
         );
         assert!(
             !generated.contains("uniffi_merman_uniffi_checksum_method_merman_execute() != 6359")

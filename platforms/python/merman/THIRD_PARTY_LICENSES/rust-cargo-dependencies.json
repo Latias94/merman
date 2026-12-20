@@ -118,7 +118,7 @@
     "version": "0.9.3",
     "command_profile": "artifact-profile-target-union",
     "offline": true,
-    "third_party_cargo_lock_sha256": "36c8f859a5979a9dcc6bf8f52c41168362864f01ea845fc880a5e6eb444ed716",
+    "third_party_cargo_lock_sha256": "61a090b8a6ee3a38dfba2d68bbf302653426e49e8675ee35fc61a1021bf7c204",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4",
     "artifact_bundle_sha256": "7edb16f7a7867f4c2fea4ad043b6c52d17eff6a057871afedf3c2923a5859700"
   },
@@ -126,37 +126,37 @@
     {
       "artifact_profile_id": "python-uniffi-native",
       "target": "aarch64-apple-darwin",
-      "package_count": 167,
-      "packages_sha256": "bb242083746d2c38594bf45246b8d0480d3aa9c057ccf8f8b3dcec5a45982fa6"
+      "package_count": 168,
+      "packages_sha256": "0fe254fd61986564210551fea95a489010fe3ef97b6a23acdcca306e7f259987"
     },
     {
       "artifact_profile_id": "python-uniffi-native",
       "target": "aarch64-unknown-linux-gnu",
-      "package_count": 168,
-      "packages_sha256": "639a01e9c3e3786377eea1fccaea870860b4caf05743295148008157707510fc"
+      "package_count": 169,
+      "packages_sha256": "66b7a03a8476165fac0d79cf85496d3c16c321122b36f16a8980357025dc0665"
     },
     {
       "artifact_profile_id": "python-uniffi-native",
       "target": "x86_64-apple-darwin",
-      "package_count": 167,
-      "packages_sha256": "bb242083746d2c38594bf45246b8d0480d3aa9c057ccf8f8b3dcec5a45982fa6"
+      "package_count": 168,
+      "packages_sha256": "0fe254fd61986564210551fea95a489010fe3ef97b6a23acdcca306e7f259987"
     },
     {
       "artifact_profile_id": "python-uniffi-native",
       "target": "x86_64-pc-windows-msvc",
-      "package_count": 166,
-      "packages_sha256": "5a760d7fe9c571eff4cdfa94d1d5a4102e56d0b8519dd59364c59250837c84d8"
+      "package_count": 167,
+      "packages_sha256": "53fcf87993d0a2435cec6af6503fc2f93cafe334ac3d92fccf946d30202ff52e"
     },
     {
       "artifact_profile_id": "python-uniffi-native",
       "target": "x86_64-unknown-linux-gnu",
-      "package_count": 168,
-      "packages_sha256": "639a01e9c3e3786377eea1fccaea870860b4caf05743295148008157707510fc"
+      "package_count": 169,
+      "packages_sha256": "66b7a03a8476165fac0d79cf85496d3c16c321122b36f16a8980357025dc0665"
     }
   ],
   "dependency_closure": {
-    "package_count": 171,
-    "packages_sha256": "3144410d808ac1cc8a8a564b156f602b0b7deeed92824a63ade08c073e16660a"
+    "package_count": 172,
+    "packages_sha256": "82566d809f9aea7e2900cf139d671ca7a1f690aaed0b691aeb46123d2fd7961d"
   },
   "licenses": [
     {
@@ -214,6 +214,16 @@
             "David Tolnay <dtolnay@gmail.com>"
           ],
           "repository": "https://github.com/dtolnay/anyhow"
+        },
+        {
+          "name": "async-trait",
+          "version": "0.1.92",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "license_expression": "MIT OR Apache-2.0",
+          "authors": [
+            "David Tolnay <dtolnay@gmail.com>"
+          ],
+          "repository": "https://github.com/dtolnay/async-trait"
         },
         {
           "name": "dtoa",
@@ -1872,7 +1882,7 @@
       "packages": [
         {
           "name": "uniffi",
-          "version": "0.32.2",
+          "version": "0.33.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MPL-2.0",
           "authors": [],
@@ -1880,7 +1890,7 @@
         },
         {
           "name": "uniffi_core",
-          "version": "0.32.2",
+          "version": "0.33.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MPL-2.0",
           "authors": [],
@@ -1888,7 +1898,7 @@
         },
         {
           "name": "uniffi_internal_macros",
-          "version": "0.32.2",
+          "version": "0.33.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MPL-2.0",
           "authors": [],
@@ -1896,7 +1906,7 @@
         },
         {
           "name": "uniffi_macros",
-          "version": "0.32.2",
+          "version": "0.33.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MPL-2.0",
           "authors": [],
@@ -1904,7 +1914,7 @@
         },
         {
           "name": "uniffi_meta",
-          "version": "0.32.2",
+          "version": "0.33.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MPL-2.0",
           "authors": [],
@@ -1912,7 +1922,7 @@
         },
         {
           "name": "uniffi_pipeline",
-          "version": "0.32.2",
+          "version": "0.33.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MPL-2.0",
           "authors": [],
