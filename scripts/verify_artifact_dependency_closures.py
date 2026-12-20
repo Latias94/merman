@@ -51,6 +51,7 @@ NATIVE_BINDING_FORBIDDEN_PACKAGES = (
     "reqwest",
     "tokio",
     "uniffi_bindgen",
+    "uniffi_parse_rs",
 )
 TREE_SITTER_FORBIDDEN_PACKAGES = (
     "tree-sitter",

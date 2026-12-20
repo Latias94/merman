@@ -151,7 +151,7 @@ js-sys = "0.3.107"
 thiserror = "2.0.21"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
-uniffi = { version = "0.32.2", default-features = false }
+uniffi = { version = "0.33.0", default-features = false }
 futures = { version = "0.3.34", default-features = false }
 hashbrown = { version = "0.17.1", default-features = false, features = ["equivalent"] }
 hickory-resolver = { version = "0.26.3", default-features = false, features = ["tokio", "system-config"] }

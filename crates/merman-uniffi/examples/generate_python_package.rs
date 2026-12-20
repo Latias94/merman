@@ -117,6 +117,7 @@ fn generate(args: Args) -> Result<(), Box<dyn std::error::Error>> {
         format: false,
         crate_filter: Some("merman_uniffi".to_string()),
         metadata_no_deps: false,
+        ..Default::default()
     })?;
 
     // Publish only the guarded module so a template change cannot leave unchecked bindings.
@@ -158,17 +159,21 @@ fn generate(args: Args) -> Result<(), Box<dyn std::error::Error>> {
 
 fn python_source_with_api_checksum_guard(source: &str) -> Result<String, &'static str> {
     const CHECKSUM_CALL: &str = "_uniffi_check_api_checksums(_UniffiLib)";
-    const DISABLED_CALL: &str = "# _uniffi_check_api_checksums(_UniffiLib)";
+    const CONTRACT_CALL: &str = "_uniffi_check_contract_api_version(_UniffiLib)";
     const CALLBACK_SYMBOL_PREFIX: &str = "uniffi_merman_uniffi_fn_init_callback_vtable_";
 
-    // UniFFI 0.32.2 leaves this call commented at the end of the ctypes declarations.
+    // UniFFI 0.33 enables the call that 0.32 left commented out.
     let (before, after) = source
-        .split_once(DISABLED_CALL)
-        .filter(|(before, after)| {
-            before.ends_with("\n_uniffi_check_contract_api_version(_UniffiLib)\n")
-                && after.starts_with('\n')
-        })
-        .ok_or("expected one disabled API checksum call immediately after the contract check")?;
+        .split_once(CHECKSUM_CALL)
+        .ok_or("missing API checksum call")?;
+    let before = before.strip_suffix("# ").unwrap_or(before);
+    if source.matches(CONTRACT_CALL).count() != 1
+        || before.lines().next_back() != Some(CONTRACT_CALL)
+        || !before.ends_with('\n')
+        || !after.starts_with('\n')
+    {
+        return Err("expected one API checksum call immediately after the contract check");
+    }
     if source.matches("_uniffi_check_api_checksums").count() != 2
         || !before.contains(
             "\ndef _uniffi_check_api_checksums(lib):\n    if lib.uniffi_merman_uniffi_checksum_",
@@ -177,6 +182,14 @@ fn python_source_with_api_checksum_guard(source: &str) -> Result<String, &'stati
         return Err(
             "expected a generated API checksum checker with native probes and one call site",
         );
+    }
+
+    let is_declaration = |line: &str| {
+        line.starts_with("_UniffiLib.")
+            && (line.contains(".argtypes = ") || line.contains(".restype = "))
+    };
+    if !before.lines().any(is_declaration) || after.lines().any(is_declaration) {
+        return Err("expected ctypes declarations before the contract check");
     }
 
     fn after_symbol(tail: &str) -> &str {
@@ -381,12 +394,16 @@ class _UniffiTraitImplMermanTextMeasurerImpl:
                 "_uniffi_check_api_checksums(_UniffiLib)",
             ),
         );
+        assert_eq!(
+            python_source_with_api_checksum_guard(&guarded).unwrap(),
+            guarded
+        );
     }
 
     #[test]
     fn python_generator_rejects_unexpected_api_checksum_or_callback_shapes() {
         let disabled_call = "# _uniffi_check_api_checksums(_UniffiLib)";
-        let active_call = "_uniffi_check_api_checksums(_UniffiLib)";
+        let contract_call = "_uniffi_check_contract_api_version(_UniffiLib)";
         let callback = "_UniffiLib.uniffi_merman_uniffi_fn_init_callback_vtable_mermantextmeasurer(ctypes.byref(_uniffi_vtable))";
 
         for (case, source) in [
@@ -404,8 +421,13 @@ class _UniffiTraitImplMermanTextMeasurerImpl:
                     .replace(disabled_call, &format!("{disabled_call}\n{disabled_call}")),
             ),
             (
-                "already active call",
-                UNIFFI_PYTHON_SOURCE.replace(disabled_call, active_call),
+                "duplicate contract check",
+                UNIFFI_PYTHON_SOURCE
+                    .replace(contract_call, &format!("{contract_call}\n{contract_call}")),
+            ),
+            (
+                "late ctypes declaration",
+                format!("{UNIFFI_PYTHON_SOURCE}\n_UniffiLib.sample.restype = None\n"),
             ),
             (
                 "extra active call",
