@@ -205,11 +205,16 @@ The installed-product comparison times the strings returned by `renderSvg()` by 
 lanes. The concurrency lane uses `renderSvg()` in both modes. The worker prepares fixed SVG options
 before timing and hashes the returned string afterward.
 
-The N-API build uses the root workspace's `native-sdk` profile. Node-WASM uses the workspace
-`wasm-size` profile. Both default builds select
-`all-diagrams,layout-cytoscape,layout-dagre,layout-elk,layout-shoal,math,svg`
-and their own transport with Cargo defaults disabled. The build receipt records the selected
-Cargo profile, features, and the digest of the root `Cargo.lock`.
+The N-API build uses the workspace's `node-release` profile. It inherits `native-sdk`'s
+optimization level 3, ThinLTO, one codegen unit, and panic unwinding for the `MERMAN_PANIC`
+error boundary. Cargo strips symbols before the runtime probe and SHA-256 receipt generation.
+The package verifier checks the raw addon and packed npm tarball against the
+[per-target size budgets](../../docs/release/NODE_SIZE_BUDGETS.json).
+
+Node-WASM uses the workspace's `wasm-size` profile. Both default builds select
+`all-diagrams,draw-list,layout-cytoscape,layout-dagre,layout-elk,layout-shoal,math,parity-svg,rough-svg,svg`
+and their own transport (`transport-napi` or `transport-wasm`) with Cargo defaults disabled.
+The build receipt records the selected Cargo profile, features, and the digest of the root `Cargo.lock`.
 On Windows x64 MSVC, `transport-napi` selects mimalloc for Rust allocations in the addon.
 
 Building the Node-WASM candidate requires `wasm-pack 0.15.1` and Binaryen `version_133`.

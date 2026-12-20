@@ -15,6 +15,7 @@ import {
   assembleNativePackages,
   assembleWasmPackage,
 } from "../scripts/assemble-packages.mjs";
+import { validateNativeSizeBudgets, verifyNativePackageSize } from "../scripts/verify-packages.mjs";
 import {
   assertSuccessfulNpmSpawn,
   npmPackRecord,
@@ -216,10 +217,43 @@ test("candidate recipes pin the approved napi baseline and an explicit Node WASM
   });
   assert.equal(recipes.candidates["node-wasm"].wasm_pack_target, "nodejs");
   assert.equal(recipes.candidates["node-wasm"].profile, "wasm-size");
-  assert.equal(recipes.candidates.napi.profile, "native-sdk");
+  assert.equal(recipes.candidates.napi.profile, "node-release");
   assert.equal(recipes.candidates["node-wasm"].browser_package_reuse, false);
   assert.equal(recipes.candidates.napi.postinstall_download, false);
   assert.equal(recipes.candidates.napi.aggregate_all_targets, false);
+});
+
+test("package verification rejects --packed-root without a directory path", () => {
+  const verify = path.join(nodeRoot, "scripts", "verify-packages.mjs");
+  for (const args of [[], [""], ["   "], ["--local-shoal"]]) {
+    const result = spawnSync(process.execPath, [verify, "--packed-root", ...args], { encoding: "utf8" });
+    assert.equal(result.status, 1, result.error?.message ?? JSON.stringify(args));
+    assert.match(result.stderr, /--packed-root requires a non-empty directory path/);
+  }
+});
+
+test("native size budgets cover every target and independently cap the addon and tarball", async () => {
+  const { targets } = JSON.parse(await readFile(path.join(nodeRoot, "package-surfaces.json"), "utf8"));
+  const budgets = JSON.parse(
+    await readFile(path.resolve(nodeRoot, "../../docs/release/NODE_SIZE_BUDGETS.json"), "utf8"),
+  );
+  validateNativeSizeBudgets(targets, budgets);
+  for (const target of targets) {
+    const { max_raw_bytes: raw, max_packed_bytes: packed } = budgets.targets[target.target];
+    const check = (size, binary) => verifyNativePackageSize(target, {
+      size,
+      files: [{ path: "README.md", size: 100 }, { path: "package/merman.node", size: binary }],
+    });
+    assert.equal(check(packed, raw), raw);
+    assert.throws(() => check(packed, raw + 1), /raw size.*exceeds/);
+    assert.throws(() => check(packed + 1, raw), /packed size.*exceeds/);
+    assert.throws(() => check(packed, undefined), /invalid.*raw size/);
+    assert.throws(() => check(undefined, raw), /invalid.*packed size/);
+  }
+  budgets.targets[targets[0].target].max_raw_bytes = 0;
+  assert.throws(() => validateNativeSizeBudgets(targets, budgets), /max_raw_bytes/);
+  delete budgets.targets[targets[0].target];
+  assert.throws(() => validateNativeSizeBudgets(targets, budgets), /cover exactly/);
 });
 
 test("assembled native packages pass real npm pack ownership inspection", async () => {
@@ -242,6 +276,8 @@ test("assembled native packages pass real npm pack ownership inspection", async 
 
     const rootPack = npmPackDryRun(path.join(output, "node"));
     const targetPack = npmPackDryRun(path.join(output, "darwin-arm64"));
+    const target = descriptor.targets.find((item) => item.target === "darwin-arm64");
+    assert.equal(verifyNativePackageSize(target, targetPack), Buffer.byteLength("synthetic native candidate"));
     verifyPackedFileOwnership({
       packageName: "@mermanjs/node",
       role: "loader",

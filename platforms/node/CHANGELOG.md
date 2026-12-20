@@ -2,6 +2,12 @@
 
 All notable changes to the `@mermanjs/node` package group will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- Native addon builds use the dedicated `node-release` Cargo profile with `strip = "symbols"` to reduce symbol overhead in Unix `.node` files. The addon retains all features, the JavaScript API, runtime performance, and panic unwinding for `MERMAN_PANIC`.
+
 ## [0.13.1] - 2026-12-19
 
 ### Added

@@ -33,7 +33,7 @@
       "output": "platforms/node/artifacts/node-wasm"
     },
     "napi": {
-      "profile": "native-sdk",
+      "profile": "node-release",
       "transport_feature": "transport-napi",
       "versions": {
         "napi": "3.16.1",

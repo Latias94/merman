@@ -258,6 +258,13 @@ debug-assertions = false
 overflow-checks = false
 rpath = false
 
+[profile.node-release]
+inherits = "native-sdk"
+strip = "symbols"
+
+[profile.node-release.build-override]
+strip = "none"
+
 [profile.native-distribution]
 inherits = "release"
 opt-level = "s"

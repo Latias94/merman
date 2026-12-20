@@ -82,8 +82,8 @@ test("candidate builds project diagram selection, capabilities, and one transpor
     );
     assert.equal(invocation.args.join(" ").includes("rust-static-svg"), false);
     if (item.candidate === "napi") {
-      assert.equal(recipe.cargoProfile, "native-sdk");
-      assert.equal(invocation.args[invocation.args.indexOf("--profile") + 1], "native-sdk");
+      assert.equal(recipe.cargoProfile, "node-release");
+      assert.equal(invocation.args[invocation.args.indexOf("--profile") + 1], "node-release");
       assert.equal(invocation.args[invocation.args.indexOf("--package") + 1], "merman-node-candidate");
       assert.equal(invocation.args.includes("--release"), false);
     } else {
@@ -260,13 +260,18 @@ test("merman-node forwards every candidate capability leaf without a private agg
 });
 
 test("workspace dependency evidence follows the selected tree and rejects transport or Shoal drift", () => {
+  const forbiddenNative = [
+    "merman-export", "fonttide", "merman-analysis", "merman-ascii",
+    "merman-ascii-core", "merman-ascii-graph", "merman-ascii-sequence", "merman-ascii-structured",
+    "merman-resvg", "merman-usvg", "merman-krilla", "tokio", "wasm-bindgen",
+  ];
   const metadata = metadataWithPackages([
     ["root", "merman-node-candidate"],
     ["bindings", "merman-bindings-core"],
     ["napi", "napi"],
     ["napi-build", "napi-build"],
     ["napi-derive", "napi-derive"],
-    ["wasm-bindgen", "wasm-bindgen"],
+    ...forbiddenNative.map((name) => [name, name]),
     ["shoal", "merman-layout-shoal"],
     ["unrelated", "merman-cli"],
   ]);
@@ -295,6 +300,9 @@ test("workspace dependency evidence follows the selected tree and rejects transp
     assert.throws(() => closure(local, ...withoutShoal), /merman-layout-shoal/);
   }
   assert.throws(() => closure(wasm, ...wasmTree, "napi-build"), /napi-build.*wasm/i);
+  for (const name of forbiddenNative) {
+    assert.throws(() => closure(napi, ...napiTree, name), new RegExp(`${name}.*napi dependency closure`));
+  }
   assert.throws(() => closure(napi, "root", "bindings", "napi", "napi-derive", "shoal"), /napi-build.*napi/i);
   assert.throws(() => closure(napi, "unrelated", ...napiTree), /tree must start at merman-node-candidate/i);
 });

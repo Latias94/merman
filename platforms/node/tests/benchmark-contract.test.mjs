@@ -1123,7 +1123,7 @@ test("a build receipt is bound to the exact measured artifact", (context) => {
       rust_target: "aarch64-apple-darwin",
       wasm_pack_target: null,
       glibc_floor: null,
-      cargo_profile: "native-sdk",
+      cargo_profile: "node-release",
       default_features: false,
       capability_recipe: CAPABILITY_RECIPE.capability_recipe,
       diagram_families: DIAGRAM_FAMILIES,
@@ -1270,9 +1270,14 @@ test("a build receipt is bound to the exact measured artifact", (context) => {
   assert.throws(() => readReceipt(), /Cargo lock digest.*current lockfile/i);
 
   const wrongProfile = structuredClone(receipt);
-  wrongProfile.config.cargo_profile = "release";
+  wrongProfile.config.cargo_profile = "native-sdk";
   writeFileSync(path.join(root, "build-receipt.json"), JSON.stringify(wrongProfile));
   assert.throws(() => readReceipt(), /Cargo profile.*canonical Node recipe/i);
+  const leaked = structuredClone(receipt);
+  leaked.dependency_closure.packages.push({ name: "tokio", version: "1.0.0", source: "registry+test" });
+  leaked.dependency_closure.digest = digestJson(leaked.dependency_closure.packages);
+  writeFileSync(path.join(root, "build-receipt.json"), JSON.stringify(leaked));
+  assert.throws(() => readReceipt(), /tokio.*napi dependency closure/);
   writeFileSync(path.join(root, "build-receipt.json"), JSON.stringify(receipt));
 
   for (const localLayout of ["shoal", "grid", "layered"]) {

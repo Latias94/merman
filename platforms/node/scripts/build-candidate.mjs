@@ -1111,6 +1111,25 @@ export function validateCandidateDependencyPackages(packages, { candidate, local
     return;
   }
   if (candidate === "napi") {
+    for (const forbidden of [
+      "merman-export",
+      "fonttide",
+      "merman-analysis",
+      "merman-ascii",
+      "merman-ascii-core",
+      "merman-ascii-graph",
+      "merman-ascii-sequence",
+      "merman-ascii-structured",
+      "merman-resvg",
+      "merman-usvg",
+      "merman-krilla",
+      "tokio",
+      "wasm-bindgen",
+    ]) {
+      if (names.has(forbidden)) {
+        throw new Error(`${forbidden} leaked into the napi dependency closure.`);
+      }
+    }
     for (const required of ["napi", "napi-build", "napi-derive"]) {
       if (!names.has(required)) {
         throw new Error(`${required} is missing from the napi dependency closure.`);
@@ -1160,7 +1179,7 @@ function assertDescriptor() {
     descriptor.cargo.default_features !== false ||
     stableJson(descriptor.cargo.features) !== stableJson(["all-diagrams"]) ||
     descriptor.cargo.manifest !== "crates/merman-node/Cargo.toml" ||
-    descriptor.candidates?.napi?.profile !== "native-sdk" ||
+    descriptor.candidates?.napi?.profile !== "node-release" ||
     descriptor.candidates?.["node-wasm"]?.profile !== "wasm-size" ||
     descriptor.capability_recipe?.descriptor !== "capabilities/feature-surface-v1.json" ||
     descriptor.capability_recipe?.target !== "native" ||

@@ -20,8 +20,9 @@ obligations. Expert source builds retain
 additive feature selection; `math` is advertised only when this crate selects it. Neither
 transport accepts a JavaScript text-measurement callback.
 
-`platforms/node/scripts/build-candidate.mjs` builds N-API with the `native-sdk` profile and
-Node-WASM with the `wasm-size` profile. It selects an explicit transport and verifies the root
+`platforms/node/scripts/build-candidate.mjs` follows the
+[candidate recipes](../../platforms/node/candidate-builds.json) to build N-API with the
+`node-release` profile and Node-WASM with `wasm-size`. It selects an explicit transport and verifies the root
 `Cargo.lock` against that transport's target-specific dependency tree. A workspace build with no
 transport features exports no Node transport.
 

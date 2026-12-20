@@ -87,6 +87,18 @@ class NameStatusParserTests(unittest.TestCase):
 
 
 class PlannerTests(unittest.TestCase):
+    def test_node_size_budget_changes_select_node_contracts(self) -> None:
+        plan = plan_changes(
+            parse_name_status_z(b"M\0docs/release/NODE_SIZE_BUDGETS.json\0"),
+            base="a" * 40,
+            head="b" * 40,
+        )
+        self.assertFalse(plan["fallback"])
+        self.assertEqual(
+            {name for name, enabled in plan["owners"].items() if enabled},
+            {"hygiene", "node"},
+        )
+
     def test_typst_size_budget_changes_select_only_their_publishing_owner(self) -> None:
         plan = plan_changes(
             parse_name_status_z(b"M\0docs/release/WASM_SIZE_BUDGETS.json\0"),
