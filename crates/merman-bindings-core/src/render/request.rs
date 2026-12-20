@@ -541,13 +541,36 @@ impl RenderRequestPlan {
     }
 
     #[cfg(feature = "draw-list")]
+    fn draw_list_request(&self) -> Result<merman::DrawListRequest, BindingError> {
+        Ok(merman::DrawListRequest::from(self.svg_request()?)
+            .with_expand_markers(self.expand_draw_list_markers))
+    }
+
+    #[cfg(feature = "draw-list")]
+    pub(super) fn draw_list_binary(
+        &self,
+        input: RenderInput<'_>,
+        control: OperationControl,
+    ) -> Result<Vec<u8>, BindingError> {
+        let request = self.draw_list_request()?;
+        match input {
+            RenderInput::Source(source) => self
+                .renderer_for(self.layout_backend)
+                .render_draw_list_binary_with(source, request, control),
+            RenderInput::Prepared(prepared) => self
+                .renderer
+                .render_prepared_draw_list_binary(prepared, request, control),
+        }
+        .map_err(|error| self.classify_failure(error, input, self.layout_backend, false))
+    }
+
+    #[cfg(feature = "draw-list")]
     pub(super) fn draw_list_json(
         &self,
         input: RenderInput<'_>,
         control: OperationControl,
     ) -> Result<Vec<u8>, BindingError> {
-        let request = merman::DrawListRequest::from(self.svg_request()?)
-            .with_expand_markers(self.expand_draw_list_markers);
+        let request = self.draw_list_request()?;
         let RenderOutput::DrawListJson(json) =
             self.render_input(input, merman::RenderTarget::DrawListJson(request), control)?
         else {

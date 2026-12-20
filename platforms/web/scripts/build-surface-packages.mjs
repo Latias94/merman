@@ -99,7 +99,11 @@ export function packageEntrySource(descriptor) {
     "",
     "export type MermanWasmModule = Required<Pick<SharedMermanWasmModule,",
     ...descriptor.wasmExportNames.map((name) => `  | ${JSON.stringify(name)}`),
-    ">>;",
+    ...(descriptor.optionalWasmExportNames.length ? [
+      ">> & Pick<SharedMermanWasmModule,",
+      ...descriptor.optionalWasmExportNames.map((name) => `  | ${JSON.stringify(name)}`),
+      ">;",
+    ] : [">>;"]),
     "export type MermanWasmLoader = SharedMermanWasmLoader<MermanWasmModule>;",
     "export type MermanInitOptions = SharedMermanInitOptions<MermanWasmModule>;",
     "export type MermanInitInput = SharedMermanInitInput<MermanWasmModule>;",

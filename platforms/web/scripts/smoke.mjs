@@ -87,6 +87,12 @@ const cytoscapeLayoutDiagramTypes = new Set(["architecture", "mindmap"]);
 
 assert.equal(typeof exportedWasmModule.default, "function");
 assertSurfaceExports(packageApi, surfaceContract);
+for (const name of ["drawListBinary", "drawListBinaryWithTextMeasurer"]) {
+  const expected = surfaceContract.render ? "function" : "undefined";
+  assert.equal(typeof exportedWasmModule[name], expected);
+  assert.equal(typeof exportedWasmModule.RenderSession?.prototype[name], expected);
+  assert.equal(typeof exportedWasmModule.PreparedSource?.prototype[name], expected);
+}
 const wasmBinary = await readFile(path.join(browserPackageRoot, "artifacts", "wasm", "merman_wasm_bg.wasm"));
 let customLoaderCalled = false;
 const initializeBrowserPackage = () =>
@@ -407,7 +413,7 @@ for (const operationId of ["export-theme-preset", "resolve-theme"]) {
   assert.equal(capabilities.operation_ids.includes(operationId), hasCapability("svg"), operationId);
 }
 if (hasCapability("svg")) {
-  await preparedSourceSmoke(api, exportedWasmModule, hostTextMeasurementResult);
+  await preparedSourceSmoke(packageApi, exportedWasmModule, hostTextMeasurementResult);
   const adaptiveSource = "kanban\n  todo[Todo]\n    a[First]\n  doing[Doing]\n    b[Second]\n  done[Done]\n    c[Third]";
   assert.deepEqual(api.svgPlanJson(adaptiveSource).supported_layout_adaptation_ids, ["none", "fit-width"]);
   const adaptive = api.prepareSource(adaptiveSource);

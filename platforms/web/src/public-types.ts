@@ -448,9 +448,9 @@ type DrawListOptionFields =
       draw_list?: never;
     };
 
-/** Binding options accepted by `drawListJson()` for DrawList v1 JSON output. */
+/** Binding options for DrawList v1 JSON and binary output. */
 export type DrawListBindingOptions = SvgBindingOptions & DrawListOptionFields;
-/** Binding options accepted by `drawListJsonWithTextMeasurer()`. */
+/** Binding options for DrawList output with a host text measurer. */
 export type HostTextMeasurerDrawListBindingOptions = HostTextMeasurerSvgBindingOptions & DrawListOptionFields;
 
 /** Already loaded Iconify JSON; acquisition and credentials belong to the host. */
@@ -470,12 +470,14 @@ export interface BrowserRenderSession {
   layoutJson(source: string, options?: SvgBindingOptions | string): string;
   /** Emits DrawList v1 JSON for admitted compact diagrams (`flowchart`, `sequence`, `class`, `state`, `er`). */
   drawListJson(source: string, options?: DrawListBindingOptions | string): string;
+  drawListBinary(source: string, options?: DrawListBindingOptions | string): Uint8Array;
   edgeGeometryJson(source: string, options?: SvgBindingOptions | string): string;
   renderSvgWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): string;
   renderSvgResultWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): SvgRenderResult;
   layoutJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): string;
   /** Emits DrawList v1 JSON using a host text-measurement callback. */
   drawListJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerDrawListBindingOptions | string): string;
+  drawListBinaryWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerDrawListBindingOptions | string): Uint8Array;
   edgeGeometryJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): string;
   dispose(): void;
   [Symbol.dispose](): void;
@@ -486,11 +488,13 @@ export interface WasmRenderSessionBinding {
   renderSvgResult(source: string, optionsJson?: string | null): SvgRenderResult;
   layoutJson(source: string, optionsJson?: string | null): string;
   drawListJson(source: string, optionsJson?: string | null): string;
+  drawListBinary?(source: string, optionsJson?: string | null): Uint8Array;
   edgeGeometryJson(source: string, optionsJson?: string | null): string;
   renderSvgWithTextMeasurer(source: string, optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
   renderSvgResultWithTextMeasurer(source: string, optionsJson: string | null | undefined, measurer: HostTextMeasurer): SvgRenderResult;
   layoutJsonWithTextMeasurer(source: string, optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
   drawListJsonWithTextMeasurer(source: string, optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
+  drawListBinaryWithTextMeasurer?(source: string, optionsJson: string | null | undefined, measurer: HostTextMeasurer): Uint8Array;
   edgeGeometryJsonWithTextMeasurer(source: string, optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
   free(): void;
 }
@@ -538,11 +542,13 @@ export interface BrowserPreparedSource {
   renderSvgResult(options?: PreparedOutputOptions | string): SvgRenderResult;
   layoutJson(options?: PreparedOutputOptions | string): string;
   drawListJson(options?: PreparedDrawListOptions | string): string;
+  drawListBinary(options?: PreparedDrawListOptions | string): Uint8Array;
   edgeGeometryJson(options?: PreparedOutputOptions | string): string;
   renderSvgWithTextMeasurer(measurer: HostTextMeasurer, options?: PreparedHostTextMeasurerOutputOptions | string): string;
   renderSvgResultWithTextMeasurer(measurer: HostTextMeasurer, options?: PreparedHostTextMeasurerOutputOptions | string): SvgRenderResult;
   layoutJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: PreparedHostTextMeasurerOutputOptions | string): string;
   drawListJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: PreparedHostTextMeasurerDrawListOptions | string): string;
+  drawListBinaryWithTextMeasurer(measurer: HostTextMeasurer, options?: PreparedHostTextMeasurerDrawListOptions | string): Uint8Array;
   edgeGeometryJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: PreparedHostTextMeasurerOutputOptions | string): string;
   // Wide overloads retained for 0.13.x source compatibility; parse-time options such as
   // `compatibility` and `layout.backend` are still rejected at runtime.
@@ -550,11 +556,13 @@ export interface BrowserPreparedSource {
   renderSvgResult(options?: PreparedSourceOutputOptions | string): SvgRenderResult;
   layoutJson(options?: PreparedSourceOutputOptions | string): string;
   drawListJson(options?: PreparedSourceDrawListOptions | string): string;
+  drawListBinary(options?: PreparedSourceDrawListOptions | string): Uint8Array;
   edgeGeometryJson(options?: PreparedSourceOutputOptions | string): string;
   renderSvgWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceOutputOptions | string): string;
   renderSvgResultWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceOutputOptions | string): SvgRenderResult;
   layoutJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceOutputOptions | string): string;
   drawListJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceDrawListOptions | string): string;
+  drawListBinaryWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceDrawListOptions | string): Uint8Array;
   edgeGeometryJsonWithTextMeasurer(measurer: HostTextMeasurer, options?: HostTextMeasurerPreparedSourceOutputOptions | string): string;
   dispose(): void;
   [Symbol.dispose](): void;
@@ -565,11 +573,13 @@ export interface WasmPreparedSourceBinding {
   renderSvgResult(optionsJson?: string | null): SvgRenderResult;
   layoutJson(optionsJson?: string | null): string;
   drawListJson(optionsJson?: string | null): string;
+  drawListBinary?(optionsJson?: string | null): Uint8Array;
   edgeGeometryJson(optionsJson?: string | null): string;
   renderSvgWithTextMeasurer(optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
   renderSvgResultWithTextMeasurer(optionsJson: string | null | undefined, measurer: HostTextMeasurer): SvgRenderResult;
   layoutJsonWithTextMeasurer(optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
   drawListJsonWithTextMeasurer(optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
+  drawListBinaryWithTextMeasurer?(optionsJson: string | null | undefined, measurer: HostTextMeasurer): Uint8Array;
   edgeGeometryJsonWithTextMeasurer(optionsJson: string | null | undefined, measurer: HostTextMeasurer): string;
   free(): void;
 }
@@ -1270,6 +1280,12 @@ export interface MermanWasmModule extends MermanWasmModuleBase {
     optionsJson: string | null | undefined,
     measurer: HostTextMeasurer
   ) => string;
+  drawListBinary?: (source: string, optionsJson?: string | null) => Uint8Array;
+  drawListBinaryWithTextMeasurer?: (
+    source: string,
+    optionsJson: string | null | undefined,
+    measurer: HostTextMeasurer
+  ) => Uint8Array;
   drawListJson: (source: string, optionsJson?: string | null) => string;
   drawListJsonWithTextMeasurer?: (
     source: string,

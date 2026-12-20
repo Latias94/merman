@@ -458,6 +458,9 @@ fn wasm_draw_list_exports_match_across_entry_points() {
     let catalog = wasm_runtime_catalog();
     assert!(catalog.capabilities.has_operation("draw-list-json"));
     assert!(catalog.capabilities.has_output("draw-list-json"));
+    assert_eq!(transport_api_version(), 12);
+    assert!(!catalog.capabilities.has_operation("draw-list-binary"));
+    assert!(!catalog.capabilities.has_output("draw-list-binary"));
     let once = draw_list_json(source, Some(options.to_owned())).unwrap();
     assert_eq!(
         WasmRenderSession::new(None)
@@ -476,6 +479,89 @@ fn wasm_draw_list_exports_match_across_entry_points() {
     let data: serde_json::Value = serde_json::from_str(&once).unwrap();
     assert_eq!(data["schemaVersion"], 1);
     assert_eq!(data["markers"], serde_json::json!([]));
+}
+
+#[cfg(all(
+    feature = "draw-list",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre"
+))]
+#[test]
+fn wasm_draw_list_binary_matches_json_and_the_exact_byte_limit() {
+    use merman_bindings_core::DrawList;
+    let source = include_str!("../../../fixtures/bindings/draw-list-flowchart.mmd");
+    let session = WasmRenderSession::new(None).unwrap();
+    let prepared = WasmPreparedSource::new(source, None).unwrap();
+    for expand in [false, true] {
+        let options = Some(format!(r#"{{"draw_list":{{"expand_markers":{expand}}}}}"#));
+        let json = draw_list_json(source, options.clone()).unwrap();
+        let bytes = draw_list_binary(source, options.clone()).unwrap();
+        assert_eq!(&bytes[..4], b"MDLB");
+        assert_eq!(
+            DrawList::from_binary(&bytes).unwrap(),
+            serde_json::from_str::<DrawList>(&json).unwrap()
+        );
+        assert_eq!(
+            session.draw_list_binary(source, options.clone()).unwrap(),
+            bytes
+        );
+        assert_eq!(prepared.draw_list_binary(options).unwrap(), bytes);
+        let limits = |n: usize| {
+            format!(
+                r#"{{"draw_list":{{"expand_markers":{expand}}},"resources":{{"limits":{{"max_layout_json_bytes":{n}}}}}}}"#
+            )
+        };
+        assert_eq!(
+            draw_list_binary(source, Some(limits(bytes.len()))).unwrap(),
+            bytes
+        );
+        let error = execute_wasm_draw_list_binary(
+            source,
+            Some(&limits(bytes.len() - 1)),
+            merman_bindings_core::BindingEngineServices::new(),
+        )
+        .unwrap_err();
+        let details = error.resource_details().unwrap();
+        assert_eq!(details.limit_id, "max_layout_json_bytes");
+        assert_eq!(details.max, bytes.len() as u64 - 1);
+    }
+}
+
+#[cfg(all(
+    feature = "draw-list",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre"
+))]
+#[test]
+fn wasm_draw_list_binary_preserves_errors_and_cancellation() {
+    use merman_bindings_core::BindingEngineServices;
+    let source = include_str!("../../../fixtures/bindings/draw-list-flowchart.mmd");
+    for (input, options) in [
+        ("", "{}"),
+        ("flowchart LR\nA -->", "{}"),
+        (source, r#"{"draw_list":{"expand_markers":"true"}}"#),
+        (source, r#"{"timeout_ms":0}"#),
+        (
+            source,
+            r#"{"resources":{"limits":{"max_layout_json_bytes":1}}}"#,
+        ),
+    ] {
+        let json =
+            execute_wasm_operation("draw-list-json", input.as_bytes(), options.as_bytes(), None)
+                .unwrap_err();
+        let binary =
+            execute_wasm_draw_list_binary(input, Some(options), BindingEngineServices::new())
+                .unwrap_err();
+        assert_eq!(binary.status(), json.status(), "{input} {options}");
+        assert_eq!(binary.capability_id(), json.capability_id());
+        assert_eq!(
+            binary
+                .resource_details()
+                .map(|d| (d.limit_id, d.phase, d.max)),
+            json.resource_details()
+                .map(|d| (d.limit_id, d.phase, d.max))
+        );
+    }
 }
 
 #[cfg(not(feature = "draw-list"))]

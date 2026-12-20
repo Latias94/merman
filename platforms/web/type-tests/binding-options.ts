@@ -8,6 +8,13 @@ import { createEditorSession, editorDiagnostics } from "../src/runtime-editor.js
 import { createRenderSession } from "../src/runtime-render-session.js";
 import { classifyDiagramForSlim } from "../src/slim.js";
 import {
+  drawListBinary,
+  drawListBinaryWithTextMeasurer,
+  openDrawList,
+  type DrawListView,
+  type DrawListMaterializationOptions,
+} from "../src/package-entries/render.js";
+import {
   createBrowserTextMeasurementSession,
   drawListJson,
   drawListJsonWithTextMeasurer,
@@ -364,6 +371,40 @@ drawListJsonWithTextMeasurer("flowchart LR\nA --> B", () => undefined, { drawLis
 createRenderSession().drawListJson("flowchart LR\nA --> B", { drawList: { expandMarkers: false } });
 preparedSource.drawListJson({ drawList: { expandMarkers: true } });
 preparedSource.drawListJsonWithTextMeasurer(() => undefined, { draw_list: { expand_markers: true } });
+const bytes: Uint8Array = drawListBinary("flowchart LR\nA --> B", { drawList: { expandMarkers: true } });
+const view: DrawListView = openDrawList(bytes);
+const budget: DrawListMaterializationOptions = { maxMaterializedBytes: 1 << 20 };
+view.toObject(budget);
+for (const group of view.readDrawing(budget).groups) {
+  for (const item of group.items) {
+    if (item.kind === "path") {
+      item.commands.view.forEachPathCommand(item.commands.item, () => {});
+    } else if (item.kind === "windowedPath") {
+      item.path.commands.view.forEachPathCommand(item.path.commands.item, () => {});
+      item.window.cutouts.forEach(cutout => cutout.min);
+    } else if (item.kind === "text") {
+      item.text.toUpperCase();
+    } else if (item.kind === "textRuns") {
+      item.runs.forEach(run => run.text.toUpperCase());
+    } else if (item.kind === "polygon") {
+      item.points.forEach(point => point[0]);
+    } else if (item.kind === "ellipse") {
+      item.radii[0];
+    } else if (item.kind === "rect") {
+      item.bounds.width;
+    } else {
+      const circle: "circle" = item.kind;
+      item.center[0];
+    }
+  }
+}
+openDrawList(drawListBinaryWithTextMeasurer("flowchart LR\nA", () => undefined, "{}"));
+openDrawList(createRenderSession().drawListBinary("flowchart LR\nA"));
+openDrawList(createRenderSession().drawListBinaryWithTextMeasurer("flowchart LR\nA", () => undefined));
+openDrawList(preparedSource.drawListBinary({ draw_list: { expand_markers: false } }));
+openDrawList(preparedSource.drawListBinaryWithTextMeasurer(() => undefined, { drawList: { expandMarkers: true } }));
+// @ts-expect-error Binary and JSON share the exclusive spelling rule.
+preparedSource.drawListBinary({ drawList: {}, draw_list: {} });
 // @ts-expect-error Use only one spelling for the DrawList option group.
 preparedSource.drawListJson({ drawList: {}, draw_list: {} });
 // @ts-expect-error Marker expansion takes a boolean.

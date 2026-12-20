@@ -27,8 +27,10 @@
       <h1>Merman DrawList v1 &rarr; HTML5 Canvas 2D (Zero SVG)</h1>
       <p>
         Renders Flowchart, Sequence, Class, State, and ER diagrams directly onto
-        <code>&lt;canvas&gt;</code> from <code>@mermanjs/web</code> DrawList JSON with
+        <code>&lt;canvas&gt;</code> using <code>openDrawList(drawListBinary(source, options))</code>.
+        Canvas reads path coordinates directly from the byte view with
         <code>expand_markers: true</code> and optional <code>CanvasRenderingContext2D.measureText</code> layout.
+        The same painter accepts <code>drawListJson()</code> for JSON v1 consumers.
       </p>
     </div>
 
@@ -83,8 +85,9 @@
   <script type="module">
     import {
       initMerman,
-      drawListJson,
-      drawListJsonWithTextMeasurer,
+      drawListBinary,
+      drawListBinaryWithTextMeasurer,
+      openDrawList,
     } from "../packages/full/dist/package-entries/full.js";
     import {
       createCanvasTextMeasurer,
@@ -284,10 +287,10 @@ erDiagram
       };
       try {
         const start = performance.now();
-        const json = measureEl.checked
-          ? drawListJsonWithTextMeasurer(source, canvasMeasurer, options)
-          : drawListJson(source, options);
-        const drawList = JSON.parse(json);
+        const bytes = measureEl.checked
+          ? drawListBinaryWithTextMeasurer(source, canvasMeasurer, options)
+          : drawListBinary(source, options);
+        const drawList = openDrawList(bytes);
         const summary = paintDrawListToCanvas(ctx, drawList, {
           scale: Math.min(window.devicePixelRatio || 1, 2),
           padding: 16,
@@ -299,14 +302,14 @@ erDiagram
           {
             ok: true,
             ...summary,
-            jsonBytes: json.length,
+            binaryBytes: bytes.byteLength,
             canvasTextMeasurer: measureEl.checked,
             elapsedMs: Number(elapsedMs),
           },
           null,
           2
         );
-        window.__mermanCanvasLastResult = { ok: true, ...summary, jsonBytes: json.length };
+        window.__mermanCanvasLastResult = { ok: true, ...summary, binaryBytes: bytes.byteLength };
       } catch (error) {
         statusEl.className = "meta error";
         statusEl.textContent = String(error?.stack || error);

@@ -1,6 +1,6 @@
 import { callWasm } from "./binding-error.js";
 import { currentRuntimeState, encodeOptions, getMerman } from "./runtime-core.js";
-import { encodeDrawListOptions } from "./runtime-render.js";
+import { encodeDrawListOptions, requireDrawListBinary } from "./runtime-render.js";
 import { type MermanRuntimeState, withMermanRuntimeState } from "./runtime-state.js";
 import { encodeJsonInput } from "./json-input.js";
 import type {
@@ -47,6 +47,12 @@ class BrowserRenderSessionImpl implements BrowserRenderSession {
   drawListJson(source: string, options?: DrawListBindingOptions | string): string {
     return this.withNative(native => native.drawListJson(source, encodeDrawListOptions(options)));
   }
+  drawListBinary(source: string, options?: DrawListBindingOptions | string): Uint8Array {
+    return this.withNative(native => {
+      requireDrawListBinary(native, "drawListBinary", "rendersession_");
+      return native.drawListBinary(source, encodeDrawListOptions(options));
+    });
+  }
   edgeGeometryJson(source: string, options?: SvgBindingOptions | string): string {
     return this.withNative(native => native.edgeGeometryJson(source, encodeOptions(options)));
   }
@@ -61,6 +67,12 @@ class BrowserRenderSessionImpl implements BrowserRenderSession {
   }
   drawListJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerDrawListBindingOptions | string): string {
     return this.withNative(native => native.drawListJsonWithTextMeasurer(source, encodeDrawListOptions(options), measurer));
+  }
+  drawListBinaryWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerDrawListBindingOptions | string): Uint8Array {
+    return this.withNative(native => {
+      requireDrawListBinary(native, "drawListBinaryWithTextMeasurer", "rendersession_");
+      return native.drawListBinaryWithTextMeasurer(source, encodeDrawListOptions(options), measurer);
+    });
   }
   edgeGeometryJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): string {
     return this.withNative(native => native.edgeGeometryJsonWithTextMeasurer(source, encodeOptions(options), measurer));

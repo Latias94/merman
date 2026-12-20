@@ -210,6 +210,8 @@ test("build-only slim recipes have no npm package owner", () => {
     const profile = artifactProfiles.get(id);
     assert.equal(profile.build_only, true);
     assert.deepEqual(profile.cargo.features, features);
+    assert.equal(profile.expected.capabilities.includes("draw-list"), false, id);
+    assert.equal(profile.expected.outputs.includes("draw-list-json"), false, id);
     assert.deepEqual(profile.expected.diagram_families, [family]);
     assert.deepEqual(profile.expected.runtime_ids, []);
     assert.ok(!webPackageDescriptors.some((item) => item.artifact_profile.id === id));
@@ -308,6 +310,14 @@ function escapeRegExp(value) {
 test("prepared parsing and mounting stay in the full and rendering artifact closure", () => {
   for (const descriptor of webPackages) {
     const rendering = descriptor.id === "full" || descriptor.id === "render";
+    const binary = ["drawListBinary", "drawListBinaryWithTextMeasurer"];
+    assert.equal(descriptor.artifact_profile.cargo.features.includes("draw-list"), rendering, descriptor.id);
+    assert.deepEqual(descriptor.optionalWasmExportNames, rendering ? binary : [], descriptor.id);
+    for (const name of binary) {
+      assert.equal(descriptor.wasmExportNames.includes(name), false, descriptor.id);
+      assert.equal(descriptor.runtimeExportNames.includes(name), rendering, descriptor.id);
+    }
+    assert.equal(descriptor.valueExportNames.includes("openDrawList"), rendering, descriptor.id);
     assert.equal(descriptor.runtimeExportNames.includes("prepareSource"), rendering, descriptor.id);
     assert.equal(descriptor.wasmExportNames.includes("PreparedSource"), rendering, descriptor.id);
     assert.equal(descriptor.runtimeExportNames.includes("mountDiagram"), rendering, descriptor.id);

@@ -20,6 +20,7 @@ export {
 } from "./public-catalog.js";
 export type * from "./public-catalog.js";
 export type * from "./public-types.js";
+export * from "./draw-list-binary.js";
 export { MermanBindingError } from "./binding-error.js";
 export {
   MERMAN_TEXT_MEASUREMENT_PROTOCOL_VERSION,
@@ -92,6 +93,8 @@ export {
 } from "./runtime-ascii.js";
 export {
   createBrowserTextMeasurementSession,
+  drawListBinary,
+  drawListBinaryWithTextMeasurer,
   drawListJson,
   drawListJsonWithTextMeasurer,
   prepareSource,

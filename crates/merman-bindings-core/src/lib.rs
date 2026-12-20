@@ -153,6 +153,8 @@ pub use merman_analysis::{ANALYSIS_FACTS_PAYLOAD_VERSION, ANALYSIS_PAYLOAD_VERSI
 
 #[cfg(feature = "ascii")]
 pub use ascii::render_ascii;
+#[cfg(feature = "draw-list")]
+pub use merman::DrawList;
 #[cfg(feature = "svg-slim")]
 pub use merman::svg::{
     HostMeasurementResult, HostTextMeasurement, HostTextMeasurementError,
@@ -163,14 +165,14 @@ pub use merman::svg::{
 };
 #[cfg(any(feature = "svg-slim", feature = "ascii"))]
 pub use native_theme::{export_theme_preset_json, resolve_theme_json, resolve_theme_request_json};
-#[cfg(feature = "draw-list")]
-pub use render::draw_list_json;
 #[cfg(feature = "jpeg")]
 pub use render::render_jpeg;
 #[cfg(feature = "pdf")]
 pub use render::render_pdf;
 #[cfg(feature = "png")]
 pub use render::render_png;
+#[cfg(feature = "draw-list")]
+pub use render::{draw_list_binary, draw_list_json};
 #[cfg(feature = "svg-slim")]
 pub use render::{edge_geometry_json, layout_json, render_svg};
 #[cfg(any(feature = "svg-slim", feature = "lean-compact-svg"))]

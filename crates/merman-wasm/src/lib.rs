@@ -1093,6 +1093,48 @@ fn wasm_wrap_mode(wrap_mode: WrapMode) -> &'static str {
     }
 }
 
+#[cfg(feature = "draw-list")]
+fn execute_wasm_draw_list_binary(
+    source: &str,
+    options_json: Option<&str>,
+    services: merman_bindings_core::BindingEngineServices,
+) -> Result<Vec<u8>, BindingError> {
+    let (options, timeout) = wasm_options(options_bytes(options_json))?;
+    wasm_artifact_contract().draw_list_binary_once_with_services(
+        source.as_bytes(),
+        &options,
+        services,
+        wasm_operation_control(timeout),
+    )
+}
+
+#[cfg(feature = "draw-list")]
+#[wasm_bindgen(js_name = drawListBinary)]
+pub fn draw_list_binary(source: &str, options_json: Option<String>) -> Result<Vec<u8>, JsValue> {
+    execute_wasm_draw_list_binary(
+        source,
+        options_json.as_deref(),
+        merman_bindings_core::BindingEngineServices::new(),
+    )
+    .map_err(binding_error_to_js)
+}
+
+#[cfg(all(feature = "draw-list", target_arch = "wasm32"))]
+#[wasm_bindgen(js_name = drawListBinaryWithTextMeasurer)]
+pub fn draw_list_binary_with_text_measurer(
+    source: &str,
+    options_json: Option<String>,
+    callback: js_sys::Function,
+) -> Result<Vec<u8>, JsValue> {
+    let callback = validate_host_text_measure_callback(callback)?;
+    with_host_text_measure_callback(callback, || {
+        let services = merman_bindings_core::BindingEngineServices::new()
+            .with_host_text_measurer(Arc::new(WasmHostTextMeasurer));
+        execute_wasm_draw_list_binary(source, options_json.as_deref(), services)
+            .map_err(binding_error_to_js)
+    })
+}
+
 #[cfg(test)]
 mod tests;
 

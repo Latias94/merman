@@ -6,6 +6,21 @@ use crate::common::{BindingError, BindingOptions, source_text};
 use crate::svg_options::{SvgOutputProfileSelection, SvgOverrides, ValidatedSvgOverrides};
 use request::RenderRequestPlan;
 
+/// Binary projection is available only to dedicated data-only entry points.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RenderOutputMode {
+    Data,
+    WithMetadata,
+    #[cfg(feature = "draw-list")]
+    DrawListBinary,
+}
+
+impl RenderOutputMode {
+    pub(crate) fn metadata(self) -> bool {
+        self == Self::WithMetadata
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     pub(crate) static RENDER_CONFIG_COMPILATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -23,6 +38,16 @@ pub fn layout_json(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, Bindin
 #[cfg(feature = "draw-list")]
 pub fn draw_list_json(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, BindingError> {
     execute_once_data("draw-list-json", source, options_json)
+}
+
+#[cfg(feature = "draw-list")]
+pub fn draw_list_binary(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, BindingError> {
+    crate::artifact_contract::default_artifact_contract().draw_list_binary_once_with_services(
+        source,
+        options_json,
+        crate::BindingEngineServices::new(),
+        crate::OperationControl::new(),
+    )
 }
 
 pub fn edge_geometry_json(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, BindingError> {
@@ -79,17 +104,22 @@ impl CachedRenderEngine {
         source: &merman::PreparedSource,
         operation: crate::OperationKey,
         control: merman::OperationControl,
-        include_metadata: bool,
+        mode: RenderOutputMode,
     ) -> Result<crate::operation::BindingOperationOutput, BindingError> {
         let input = request::RenderInput::Prepared(source);
         match operation {
             crate::OperationKey::Svg => {
                 self.plan
-                    .render_svg_output(input, control, include_metadata, None)
+                    .render_svg_output(input, control, mode.metadata(), None)
             }
             crate::OperationKey::LayoutJson => self
                 .plan
                 .layout_json(input, control)
+                .map(crate::operation::BindingOperationOutput::plain),
+            #[cfg(feature = "draw-list")]
+            crate::OperationKey::DrawListJson if mode == RenderOutputMode::DrawListBinary => self
+                .plan
+                .draw_list_binary(input, control)
                 .map(crate::operation::BindingOperationOutput::plain),
             #[cfg(feature = "draw-list")]
             crate::OperationKey::DrawListJson => self
@@ -130,21 +160,24 @@ impl CachedRenderEngine {
             .layout_json(request::RenderInput::Source(source), control)
     }
 
-    pub(crate) fn draw_list_json(
+    pub(crate) fn draw_list(
         &self,
         source: &[u8],
         control: merman::OperationControl,
+        mode: RenderOutputMode,
     ) -> Result<Vec<u8>, BindingError> {
         #[cfg(feature = "draw-list")]
         {
-            let source = source_text(source)?;
-            self.plan
-                .draw_list_json(request::RenderInput::Source(source), control)
+            let input = request::RenderInput::Source(source_text(source)?);
+            match mode {
+                RenderOutputMode::DrawListBinary => self.plan.draw_list_binary(input, control),
+                _ => self.plan.draw_list_json(input, control),
+            }
         }
 
         #[cfg(not(feature = "draw-list"))]
         {
-            let _ = (source, control);
+            let _ = (source, control, mode);
             Err(crate::common::feature_required_error(
                 "draw_list_json",
                 "draw-list",
@@ -1518,6 +1551,22 @@ Missing ref: id2,after missing,1d
                     .unwrap();
                 assert_eq!(reused, once, "{family}");
                 assert_eq!(from_prepared, once, "{family}");
+                let binary = draw_list_binary(source, options).unwrap();
+                assert_eq!(
+                    prepared
+                        .draw_list_binary(options, crate::OperationControl::new(), &services)
+                        .unwrap(),
+                    binary,
+                    "{family}"
+                );
+                assert_eq!(
+                    serde_json::to_vec(&merman::DrawList::from_binary(&binary).unwrap()).unwrap(),
+                    once,
+                    "{family}"
+                );
+                if !expanded {
+                    assert_eq!(engine.draw_list_binary(source).unwrap(), binary);
+                }
                 let data: Value = serde_json::from_slice(&once).unwrap();
                 assert_eq!(data["schemaVersion"], 1);
                 assert_eq!(data["family"], family);
@@ -1635,6 +1684,45 @@ Missing ref: id2,after missing,1d
 
     #[cfg(all(feature = "draw-list", feature = "layout-dagre"))]
     #[test]
+    fn draw_list_binary_overlays_preserve_constructor_options_and_resource_ceiling() {
+        let source = include_bytes!("../../../fixtures/bindings/draw-list-flowchart.mmd");
+        let markers = br#"{"draw_list":{"expand_markers":true}}"#;
+        let run = |engine: &crate::BindingEngine, options: &[u8]| {
+            engine.draw_list_binary_with_options(source, options, crate::OperationControl::new())
+        };
+        let restricted =
+            crate::BindingEngine::new(br#"{"resources":{"limits":{"max_layout_json_bytes":1}}}"#)
+                .unwrap();
+        let error = run(&restricted, markers).unwrap_err();
+        assert_eq!(error.status(), BindingStatus::ResourceLimitExceeded);
+        assert_eq!(error.resource_details().unwrap().max, 1);
+
+        let relaxed = br#"{"resources":{"limits":{"max_layout_json_bytes":65536}}}"#;
+        let error = run(&restricted, relaxed).unwrap_err();
+        assert_eq!(error.status(), BindingStatus::OptionsJsonError);
+        assert!(error.message().contains("max_layout_json_bytes"));
+
+        let engine = crate::BindingEngine::new(
+            br##"{"background":"#123456","resources":{"limits":{"max_layout_json_bytes":65536}}}"##,
+        )
+        .unwrap();
+        let before = engine.draw_list_binary(source).unwrap();
+        let expanded = run(&engine, markers).unwrap();
+        assert_ne!(before, expanded);
+        assert_ne!(expanded, draw_list_binary(source, markers).unwrap());
+        assert_eq!(
+            expanded,
+            draw_list_binary(
+                source,
+                br##"{"background":"#123456","draw_list":{"expand_markers":true}}"##,
+            )
+            .unwrap()
+        );
+        assert_eq!(engine.draw_list_binary(source).unwrap(), before);
+    }
+
+    #[cfg(all(feature = "draw-list", feature = "layout-dagre"))]
+    #[test]
     fn draw_list_json_limits_and_options_follow_the_target() {
         let source = include_bytes!("../../../fixtures/bindings/draw-list-flowchart.mmd");
         let engine =
@@ -1650,9 +1738,29 @@ Missing ref: id2,after missing,1d
         let data: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(data["markers"], serde_json::json!([]));
 
+        let generic = engine
+            .execute(crate::BindingOperationRequest::new(
+                "draw-list-json",
+                source,
+            ))
+            .unwrap();
+        assert_eq!(generic.media_type(), "application/json");
+        assert_eq!(generic.data(), output);
+        let cancelled = crate::OperationControl::new();
+        cancelled.cancel();
+        for result in [
+            engine.draw_list_binary_with_options(source, b"", cancelled.clone()),
+            prepared.draw_list_binary(b"", cancelled, &services),
+        ] {
+            assert_eq!(result.unwrap_err().status(), BindingStatus::Cancelled);
+        }
         let limit = br#"{"resources":{"limits":{"max_layout_json_bytes":1}}}"#;
         for error in [
             draw_list_json(source, limit).unwrap_err(),
+            draw_list_binary(source, limit).unwrap_err(),
+            prepared
+                .draw_list_binary(limit, crate::OperationControl::new(), &services)
+                .unwrap_err(),
             prepared
                 .draw_list_json(limit, crate::OperationControl::new(), &services)
                 .unwrap_err(),

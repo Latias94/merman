@@ -1395,7 +1395,7 @@ impl BindingEngine {
         &self,
         request: BindingOperationRequest<'_>,
     ) -> Result<Vec<u8>, BindingError> {
-        self.execute_session_render(request, false)
+        self.execute_session_render(request, crate::render::RenderOutputMode::Data)
             .map(BindingOperationExecution::into_data)
     }
 
@@ -1406,7 +1406,7 @@ impl BindingEngine {
         &self,
         request: BindingOperationRequest<'_>,
     ) -> Result<BindingOperationResult, BindingError> {
-        self.execute_session_render(request, true)
+        self.execute_session_render(request, crate::render::RenderOutputMode::WithMetadata)
             .and_then(|execution| execution.into_result(self.runtime_policy_id()))
     }
 
@@ -1414,7 +1414,7 @@ impl BindingEngine {
     fn execute_session_render(
         &self,
         request: BindingOperationRequest<'_>,
-        include_metadata: bool,
+        mode: crate::render::RenderOutputMode,
     ) -> Result<BindingOperationExecution, BindingError> {
         let (operation, control) = resolve_one_shot_request(&request)?;
         let (_, config) = operation.prepare_with_admission(
@@ -1444,13 +1444,13 @@ impl BindingEngine {
         };
         let output = execute_controlled_output(&control, || match operation.key() {
             OperationKey::Svg => {
-                render.render_svg_output(request.source, control.clone(), include_metadata, None)
+                render.render_svg_output(request.source, control.clone(), mode.metadata(), None)
             }
             OperationKey::LayoutJson => render
                 .layout_json(request.source, control.clone())
                 .map(BindingOperationOutput::plain),
             OperationKey::DrawListJson => render
-                .draw_list_json(request.source, control.clone())
+                .draw_list(request.source, control.clone(), mode)
                 .map(BindingOperationOutput::plain),
             OperationKey::EdgeGeometryJson => render
                 .edge_geometry_json(request.source, control.clone())
@@ -1783,6 +1783,89 @@ pub fn compiled_operation_kind_ids() -> Vec<&'static str> {
         .filter(|operation| operation.is_compiled())
         .map(|operation| operation.operation_id())
         .collect()
+}
+
+#[cfg(feature = "draw-list")]
+impl ValidatedArtifactContract {
+    /// Encode MDLB under the existing DrawList admission and budget.
+    pub fn draw_list_binary_once_with_services(
+        &self,
+        source: &[u8],
+        options_json: &[u8],
+        services: BindingEngineServices,
+        control: OperationControl,
+    ) -> Result<Vec<u8>, BindingError> {
+        let request = BindingOperationRequest::new("draw-list-json", source).with_control(control);
+        let (operation, control) = resolve_one_shot_request(&request)?;
+        let PreparedEngineExecution {
+            engine,
+            admitted,
+            control,
+        } = self.prepare_engine_execution(operation, options_json, services, control)?;
+        engine.execute_admitted_draw_list_binary(admitted, source, None, control)
+    }
+}
+
+#[cfg(feature = "draw-list")]
+impl BindingEngine {
+    /// Merge request options over the engine's immutable defaults and resource ceiling.
+    pub fn draw_list_binary_with_options(
+        &self,
+        source: &[u8],
+        options_json: &[u8],
+        control: OperationControl,
+    ) -> Result<Vec<u8>, BindingError> {
+        let request = BindingOperationRequest::new("draw-list-json", source).with_control(control);
+        let (operation, control) = resolve_one_shot_request(&request)?;
+        let (admitted, config) = operation.prepare_with_admission(
+            || self.admit_operation(operation),
+            || self.draw_list_overlay_config(operation, options_json),
+        )?;
+        self.execute_admitted_draw_list_binary(admitted, source, config, control)
+    }
+
+    fn execute_admitted_draw_list_binary(
+        &self,
+        admitted: AdmittedArtifactOperation,
+        source: &[u8],
+        config: Option<crate::render::RenderOperationConfig>,
+        control: OperationControl,
+    ) -> Result<Vec<u8>, BindingError> {
+        let key = admitted.operation().key();
+        let renderer;
+        let render = if let Some(config) = config {
+            renderer = self.materialize_session_render(config, key)?;
+            &renderer
+        } else {
+            self.validate_svg_outlines(key)?;
+            self.render_engine()
+        };
+        execute_controlled_output(&control, || {
+            render
+                .draw_list(
+                    source,
+                    control.clone(),
+                    crate::render::RenderOutputMode::DrawListBinary,
+                )
+                .map(BindingOperationOutput::plain)
+        })
+        .map(BindingOperationOutput::into_data)
+    }
+
+    /// Web render sessions use one-shot option semantics for every output.
+    #[doc(hidden)]
+    pub fn execute_session_draw_list_binary(
+        &self,
+        source: &[u8],
+        options_json: &[u8],
+        control: OperationControl,
+    ) -> Result<Vec<u8>, BindingError> {
+        let request = BindingOperationRequest::new("draw-list-json", source)
+            .with_options_json(options_json)
+            .with_control(control);
+        self.execute_session_render(request, crate::render::RenderOutputMode::DrawListBinary)
+            .map(BindingOperationExecution::into_data)
+    }
 }
 
 impl BindingOperationKind {
