@@ -16,6 +16,9 @@ import {
 } from "../../../scripts/npm-command.mjs";
 
 const nodeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const sizeBudgets = JSON.parse(
+  readFileSync(path.resolve(nodeRoot, "../../docs/release/NODE_SIZE_BUDGETS.json"), "utf8"),
+);
 
 if (isMainModule()) {
   await main();
@@ -27,8 +30,9 @@ async function main() {
       await readFile(path.join(nodeRoot, "package-surfaces.json"), "utf8"),
     );
     await inspectPackageManifests(nodeRoot, descriptor);
+    validateNativeSizeBudgets(descriptor.targets, sizeBudgets);
     const args = process.argv.slice(2);
-    const packedRoot = valueAfter(args, "--packed-root");
+    const packedRoot = readPackedRoot(args);
     const localLayout = readLocalLayoutFlag(args);
     if (localLayout !== null && !packedRoot) throw new Error("A local layout requires --packed-root.");
     if (packedRoot) verifyPackedRoot(path.resolve(packedRoot), descriptor, localLayout);
@@ -56,7 +60,11 @@ function verifyPackedRoot(root, descriptor, localLayout) {
   }
   if (hasLoader) verifyPackage(path.join(root, "node"), descriptor.root.name, "loader", localLayout);
   for (const target of targets) {
-    verifyPackage(path.join(root, target.target), target.name, "platform", localLayout);
+    const packed = verifyPackage(path.join(root, target.target), target.name, "platform", localLayout);
+    if (localLayout === null) {
+      const raw = verifyNativePackageSize(target, packed);
+      console.log(`[merman-node] ${target.target}: ${raw} bytes raw, ${packed.size} bytes packed`);
+    }
   }
   if (hasWasm) verifyPackage(path.join(root, wasmDirectory), descriptor.wasm.name, "wasm", localLayout);
 }
@@ -76,6 +84,38 @@ function verifyPackage(packageRoot, packageName, role, localLayout) {
   assertSuccessfulNpmSpawn(result, `npm pack for ${packageName}`);
   const output = npmPackRecord(result.stdout, packageName, { allowNpm11: true });
   verifyPackedFileOwnership({ packageName, role, files: output.files ?? [] });
+  return output;
+}
+
+export function validateNativeSizeBudgets(targets, budgets) {
+  if (budgets.schema_version !== 1 || Object.keys(budgets.targets ?? {}).length !== targets.length) {
+    throw new Error("Node size budgets must cover exactly the native package targets.");
+  }
+  for (const { target } of targets) {
+    const budget = budgets.targets[target];
+    for (const key of ["max_raw_bytes", "max_packed_bytes"]) {
+      if (!Number.isSafeInteger(budget?.[key]) || budget[key] <= 0) {
+        throw new Error(`Invalid Node size budget for ${target}: ${key}.`);
+      }
+    }
+  }
+}
+
+export function verifyNativePackageSize({ target, node_artifact }, packed) {
+  const budget = sizeBudgets.targets[target];
+  const raw = packed.files.find((file) => file.path.replace(/^package\//, "") === node_artifact)?.size;
+  for (const [label, bytes, limit] of [
+    ["raw", raw, budget.max_raw_bytes],
+    ["packed", packed.size, budget.max_packed_bytes],
+  ]) {
+    if (!Number.isSafeInteger(bytes) || bytes <= 0) {
+      throw new Error(`Missing or invalid ${target} ${label} size from npm pack.`);
+    }
+    if (bytes > limit) {
+      throw new Error(`${target} ${label} size ${bytes} bytes exceeds the ${limit} byte budget.`);
+    }
+  }
+  return raw;
 }
 
 function existsForTarget(root, target) {
@@ -86,9 +126,14 @@ function existsForTarget(root, target) {
   }
 }
 
-function valueAfter(args, flag) {
-  const index = args.indexOf(flag);
-  return index === -1 ? null : args[index + 1] ?? null;
+function readPackedRoot(args) {
+  const index = args.indexOf("--packed-root");
+  if (index === -1) return null;
+  const value = args[index + 1];
+  if (!value?.trim() || value.startsWith("--")) {
+    throw new Error("--packed-root requires a non-empty directory path.");
+  }
+  return value;
 }
 
 function isMainModule() {

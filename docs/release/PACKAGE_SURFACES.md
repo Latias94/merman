@@ -249,7 +249,9 @@ Merman CI keeps publication separate from validation:
   then packs and verifies the complete lockstep npm group without publishing it.
 - `release-node.yml` builds, packs, installs, and renders the public Node loader through its real
   macOS arm64/x64, Linux arm64/x64 glibc/musl, and Windows x64 native packages, plus the explicit
-  Node-targeted WASM package. Native consumers install only the root package with optional
+  Node-targeted WASM package. The package verifier checks each native `merman.node` and its
+  packed npm tarball against the [per-target size budgets](NODE_SIZE_BUDGETS.json).
+  Native consumers install only the root package with optional
   dependencies enabled and execute on the Node 22.0.0 floor. Its publisher receives a verified
   nine-package group and publishes platform packages, WASM, and then the root loader under the
   requested final dist-tag.

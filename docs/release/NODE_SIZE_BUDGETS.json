@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "baseline": "0.13.1",
+  "notes": "Limits cover merman.node and the complete npm platform tarball. For Unix targets, subtract 85% of published local symbol and string tables from raw size and 0.5 MiB from packed size. Use the qualified Windows build for MSVC. Add 10% headroom and round up to 0.25 MiB.",
+  "targets": {
+    "darwin-arm64": { "max_raw_bytes": 41418752, "max_packed_bytes": 20185088 },
+    "darwin-x64": { "max_raw_bytes": 47448064, "max_packed_bytes": 21495808 },
+    "linux-arm64-gnu": { "max_raw_bytes": 42729472, "max_packed_bytes": 20971520 },
+    "linux-arm64-musl": { "max_raw_bytes": 42991616, "max_packed_bytes": 20971520 },
+    "linux-x64-gnu": { "max_raw_bytes": 52953088, "max_packed_bytes": 22544384 },
+    "linux-x64-musl": { "max_raw_bytes": 52953088, "max_packed_bytes": 22544384 },
+    "win32-x64-msvc": { "max_raw_bytes": 55836672, "max_packed_bytes": 22020096 }
+  }
+}

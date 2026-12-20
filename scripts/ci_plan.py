@@ -1490,6 +1490,8 @@ def _classify_path(path: str) -> _PathDecision:
             owners.add("performance")
         elif path.startswith("docs/security/"):
             owners.add("security")
+        elif path == "docs/release/NODE_SIZE_BUDGETS.json":
+            owners.add("node")
         elif path == "docs/release/WASM_SIZE_BUDGETS.json":
             owners.add("typst")
         return _PathDecision(frozenset(owners), f"documentation owner changed: {path}")

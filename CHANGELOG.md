@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format is based on *Keep a Changelog*, and this project adheres to *Semantic Versioning*.
 
+## [Unreleased]
+
+### Changed
+
+- Native `@mermanjs/node` builds use the dedicated `node-release` Cargo profile with `strip = "symbols"` to reduce symbol overhead in Unix `.node` files. The addon retains all features, the JavaScript API, runtime performance, and panic unwinding for `MERMAN_PANIC`.
+
 ## [0.13.1] - 2026-12-19
 
 Merman 0.13.1 improves mixed-family layout ergonomics, adds `fonttide 0.4.0` lazy face location and outline-free SFNT materialization, removes `rustybuzz` and non-math `ttf-parser` workspace-wide, and adds CLI layout explainability and Playground compatibility controls. All 0.13.0 wire, schema, and ABI contracts carry forward unchanged.

@@ -344,7 +344,9 @@ function validateCapabilityRecipe(config, localLayout) {
     throw new Error("candidate build receipt diagram families do not match the canonical Node recipe.");
   }
   if (config.cargo_profile !== expectedBuildRecipe.cargoProfile) {
-    throw new Error("candidate build receipt Cargo profile is not the canonical Node recipe.");
+    throw new Error(
+      `candidate build receipt Cargo profile must match the canonical Node recipe (${expectedBuildRecipe.cargoProfile}).`,
+    );
   }
   if (JSON.stringify(cargoFeatures) !== JSON.stringify(expectedBuildRecipe.cargoFeatures)) {
     throw new Error(
