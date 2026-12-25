@@ -184,11 +184,12 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
         )
         package_overrides = native_sdk["package"]
         for hot_crate in (
-            "merman",
-            "merman-core",
-            "merman-render",
             "merman-render-core",
             "merman-layout-shoal",
+            "merman-core-flow",
+            "merman-render-flow",
+            "merman-core-sequence",
+            "merman-render-sequence",
         ):
             self.assertEqual(package_overrides.get(hot_crate), {"opt-level": 3})
         for crate_name, override in package_overrides.items():
