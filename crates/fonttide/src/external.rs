@@ -3285,4 +3285,112 @@ mod tests {
         assert_eq!(reader.read_bitmap_glyph(0, 6, &Control).unwrap(), None);
         check(7, b"PNG-SP5", 19, 32);
     }
+
+    #[test]
+    fn svg_streams_plain_and_gzip_documents_without_full_table_load() {
+        let plain_svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><g id=\"glyph1\"/></svg>";
+        // Minimal RFC 1952 gzip header + synthetic body to verify `is_gzip_compressed()`.
+        let gzip_svg = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xffSYNTH-SVGZ-BODY";
+        let huge_svg = vec![b'X'; 512 * 1024];
+
+        // Build OpenType `SVG ` table:
+        // Header (10 bytes): version=0, svgDocumentListOffset=10, reserved=0
+        // SVGDocumentList at offset 10: numEntries=3, 3 * 12-byte records (total 38 bytes)
+        let list_offset = 10u32;
+        let list_header_len = 2 + 3 * 12;
+        let doc0_rel = list_header_len as u32;
+        let doc1_rel = doc0_rel + plain_svg.len() as u32;
+        let doc2_rel = doc1_rel + gzip_svg.len() as u32;
+
+        let mut svg_table = Vec::new();
+        svg_table.extend_from_slice(&0u16.to_be_bytes());
+        svg_table.extend_from_slice(&list_offset.to_be_bytes());
+        svg_table.extend_from_slice(&0u32.to_be_bytes());
+        svg_table.extend_from_slice(&3u16.to_be_bytes());
+        // Entry 0: shared range gid 1..=3 -> plain_svg
+        svg_table.extend_from_slice(&1u16.to_be_bytes());
+        svg_table.extend_from_slice(&3u16.to_be_bytes());
+        svg_table.extend_from_slice(&doc0_rel.to_be_bytes());
+        svg_table.extend_from_slice(&(plain_svg.len() as u32).to_be_bytes());
+        // Entry 1: gid 4..=4 -> gzip_svg
+        svg_table.extend_from_slice(&4u16.to_be_bytes());
+        svg_table.extend_from_slice(&4u16.to_be_bytes());
+        svg_table.extend_from_slice(&doc1_rel.to_be_bytes());
+        svg_table.extend_from_slice(&(gzip_svg.len() as u32).to_be_bytes());
+        // Entry 2: gid 5..=5 -> huge_svg (never fetched!)
+        svg_table.extend_from_slice(&5u16.to_be_bytes());
+        svg_table.extend_from_slice(&5u16.to_be_bytes());
+        svg_table.extend_from_slice(&doc2_rel.to_be_bytes());
+        svg_table.extend_from_slice(&(huge_svg.len() as u32).to_be_bytes());
+        svg_table.extend_from_slice(plain_svg);
+        svg_table.extend_from_slice(gzip_svg);
+        svg_table.extend_from_slice(&huge_svg);
+
+        let mut src = tables("SvgExt", 400, &[('A', 1), ('B', 4), ('E', 5)]);
+        src.push((*b"SVG ", svg_table));
+        let font_bytes = sfnt(&src);
+
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        let bytes_read = {
+            let dir = crate::test_font::TempDir::new();
+            let path = dir.path().join("svg_ext.ttf");
+            std::fs::write(&path, &font_bytes).unwrap();
+            let catalog = Catalog::builder()
+                .with_source(FontSource::File(path))
+                .build(&Control)
+                .unwrap();
+            let registry = FontRegistry::new(catalog.clone());
+            let located = registry
+                .locate(&FontQuery::new(["SvgExt"]), &Control)
+                .unwrap()
+                .unwrap();
+            let reader = registry.open_glyph_reader(&located, &Control).unwrap();
+            assert!(reader.has_svg());
+            assert_eq!(reader.svg_document_range(1), reader.svg_document_range(2));
+            assert_eq!(reader.svg_document_range(2), reader.svg_document_range(3));
+            assert_eq!(reader.svg_document_range(99), None);
+
+            let doc2 = reader.read_svg_document(2, &Control).unwrap().unwrap();
+            assert_eq!(doc2.start_glyph_id, 1);
+            assert_eq!(doc2.end_glyph_id, 3);
+            assert!(!doc2.is_gzip_compressed());
+            assert_eq!(doc2.data, plain_svg);
+
+            let doc4 = reader.read_svg_document(4, &Control).unwrap().unwrap();
+            assert_eq!(doc4.start_glyph_id, 4);
+            assert_eq!(doc4.end_glyph_id, 4);
+            assert!(doc4.is_gzip_compressed());
+            assert_eq!(doc4.data, gzip_svg);
+
+            assert_eq!(reader.read_svg_document(0, &Control).unwrap(), None);
+            assert_eq!(reader.read_svg_document(99, &Control).unwrap(), None);
+            catalog.open_files().bytes_read()
+        };
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        assert!(
+            bytes_read < 32 * 1024,
+            "streaming SVG read unexpectedly read {bytes_read} bytes (unused huge doc was 512 KiB)"
+        );
+
+        #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
+        {
+            let catalog = Catalog::builder()
+                .with_source(FontSource::Bytes(font_bytes))
+                .build(&Control)
+                .unwrap();
+            let registry = FontRegistry::new(catalog);
+            let located = registry
+                .locate(&FontQuery::new(["SvgExt"]), &Control)
+                .unwrap()
+                .unwrap();
+            let reader = registry.open_glyph_reader(&located, &Control).unwrap();
+            assert!(reader.has_svg());
+            let doc2 = reader.read_svg_document(2, &Control).unwrap().unwrap();
+            assert_eq!(doc2.data, plain_svg);
+            assert!(!doc2.is_gzip_compressed());
+            let doc4 = reader.read_svg_document(4, &Control).unwrap().unwrap();
+            assert_eq!(doc4.data, gzip_svg);
+            assert!(doc4.is_gzip_compressed());
+        }
+    }
 }

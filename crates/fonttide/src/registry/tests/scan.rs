@@ -171,6 +171,7 @@ mod native_file {
                     candidate,
                     &CandidateRequest::new(cluster, cluster.is_some()),
                     false,
+                    &crate::MaterializeOptions::full_cached(),
                     &NoopCheckpoint,
                 )?
                 .map(|pending| state.publish(registry.catalog(), pending).selected))

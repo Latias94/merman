@@ -402,6 +402,7 @@ mod tests {
                         crate::platform::FontCandidate::Native(candidate),
                         &CandidateRequest::new(None, false),
                         false,
+                        &crate::MaterializeOptions::full_cached(),
                         &NoopCheckpoint,
                     )?
                     .unwrap();

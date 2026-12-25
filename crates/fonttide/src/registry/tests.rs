@@ -12,6 +12,7 @@ mod filesystem;
 mod materialize;
 #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
 mod scan;
+mod wave_f4;
 
 #[test]
 fn checkpoints_can_read_registry_counters_during_selection_and_fork() {
