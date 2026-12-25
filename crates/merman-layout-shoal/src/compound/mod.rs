@@ -559,6 +559,38 @@ fn forward_hints(
     }))
 }
 
+fn count_cross_group_links(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<usize> {
+    let mut count = 0usize;
+    let node_parent = |endpoint: Endpoint| match endpoint {
+        Endpoint::Node(id) => graph.nodes.get(id.0 as usize).map(|node| node.parent),
+        Endpoint::Group(_) => None,
+    };
+    for edge in &graph.edges {
+        work.visit(1)?;
+        let crosses = match (node_parent(edge.source), node_parent(edge.target)) {
+            (Some(a), Some(b)) => a != b,
+            _ => true,
+        };
+        if crosses {
+            count = count.saturating_add(1);
+        }
+    }
+    for constraint in &graph.rank_constraints {
+        work.visit(1)?;
+        let crosses = match (
+            node_parent(constraint.source),
+            node_parent(constraint.target),
+        ) {
+            (Some(a), Some(b)) => a != b,
+            _ => true,
+        };
+        if crosses {
+            count = count.saturating_add(1);
+        }
+    }
+    Ok(count)
+}
+
 fn compute_flat_order(
     graph: &Graph,
     hierarchy: &Hierarchy,
@@ -570,7 +602,6 @@ fn compute_flat_order(
     if graph.nodes.is_empty()
         || hierarchy.borders.len() < 2
         || hierarchy.borders.len() > options.caps.max_ordered_compound_ports
-        || graph.edges.len() > options.caps.max_ordered_compound_edges
     {
         return Ok(None);
     }
@@ -586,6 +617,13 @@ fn compute_flat_order(
     {
         return Ok(Some(hints));
     }
+    // Keep exact full-graph proxy semantics below the edge threshold; above it, fall back to a
+    // cross-group-only ordinal proxy rather than shutting off global ordering at an arbitrary cliff.
+    let cross_only = graph
+        .edges
+        .len()
+        .saturating_add(graph.rank_constraints.len())
+        > options.caps.max_ordered_compound_edges;
     let (nodes, root) = (graph.nodes.len(), graph.groups.len());
     let items = nodes
         .checked_add(root)
@@ -608,42 +646,69 @@ fn compute_flat_order(
     }
     work.charge(nodes)?;
     let mut linked = filled(nodes, false)?;
+    let mut admitted_edges = 0usize;
+    let mut admitted_constraints = 0usize;
+    let mut linked_nodes = 0usize;
     for (index, &orig) in graph.edges.iter().enumerate() {
         work.visit(1)?;
         if !root_returns.is_some_and(|returns| returns[index])
             && let (Endpoint::Node(a), Endpoint::Node(b)) = (orig.source, orig.target)
             && a != b
-            && same_scope[graph.nodes[a.0 as usize]
-                .parent
-                .map_or(root, |id| id.0 as usize)]
-            && same_scope[graph.nodes[b.0 as usize]
-                .parent
-                .map_or(root, |id| id.0 as usize)]
         {
-            linked[a.0 as usize] = true;
-            linked[b.0 as usize] = true;
+            let pa = graph.nodes[a.0 as usize].parent;
+            let pb = graph.nodes[b.0 as usize].parent;
+            if (!cross_only || pa != pb)
+                && same_scope[pa.map_or(root, |id| id.0 as usize)]
+                && same_scope[pb.map_or(root, |id| id.0 as usize)]
+            {
+                admitted_edges += 1;
+                if !std::mem::replace(&mut linked[a.0 as usize], true) {
+                    linked_nodes += 1;
+                }
+                if !std::mem::replace(&mut linked[b.0 as usize], true) {
+                    linked_nodes += 1;
+                }
+            }
         }
     }
     for &c in &graph.rank_constraints {
         work.visit(1)?;
         if let (Endpoint::Node(a), Endpoint::Node(b)) = (c.source, c.target)
             && a != b
-            && same_scope[graph.nodes[a.0 as usize]
-                .parent
-                .map_or(root, |id| id.0 as usize)]
-            && same_scope[graph.nodes[b.0 as usize]
-                .parent
-                .map_or(root, |id| id.0 as usize)]
         {
-            linked[a.0 as usize] = true;
-            linked[b.0 as usize] = true;
+            let pa = graph.nodes[a.0 as usize].parent;
+            let pb = graph.nodes[b.0 as usize].parent;
+            if (!cross_only || pa != pb)
+                && same_scope[pa.map_or(root, |id| id.0 as usize)]
+                && same_scope[pb.map_or(root, |id| id.0 as usize)]
+            {
+                admitted_constraints += 1;
+                if !std::mem::replace(&mut linked[a.0 as usize], true) {
+                    linked_nodes += 1;
+                }
+                if !std::mem::replace(&mut linked[b.0 as usize], true) {
+                    linked_nodes += 1;
+                }
+            }
         }
     }
-    work.charge(nodes.checked_mul(2).ok_or(WorkError::ArithmeticOverflow)?)?;
-    let (mut groups, mut proxy_node) = (reserved(nodes)?, reserved(nodes)?);
+    if linked_nodes == 0
+        || (cross_only
+            && admitted_edges.saturating_add(admitted_constraints)
+                > options.caps.max_ordered_compound_edges)
+    {
+        return Ok(None);
+    }
+    let proxy_node_cap = if cross_only { linked_nodes } else { nodes };
+    work.charge(
+        proxy_node_cap
+            .checked_add(nodes)
+            .ok_or(WorkError::ArithmeticOverflow)?,
+    )?;
+    let (mut groups, mut proxy_node) = (reserved(proxy_node_cap)?, reserved(nodes)?);
     let mut proxy = Graph {
         direction: graph.direction,
-        nodes: reserved(nodes)?,
+        nodes: reserved(proxy_node_cap)?,
         ..Default::default()
     };
     for (idx, &orig) in graph.nodes.iter().enumerate() {
@@ -670,27 +735,31 @@ fn compute_flat_order(
     if proxy.nodes.is_empty() {
         return Ok(None);
     }
+    let proxy_edge_cap = if cross_only {
+        admitted_edges
+    } else {
+        graph.edges.len()
+    };
     work.charge(
-        graph
-            .edges
-            .len()
-            .checked_mul(2)
+        proxy_edge_cap
+            .checked_add(graph.edges.len())
             .ok_or(WorkError::ArithmeticOverflow)?,
     )?;
-    proxy.edges = reserved(graph.edges.len())?;
+    proxy.edges = reserved(proxy_edge_cap)?;
     let mut proxy_edge = reserved(graph.edges.len())?;
     for (index, &orig) in graph.edges.iter().enumerate() {
         work.visit(1)?;
         if !root_returns.is_some_and(|returns| returns[index])
             && let (Endpoint::Node(a), Endpoint::Node(b)) = (orig.source, orig.target)
             && a != b
+            && (!cross_only || graph.nodes[a.0 as usize].parent != graph.nodes[b.0 as usize].parent)
             && let (Some(a), Some(b)) = (proxy_node[a.0 as usize], proxy_node[b.0 as usize])
         {
             proxy_edge.push(Some(proxy.edges.len()));
             let mut edge = orig;
             edge.source = a.into();
             edge.target = b.into();
-            if root_returns.is_some() {
+            if root_returns.is_some() || cross_only {
                 edge.label = None;
             }
             proxy.edges.push(edge);
@@ -698,12 +767,20 @@ fn compute_flat_order(
             proxy_edge.push(None);
         }
     }
-    if !graph.rank_constraints.is_empty() {
-        work.charge(graph.rank_constraints.len())?;
-        proxy.rank_constraints = reserved(graph.rank_constraints.len())?;
+    if admitted_constraints > 0 {
+        let cap = if cross_only {
+            admitted_constraints
+        } else {
+            graph.rank_constraints.len()
+        };
+        work.charge(cap)?;
+        proxy.rank_constraints = reserved(cap)?;
         for &c in &graph.rank_constraints {
             work.visit(1)?;
             if let (Endpoint::Node(a), Endpoint::Node(b)) = (c.source, c.target)
+                && a != b
+                && (!cross_only
+                    || graph.nodes[a.0 as usize].parent != graph.nodes[b.0 as usize].parent)
                 && let (Some(a), Some(b)) = (proxy_node[a.0 as usize], proxy_node[b.0 as usize])
             {
                 proxy.rank_constraints.push(RankConstraint::new(
@@ -719,7 +796,7 @@ fn compute_flat_order(
         &groups,
         &parents,
         options,
-        root_returns.is_some(),
+        root_returns.is_some() || cross_only,
         expanded,
         work,
     )?;
@@ -1303,13 +1380,16 @@ impl Prepared {
         work.finish()?;
         let started = work.completed();
         let hierarchy = &topology.hierarchy;
-        let refine_ports = hierarchy.lanes.is_none()
-            && (2..=options.caps.max_ordered_compound_ports).contains(&hierarchy.borders.len())
-            && graph
+        let has_ordered_borders = hierarchy.lanes.is_none()
+            && (2..=options.caps.max_ordered_compound_ports).contains(&hierarchy.borders.len());
+        let refine_ports = has_ordered_borders
+            && (graph
                 .edges
                 .len()
                 .saturating_add(graph.rank_constraints.len())
-                <= options.caps.max_ordered_compound_edges;
+                <= options.caps.max_ordered_compound_edges
+                || count_cross_group_links(graph, work)?
+                    <= options.caps.max_ordered_compound_edges);
         let independent_first = refine_ports
             && topology.root_returns.is_some()
             && has_member_paths(graph, hierarchy, work)?;

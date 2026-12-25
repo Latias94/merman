@@ -487,7 +487,7 @@ fn search_cannot_avoid_crossing_cost_with_an_immediate_backtrack() {
     let goal = search::Goal::new(anchors[1], end_rays, req.end_side);
     let (path, cost) = Search::default()
         .route(
-            (&grid, terminals),
+            (&grid, terminals, None),
             req,
             &goal,
             &trails,
@@ -1084,4 +1084,72 @@ fn a_capped_guide_grid_does_not_build_the_larger_blocker_grid() {
     assert_eq!(draw(&mut router, request((0.0, 0.0), (30.0, 0.0))), None);
     assert_eq!(router.visibility[0].grid.nodes.len(), 4);
     assert!(router.visibility[1].corridors.is_none());
+}
+
+#[test]
+fn soft_clearance_reuses_outer_frame_grid_scope_across_local_span_windows() {
+    let padded_guides = [
+        rect(40.0, 20.0, 40.0, 40.0),
+        rect(140.0, 20.0, 40.0, 40.0),
+        rect(40.0, 120.0, 40.0, 40.0),
+        rect(140.0, 120.0, 40.0, 40.0),
+    ];
+    let tight_guides = [
+        rect(44.0, 24.0, 32.0, 32.0),
+        rect(144.0, 24.0, 32.0, 32.0),
+        rect(44.0, 124.0, 32.0, 32.0),
+        rect(144.0, 124.0, 32.0, 32.0),
+    ];
+    let frame = Some(rect(0.0, 0.0, 220.0, 200.0));
+    let spans = [
+        OrthogonalSpan {
+            start: (point(20.0, 40.0), Side::Right),
+            end: (point(100.0, 40.0), Side::Left),
+        },
+        OrthogonalSpan {
+            start: (point(120.0, 40.0), Side::Right),
+            end: (point(200.0, 40.0), Side::Left),
+        },
+        OrthogonalSpan {
+            start: (point(20.0, 140.0), Side::Right),
+            end: (point(100.0, 140.0), Side::Left),
+        },
+        OrthogonalSpan {
+            start: (point(120.0, 140.0), Side::Right),
+            end: (point(200.0, 140.0), Side::Left),
+        },
+    ];
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut router = OrthoRouter::with_blockers(
+        &padded_guides,
+        &[],
+        4.0,
+        DEFAULT_MAX_ORTHO_GRID_NODES,
+        &mut work,
+    )
+    .unwrap();
+    let mut soft = SoftClearance {
+        walls: (&tight_guides, &[]),
+        tight: None,
+        edge_sep: 4.0,
+        routing: RoutingStyle::Orthogonal,
+    };
+    for &span in &spans {
+        let path = soft.route(&mut router, span, frame, &mut work).unwrap();
+        assert!(path.is_some());
+        if let Some(points) = &path {
+            router.record_route(points, &mut work).unwrap();
+        }
+    }
+    assert!(
+        router.channels.grid.scope_builds() <= 1,
+        "SoftClearance must reuse the outer frame scope across all local span windows, got {} builds",
+        router.channels.grid.scope_builds()
+    );
+    assert!(
+        router.visibility[0].grid.scope_builds() <= 1,
+        "SoftClearance guide-face visibility grid must reuse outer frame scope, got {} builds",
+        router.visibility[0].grid.scope_builds()
+    );
 }

@@ -5,7 +5,7 @@ use queue::PriorityQueue;
 use trails::TrailLookup;
 pub(super) use trails::Trails;
 
-use super::visibility::Grid;
+use super::visibility::{Bounds, Grid};
 use super::{OrthoRequest, OrthoSegment, OrthogonalSpan, at, axis_id, other_axis, project};
 use crate::model::{Axis, Point, RoutePoint, Side};
 use crate::work::{LayoutError, LayoutResult, Work, WorkError, push, reserved};
@@ -240,7 +240,7 @@ pub(super) struct Search {
 impl Search {
     pub(super) fn route(
         &mut self,
-        (grid, [source, target]): (&Grid, [usize; 2]),
+        (grid, [source, target], search_bounds): (&Grid, [usize; 2], Option<Bounds>),
         request: OrthoRequest,
         goal: &Goal,
         trails: &Trails,
@@ -253,7 +253,7 @@ impl Search {
             .ok_or(WorkError::ArithmeticOverflow)?;
         self.begin_query(states, work)?;
         self.trail_lookup
-            .prepare(trails, &grid.lines, states, work)?;
+            .prepare(trails, grid.lines.len(), states, work)?;
         let (first_axis, final_axis) = (request.start_side.map(Side::axis), goal.axis);
         let start = grid.node(source).at;
         self.queue
@@ -306,6 +306,9 @@ impl Search {
                 let next_index = grid.node_index(next) * 2 + axis_id(axis);
                 let destination = grid.node(next);
                 let to = destination.at;
+                if search_bounds.is_some_and(|window| !window.contains(to)) {
+                    continue;
+                }
                 let prev = self.best[next_index];
                 let prev = if prev.generation == self.generation {
                     prev
@@ -335,6 +338,7 @@ impl Search {
                 let leg_key = grid.node_index(node.min(next)) * 2 + axis_id(axis);
                 let Some(trail_cost) = self.trail_lookup.cost(
                     trails,
+                    &grid.lines,
                     leg,
                     (leg_key, [&current, &destination]),
                     (include, separate),

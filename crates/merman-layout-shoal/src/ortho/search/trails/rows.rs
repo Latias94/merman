@@ -110,17 +110,6 @@ impl Lines {
         None
     }
 
-    pub(super) fn first_link(&self) -> Link {
-        let mut current = self.root;
-        while let Some(id) = current {
-            let Some(left) = self.row(id).children[LEFT] else {
-                return Some(id);
-            };
-            current = Some(left);
-        }
-        None
-    }
-
     pub(super) fn lower_bound_by(&self, mut predicate: impl FnMut(Ordinate) -> bool) -> Link {
         let mut current = self.root;
         let mut first = None;

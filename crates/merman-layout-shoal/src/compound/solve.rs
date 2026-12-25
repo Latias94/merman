@@ -44,6 +44,9 @@ pub(super) struct PlacedTitle {
 struct MemoEntry {
     key: Vec<u64>,
     frame: FrameId,
+    max_dummies: usize,
+    dummy_nodes: usize,
+    hit_dummy_cap: bool,
 }
 
 #[derive(Default)]
@@ -64,10 +67,18 @@ impl LevelMemo {
         })
     }
 
-    fn get(&self, level: usize, key: &[u64], work: &mut Work<'_>) -> LayoutResult<Option<FrameId>> {
+    pub(super) fn get(
+        &self,
+        level: usize,
+        key: &[u64],
+        max_dummies: usize,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<FrameId>> {
         for e in &self.buckets[level] {
             work.visit(1)?;
-            if e.key.len() == key.len() && e.key[0] == key[0] {
+            let cap_ok =
+                (!e.hit_dummy_cap && e.dummy_nodes <= max_dummies) || e.max_dummies == max_dummies;
+            if cap_ok && e.key.len() == key.len() && e.key.first() == key.first() {
                 work.visit(key.len() / 16 + 1)?;
                 if e.key.as_slice() == key {
                     return Ok(Some(e.frame));
@@ -77,11 +88,13 @@ impl LevelMemo {
         Ok(None)
     }
 
-    fn insert(
+    pub(super) fn insert(
         &mut self,
         level: usize,
         key: Vec<u64>,
         frame: Frame,
+        max_dummies: usize,
+        hit_dummy_cap: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<FrameId> {
         let bucket = &mut self.buckets[level];
@@ -91,13 +104,20 @@ impl LevelMemo {
                 .try_reserve(1)
                 .map_err(|_| LayoutError::AllocationLimit)?;
         }
+        let dummy_nodes = frame.stats.dummy_nodes as usize;
         let frame = self.arena.insert(frame, work)?;
         if bucket.len() == MAX_MEMO_PER_LEVEL {
             let evicted = bucket.remove(0);
             self.arena.release(evicted.frame);
             self.key_buffer = evicted.key;
         }
-        bucket.push(MemoEntry { key, frame });
+        bucket.push(MemoEntry {
+            key,
+            frame,
+            max_dummies,
+            dummy_nodes,
+            hit_dummy_cap,
+        });
         self.arena.mark_memoized(frame);
         Ok(frame)
     }
@@ -145,12 +165,10 @@ fn encode_level_key(
         .ok_or(WorkError::ArithmeticOverflow)?;
     let capacity = entries
         .checked_mul(2)
-        .and_then(|words| words.checked_add(45))
+        .and_then(|words| words.checked_add(44))
         .ok_or(WorkError::ArithmeticOverflow)?;
     work.charge(entries + 1)?;
     crate::scratch::clear_reserve(k, capacity)?;
-    // Check the shrinking per-level budget before comparing the variable-length payload.
-    push(k, ctx.options.caps.max_dummies as u64)?;
     for &item in &level.items {
         push_opt_f64(k, ctx.items[super::item_index(ctx.graph, item)])?;
         if let Endpoint::Group(g) = item {
@@ -759,10 +777,11 @@ pub(super) fn level(
     debug_assert!(!(is_root && ctx.hierarchy.lanes.is_some()));
     let lv = &ctx.hierarchy.levels[id];
     let frames = memo.arena.view(levels);
+    let max_dummies = ctx.options.caps.max_dummies;
     let memo_key = if !memo.buckets.is_empty() && lv.items.len() + lv.ports.len() <= MAX_MEMO_NODES
     {
         encode_level_key(id, ctx, frames, work, &mut memo.key_buffer)?;
-        if let Some(hit) = memo.get(id, &memo.key_buffer, work)? {
+        if let Some(hit) = memo.get(id, &memo.key_buffer, max_dummies, work)? {
             return Ok(hit);
         }
         Some(std::mem::take(&mut memo.key_buffer))
@@ -771,7 +790,7 @@ pub(super) fn level(
     };
     let (graph, mut wires) = measure(id, ctx, frames, work)?;
 
-    let (mut frame, local_choice) = work.capture_editor_choice(|work| {
+    let ((mut frame, fold_attempted), local_choice) = work.capture_editor_choice(|work| {
         let leaf_only = !is_root && lv.items.iter().all(|i| matches!(i, Endpoint::Node(_)));
         let mut drawing = if leaf_only
             && let Some(orders) = ctx.leaf_orders
@@ -800,6 +819,7 @@ pub(super) fn level(
         } else {
             flat::run_with_detail(&graph, ctx.options, expanded, LayoutDetail::Geometry, work)?
         };
+        let mut fold_attempted = false;
         if is_root
             && let WidthPolicy::FitWidth(crate::FitWidthOptions {
                 max_width,
@@ -808,6 +828,7 @@ pub(super) fn level(
             }) = ctx.options.width_policy
             && drawing.bounds.width > max_width
         {
+            fold_attempted = true;
             match work.capture_editor_choice(|work| {
                 flat::fold(
                     &graph,
@@ -908,21 +929,25 @@ pub(super) fn level(
             }),
             None => None,
         };
-        Ok(Frame {
-            bounds: fit.size,
-            items: nodes,
-            item_ranks,
-            title,
-            legs,
-            ports,
-            stats: drawing.stats,
-            lane_shells: Vec::new(),
-            editor_choice: false,
-        })
+        Ok((
+            Frame {
+                bounds: fit.size,
+                items: nodes,
+                item_ranks,
+                title,
+                legs,
+                ports,
+                stats: drawing.stats,
+                lane_shells: Vec::new(),
+                editor_choice: false,
+            },
+            fold_attempted,
+        ))
     })?;
     frame.editor_choice = local_choice;
     if let Some(key) = memo_key {
-        memo.insert(id, key, frame, work)
+        let hit_dummy_cap = frame.stats.direct_fallback_edges > 0 || fold_attempted;
+        memo.insert(id, key, frame, max_dummies, hit_dummy_cap, work)
     } else {
         memo.arena.insert(frame, work)
     }
