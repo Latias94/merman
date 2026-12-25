@@ -666,6 +666,7 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
             ("svg", "svg"),
             ("ascii", "ascii"),
             ("draw-list", "draw-list-json"),
+            ("draw-list", "draw-list-bin"),
             ("png", "png"),
             ("jpeg", "jpg"),
             ("pdf", "pdf"),
@@ -681,8 +682,21 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
 
     if commands.contains("batch") {
         let help = command_help("batch");
-        assert!(!help.contains("draw-list-json"));
-        assert!(!help.contains("--draw-list-expand-markers"));
+        assert_eq!(
+            help.contains("draw-list-json"),
+            capabilities.contains("draw-list"),
+            "batch draw-list-json ownership drifted in case {case}:\n{help}"
+        );
+        assert_eq!(
+            help.contains("draw-list-bin"),
+            capabilities.contains("draw-list"),
+            "batch draw-list-bin ownership drifted in case {case}:\n{help}"
+        );
+        assert_eq!(
+            help.contains("--draw-list-expand-markers"),
+            capabilities.contains("draw-list"),
+            "batch --draw-list-expand-markers ownership drifted in case {case}:\n{help}"
+        );
         assert!(help.contains("--layout <BACKEND>"));
         assert!(help.contains("--prefer-shoal"));
         assert!(help.contains("--no-prefer-shoal"));
@@ -862,6 +876,7 @@ fn workflow_mmdc_native_format_guidance() {
             ("ascii", "ascii", cfg!(feature = "ascii")),
             ("unicode", "ascii", cfg!(feature = "ascii")),
             ("draw-list-json", "draw-list", cfg!(feature = "draw-list")),
+            ("draw-list-bin", "draw-list", cfg!(feature = "draw-list")),
         ] {
             let output = run(
                 &["mmdc", "-i", "-", "-o", "-", "-e", format],
@@ -1447,6 +1462,7 @@ fn workflow_completions() {
                 ("jpg", cfg!(feature = "jpeg")),
                 ("pdf", cfg!(feature = "pdf")),
                 ("draw-list-json", cfg!(feature = "draw-list")),
+                ("draw-list-bin", cfg!(feature = "draw-list")),
             ]
             .into_iter()
             .filter_map(|(format, enabled)| enabled.then_some(format.to_owned()))
