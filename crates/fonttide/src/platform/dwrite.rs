@@ -10,13 +10,13 @@ use crate::face::{
 };
 use crate::names::Records;
 use crate::platform::{
-    AcceptFallback, DwriteFileIdentity, FamilyFace, FamilyQuery, MAX_FVAR_TABLE_BYTES,
-    PlatformFace, PlatformFaceInfo,
+    AcceptFallback, AvailablePlatformFace, DwriteFileIdentity, FaceAvailability, FamilyFace,
+    FamilyQuery, MAX_FVAR_TABLE_BYTES, PlatformFace, PlatformFaceInfo,
     cache::{CanonicalPathCache, NegativeFamilyCache, SingleFlightCache, ascii_or_exact_key},
     css_width, family_names, ranked_axis_faces, requested_generic,
 };
 use crate::preset::DisplayDensity;
-use crate::query::{FamilyName, FontMatch, GlyphFallback, missing_preferred_axes, style_rank};
+use crate::query::{FamilyName, GlyphFallback, missing_preferred_axes, style_rank};
 use crate::sfnt::{self, FvarTable, name_id};
 use sha2::{Digest, Sha256};
 #[cfg(test)]
@@ -46,14 +46,14 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_PROPERTY_ID_WEIGHT_STRETCH_STYLE_FAMILY_NAME,
     DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME, DWRITE_FONT_STRETCH, DWRITE_FONT_STYLE,
     DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STYLE_OBLIQUE,
-    DWRITE_FONT_WEIGHT, DWRITE_LOCALITY_LOCAL, DWRITE_READING_DIRECTION,
-    DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
-    DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFactory3, IDWriteFactory6,
-    IDWriteFont, IDWriteFont3, IDWriteFontCollection, IDWriteFontCollection1, IDWriteFontFace,
-    IDWriteFontFace2, IDWriteFontFace5, IDWriteFontFaceReference1, IDWriteFontFallback,
-    IDWriteFontFallback1, IDWriteFontFamily1, IDWriteFontFamily2, IDWriteFontSet,
-    IDWriteLocalFontFileLoader, IDWriteLocalizedStrings, IDWriteNumberSubstitution,
-    IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl,
+    DWRITE_FONT_WEIGHT, DWRITE_INFORMATIONAL_STRING_POSTSCRIPT_NAME, DWRITE_LOCALITY_LOCAL,
+    DWRITE_READING_DIRECTION, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
+    DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2,
+    IDWriteFactory3, IDWriteFactory6, IDWriteFont, IDWriteFont3, IDWriteFontCollection,
+    IDWriteFontCollection1, IDWriteFontFace, IDWriteFontFace2, IDWriteFontFace5,
+    IDWriteFontFaceReference1, IDWriteFontFallback, IDWriteFontFallback1, IDWriteFontFamily1,
+    IDWriteFontFamily2, IDWriteFontSet, IDWriteLocalFontFileLoader, IDWriteLocalizedStrings,
+    IDWriteNumberSubstitution, IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl,
 };
 use windows_core::{Error as WinError, Interface, OutRef, PCWSTR, Result as WinResult, implement};
 
@@ -133,14 +133,21 @@ impl CollectionSnapshot {
         self.font_set.as_ref()
     }
 
-    fn matches(&self, other: &IDWriteFontCollection) -> bool {
+    fn matches(
+        &self,
+        other: &IDWriteFontCollection,
+        control: Option<&dyn Checkpoint>,
+    ) -> Result<bool, FontError> {
+        if let Some(control) = control {
+            control.check(Stage::Admission)?;
+        }
         // SAFETY: Both COM interfaces are live immutable font collections.
         let other_count = unsafe { other.GetFontFamilyCount() };
         if self.family_count != other_count {
-            return false;
+            return Ok(false);
         }
         if self.collection == *other || self.synchronized_collection.get() == Some(other) {
-            return true;
+            return Ok(true);
         }
         // `GetSystemFontCollection(..., false)` and the first subsequent
         // `GetSystemFontCollection(..., true)` can return distinct COM wrappers for an identical
@@ -149,17 +156,54 @@ impl CollectionSnapshot {
         // synchronized COM wrapper once verified so later refreshes hit O(1) COM identity.
         #[cfg(test)]
         self.fingerprint_checks.fetch_add(1, Ordering::SeqCst);
-        let identical = match (
-            collection_inventory_fingerprint(&self.collection, self.family_count),
-            collection_inventory_fingerprint(other, other_count),
-        ) {
+        let left = collection_inventory_fingerprint(&self.collection, self.family_count, control)?;
+        let right = collection_inventory_fingerprint(other, other_count, control)?;
+        let identical = match (left, right) {
             (Some(left), Some(right)) => left == right,
             _ => false,
         };
         if identical {
             let _ = self.synchronized_collection.set(other.clone());
         }
-        identical
+        Ok(identical)
+    }
+
+    fn trim_caches(&self, aggressive: bool) {
+        let evicted_font_set = std::mem::take(
+            &mut *self
+                .font_set_missing_families
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        let evicted_legacy = std::mem::take(
+            &mut *self
+                .legacy_missing_families
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        let evicted_paths = std::mem::take(
+            &mut *self
+                .canonical_paths
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        drop(evicted_font_set);
+        drop(evicted_legacy);
+        drop(evicted_paths);
+        if aggressive {
+            self.localized_aliases.clear();
+        }
+    }
+
+    fn remove_missing_family(&self, family: &str) {
+        self.font_set_missing_families
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove_family(family);
+        self.legacy_missing_families
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove_family(family);
     }
 
     fn canonical_path(&self, path: &Path, stamp: Option<u64>) -> PathBuf {
@@ -392,11 +436,69 @@ impl Catalog {
             })
     }
 
-    pub(super) fn refresh(&self) -> Result<(Self, bool), FontError> {
+    pub(super) fn trim_caches(&self, aggressive: bool) {
+        let shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut seen = Vec::with_capacity(3);
+        for snap in [
+            self.pinned_snapshot.get().cloned(),
+            self.baseline_snapshot.get().cloned(),
+            shared,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let ptr = Arc::as_ptr(&snap);
+            if !seen.contains(&ptr) {
+                seen.push(ptr);
+                snap.trim_caches(aggressive);
+            }
+        }
+    }
+
+    pub(super) fn refresh_family(
+        &self,
+        family: &str,
+        control: &dyn Checkpoint,
+    ) -> Result<(), FontError> {
+        control.check(Stage::Admission)?;
+        let shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut seen = Vec::with_capacity(3);
+        for snap in [
+            self.pinned_snapshot.get().cloned(),
+            self.baseline_snapshot.get().cloned(),
+            shared,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let ptr = Arc::as_ptr(&snap);
+            if !seen.contains(&ptr) {
+                seen.push(ptr);
+                snap.remove_missing_family(family);
+            }
+        }
+        if self.factory.is_some() {
+            self.pending_update_check
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        Ok(())
+    }
+
+    pub(super) fn refresh(&self, control: &dyn Checkpoint) -> Result<(Self, bool), FontError> {
+        control.check(Stage::Admission)?;
         let Some(factory) = &self.factory else {
             return Ok((self.without_localized_aliases(), false));
         };
         let fresh_collection = system_collection(factory, true)?;
+        control.check(Stage::Admission)?;
         // Note: `IDWriteFactory2::GetSystemFontFallback()` returns a distinct COM wrapper on
         // every call on Windows 11 even when no fonts changed, whereas
         // `IDWriteFactory3::GetSystemFontCollection(..., true)` preserves COM identity once
@@ -404,7 +506,7 @@ impl Catalog {
         // `CollectionSnapshot::matches()` when the inventory is unchanged.
         let prev_snapshot = self.current_baseline();
         let changed = match &prev_snapshot {
-            Some(old) => !old.matches(&fresh_collection),
+            Some(old) => !old.matches(&fresh_collection, Some(control))?,
             None => {
                 let baseline = Arc::new(CollectionSnapshot::new(fresh_collection.clone(), None));
                 let mut shared = self
@@ -421,7 +523,9 @@ impl Catalog {
             self.pending_update_check.store(false, Ordering::Release);
             return Ok((self.for_operation(), false));
         }
+        control.check(Stage::Admission)?;
         let fresh_fallback = system_fallback(factory)?;
+        control.check(Stage::Admission)?;
         let next_snapshot = Arc::new(CollectionSnapshot::new(
             fresh_collection,
             Some(fresh_fallback),
@@ -448,17 +552,40 @@ impl Catalog {
         let factory = self.factory.as_ref().ok_or_else(no_collection)?;
         let check_updates = self.pending_update_check.load(Ordering::Acquire);
         let collection = system_collection(factory, check_updates)?;
-        let chosen = {
-            let mut shared = self
+        let chosen = loop {
+            let existing = self
                 .shared
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(existing) = shared.as_ref().filter(|snap| snap.matches(&collection)) {
-                Arc::clone(existing)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(existing) = existing {
+                if existing.matches(&collection, None)? {
+                    break existing;
+                }
+                let next = Arc::new(CollectionSnapshot::new(collection.clone(), None));
+                let mut shared = self
+                    .shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if shared
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &existing))
+                {
+                    let evicted = shared.replace(Arc::clone(&next));
+                    drop(shared);
+                    drop(evicted);
+                    break next;
+                }
             } else {
-                let next = Arc::new(CollectionSnapshot::new(collection, None));
-                *shared = Some(Arc::clone(&next));
-                next
+                let next = Arc::new(CollectionSnapshot::new(collection.clone(), None));
+                let mut shared = self
+                    .shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if shared.is_none() {
+                    *shared = Some(Arc::clone(&next));
+                    break next;
+                }
             }
         };
         if check_updates {
@@ -648,7 +775,7 @@ impl Catalog {
                         coverage: FamilyCoverage::read(native, remaining_coverage),
                     });
                 }
-                Ok(None)
+                Ok(None::<()>)
             },
         )?;
         Ok((candidates, alias_metadata_bytes))
@@ -827,14 +954,170 @@ impl Catalog {
                     )?;
                     infos.push(info);
                 }
-                Ok(None)
+                Ok(None::<()>)
             },
         )?;
         Ok(infos)
     }
 
+    /// Enumerates lightweight metadata for both local and downloadable (remote/partial) faces
+    /// under `family` without calling `CreateFontFace()` or triggering on-demand downloads.
+    pub(super) fn family_faces_with_availability(
+        &self,
+        family: &str,
+        limits: &crate::budget::FontLimits,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<AvailablePlatformFace>, FontError> {
+        control.check(Stage::Query)?;
+        if family.is_empty() || family.contains('\0') {
+            return Ok(Vec::new());
+        }
+        let local_infos = self.family_face_infos(family, limits, control)?;
+        let mut metadata_used = 0usize;
+        let mut faces = Vec::with_capacity(local_infos.len());
+        let mut seen_ps: HashSet<String> = HashSet::new();
+        let mut seen_styles: HashSet<(Weight, Stretch, Style, Option<u32>)> = HashSet::new();
+        for info in local_infos {
+            metadata_used = metadata_used.saturating_add(info.owned_metadata_bytes());
+            if let Some(ps) = &info.post_script_name {
+                seen_ps.insert(ps.clone());
+            }
+            seen_styles.insert((info.weight, info.stretch, info.style, info.face_index));
+            faces.push(AvailablePlatformFace {
+                info,
+                availability: FaceAvailability::Local,
+            });
+        }
+
+        // Open a metadata-only system collection that includes downloadable cloud fonts without
+        // downloading bytes or calling `CreateFontFace`.
+        let Some(factory) = &self.factory else {
+            return Ok(faces);
+        };
+        let Ok(factory3) = factory.cast::<IDWriteFactory3>() else {
+            return Ok(faces);
+        };
+        let mut downloadable_col = None;
+        // SAFETY: `factory3` is live and `downloadable_col` is writable.
+        let col_result =
+            unsafe { factory3.GetSystemFontCollection(true, &mut downloadable_col, false) };
+        let Ok(()) = col_result else {
+            return Ok(faces);
+        };
+        let Some(downloadable_col) = downloadable_col else {
+            return Ok(faces);
+        };
+        let collection: IDWriteFontCollection = downloadable_col.into();
+        let name_utf16: Vec<u16> = family.encode_utf16().chain([0]).collect();
+        let mut index = 0;
+        let mut exists = Default::default();
+        // SAFETY: `name_utf16` is NUL-terminated and output slots are writable.
+        if unsafe {
+            collection.FindFamilyName(
+                PCWSTR::from_raw(name_utf16.as_ptr()),
+                &mut index,
+                &mut exists,
+            )
+        }
+        .is_err()
+            || !exists.as_bool()
+        {
+            return Ok(faces);
+        }
+        // SAFETY: `index` came from `FindFamilyName` on `collection`.
+        let Some(dw_family) = candidate_result(
+            unsafe { collection.GetFontFamily(index) },
+            "opening a downloadable font family",
+        )?
+        else {
+            return Ok(faces);
+        };
+        let Ok(dw_family1) = dw_family.cast::<IDWriteFontFamily1>() else {
+            return Ok(faces);
+        };
+        let localized_family_names = unsafe { dw_family.GetFamilyNames() }
+            .ok()
+            .map(|strings| {
+                read_localized_family_names(&strings, metadata_used, limits.max_metadata_bytes)
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let primary_family = localized_family_names
+            .first()
+            .map(|entry| entry.name.clone())
+            .unwrap_or_else(|| family.to_owned());
+        // SAFETY: `dw_family` is live.
+        let count = unsafe { dw_family.GetFontCount() };
+        for i in 0..count {
+            control.check(Stage::Query)?;
+            // SAFETY: `i < count` on `dw_family1`.
+            if unsafe { dw_family1.GetFontLocality(i) } == DWRITE_LOCALITY_LOCAL {
+                continue;
+            }
+            // NEVER call `CreateFontFace()` on non-local fonts. Read catalog descriptor
+            // attributes from `IDWriteFont` and `IDWriteFontFaceReference` only.
+            let Some(dw_font) = candidate_result(
+                unsafe { dw_family.GetFont(i) },
+                "reading a downloadable font descriptor",
+            )?
+            else {
+                continue;
+            };
+            // SAFETY: `dw_font` is a live metadata handle.
+            let weight = Weight((unsafe { dw_font.GetWeight() }.0.clamp(1, 1000)) as u16);
+            let stretch = dwrite_stretch_to_css(unsafe { dw_font.GetStretch() });
+            let style = dwrite_style_to_css(unsafe { dw_font.GetStyle() });
+            let face_index = unsafe { dw_family1.GetFontFaceReference(i) }
+                .ok()
+                .map(|reference| unsafe { reference.GetFontFaceIndex() });
+            let post_script_name =
+                read_informational_string(&dw_font, DWRITE_INFORMATIONAL_STRING_POSTSCRIPT_NAME);
+            if let Some(ps) = &post_script_name
+                && !seen_ps.insert(ps.clone())
+            {
+                continue;
+            }
+            if post_script_name.is_none()
+                && !seen_styles.insert((weight, stretch, style, face_index))
+            {
+                continue;
+            }
+            let families = if localized_family_names.is_empty() {
+                vec![LocalizedFamilyName {
+                    name: primary_family.clone(),
+                    language: None,
+                    kind: FamilyNameKind::Legacy,
+                }]
+            } else {
+                localized_family_names.clone()
+            };
+            let info = PlatformFaceInfo {
+                family: primary_family.clone(),
+                families,
+                post_script_name,
+                path: None,
+                face_index,
+                weight,
+                stretch,
+                style,
+                variation_axes: Vec::new(),
+            };
+            metadata_used = metadata_used.saturating_add(info.owned_metadata_bytes());
+            check_limit(
+                ResourceKind::MetadataBytes,
+                metadata_used,
+                limits.max_metadata_bytes,
+            )?;
+            faces.push(AvailablePlatformFace {
+                info,
+                availability: FaceAvailability::Downloadable,
+            });
+        }
+        Ok(faces)
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn family_faces(
+    fn family_faces<T>(
         &self,
         name: &str,
         style: FaceStyle,
@@ -844,12 +1127,8 @@ impl Catalog {
         allow_localized_aliases: bool,
         lazy: bool,
         control: &dyn Checkpoint,
-        mut visit: impl FnMut(
-            &IDWriteFontFace,
-            PathBuf,
-            PlatformFace,
-        ) -> Result<Option<FontMatch>, FontError>,
-    ) -> Result<(Option<FontMatch>, usize), FontError> {
+        mut visit: impl FnMut(&IDWriteFontFace, PathBuf, PlatformFace) -> Result<Option<T>, FontError>,
+    ) -> Result<(Option<T>, usize), FontError> {
         let stage = if request.is_some() {
             Stage::Fallback
         } else {
@@ -1054,6 +1333,7 @@ impl Catalog {
         Ok((None, alias_metadata_bytes))
     }
 
+    #[cfg(test)]
     pub(super) fn fallback(
         &self,
         request: GlyphFallback<'_>,
@@ -1062,7 +1342,29 @@ impl Catalog {
         display_density: DisplayDensity,
         control: &dyn Checkpoint,
         accept: &mut AcceptFallback<'_>,
-    ) -> Result<Option<FontMatch>, FontError> {
+    ) -> Result<Option<crate::query::FontMatch>, FontError> {
+        self.fallback_with_mode(
+            false,
+            request,
+            base,
+            hant_region,
+            display_density,
+            control,
+            accept,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn fallback_with_mode<T>(
+        &self,
+        lazy: bool,
+        request: GlyphFallback<'_>,
+        base: Option<&FaceMetadata>,
+        hant_region: Option<&str>,
+        display_density: DisplayDensity,
+        control: &dyn Checkpoint,
+        accept: &mut AcceptFallback<'_, T>,
+    ) -> Result<Option<T>, FontError> {
         control.check(Stage::Fallback)?;
         let text: Vec<_> = request.text.encode_utf16().collect();
         let Ok(len @ 1..) = u32::try_from(text.len()) else {
@@ -1156,7 +1458,7 @@ impl Catalog {
             // entire original request, not just the range passed to DirectWrite.
             if let Some(native) = mapped.face
                 && let Some((path, face)) =
-                    file_face(&native, mapped.scale, Some(request), None, false)
+                    file_face(&native, mapped.scale, Some(request), None, lazy)
                 && let Some((candidate, presents_emoji)) = prepare(native.native(), path, face)?
             {
                 if emoji != presents_emoji {
@@ -1210,7 +1512,7 @@ impl Catalog {
             }
         }
 
-        let mut supplemental = |family, accept: &mut AcceptFallback<'_>| {
+        let mut supplemental = |family, accept: &mut AcceptFallback<'_, T>| {
             self.family_faces(
                 family,
                 style,
@@ -1218,7 +1520,7 @@ impl Catalog {
                 Some(request),
                 FontLimits::default().max_metadata_bytes,
                 false,
-                false,
+                lazy,
                 control,
                 |native, path, face| match prepare(native, path, face)? {
                     Some((candidate, _)) => {
@@ -1233,7 +1535,7 @@ impl Catalog {
         if emoji && let Some(selection) = supplemental("Segoe UI Emoji", accept)? {
             return Ok(Some(selection));
         }
-        let mut supplemental_text = |accept: &mut AcceptFallback<'_>| {
+        let mut supplemental_text = |accept: &mut AcceptFallback<'_, T>| {
             for family in ["Segoe UI Symbol", "Segoe UI", "Arial", "Cambria Math"] {
                 if let Some(selection) = supplemental(family, accept)? {
                     return Ok(Some(selection));
@@ -1352,7 +1654,8 @@ impl Catalog {
 fn collection_inventory_fingerprint(
     collection: &IDWriteFontCollection,
     family_count: u32,
-) -> Option<[u8; 32]> {
+    control: Option<&dyn Checkpoint>,
+) -> Result<Option<[u8; 32]>, FontError> {
     const IDENTITY_PROPERTIES: [DWRITE_FONT_PROPERTY_ID; 4] = [
         DWRITE_FONT_PROPERTY_ID_FAMILY_NAME,
         DWRITE_FONT_PROPERTY_ID_TYPOGRAPHIC_FAMILY_NAME,
@@ -1362,39 +1665,65 @@ fn collection_inventory_fingerprint(
     type InventoryEntry = (Vec<u16>, u32, u64, u64, i32, [u8; 32]);
     // SAFETY: `collection`, `font_set`, and per-face references/strings stay live for this scan.
     unsafe {
-        let col1 = collection.cast::<IDWriteFontCollection1>().ok()?;
-        let set = col1.GetFontSet().ok()?;
+        let Ok(col1) = collection.cast::<IDWriteFontCollection1>() else {
+            return Ok(None);
+        };
+        let Ok(set) = col1.GetFontSet() else {
+            return Ok(None);
+        };
         let count = set.GetFontCount();
         let mut entries: Vec<InventoryEntry> = Vec::with_capacity(count as usize);
         let mut path_buf: Vec<u16> = Vec::new();
         let mut locale_buf: Vec<u16> = Vec::new();
         let mut value_buf: Vec<u16> = Vec::new();
         for index in 0..count {
-            let reference = set.GetFontFaceReference(index).ok()?;
+            if index % 32 == 0
+                && let Some(control) = control
+            {
+                control.check(Stage::Admission)?;
+            }
+            let Ok(reference) = set.GetFontFaceReference(index) else {
+                return Ok(None);
+            };
             let locality = reference.GetLocality();
             let face_index = reference.GetFontFaceIndex();
             let file_size = reference.GetFileSize();
             let (wide_path, last_write_time) = if locality == DWRITE_LOCALITY_LOCAL {
-                let file = reference.GetFontFile().ok()?;
-                let loader = file
+                let Ok(file) = reference.GetFontFile() else {
+                    return Ok(None);
+                };
+                let Ok(loader) = file
                     .GetLoader()
-                    .ok()?
-                    .cast::<IDWriteLocalFontFileLoader>()
-                    .ok()?;
+                    .and_then(|loader| loader.cast::<IDWriteLocalFontFileLoader>())
+                else {
+                    return Ok(None);
+                };
                 let mut key = ptr::null_mut();
                 let mut key_len = 0;
-                file.GetReferenceKey(&mut key, &mut key_len).ok()?;
-                if key.is_null() || key_len == 0 {
-                    return None;
+                if file.GetReferenceKey(&mut key, &mut key_len).is_err()
+                    || key.is_null()
+                    || key_len == 0
+                {
+                    return Ok(None);
                 }
-                let len = loader.GetFilePathLengthFromKey(key, key_len).ok()? as usize;
+                let Ok(len) = loader.GetFilePathLengthFromKey(key, key_len) else {
+                    return Ok(None);
+                };
+                let Some(buf_len) = (len as usize).checked_add(1) else {
+                    return Ok(None);
+                };
                 path_buf.clear();
-                path_buf.resize(len.checked_add(1)?, 0);
-                loader
+                path_buf.resize(buf_len, 0);
+                if loader
                     .GetFilePathFromKey(key, key_len, &mut path_buf)
-                    .ok()?;
+                    .is_err()
+                {
+                    return Ok(None);
+                }
                 path_buf.pop();
-                let ft = loader.GetLastWriteTimeFromKey(key, key_len).ok()?;
+                let Ok(ft) = loader.GetLastWriteTimeFromKey(key, key_len) else {
+                    return Ok(None);
+                };
                 let ts = (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
                 (path_buf.clone(), ts)
             } else {
@@ -1408,25 +1737,45 @@ fn collection_inventory_fingerprint(
                 prop_hasher.update(prop_id.0.to_le_bytes());
                 let mut exists = Default::default();
                 let mut values: Option<IDWriteLocalizedStrings> = None;
-                set.GetPropertyValues3(index, prop_id, &mut exists, &mut values)
-                    .ok()?;
+                if set
+                    .GetPropertyValues3(index, prop_id, &mut exists, &mut values)
+                    .is_err()
+                {
+                    return Ok(None);
+                }
                 if !exists.as_bool() {
                     prop_hasher.update(0u32.to_le_bytes());
                     continue;
                 }
-                let values = values?;
+                let Some(values) = values else {
+                    return Ok(None);
+                };
                 let str_count = values.GetCount();
                 let mut pairs: Vec<(Vec<u16>, Vec<u16>)> = Vec::with_capacity(str_count as usize);
                 for k in 0..str_count {
-                    let loc_len = values.GetLocaleNameLength(k).ok()? as usize;
+                    let Ok(loc_len) = values.GetLocaleNameLength(k) else {
+                        return Ok(None);
+                    };
+                    let Some(loc_buf_len) = (loc_len as usize).checked_add(1) else {
+                        return Ok(None);
+                    };
                     locale_buf.clear();
-                    locale_buf.resize(loc_len.checked_add(1)?, 0);
-                    values.GetLocaleName(k, &mut locale_buf).ok()?;
+                    locale_buf.resize(loc_buf_len, 0);
+                    if values.GetLocaleName(k, &mut locale_buf).is_err() {
+                        return Ok(None);
+                    }
                     locale_buf.pop();
-                    let val_len = values.GetStringLength(k).ok()? as usize;
+                    let Ok(val_len) = values.GetStringLength(k) else {
+                        return Ok(None);
+                    };
+                    let Some(val_buf_len) = (val_len as usize).checked_add(1) else {
+                        return Ok(None);
+                    };
                     value_buf.clear();
-                    value_buf.resize(val_len.checked_add(1)?, 0);
-                    values.GetString(k, &mut value_buf).ok()?;
+                    value_buf.resize(val_buf_len, 0);
+                    if values.GetString(k, &mut value_buf).is_err() {
+                        return Ok(None);
+                    }
                     value_buf.pop();
                     pairs.push((locale_buf.clone(), value_buf.clone()));
                 }
@@ -1453,6 +1802,9 @@ fn collection_inventory_fingerprint(
                 props_digest,
             ));
         }
+        if let Some(control) = control {
+            control.check(Stage::Admission)?;
+        }
         entries.sort_unstable();
         let mut hasher = Sha256::new();
         hasher.update(b"fonttide-dwrite-inventory-v3\0");
@@ -1469,7 +1821,7 @@ fn collection_inventory_fingerprint(
             hasher.update(locality.to_le_bytes());
             hasher.update(props_digest);
         }
-        Some(hasher.finalize().into())
+        Ok(Some(hasher.finalize().into()))
     }
 }
 
@@ -1747,6 +2099,100 @@ fn stretch_from_percentage(width: f32) -> Stretch {
         .into_iter()
         .min_by(|(a, _), (b, _)| (a - width).abs().total_cmp(&(b - width).abs()))
         .map_or(Stretch::Normal, |(_, stretch)| stretch)
+}
+
+fn dwrite_stretch_to_css(stretch: DWRITE_FONT_STRETCH) -> Stretch {
+    match stretch.0 {
+        1 => Stretch::UltraCondensed,
+        2 => Stretch::ExtraCondensed,
+        3 => Stretch::Condensed,
+        4 => Stretch::SemiCondensed,
+        6 => Stretch::SemiExpanded,
+        7 => Stretch::Expanded,
+        8 => Stretch::ExtraExpanded,
+        9 => Stretch::UltraExpanded,
+        _ => Stretch::Normal,
+    }
+}
+
+fn dwrite_style_to_css(style: DWRITE_FONT_STYLE) -> Style {
+    match style {
+        DWRITE_FONT_STYLE_ITALIC => Style::Italic,
+        DWRITE_FONT_STYLE_OBLIQUE => Style::Oblique,
+        _ => Style::Normal,
+    }
+}
+
+fn read_localized_string_at(strings: &IDWriteLocalizedStrings, index: u32) -> Option<String> {
+    // SAFETY: `strings` is live and `index < GetCount()`.
+    let len = unsafe { strings.GetStringLength(index) }.ok()? as usize;
+    let buf_len = len.checked_add(1)?;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(buf_len).ok()?;
+    buf.resize(buf_len, 0);
+    unsafe { strings.GetString(index, &mut buf) }.ok()?;
+    String::from_utf16(&buf[..len]).ok()
+}
+
+fn read_locale_name_at(strings: &IDWriteLocalizedStrings, index: u32) -> Option<String> {
+    // SAFETY: `strings` is live and `index < GetCount()`.
+    let len = unsafe { strings.GetLocaleNameLength(index) }.ok()? as usize;
+    if len == 0 {
+        return None;
+    }
+    let buf_len = len.checked_add(1)?;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(buf_len).ok()?;
+    buf.resize(buf_len, 0);
+    unsafe { strings.GetLocaleName(index, &mut buf) }.ok()?;
+    String::from_utf16(&buf[..len])
+        .ok()
+        .filter(|locale| !locale.is_empty())
+}
+
+fn read_localized_family_names(
+    strings: &IDWriteLocalizedStrings,
+    base_bytes: usize,
+    max_metadata_bytes: usize,
+) -> Result<Vec<LocalizedFamilyName>, FontError> {
+    let count = unsafe { strings.GetCount() };
+    let mut out = Vec::new();
+    let mut used = base_bytes;
+    for i in 0..count {
+        let Some(name) = read_localized_string_at(strings, i).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let language = read_locale_name_at(strings, i);
+        used = used
+            .saturating_add(size_of::<LocalizedFamilyName>())
+            .saturating_add(name.len())
+            .saturating_add(language.as_deref().map_or(0, str::len));
+        check_limit(ResourceKind::MetadataBytes, used, max_metadata_bytes)?;
+        out.push(LocalizedFamilyName {
+            name,
+            language,
+            kind: FamilyNameKind::Legacy,
+        });
+    }
+    Ok(out)
+}
+
+fn read_informational_string(
+    font: &IDWriteFont,
+    id: windows::Win32::Graphics::DirectWrite::DWRITE_INFORMATIONAL_STRING_ID,
+) -> Option<String> {
+    let mut strings = None;
+    let mut exists = Default::default();
+    // SAFETY: `font` is live and output pointers are writable.
+    unsafe { font.GetInformationalStrings(id, &mut strings, &mut exists) }.ok()?;
+    if !exists.as_bool() {
+        return None;
+    }
+    let strings = strings?;
+    if unsafe { strings.GetCount() } == 0 {
+        return None;
+    }
+    read_localized_string_at(&strings, 0).filter(|s| !s.is_empty())
 }
 
 fn rendered_style(face: &IDWriteFontFace, variations: &[FontVariation]) -> (f32, f32, Style) {
@@ -2034,6 +2480,7 @@ fn file_face(
                         os2.as_ref().map(FontTable::bytes),
                         monospaced,
                     ),
+                    color_tables: color_table_flags(face),
                     variation_axes: fvar_axis_tags(face),
                 }))
             } else {
@@ -2416,6 +2863,16 @@ pub(crate) fn read_range(
         .ok_or_else(|| FontError::Platform("truncated DirectWrite table".into()))?;
     dest.copy_from_slice(range);
     Ok(())
+}
+
+fn color_table_flags(face: &IDWriteFontFace) -> crate::face::ColorTableFlags {
+    let mut flags = crate::face::ColorTableFlags::NONE;
+    for tag in [*b"COLR", *b"CPAL", *b"sbix", *b"CBDT", *b"SVG "] {
+        if FontTable::try_read(face, &tag).ok().flatten().is_some() {
+            flags |= crate::face::ColorTableFlags::from_tag(tag);
+        }
+    }
+    flags
 }
 
 struct FontTable<'a> {

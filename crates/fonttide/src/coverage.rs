@@ -161,7 +161,7 @@ pub fn cluster_variation_match(
 /// Mirrors HarfRust / `read_fonts::Cmap::best_subtable()` nominal subtable priority so
 /// `variation_coverage` agrees regardless of whether `cluster-fallback` is enabled.
 #[cfg(not(feature = "cluster-fallback"))]
-fn best_subtable_covers_character(
+pub(crate) fn best_subtable_covers_character(
     cmap: read_fonts::tables::cmap::Cmap<'_>,
     glyph_count: u16,
     character: char,
@@ -411,8 +411,9 @@ fn has_fixed_latin_advances(face: &crate::sfnt::ParsedFace<'_>) -> bool {
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
-        target_os = "freebsd"
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd",
+        target_os = "android"
     )
 ))]
 pub(crate) fn classify_lightweight(
@@ -479,20 +480,40 @@ pub(crate) fn allows_font_tables(
     maxp: &[u8],
     fallback: Option<(&str, bool)>,
 ) -> bool {
+    let glyph_count =
+        crate::sfnt::parse_maxp_glyph_count(maxp).map_or(0, std::num::NonZeroU16::get);
+    allows_font_tables_parsed(
+        is_last_resort_head(head),
+        os2,
+        cmap_data,
+        glyph_count,
+        fallback,
+    )
+}
+
+/// Eligibility for an implicit match using pre-parsed `head` last-resort bit and `maxp` glyph count.
+#[cfg(feature = "cluster-fallback")]
+pub(crate) fn allows_font_tables_parsed(
+    last_resort: bool,
+    os2: Option<&[u8]>,
+    cmap_data: &[u8],
+    glyph_count: u16,
+    fallback: Option<(&str, bool)>,
+) -> bool {
     use unicode_general_category::{GeneralCategory, get_general_category};
 
     let Some(cmap) = crate::sfnt::parse_cmap(cmap_data) else {
         return false;
     };
-    if is_last_resort_head(head) {
+    if last_resort {
         return false;
     }
     if os2.is_some_and(PlatformCmap::is_legacy_arabic_os2)
         && fallback.is_some_and(|(text, rtl)| {
-            let Some(glyphs) = crate::sfnt::parse_maxp_glyph_count(maxp) else {
+            if glyph_count == 0 {
                 return false;
-            };
-            PlatformCmap::parse_with_os2(cmap_data, os2, glyphs.get()).is_some_and(|cmap| {
+            }
+            PlatformCmap::parse_with_os2(cmap_data, os2, glyph_count).is_some_and(|cmap| {
                 cmap.is_symbol()
                     && text.chars().any(|ch| {
                         PlatformCmap::may_use_arabic_symbol_page(ch)
@@ -508,13 +529,13 @@ pub(crate) fn allows_font_tables(
     {
         return false;
     }
-    match classify_tables(Some(head), os2, Some(cmap)) {
+    match classify_tables(None, os2, Some(cmap)) {
         FontClassification::LastResort | FontClassification::SymbolEncoding => false,
         FontClassification::Symbolic => fallback.is_some_and(|(text, rtl)| {
-            let Some(glyphs) = crate::sfnt::parse_maxp_glyph_count(maxp) else {
+            if glyph_count == 0 {
                 return false;
-            };
-            let Some(cmap) = PlatformCmap::parse(cmap_data, glyphs.get()) else {
+            }
+            let Some(cmap) = PlatformCmap::parse(cmap_data, glyph_count) else {
                 return false;
             };
             let maps_variant = cmap.maps_variation(rtl, false);

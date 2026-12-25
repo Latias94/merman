@@ -14,19 +14,22 @@ use std::{
 
 #[cfg(any(
     windows,
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
 mod probe;
 #[cfg(any(
     windows,
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
 pub(super) use probe::axes;
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "freebsd"
+))]
 pub(super) use probe::matches_fontconfig_coverage;
 #[cfg(windows)]
 pub(super) use probe::validate_dwrite_metrics;
@@ -78,6 +81,15 @@ impl Directory {
                     be_u32(&entry[12..16]) as usize,
                 )
             })
+    }
+
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd",
+        target_os = "android"
+    ))]
+    pub(crate) fn color_tables(&self) -> crate::face::ColorTableFlags {
+        crate::face::ColorTableFlags::from_raw_directory(&self.0)
     }
 }
 
@@ -165,7 +177,7 @@ impl<'a, 'file> Probe<'a, 'file> {
         offset: u64,
         header: &[u8; 12],
     ) -> Result<Option<Directory>, Error> {
-        if !matches!(&header[..4], b"\0\x01\0\0" | b"OTTO" | b"true") {
+        if !crate::sfnt::is_sfnt_version(&header[..4]) {
             return Ok(None);
         }
         let entries = usize::from(be_u16(&header[4..6]));

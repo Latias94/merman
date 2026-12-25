@@ -32,6 +32,300 @@ pub(crate) mod name_id {
     pub(crate) const WWS_FAMILY: u16 = 21;
 }
 
+#[cfg(any(
+    all(
+        any(feature = "fs", feature = "system-scan", feature = "platform-query"),
+        not(target_family = "wasm")
+    ),
+    test
+))]
+pub(crate) fn is_sfnt_version(tag: &[u8]) -> bool {
+    matches!(tag, b"\0\x01\0\0" | b"true" | b"OTTO" | b"typ1")
+}
+
+#[cfg(any(
+    all(
+        any(feature = "fs", feature = "system-scan", feature = "platform-query"),
+        not(target_family = "wasm")
+    ),
+    test
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TtcHeaderInfo {
+    pub(crate) count: u32,
+    pub(crate) offsets_start: u64,
+}
+
+#[cfg(any(
+    all(
+        any(feature = "fs", feature = "system-scan", feature = "platform-query"),
+        not(target_family = "wasm")
+    ),
+    test
+))]
+impl TtcHeaderInfo {
+    pub(crate) fn offsets_end(self) -> Option<u64> {
+        self.offsets_start
+            .checked_add(u64::from(self.count).checked_mul(4)?)
+    }
+}
+
+#[cfg(any(
+    all(
+        any(feature = "fs", feature = "system-scan", feature = "platform-query"),
+        not(target_family = "wasm")
+    ),
+    test
+))]
+#[derive(Debug)]
+pub(crate) enum TtcError<E> {
+    Invalid(&'static str),
+    Reader(E),
+}
+
+/// Parses a TrueType/OpenType collection (`ttcf`) header, supporting both legacy v1.0/v2.0
+/// headers and extended TTC v1.1/v2.1 face offset directories.
+#[cfg(any(
+    all(
+        any(feature = "fs", feature = "system-scan", feature = "platform-query"),
+        not(target_family = "wasm")
+    ),
+    test
+))]
+pub(crate) fn read_ttc_directory_header<E>(
+    header: &[u8; 12],
+    file_len: u64,
+    mut read_u32: impl FnMut(u64) -> Result<u32, E>,
+) -> Result<TtcHeaderInfo, TtcError<E>> {
+    if &header[..4] != b"ttcf" {
+        return Err(TtcError::Invalid("invalid collection header"));
+    }
+    let major = u16::from_be_bytes([header[4], header[5]]);
+    let minor = u16::from_be_bytes([header[6], header[7]]);
+    if !matches!(major, 1 | 2) {
+        return Err(TtcError::Invalid("invalid collection version"));
+    }
+    let legacy_count = u32::from_be_bytes([header[8], header[9], header[10], header[11]]);
+    let (count, offsets_start) = if minor != 0 {
+        // TTC 1.1 and 2.1 append a second index after the legacy offsets (and v2.x DSIG fields).
+        let legacy_end = u64::from(legacy_count)
+            .checked_mul(4)
+            .and_then(|size| size.checked_add(12))
+            .ok_or(TtcError::Invalid("collection directory offset overflow"))?;
+        let count_pos = legacy_end
+            .checked_add(if major == 2 { 12 } else { 0 })
+            .ok_or(TtcError::Invalid("collection directory offset overflow"))?;
+        if count_pos.checked_add(4).is_none_or(|end| end > file_len) {
+            return Err(TtcError::Invalid("truncated collection extended header"));
+        }
+        let ext_count = read_u32(count_pos).map_err(TtcError::Reader)?;
+        (ext_count, count_pos + 4)
+    } else {
+        (legacy_count, 12u64)
+    };
+    Ok(TtcHeaderInfo {
+        count,
+        offsets_start,
+    })
+}
+
+/// Resolves the byte offset of face `index` inside a TrueType/OpenType collection (`ttcf`),
+/// handling TTC v1.0, v1.1, v2.0, and v2.1 extended directories.
+#[cfg(any(
+    all(
+        any(feature = "fs", feature = "system-scan", feature = "platform-query"),
+        not(target_family = "wasm")
+    ),
+    test
+))]
+pub(crate) fn read_ttc_face_offset<E>(
+    header: &[u8; 12],
+    file_len: u64,
+    index: u32,
+    mut read_u32: impl FnMut(u64) -> Result<u32, E>,
+) -> Result<u64, TtcError<E>> {
+    let info = read_ttc_directory_header(header, file_len, &mut read_u32)?;
+    let offsets_end = info
+        .offsets_end()
+        .ok_or(TtcError::Invalid("collection directory length overflow"))?;
+    if index >= info.count || offsets_end > file_len {
+        return Err(TtcError::Invalid("invalid collection index"));
+    }
+    let pos = info.offsets_start + u64::from(index) * 4;
+    let face_offset = u64::from(read_u32(pos).map_err(TtcError::Reader)?);
+    if face_offset < offsets_end {
+        return Err(TtcError::Invalid(
+            "collection member overlaps the offset directory",
+        ));
+    }
+    if face_offset.checked_add(12).is_none_or(|end| end > file_len) {
+        return Err(TtcError::Invalid("truncated collection member header"));
+    }
+    Ok(face_offset)
+}
+
+/// Computes the minimum projected standalone SFNT byte length for a disk SFNT/TTC face matching
+/// `expected_head` (ignoring `head.checkSumAdjustment` bytes `8..12`) and retaining `retained_tags`.
+///
+/// Returns `Ok(Some(projected_bytes))` only when at least one face in the disk file matches
+/// `expected_head` and contains every tag in `retained_tags`, allowing callers (such as Core Text
+/// snapshotting) to reject over-budget faces BEFORE copying huge artwork tables like `sbix`.
+/// Returns `Ok(None)` conservatively whenever the disk file does not match or cannot be verified.
+#[cfg(any(test, all(feature = "platform-query", target_vendor = "apple")))]
+pub(crate) fn projected_disk_face_bytes(
+    file: &mut (impl std::io::Read + std::io::Seek),
+    file_len: u64,
+    expected_head: &[u8],
+    retained_tags: &[u32],
+    control: &dyn crate::control::Checkpoint,
+    stage: crate::control::Stage,
+) -> Result<Option<usize>, crate::error::Error> {
+    use std::io::{Read, Seek, SeekFrom};
+    const MAX_TTC_FACES: u32 = 512;
+
+    fn read_exact_at<F: Read + Seek>(
+        file: &mut F,
+        file_len: u64,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> bool {
+        if offset
+            .checked_add(buf.len() as u64)
+            .is_none_or(|end| end > file_len)
+        {
+            return false;
+        }
+        file.seek(SeekFrom::Start(offset)).is_ok() && file.read_exact(buf).is_ok()
+    }
+
+    control.check(stage)?;
+    if expected_head.len() < 12 || file_len < 12 {
+        return Ok(None);
+    }
+
+    let mut header = [0u8; 12];
+    if !read_exact_at(file, file_len, 0, &mut header) {
+        return Ok(None);
+    }
+    let face_offsets: Vec<u64> = if &header[..4] == b"ttcf" {
+        let Ok(info) = read_ttc_directory_header(&header, file_len, |pos| {
+            let mut word = [0u8; 4];
+            if read_exact_at(file, file_len, pos, &mut word) {
+                Ok(u32::from_be_bytes(word))
+            } else {
+                Err(())
+            }
+        }) else {
+            return Ok(None);
+        };
+        if info.count == 0
+            || info.count > MAX_TTC_FACES
+            || info.offsets_end().is_none_or(|end| end > file_len)
+        {
+            return Ok(None);
+        }
+        let offsets_len = (info.count as usize).saturating_mul(4);
+        let mut raw = Vec::new();
+        if raw.try_reserve_exact(offsets_len).is_err() {
+            return Ok(None);
+        }
+        raw.resize(offsets_len, 0);
+        if !read_exact_at(file, file_len, info.offsets_start, &mut raw) {
+            return Ok(None);
+        }
+        raw.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| u64::from(u32::from_be_bytes(*chunk)))
+            .collect()
+    } else if is_sfnt_version(&header[..4]) {
+        vec![0]
+    } else {
+        return Ok(None);
+    };
+
+    let mut min_projected: Option<usize> = None;
+    let mut head_buf = Vec::new();
+    if head_buf.try_reserve_exact(expected_head.len()).is_err() {
+        return Ok(None);
+    }
+    head_buf.resize(expected_head.len(), 0);
+
+    for face_offset in face_offsets {
+        control.check(stage)?;
+        let mut sfnt_header = [0u8; 12];
+        if !read_exact_at(file, file_len, face_offset, &mut sfnt_header)
+            || !is_sfnt_version(&sfnt_header[..4])
+        {
+            continue;
+        }
+        let num_tables = usize::from(u16::from_be_bytes([sfnt_header[4], sfnt_header[5]]));
+        if num_tables == 0 || num_tables > MAX_TABLES {
+            continue;
+        }
+        let dir_len = num_tables * 16;
+        let mut dir = Vec::new();
+        if dir.try_reserve_exact(dir_len).is_err() {
+            return Ok(None);
+        }
+        dir.resize(dir_len, 0);
+        let Some(dir_offset) = face_offset.checked_add(12) else {
+            continue;
+        };
+        if !read_exact_at(file, file_len, dir_offset, &mut dir) {
+            continue;
+        }
+        let mut head_entry: Option<(u64, usize)> = None;
+        let mut table_lens: Vec<(u32, usize)> = Vec::new();
+        if table_lens.try_reserve_exact(num_tables).is_err() {
+            return Ok(None);
+        }
+        for rec in dir.as_chunks::<16>().0 {
+            let tag = u32::from_be_bytes([rec[0], rec[1], rec[2], rec[3]]);
+            let off = u64::from(u32::from_be_bytes([rec[8], rec[9], rec[10], rec[11]]));
+            let len = u32::from_be_bytes([rec[12], rec[13], rec[14], rec[15]]) as usize;
+            if tag == u32::from_be_bytes(*b"head") {
+                head_entry = Some((off, len));
+            }
+            table_lens.push((tag, len));
+        }
+        let Some((head_off, head_len)) = head_entry else {
+            continue;
+        };
+        if head_len != expected_head.len()
+            || !read_exact_at(file, file_len, head_off, &mut head_buf)
+        {
+            continue;
+        }
+        if head_buf[..8] != expected_head[..8] || head_buf[12..] != expected_head[12..] {
+            continue;
+        }
+        table_lens.sort_unstable_by_key(|&(tag, _)| tag);
+        let mut projected = assemble::HEADER_LEN.checked_add(
+            retained_tags
+                .len()
+                .saturating_mul(assemble::TABLE_RECORD_LEN),
+        );
+        let mut all_present = true;
+        for &tag in retained_tags {
+            let Ok(pos) = table_lens.binary_search_by_key(&tag, |&(t, _)| t) else {
+                all_present = false;
+                break;
+            };
+            let len = table_lens[pos].1;
+            let padded = len.checked_add(3).map(|n| n & !3);
+            projected = projected
+                .zip(padded)
+                .and_then(|(acc, p)| acc.checked_add(p));
+        }
+        if all_present {
+            let size = projected.unwrap_or(usize::MAX);
+            min_projected = Some(min_projected.map_or(size, |prev| prev.min(size)));
+        }
+    }
+    Ok(min_projected)
+}
+
 /// Returns the declared number of faces in a TrueType/OpenType font collection (`ttcf`),
 /// matching `read-fonts` collection indexing (including TTC 1.1/2.1 extended directories) when
 /// complete and falling back to the raw header count for truncated over-limit rejection,
@@ -601,6 +895,59 @@ mod tests {
         let second = ParsedFace::parse(&ttc, 1).unwrap();
         assert_eq!(first.weight().0, 700);
         assert_eq!(second.weight().0, 400);
+
+        let header: [u8; 12] = ttc[..12].try_into().unwrap();
+        let read_word = |pos: u64| -> Result<u32, ()> {
+            let p = pos as usize;
+            Ok(u32::from_be_bytes(ttc[p..p + 4].try_into().unwrap()))
+        };
+        let info = super::read_ttc_directory_header(&header, ttc.len() as u64, read_word).unwrap();
+        assert_eq!(info.count, 2);
+        assert_eq!(
+            super::read_ttc_face_offset(&header, ttc.len() as u64, 0, read_word).unwrap(),
+            u64::from(off_b)
+        );
+        assert_eq!(
+            super::read_ttc_face_offset(&header, ttc.len() as u64, 1, read_word).unwrap(),
+            u64::from(off_a)
+        );
+        assert!(matches!(
+            super::read_ttc_face_offset(&header, ttc.len() as u64, 2, read_word),
+            Err(super::TtcError::Invalid(msg)) if !msg.is_empty()
+        ));
+
+        // Verify `projected_disk_face_bytes` matches face 0 (FaceB) ignoring head checksum
+        // adjustment and computes the exact standalone SFNT length without copying payloads.
+        let face_b_raw_ref = RawFace::parse(&ttc, 0).unwrap();
+        let mut head = face_b_raw_ref.table(b"head").unwrap().to_vec();
+        head[8..12].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+        let retained: Vec<u32> = face_b_raw_ref
+            .table_records()
+            .iter()
+            .map(|r| u32::from_be_bytes(r.tag().to_be_bytes()))
+            .collect();
+        let mut cursor = std::io::Cursor::new(&ttc);
+        let projected = super::projected_disk_face_bytes(
+            &mut cursor,
+            ttc.len() as u64,
+            &head,
+            &retained,
+            &crate::NoopCheckpoint,
+            crate::Stage::Repackage,
+        )
+        .unwrap()
+        .unwrap();
+        let expected_size = super::assemble::HEADER_LEN
+            + retained.len() * super::assemble::TABLE_RECORD_LEN
+            + face_b_raw_ref
+                .table_records()
+                .iter()
+                .map(|r| ((r.length() as usize) + 3) & !3)
+                .sum::<usize>();
+        assert_eq!(projected, expected_size);
+        assert!(super::is_sfnt_version(b"\0\x01\0\0"));
+        assert!(super::is_sfnt_version(b"OTTO"));
+        assert!(!super::is_sfnt_version(b"ttcf"));
     }
 
     #[test]

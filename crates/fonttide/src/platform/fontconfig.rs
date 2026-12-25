@@ -7,7 +7,7 @@ use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use crate::sfnt::FvarTable;
 
@@ -49,14 +49,24 @@ const FC_LANG: &CStr = c"lang";
 const FC_WEIGHT: &CStr = c"weight";
 const FC_WIDTH: &CStr = c"width";
 const FC_SLANT: &CStr = c"slant";
+const FC_SPACING: &CStr = c"spacing";
 const FC_CHARSET: &CStr = c"charset";
 const FC_SYMBOL: &CStr = c"symbol";
+const FC_COLOR: &CStr = c"color";
 const FC_FILE: &CStr = c"file";
 const FC_INDEX: &CStr = c"index";
 const FC_POSTSCRIPT_NAME: &CStr = c"postscriptname";
 const FC_FONTFORMAT: &CStr = c"fontformat";
 const FC_FONT_VARIATIONS: &CStr = c"fontvariations";
 const FC_VARIABLE: &CStr = c"variable";
+
+type FamilyEntry = (
+    PlatformFaceInfo,
+    PlatformFace,
+    bool,
+    crate::face::FontClassification,
+    crate::face::ColorTableFlags,
+);
 
 enum FamilyIndexState {
     Indexed {
@@ -186,6 +196,30 @@ impl NamedMissCache {
         self.order.push_back(key.clone());
         self.entries.insert(key, (preferred, entry_bytes));
     }
+
+    fn remove_family(&mut self, family: &str) {
+        let mut removed_any = false;
+        self.entries.retain(|key, (_, entry_bytes)| {
+            if key
+                .families
+                .iter()
+                .any(|item| unicase::eq(item.as_ref(), family))
+            {
+                self.bytes = self.bytes.saturating_sub(*entry_bytes);
+                removed_any = true;
+                false
+            } else {
+                true
+            }
+        });
+        if removed_any {
+            self.order.retain(|key| {
+                !key.families
+                    .iter()
+                    .any(|item| unicase::eq(item.as_ref(), family))
+            });
+        }
+    }
 }
 
 pub(super) struct Catalog {
@@ -210,7 +244,7 @@ pub(super) struct Catalog {
     cache_scan_entry_limit: usize,
     family_index: SingleFlightCache<FamilyIndexState>,
     post_script_index: SingleFlightCache<PostScriptIndexState>,
-    base_face_index: OnceLock<BaseFaceIndex>,
+    base_face_index: Mutex<Option<Arc<BaseFaceIndex>>>,
     named_misses: Mutex<NamedMissCache>,
     #[cfg(test)]
     substitute_calls: std::sync::atomic::AtomicUsize,
@@ -545,6 +579,35 @@ impl Query<'_> {
 }
 
 impl Catalog {
+    /// Releases rebuildable in-memory Fontconfig lookup caches without reloading `FcConfig`
+    /// or invoking `FcInitLoadConfigAndFonts()`.
+    pub(super) fn trim_caches(&self, aggressive: bool) {
+        let evicted_misses = std::mem::take(
+            &mut *self
+                .named_misses
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        drop(evicted_misses);
+        if aggressive {
+            self.family_index.clear();
+            self.post_script_index.clear();
+            let evicted_base = self
+                .base_face_index
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            drop(evicted_base);
+        }
+    }
+
+    pub(super) fn refresh_family(&self, family: &str) {
+        self.named_misses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove_family(family);
+    }
+
     pub(super) fn default_family(&self, control: &dyn Checkpoint) -> Result<Option<String>, Error> {
         let query = Query {
             families: &["sans-serif"],
@@ -692,7 +755,7 @@ impl Catalog {
         Ok(self
             .family_entries(family, limits, preflight_bytes, control, false)?
             .into_iter()
-            .map(|(info, _)| info)
+            .map(|(info, _, _, _, _)| info)
             .collect())
     }
 
@@ -700,24 +763,28 @@ impl Catalog {
         &self,
         family: &str,
         limits: &FontLimits,
+        preflight_bytes: &mut usize,
         control: &dyn Checkpoint,
     ) -> Result<Vec<FontCandidate>, Error> {
         Ok(self
-            .family_entries(family, limits, &mut 0, control, true)?
+            .family_entries(family, limits, preflight_bytes, control, true)?
             .into_iter()
-            .map(|(info, mut physical)| {
-                physical.location_metadata = Some(Arc::new(crate::FaceMetadata {
-                    families: info.families,
-                    post_script_name: info.post_script_name,
-                    weight: info.weight,
-                    style: info.style,
-                    stretch: info.stretch,
-                    monospaced: false,
-                    classification: Default::default(),
-                    variation_axes: info.variation_axes,
-                }));
-                physical.into_file(info.path.unwrap())
-            })
+            .map(
+                |(info, mut physical, monospaced, classification, color_tables)| {
+                    physical.location_metadata = Some(Arc::new(crate::FaceMetadata {
+                        families: info.families,
+                        post_script_name: info.post_script_name,
+                        weight: info.weight,
+                        style: info.style,
+                        stretch: info.stretch,
+                        monospaced,
+                        classification,
+                        color_tables,
+                        variation_axes: info.variation_axes,
+                    }));
+                    physical.into_file(info.path.unwrap())
+                },
+            )
             .collect())
     }
 
@@ -728,7 +795,7 @@ impl Catalog {
         preflight_bytes: &mut usize,
         control: &dyn Checkpoint,
         lazy: bool,
-    ) -> Result<Vec<(PlatformFaceInfo, PlatformFace)>, Error> {
+    ) -> Result<Vec<FamilyEntry>, Error> {
         control.check(Stage::Query)?;
         if family.is_empty() {
             return Ok(Vec::new());
@@ -737,6 +804,7 @@ impl Catalog {
         let mut lock = self.api.lock();
         let mut overflow_bases = None;
         let mut variable_faces = std::collections::HashSet::new();
+        let mut color_faces = std::collections::HashSet::new();
         let mut entries = Vec::new();
         let mut matched_patterns = Vec::new();
         if let Some(index) = family_index.as_deref()
@@ -773,6 +841,9 @@ impl Catalog {
             if face.get_bool(FC_VARIABLE).unwrap_or(false) {
                 variable_faces.insert((path.clone(), physical.index));
             }
+            if face.get_bool(FC_COLOR).unwrap_or(false) {
+                color_faces.insert((path.clone(), physical.index));
+            }
             let weight = face
                 .get_integer(FC_WEIGHT)
                 .map(fontconfig_weight_to_css)
@@ -786,42 +857,80 @@ impl Catalog {
                 110 => Style::Oblique,
                 _ => Style::Normal,
             };
+            // Fontconfig FC_MONO = 100, FC_CHARCELL = 110.
+            let monospaced = face
+                .get_integer(FC_SPACING)
+                .is_some_and(|spacing| spacing >= 100);
+            let classification = if face.is_symbol() {
+                crate::face::FontClassification::Symbolic
+            } else if monospaced {
+                crate::face::FontClassification::Monospace
+            } else {
+                crate::face::FontClassification::Unclassified
+            };
             let localized_families = face.localized_families();
             let mut physical = physical;
             if lazy {
                 physical.variations = face.variations();
             }
-            entries.push((path, physical, localized_families, weight, stretch, style));
+            entries.push((
+                path,
+                physical,
+                localized_families,
+                weight,
+                stretch,
+                style,
+                monospaced,
+                classification,
+            ));
         }
         let mut seen = std::collections::HashSet::new();
-        let mut probed_axes: HashMap<(PathBuf, u32), Vec<crate::face::VariationAxis>> =
-            HashMap::new();
+        let mut probed_tables: HashMap<
+            (PathBuf, u32),
+            (
+                Vec<crate::face::VariationAxis>,
+                crate::face::ColorTableFlags,
+            ),
+        > = HashMap::new();
         let mut infos = Vec::new();
         let mut metadata_used = 0usize;
-        for (path, mut physical, mut families, weight, stretch, style) in entries {
+        for (
+            path,
+            mut physical,
+            mut families,
+            weight,
+            stretch,
+            style,
+            monospaced,
+            classification,
+        ) in entries
+        {
             lock.outside(|| control.check(Stage::Query))?;
             if !seen.insert((path.clone(), physical.index, physical.named_instance)) {
                 continue;
             }
             let key = (path.clone(), physical.index);
-            let variation_axes = if !lazy && variable_faces.contains(&key) {
-                if let Some(cached) = probed_axes.get(&key) {
+            let is_variable = variable_faces.contains(&key);
+            let is_color = lazy && color_faces.contains(&key);
+            let (variation_axes, color_tables) = if is_variable || is_color {
+                if let Some(cached) = probed_tables.get(&key) {
                     cached.clone()
                 } else {
-                    let tags = lock.outside(|| {
-                        probe_fvar_axis_tags(
+                    let probed = lock.outside(|| {
+                        probe_face_table_metadata(
                             &path,
                             physical.index,
+                            is_variable,
                             limits,
                             preflight_bytes,
                             control,
                         )
                     })?;
-                    probed_axes.insert(key, tags.clone());
-                    tags
+                    probed_tables.insert(key, probed.clone());
+                    probed
                 }
             } else {
-                Vec::new()
+                (Vec::new(), crate::face::ColorTableFlags::NONE)
             };
             if families.is_empty() {
                 families.push(LocalizedFamilyName {
@@ -851,7 +960,7 @@ impl Catalog {
                 physical.expected_file_stamp =
                     self.recorded_file_stamp(info.path.as_deref().unwrap());
             }
-            infos.push((info, physical));
+            infos.push((info, physical, monospaced, classification, color_tables));
         }
         Ok(infos)
     }
@@ -1353,13 +1462,15 @@ impl Catalog {
                         } else {
                             let tags = lock.outside(|| {
                                 let mut bytes = preflight_bytes.get();
-                                let res = probe_fvar_axis_tags(
+                                let res = probe_face_table_metadata(
                                     &path,
                                     physical.index,
+                                    true,
                                     limits,
                                     &mut bytes,
                                     control,
-                                );
+                                )
+                                .map(|(axes, _)| axes);
                                 preflight_bytes.set(bytes);
                                 res
                             })?;
@@ -1877,12 +1988,17 @@ impl Catalog {
         stage: Stage,
     ) -> Result<Option<PatternRef<'a>>, Error> {
         const MAX_BASE_FACE_ENTRIES: usize = 65_536;
-        let built = if let Some(existing) = self.base_face_index.get() {
+        let existing = self
+            .base_face_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let built = if let Some(existing) = existing {
             existing
         } else {
-            // Build outside `OnceLock::get_or_init` with periodic checkpointing so cancellation
+            // Build outside the mutex with periodic checkpointing so cancellation
             // stays responsive, `LEGACY_ABI` is released during callbacks, and re-entrant queries
-            // from a checkpoint can never wait on an in-progress `OnceLock` initialization.
+            // from a checkpoint can never deadlock on an in-progress initialization.
             let mut map: BaseFaceMap = HashMap::new();
             let mut total_entries = 0usize;
             let mut overflowed = false;
@@ -1925,17 +2041,27 @@ impl Catalog {
                     total_entries += 1;
                 }
             }
-            let candidate = if overflowed {
+            let candidate = Arc::new(if overflowed {
                 BaseFaceIndex::Overflowed
             } else {
                 BaseFaceIndex::Indexed(map)
+            });
+            let (chosen, discarded) = {
+                let mut guard = self
+                    .base_face_index
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(prev) = guard.as_ref() {
+                    (Arc::clone(prev), Some(candidate))
+                } else {
+                    *guard = Some(Arc::clone(&candidate));
+                    (candidate, None)
+                }
             };
-            let _ = self.base_face_index.set(candidate);
-            self.base_face_index
-                .get()
-                .expect("base_face_index populated above")
+            drop(discarded);
+            chosen
         };
-        match built {
+        match built.as_ref() {
             BaseFaceIndex::Indexed(map) => Ok(map
                 .get(filename.to_bytes())
                 .and_then(|faces| faces.get(&index).copied())
@@ -2055,37 +2181,48 @@ fn family_rank(preferred: &[(&str, bool)], rank: usize, strong: bool) -> usize {
     }
 }
 
-fn probe_fvar_axis_tags(
+fn probe_face_table_metadata(
     path: &Path,
     index: u32,
+    read_fvar: bool,
     limits: &FontLimits,
     scan_bytes: &mut usize,
     control: &dyn Checkpoint,
-) -> Result<Vec<crate::face::VariationAxis>, Error> {
+) -> Result<
+    (
+        Vec<crate::face::VariationAxis>,
+        crate::face::ColorTableFlags,
+    ),
+    Error,
+> {
     let mut opened = match OpenPlatformFont::new(path, control) {
         Ok(opened) => opened,
         Err(error @ (Error::Aborted(_) | Error::Limit(_))) => return Err(error),
-        Err(_) => return Ok(Vec::new()),
+        Err(_) => return Ok((Vec::new(), crate::face::ColorTableFlags::NONE)),
     };
     let mut probe = Probe::new(&mut opened, limits, scan_bytes);
     let Some(directory) = (match probe.directory(index) {
         Ok(directory) => directory,
         Err(error @ (Error::Aborted(_) | Error::Limit(_))) => return Err(error),
-        Err(_) => return Ok(Vec::new()),
+        Err(_) => return Ok((Vec::new(), crate::face::ColorTableFlags::NONE)),
     }) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), crate::face::ColorTableFlags::NONE));
     };
+    let color_tables = directory.color_tables();
+    if !read_fvar {
+        return Ok((Vec::new(), color_tables));
+    }
     let Some(bytes) = (match probe.table(&directory, b"fvar", MAX_FVAR_TABLE_BYTES) {
         Ok(bytes) => bytes,
         Err(error @ (Error::Aborted(_) | Error::Limit(_))) => return Err(error),
-        Err(_) => return Ok(Vec::new()),
+        Err(_) => return Ok((Vec::new(), color_tables)),
     }) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), color_tables));
     };
-    let Some(table) = FvarTable::parse(&bytes) else {
-        return Ok(Vec::new());
-    };
-    Ok(crate::face::parse_fvar_table_axes(table))
+    let axes = FvarTable::parse(&bytes)
+        .map(crate::face::parse_fvar_table_axes)
+        .unwrap_or_default();
+    Ok((axes, color_tables))
 }
 
 fn fontconfig_weight_to_css(fc_weight: c_int) -> Weight {

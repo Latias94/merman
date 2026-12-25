@@ -2,7 +2,10 @@
 
 #[cfg(windows)]
 use crate::sfnt::RawFace;
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "freebsd"
+))]
 use crate::sfnt::name_id;
 use crate::sfnt::{FvarTable, ParsedFace as Face};
 #[cfg(windows)]
@@ -66,7 +69,11 @@ impl OpenPlatformFont<'_> {
     ) -> Result<Option<Vec<Variation>>, Error> {
         #[cfg(windows)]
         self.validate_dwrite_file_identity(expected)?;
-        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "android"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd",
+            target_os = "android"
+        ))]
         if let Some(expected_stamp) = expected.expected_file_stamp {
             let current_stamp = crate::source::FileStamp::of_file(&self.file);
             if current_stamp != Some(expected_stamp) {
@@ -80,14 +87,20 @@ impl OpenPlatformFont<'_> {
         let Some(directory) = probe.directory(index)? else {
             return Ok(None);
         };
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         if expected.post_script_alias_filter
             && let Some(ps_name) = expected.post_script_name.as_deref()
             && !probe.has_post_script_name(&directory, ps_name)?
         {
             return Ok(None);
         }
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         if let Some(required) = &expected.required_uvs
             && !probe.has_variation_subtable(&directory, request.fallback, required)?
         {
@@ -139,7 +152,10 @@ impl OpenPlatformFont<'_> {
         } else {
             None
         };
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         if !matches_symbol_page(expected, os2.as_deref()) {
             return Ok(None);
         }
@@ -256,7 +272,10 @@ fn dwrite_metrics_changed(path: &Path) -> Error {
     )
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "freebsd"
+))]
 pub(in crate::registry) fn matches_fontconfig_coverage(
     expected: &platform::PlatformFace,
     face: &Face<'_>,
@@ -271,7 +290,10 @@ pub(in crate::registry) fn matches_fontconfig_coverage(
         )
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "freebsd"
+))]
 fn matches_symbol_page(expected: &platform::PlatformFace, os2: Option<&[u8]>) -> bool {
     expected.allowed_symbol_pages.is_none_or(|pages| {
         os2.and_then(crate::coverage::PlatformCmap::legacy_arabic_page)
@@ -285,7 +307,10 @@ fn required_variation_matches(
     glyph_count: u16,
     fallback: Option<GlyphFallback<'_>>,
 ) -> bool {
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     if expected.required_uvs.is_some() || !expected.unmapped_uvs_marks.is_empty() {
         return mapping.zip(fallback).is_some_and(|(cmap, request)| {
             crate::coverage::PlatformCmap::parse(cmap, glyph_count).is_some_and(|cmap| {
@@ -338,31 +363,18 @@ impl Probe<'_, '_> {
         let mut header = [0; 12];
         self.read(0, &mut header)?;
         let offset = if &header[..4] == b"ttcf" {
-            let count = be_u32(&header[8..]);
-            if index >= count {
-                return Err(source_error(
-                    self.source.path,
-                    "selected collection face is missing",
-                ));
-            }
-            let directory_start = 12 + 4 * u64::from(count);
-            if directory_start > self.source.len {
-                return Err(source_error(
-                    self.source.path,
-                    "invalid collection offset table",
-                ));
-            }
-            let mut offset = [0; 4];
-            self.read(12 + 4 * u64::from(index), &mut offset)?;
-            let offset = u64::from(be_u32(&offset));
-            if offset < directory_start {
-                return Err(source_error(
-                    self.source.path,
-                    "invalid collection face offset",
-                ));
-            }
-            self.read(offset, &mut header)?;
-            offset
+            let file_len = self.source.len;
+            let face_offset = crate::sfnt::read_ttc_face_offset(&header, file_len, index, |pos| {
+                let mut word = [0; 4];
+                self.read(pos, &mut word)?;
+                Ok(be_u32(&word))
+            })
+            .map_err(|err| match err {
+                crate::sfnt::TtcError::Invalid(msg) => source_error(self.source.path, msg),
+                crate::sfnt::TtcError::Reader(err) => err,
+            })?;
+            self.read(face_offset, &mut header)?;
+            face_offset
         } else if index == 0 {
             0
         } else {
@@ -387,7 +399,10 @@ impl Probe<'_, '_> {
         self.read_vec(offset, size.min(len)).map(Some)
     }
 
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     fn has_variation_subtable(
         &mut self,
         directory: &Directory,
@@ -477,7 +492,10 @@ impl Probe<'_, '_> {
         Ok(!allow_default)
     }
 
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     fn has_uvs_pair(
         &mut self,
         table: &UvsTable,
@@ -507,7 +525,10 @@ impl Probe<'_, '_> {
         Ok(false)
     }
 
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     fn has_uvs_mapping(
         &mut self,
         table: &UvsTable,
@@ -547,7 +568,10 @@ impl Probe<'_, '_> {
         Ok(false)
     }
 
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     fn has_post_script_name(
         &mut self,
         directory: &Directory,
@@ -650,7 +674,10 @@ impl Probe<'_, '_> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "freebsd"
+))]
 struct UvsTable {
     offset: u64,
     length: usize,
@@ -658,7 +685,10 @@ struct UvsTable {
     glyph_width: usize,
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "freebsd"
+))]
 fn be_u24(bytes: &[u8]) -> u32 {
     u32::from_be_bytes([0, bytes[0], bytes[1], bytes[2]])
 }
@@ -678,9 +708,15 @@ pub(in crate::registry) fn axes(
             "font no longer has the variation axes selected by the platform",
         ));
     }
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     let named = expected.named_instance;
-    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    #[cfg(not(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    )))]
     let named = None;
     if named.is_none() && expected.variations.is_empty() {
         return Ok(Vec::new());
@@ -743,7 +779,7 @@ fn selected_axes(
             axes.push(Variation::new(tag, value + 0.0));
         }
     }
-    axes.sort_by_key(|axis| axis.tag);
+    axes.sort_unstable_by_key(|axis| axis.tag);
     Ok(axes)
 }
 
@@ -771,7 +807,13 @@ fn fixed(bytes: &[u8]) -> f32 {
     i32::from_be_bytes(bytes.try_into().expect("four-byte SFNT coordinate")) as f32 / 65536.0
 }
 
-#[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
+#[cfg(all(
+    test,
+    any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    )
+))]
 mod tests {
     use std::{cell::Cell, path::Path};
 

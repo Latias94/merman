@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod control;
 pub mod coverage;
 pub mod error;
+pub mod external;
 pub mod face;
 pub mod materialize;
 #[cfg(feature = "platform-query")]
@@ -24,7 +25,11 @@ pub mod registry;
 pub mod scan;
 pub mod source;
 
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+mod io_pool;
 mod names;
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+mod scan_cache;
 mod sfnt;
 
 #[cfg(test)]
@@ -35,20 +40,26 @@ pub use catalog::{Catalog, CatalogBuilder, CatalogFace, CatalogStats};
 pub use control::{Abort, CancellationToken, Checkpoint, CheckpointFn, NoopCheckpoint, Stage};
 pub use coverage::VariationCoverage;
 pub use error::{Error, ErrorKind};
+pub use external::{
+    ExternalBitmapFormat, ExternalBitmapGlyph, ExternalBitmapMetrics, ExternalBitmapStrike,
+    ExternalByteRange, ExternalCffVersion, ExternalGlyphLimits, ExternalGlyphReader,
+    ExternalSvgDocument,
+};
 pub use face::{
-    ContentDigest, FaceKey, FaceMetadata, FaceProvenance, FamilyNameKind, FontClassification,
-    FontData, FontStretch, FontStyle, FontWeight, InstanceKey, LocalizedFamilyName, ResolvedFace,
-    Variation, VariationAxis,
+    ColorTableFlags, ContentDigest, FaceKey, FaceMetadata, FaceProvenance, FamilyNameKind,
+    FontClassification, FontData, FontStretch, FontStyle, FontWeight, InstanceKey,
+    LocalizedFamilyName, ResolvedFace, SyntheticStyle, Variation, VariationAxis,
 };
 pub use materialize::{
-    FontSnapshot, LocatedFace, MaterializeMode, MaterializeOptions, TableSnapshotFilter,
+    BitmapStrikeFilter, FontSnapshot, LocatedFace, MaterializeMode, MaterializeOptions,
+    TableDirectoryEntry, TableSnapshotFilter,
 };
 #[cfg(feature = "platform-query")]
-pub use platform::{PlatformCatalog, PlatformFaceInfo};
+pub use platform::{AvailablePlatformFace, FaceAvailability, PlatformCatalog, PlatformFaceInfo};
 pub use preset::{CjkFallbackPreset, CjkScript, DisplayDensity, TargetPlatform};
 pub use query::{
-    ClusterQuery, FamilyName, FontMatch, FontQuery, GenericFamily, MatchSource, TextDirection,
-    VariationMatch,
+    ClusterQuery, FamilyName, FontMatch, FontQuery, GenericFamily, LocatedClusterQuery,
+    MatchSource, TextDirection, VariationMatch,
 };
 pub use registry::{FontRegistry, RegistryStats, ResidentEvictionPolicy};
 #[cfg(feature = "system-scan")]

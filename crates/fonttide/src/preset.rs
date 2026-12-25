@@ -17,6 +17,7 @@ pub enum TargetPlatform {
     Apple,
     Linux,
     Android,
+    HarmonyOs,
     Other,
 }
 
@@ -38,9 +39,18 @@ impl TargetPlatform {
         #[cfg(all(
             not(windows),
             not(target_vendor = "apple"),
+            target_os = "linux",
+            target_env = "ohos"
+        ))]
+        {
+            Self::HarmonyOs
+        }
+        #[cfg(all(
+            not(windows),
+            not(target_vendor = "apple"),
             not(target_os = "android"),
             any(
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "openbsd",
                 target_os = "netbsd",
@@ -871,6 +881,61 @@ impl CjkFallbackPreset {
                 (Korean, Monospace) => &["Noto Sans Mono CJK KR"],
             },
 
+            TargetPlatform::HarmonyOs => match (script, generic) {
+                (SimplifiedChinese, SansSerif | SystemUi | Fantasy) => &[
+                    "HarmonyOS Sans SC",
+                    "HarmonyOS Sans",
+                    "Noto Sans CJK SC",
+                    "Noto Sans SC",
+                ],
+                (SimplifiedChinese, Serif | Cursive) => {
+                    &["Noto Serif CJK SC", "Noto Serif SC", "HarmonyOS Sans SC"]
+                }
+                (SimplifiedChinese, Monospace) => &["HarmonyOS Sans Mono", "Noto Sans Mono CJK SC"],
+                (TraditionalChineseHk, SansSerif | SystemUi | Fantasy) => &[
+                    "HarmonyOS Sans TC",
+                    "Noto Sans CJK HK",
+                    "Noto Sans HK",
+                    "Noto Sans CJK TC",
+                    "Noto Sans TC",
+                    "HarmonyOS Sans",
+                ],
+                (TraditionalChineseHk, Serif | Cursive) => &[
+                    "Noto Serif CJK HK",
+                    "Noto Serif HK",
+                    "Noto Serif CJK TC",
+                    "Noto Serif TC",
+                    "HarmonyOS Sans TC",
+                ],
+                (TraditionalChineseHk, Monospace) => &[
+                    "HarmonyOS Sans Mono",
+                    "Noto Sans Mono CJK HK",
+                    "Noto Sans Mono CJK TC",
+                ],
+                (TraditionalChinese, SansSerif | SystemUi | Fantasy) => &[
+                    "HarmonyOS Sans TC",
+                    "HarmonyOS Sans",
+                    "Noto Sans CJK TC",
+                    "Noto Sans TC",
+                ],
+                (TraditionalChinese, Serif | Cursive) => {
+                    &["Noto Serif CJK TC", "Noto Serif TC", "HarmonyOS Sans TC"]
+                }
+                (TraditionalChinese, Monospace) => {
+                    &["HarmonyOS Sans Mono", "Noto Sans Mono CJK TC"]
+                }
+                (Japanese, SansSerif | SystemUi | Fantasy) => {
+                    &["Noto Sans CJK JP", "Noto Sans JP", "HarmonyOS Sans"]
+                }
+                (Japanese, Serif | Cursive) => &["Noto Serif CJK JP", "Noto Serif JP"],
+                (Japanese, Monospace) => &["HarmonyOS Sans Mono", "Noto Sans Mono CJK JP"],
+                (Korean, SansSerif | SystemUi | Fantasy) => {
+                    &["Noto Sans CJK KR", "Noto Sans KR", "HarmonyOS Sans"]
+                }
+                (Korean, Serif | Cursive) => &["Noto Serif CJK KR", "Noto Serif KR"],
+                (Korean, Monospace) => &["HarmonyOS Sans Mono", "Noto Sans Mono CJK KR"],
+            },
+
             TargetPlatform::Other => match (script, generic) {
                 (SimplifiedChinese, SansSerif | SystemUi | Fantasy) => &[
                     "Noto Sans CJK SC",
@@ -1170,6 +1235,7 @@ mod tests {
             TargetPlatform::Apple,
             TargetPlatform::Linux,
             TargetPlatform::Android,
+            TargetPlatform::HarmonyOs,
             TargetPlatform::Other,
         ];
         let densities = [DisplayDensity::Standard, DisplayDensity::High];
@@ -1286,6 +1352,7 @@ mod tests {
             TargetPlatform::Apple,
             TargetPlatform::Linux,
             TargetPlatform::Android,
+            TargetPlatform::HarmonyOs,
             TargetPlatform::Other,
         ] {
             for density in [DisplayDensity::Standard, DisplayDensity::High] {
@@ -1307,5 +1374,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn harmonyos_presets_prioritize_harmonyos_sans_cjk_families() {
+        let ohos = CjkFallbackPreset::new(TargetPlatform::HarmonyOs, DisplayDensity::Standard);
+        assert_eq!(
+            ohos.families(CjkScript::SimplifiedChinese, GenericFamily::SansSerif)[0],
+            "HarmonyOS Sans SC"
+        );
+        assert_eq!(
+            ohos.families(CjkScript::TraditionalChinese, GenericFamily::SansSerif)[0],
+            "HarmonyOS Sans TC"
+        );
+        assert_eq!(
+            ohos.families(CjkScript::SimplifiedChinese, GenericFamily::Monospace)[0],
+            "HarmonyOS Sans Mono"
+        );
     }
 }

@@ -10,8 +10,8 @@ use std::{
 };
 
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFComparisonResult, CFDictionary, CFNumber, CFRetained, CFString,
-    CFStringCompareFlags, CFType,
+    CFArray, CFBoolean, CFComparisonResult, CFDictionary, CFMutableDictionary, CFNumber,
+    CFRetained, CFString, CFStringCompareFlags, CFType,
 };
 #[cfg(target_os = "macos")]
 use objc2_core_text::kCTFontCollectionDisallowAutoActivationOption;
@@ -32,7 +32,7 @@ use crate::face::{
 };
 use crate::names::{Records, has_post_script_name};
 use crate::platform::{
-    PlatformFaceInfo,
+    AvailablePlatformFace, FaceAvailability, PlatformFaceInfo,
     cache::{NegativeFamilyCache, SingleFlightCache},
     css_width, ranked_axis_faces, ranked_faces,
 };
@@ -52,7 +52,7 @@ pub(in crate::platform) struct SharedCollection {
     /// generation-pinned membership across all Apple targets (macOS, iOS, iPadOS, watchOS,
     /// tvOS, visionOS) without relying on macOS-only family APIs.
     members: Option<HashSet<(String, String)>>,
-    file_stamps: HashMap<String, Option<crate::source::FileStamp>>,
+    file_stamps: HashMap<String, crate::source::FileStampProbe>,
 }
 
 // SAFETY: `CTFontCollection` created by `CTFontCollectionCreateFromAvailableFonts` is an
@@ -257,7 +257,7 @@ impl LocalizedAliasIndex {
             .file_stamps
             .get(path.to_string_lossy().as_ref())
             .copied()
-            .flatten())
+            .and_then(crate::source::FileStampProbe::stamp))
     }
 
     fn current_generation(
@@ -411,12 +411,59 @@ impl LocalizedAliasIndex {
     }
 
     pub(in crate::platform) fn clear_missing_families(&self) {
+        let evicted = {
+            let mut guard = self
+                .missing_families
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.generation = guard.generation.wrapping_add(1);
+            std::mem::take(&mut guard.cache)
+        };
+        drop(evicted);
+    }
+
+    pub(in crate::platform) fn remove_missing_family(&self, family: &str) {
         let mut guard = self
             .missing_families
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.generation = guard.generation.wrapping_add(1);
-        guard.cache.clear();
+        if guard.cache.remove_family(family) {
+            guard.generation = guard.generation.wrapping_add(1);
+        }
+    }
+
+    pub(in crate::platform) fn install_fresh_snapshot(
+        &self,
+        fresh_collection: Arc<SharedCollection>,
+        fresh_stamp: u64,
+    ) {
+        let old = {
+            let mut guard = self
+                .generation
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.replace(Arc::new(CoreTextGeneration {
+                collection: fresh_collection,
+                stamp: fresh_stamp,
+                aliases: Arc::new(SingleFlightCache::new()),
+            }))
+        };
+        drop(old);
+    }
+
+    pub(in crate::platform) fn trim_caches(&self, aggressive: bool) {
+        self.clear_missing_families();
+        if aggressive {
+            let active = {
+                self.generation
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            };
+            if let Some(active) = active {
+                active.aliases.clear();
+            }
+        }
     }
 
     pub(in crate::platform) fn missing_family_names(&self) -> Vec<String> {
@@ -686,10 +733,12 @@ fn descriptor_posix_path(descriptor: &CTFontDescriptor) -> String {
 
 fn inventory_stamp_and_members(
     descriptors: Option<&CFArray<CTFontDescriptor>>,
-    file_stamps: &mut HashMap<String, Option<crate::source::FileStamp>>,
+    file_stamps: &mut HashMap<String, crate::source::FileStampProbe>,
     control: Option<&dyn Checkpoint>,
     stage: Stage,
 ) -> Result<(u64, HashSet<(String, String)>), Error> {
+    use crate::source::FileStampProbe;
+
     checkpoint(control, stage)?;
     let mut hash: u64 = 0xcbf29ce484222325;
     let mix = |hash: &mut u64, bytes: &[u8]| {
@@ -704,7 +753,7 @@ fn inventory_stamp_and_members(
         return Ok((hash, HashSet::new()));
     };
     mix(&mut hash, &(descriptors.len() as u64).to_le_bytes());
-    let mut entries: Vec<(String, String, String, Option<crate::source::FileStamp>)> =
+    let mut entries: Vec<(String, String, String, FileStampProbe)> =
         Vec::with_capacity(descriptors.len());
     let mut members: HashSet<(String, String)> = HashSet::with_capacity(descriptors.len());
 
@@ -730,11 +779,11 @@ fn inventory_stamp_and_members(
             members.insert((name.clone(), url.clone()));
         }
         let stamp = if url.is_empty() {
-            None
+            FileStampProbe::Other
         } else if let Some(&cached) = file_stamps.get(&url) {
             cached
         } else {
-            let computed = crate::source::FileStamp::of(Path::new(&url));
+            let computed = crate::source::FileStamp::probe(Path::new(&url));
             file_stamps.insert(url.clone(), computed);
             computed
         };
@@ -750,25 +799,117 @@ fn inventory_stamp_and_members(
         mix(&mut hash, name.as_bytes());
         mix(&mut hash, family.as_bytes());
         mix(&mut hash, url.as_bytes());
-        if let Some(stamp) = stamp {
-            mix(&mut hash, &[1u8]);
-            mix(&mut hash, &stamp.len.to_le_bytes());
-            mix(&mut hash, &stamp.dev.to_le_bytes());
-            mix(&mut hash, &stamp.ino.to_le_bytes());
-            mix(&mut hash, &stamp.ctime.to_le_bytes());
-            mix(&mut hash, &stamp.ctime_nsec.to_le_bytes());
-            if let Some(modified) = stamp.modified
-                && let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH)
-            {
-                mix(&mut hash, &dur.as_secs().to_le_bytes());
-                mix(&mut hash, &dur.subsec_nanos().to_le_bytes());
+        match stamp {
+            FileStampProbe::Present(stamp) => {
+                mix(&mut hash, &[1u8]);
+                mix(&mut hash, &stamp.len.to_le_bytes());
+                mix(&mut hash, &stamp.dev.to_le_bytes());
+                mix(&mut hash, &stamp.ino.to_le_bytes());
+                mix(&mut hash, &stamp.ctime.to_le_bytes());
+                mix(&mut hash, &stamp.ctime_nsec.to_le_bytes());
+                if let Some(modified) = stamp.modified
+                    && let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH)
+                {
+                    mix(&mut hash, &dur.as_secs().to_le_bytes());
+                    mix(&mut hash, &dur.subsec_nanos().to_le_bytes());
+                }
             }
-        } else {
-            mix(&mut hash, &[0u8]);
+            // Sandboxed environments (e.g. iOS App Extensions) can consistently deny stat(2) on
+            // Core Text font URLs while CTFontCopyTable remains valid. Hash a dedicated tag so
+            // repeated refreshes yield an identical inventory stamp and keep warm caches intact.
+            FileStampProbe::PermissionDenied => mix(&mut hash, &[2u8]),
+            FileStampProbe::Missing => mix(&mut hash, &[3u8]),
+            FileStampProbe::Other => mix(&mut hash, &[0u8]),
         }
     }
     checkpoint(control, stage)?;
     Ok((hash, members))
+}
+
+/// Enumerates lightweight metadata for local and downloadable faces in `family` without
+/// auto-activating or downloading non-local assets.
+pub(super) fn family_faces_with_availability(
+    family: &str,
+    aliases: Option<&LocalizedAliasIndex>,
+    limits: &FontLimits,
+    preflight_bytes: &mut usize,
+    control: &dyn Checkpoint,
+) -> Result<Vec<AvailablePlatformFace>, Error> {
+    let stage = Stage::Query;
+    control.check(stage)?;
+    let local_infos = family_face_infos(family, aliases, limits, preflight_bytes, control)?;
+    let mut metadata_used = 0usize;
+    let mut seen_ps: HashSet<String> = HashSet::new();
+    let mut faces = Vec::with_capacity(local_infos.len());
+    for info in local_infos {
+        metadata_used = metadata_used.saturating_add(info.owned_metadata_bytes());
+        if let Some(ps) = &info.post_script_name {
+            seen_ps.insert(ps.clone());
+        }
+        faces.push(AvailablePlatformFace {
+            info,
+            availability: FaceAvailability::Local,
+        });
+    }
+    // Inspect non-local descriptors via descriptor attributes ONLY — never instantiate CTFont
+    // so zero auto-activation or on-demand download can occur.
+    let Some(descriptors) = family_descriptors(family) else {
+        return Ok(faces);
+    };
+    for descriptor in descriptors.iter() {
+        control.check(stage)?;
+        if descriptor_is_available(&descriptor) {
+            continue;
+        }
+        // SAFETY: The descriptor and Core Text attribute keys are live immutable CF objects.
+        let desc_family = unsafe { descriptor.attribute(kCTFontFamilyNameAttribute) }
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|value| value.to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| family.to_owned());
+        if desc_family.is_empty() || is_last_resort(&desc_family) {
+            continue;
+        }
+        // SAFETY: The descriptor and attribute key are live immutable CF objects.
+        let post_script_name = unsafe { descriptor.attribute(kCTFontNameAttribute) }
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|value| value.to_string())
+            .filter(|name| !name.is_empty() && !is_last_resort(name));
+        if let Some(ps) = &post_script_name
+            && !seen_ps.insert(ps.clone())
+        {
+            continue;
+        }
+        let (weight, stretch, style) = descriptor_attributes(&descriptor)
+            .map(|(w, s, st)| (w.unwrap_or(Weight::NORMAL), s, st))
+            .unwrap_or((Weight::NORMAL, Stretch::Normal, Style::Normal));
+        let info = PlatformFaceInfo {
+            family: desc_family.clone(),
+            families: vec![LocalizedFamilyName {
+                name: desc_family,
+                language: None,
+                kind: FamilyNameKind::Legacy,
+            }],
+            post_script_name,
+            path: None,
+            face_index: None,
+            weight,
+            stretch,
+            style,
+            variation_axes: Vec::new(),
+        };
+        metadata_used = metadata_used.saturating_add(info.owned_metadata_bytes());
+        check_limit(
+            ResourceKind::MetadataBytes,
+            metadata_used,
+            limits.max_metadata_bytes,
+        )?;
+        faces.push(AvailablePlatformFace {
+            info,
+            availability: FaceAvailability::Downloadable,
+        });
+    }
+    Ok(faces)
 }
 
 /// Enumerates lightweight metadata for every admittable local face in `family` without
@@ -1021,25 +1162,48 @@ fn probe_file_index(
     if !reserve_and_read(&mut file, 0, &mut header, preflight_bytes)? {
         return Ok(CachedFileIndex::Unreadable);
     }
-    if matches!(&header[..4], b"\0\x01\0\0" | b"OTTO" | b"true") {
+    if crate::sfnt::is_sfnt_version(&header[..4]) {
         return Ok(CachedFileIndex::SingleFace);
     }
     if &header[..4] != b"ttcf" {
         return Ok(CachedFileIndex::Unreadable);
     }
-    let count = u32::from_be_bytes(header[8..12].try_into().expect("u32"));
-    if count == 0 || count > MAX_TTC_FACES {
+    let info = match crate::sfnt::read_ttc_directory_header(&header, file_len, |pos| {
+        let mut word = [0u8; 4];
+        match reserve_and_read(&mut file, pos, &mut word, preflight_bytes) {
+            Ok(true) => Ok(u32::from_be_bytes(word)),
+            Ok(false) => Err(None),
+            Err(err) => Err(Some(err)),
+        }
+    }) {
+        Ok(info) => info,
+        Err(crate::sfnt::TtcError::Invalid(_) | crate::sfnt::TtcError::Reader(None)) => {
+            return Ok(CachedFileIndex::Unreadable);
+        }
+        Err(crate::sfnt::TtcError::Reader(Some(err))) => return Err(err),
+    };
+    let count = info.count;
+    if count == 0 || count > MAX_TTC_FACES || info.offsets_end().is_none_or(|end| end > file_len) {
         return Ok(CachedFileIndex::Unreadable);
     }
     let offsets_len = (count as usize).saturating_mul(4);
-    if 12 + offsets_len as u64 > file_len {
+    let mut offset_bytes = Vec::new();
+    if offset_bytes.try_reserve_exact(offsets_len).is_err() {
         return Ok(CachedFileIndex::Unreadable);
     }
-    let mut offset_bytes = vec![0u8; offsets_len];
-    if !reserve_and_read(&mut file, 12, &mut offset_bytes, preflight_bytes)? {
+    offset_bytes.resize(offsets_len, 0);
+    if !reserve_and_read(
+        &mut file,
+        info.offsets_start,
+        &mut offset_bytes,
+        preflight_bytes,
+    )? {
         return Ok(CachedFileIndex::Unreadable);
     }
-    let mut members = Vec::with_capacity(count as usize);
+    let mut members = Vec::new();
+    if members.try_reserve_exact(count as usize).is_err() {
+        return Ok(CachedFileIndex::Unreadable);
+    }
     let mut shared_names: HashMap<(u64, usize), Arc<[u8]>> = HashMap::new();
     for (idx, chunk) in offset_bytes.as_chunks::<4>().0.iter().enumerate() {
         control.check(Stage::Query)?;
@@ -1051,7 +1215,7 @@ fn probe_file_index(
         if !reserve_and_read(&mut file, face_offset, &mut sfnt_header, preflight_bytes)? {
             continue;
         }
-        if !matches!(&sfnt_header[..4], b"\0\x01\0\0" | b"OTTO" | b"true") {
+        if !crate::sfnt::is_sfnt_version(&sfnt_header[..4]) {
             continue;
         }
         let num_tables = usize::from(u16::from_be_bytes([sfnt_header[4], sfnt_header[5]]));
@@ -1063,7 +1227,11 @@ fn probe_file_index(
         {
             continue;
         }
-        let mut dir = vec![0u8; dir_bytes];
+        let mut dir = Vec::new();
+        if dir.try_reserve_exact(dir_bytes).is_err() {
+            continue;
+        }
+        dir.resize(dir_bytes, 0);
         if !reserve_and_read(&mut file, face_offset + 12, &mut dir, preflight_bytes)? {
             continue;
         }
@@ -1086,7 +1254,11 @@ fn probe_file_index(
         let name_table = if let Some(cached) = shared_names.get(&(table_offset, table_len)) {
             Arc::clone(cached)
         } else {
-            let mut buf = vec![0u8; table_len];
+            let mut buf = Vec::new();
+            if buf.try_reserve_exact(table_len).is_err() {
+                continue;
+            }
+            buf.resize(table_len, 0);
             if !reserve_and_read(&mut file, table_offset, &mut buf, preflight_bytes)? {
                 continue;
             }
@@ -1458,7 +1630,131 @@ pub(super) fn fallback_family(font: &CTFont, style: CssStyle, unsupported: bool)
     (!family.is_empty() && !family.starts_with('.') && !is_last_resort(&family)).then_some(family)
 }
 
+/// Apple Core Text system UI font design styles corresponding to CSS Fonts 4 generic UI families.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::platform) enum SystemUiDesign {
+    /// `system-ui`, `-apple-system`, `ui-sans-serif` -> `kCTFontUIFontDesignDefault`.
+    Default,
+    /// `ui-serif` -> `kCTFontUIFontDesignSerif` (New York).
+    Serif,
+    /// `ui-rounded` -> `kCTFontUIFontDesignRounded` (SF Rounded).
+    Rounded,
+    /// `ui-monospace` -> `kCTFontUIFontDesignMonospaced` (SF Mono).
+    Monospaced,
+}
+
+impl SystemUiDesign {
+    pub(in crate::platform) fn from_family_name(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("system-ui")
+            || name.eq_ignore_ascii_case("-apple-system")
+            || name.eq_ignore_ascii_case("ui-sans-serif")
+        {
+            Some(Self::Default)
+        } else if name.eq_ignore_ascii_case("ui-serif") {
+            Some(Self::Serif)
+        } else if name.eq_ignore_ascii_case("ui-rounded") {
+            Some(Self::Rounded)
+        } else if name.eq_ignore_ascii_case("ui-monospace") {
+            Some(Self::Monospaced)
+        } else {
+            None
+        }
+    }
+
+    /// Maps CSS Fonts 4 / Apple named UI families (`-apple-system`, `ui-sans-serif`, `ui-serif`,
+    /// `ui-rounded`, `ui-monospace`) while keeping literal `FamilyName::Named("system-ui")`
+    /// distinct from `GenericFamily::SystemUi`.
+    pub(in crate::platform) fn from_named_ui_family(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("system-ui") {
+            return None;
+        }
+        Self::from_family_name(name)
+    }
+
+    pub(in crate::platform) const fn canonical_name(self) -> &'static str {
+        match self {
+            Self::Default => "system-ui",
+            Self::Serif => "ui-serif",
+            Self::Rounded => "ui-rounded",
+            Self::Monospaced => "ui-monospace",
+        }
+    }
+
+    const fn coretext_design_name(self) -> &'static str {
+        match self {
+            Self::Default => "NSCTFontUIFontDesignDefault",
+            Self::Serif => "NSCTFontUIFontDesignSerif",
+            Self::Rounded => "NSCTFontUIFontDesignRounded",
+            Self::Monospaced => "NSCTFontUIFontDesignMonospaced",
+        }
+    }
+}
+
+fn apply_ui_design(base: &CTFont, design: SystemUiDesign) -> Option<CFRetained<CTFont>> {
+    if design == SystemUiDesign::Default {
+        return None;
+    }
+    // SAFETY: `base` is a live retained CTFont; `font_descriptor` returns a retained descriptor.
+    let base_desc = unsafe { base.font_descriptor() };
+    let design_key = CFString::from_static_str("NSCTFontUIFontDesignTrait");
+    let design_val = CFString::from_static_str(design.coretext_design_name());
+
+    // Preserve existing traits (such as bold weight from EmphasizedSystem) while setting the
+    // UI design trait so bold `ui-serif` / `ui-rounded` / `ui-monospace` resolve to bold faces.
+    let merged_traits: Option<CFRetained<CFMutableDictionary>> =
+        // SAFETY: `base_desc` and `kCTFontTraitsAttribute` are live immutable Core Foundation objects.
+        if let Some(existing) = unsafe { base_desc.attribute(kCTFontTraitsAttribute) }
+            && let Ok(dict) = existing.downcast::<CFDictionary>()
+            // SAFETY: `dict` is a live Core Foundation dictionary with retain callbacks.
+            && let Some(merged) = unsafe { CFMutableDictionary::new_copy(None, 0, Some(&dict)) }
+        {
+            // SAFETY: `merged` copies retain callbacks from `dict`; both CFString values are live.
+            unsafe {
+                CFMutableDictionary::set_value(
+                    Some(&merged),
+                    ptr::from_ref::<CFString>(&*design_key).cast(),
+                    ptr::from_ref::<CFString>(&*design_val).cast(),
+                );
+            }
+            Some(merged)
+        } else {
+            None
+        };
+    let fallback_traits = merged_traits
+        .is_none()
+        .then(|| CFDictionary::<CFString, CFString>::from_slices(&[&*design_key], &[&*design_val]));
+    let traits_ref: &CFType = match (&merged_traits, &fallback_traits) {
+        (Some(merged), _) => merged.as_ref(),
+        (None, Some(fallback)) => fallback.as_ref(),
+        (None, None) => unreachable!(),
+    };
+    // SAFETY: Immutable Core Text CFString constant.
+    let traits_attr = unsafe { kCTFontTraitsAttribute };
+    let attrs = CFDictionary::<CFString, CFType>::from_slices(&[traits_attr], &[traits_ref]);
+    // SAFETY: `base_desc` and `attrs` are live retained CF objects.
+    let designed_desc = unsafe { base_desc.copy_with_attributes(attrs.as_opaque()) };
+    // SAFETY: `designed_desc` is live; null matrix preserves the descriptor's identity transform.
+    let designed = unsafe {
+        CTFont::with_font_descriptor_and_options(
+            &designed_desc,
+            0.0,
+            ptr::null(),
+            LOCAL_FONT_OPTIONS,
+        )
+    };
+    Some(designed)
+}
+
 pub(super) fn system_ui(
+    style: CssStyle,
+    language: Option<&str>,
+    control: Option<&dyn Checkpoint>,
+) -> Result<Option<NativeFace>, Error> {
+    system_ui_with_design(SystemUiDesign::Default, style, language, control)
+}
+
+pub(super) fn system_ui_with_design(
+    design: SystemUiDesign,
     (weight, stretch, style): CssStyle,
     language: Option<&str>,
     control: Option<&dyn Checkpoint>,
@@ -1472,10 +1768,16 @@ pub(super) fn system_ui(
     let language = language.map(CFString::from_str);
     checkpoint(control, stage)?;
     // SAFETY: The language string, when provided, is retained for the call.
-    let font = unsafe { CTFont::new_ui_font_for_language(ui_type, 0.0, language.as_deref()) };
+    let base_font = unsafe { CTFont::new_ui_font_for_language(ui_type, 0.0, language.as_deref()) };
     checkpoint(control, stage)?;
-    let Some(font) = font else {
+    let Some(base_font) = base_font else {
         return Ok(None);
+    };
+    let designed_font = if design == SystemUiDesign::Default {
+        None
+    } else {
+        checkpoint(control, stage)?;
+        apply_ui_design(&base_font, design)
     };
     let mut traits = match stretch {
         Stretch::UltraCondensed
@@ -1491,15 +1793,17 @@ pub(super) fn system_ui(
     if style != Style::Normal {
         traits |= CTFontSymbolicTraits::TraitItalic;
     }
+    let primary = designed_font.as_ref().unwrap_or(&base_font);
     let styled = if traits.is_empty() {
         None
     } else {
         checkpoint(control, stage)?;
         // SAFETY: The font is live and a null matrix preserves its transform. Core
         // Text looks within this localized UI font's family for the requested traits.
-        unsafe { font.copy_with_symbolic_traits(0.0, ptr::null(), traits, traits) }
+        unsafe { primary.copy_with_symbolic_traits(0.0, ptr::null(), traits, traits) }
     };
-    for font in styled.into_iter().chain([font]) {
+    let candidates = styled.into_iter().chain(designed_font).chain([base_font]);
+    for font in candidates {
         let Some(face) = NativeFace::from_font(
             font,
             None,
@@ -1777,6 +2081,69 @@ mod tests {
         CssStyle, FaceAttributes, MatchingAxes, NativeFace, css_weight, family_descriptors,
         font_from_descriptor, native_attributes, rank_family, system_ui,
     };
+
+    #[test]
+    fn system_ui_design_families_resolve_distinct_core_text_faces() {
+        use super::{SystemUiDesign, system_ui_with_design};
+        use crate::{Catalog, FontQuery, FontRegistry, NoopCheckpoint, PlatformCatalog};
+
+        let regular = (Weight::NORMAL, Stretch::Normal, Style::Normal);
+        let default_face = system_ui_with_design(SystemUiDesign::Default, regular, None, None)
+            .unwrap()
+            .expect("system-ui default face should resolve");
+        let serif_face = system_ui_with_design(SystemUiDesign::Serif, regular, None, None)
+            .unwrap()
+            .expect("ui-serif face should resolve");
+        let rounded_face = system_ui_with_design(SystemUiDesign::Rounded, regular, None, None)
+            .unwrap()
+            .expect("ui-rounded face should resolve");
+        let mono_face = system_ui_with_design(SystemUiDesign::Monospaced, regular, None, None)
+            .unwrap()
+            .expect("ui-monospace face should resolve");
+
+        assert_ne!(default_face.post_script_name, serif_face.post_script_name);
+        assert_ne!(default_face.post_script_name, rounded_face.post_script_name);
+        assert_ne!(default_face.post_script_name, mono_face.post_script_name);
+        assert_ne!(serif_face.post_script_name, mono_face.post_script_name);
+
+        // Bold weight must be preserved across UI design descriptors (either via a distinct
+        // static bold PostScript face or a higher `wght` variation coordinate on variable UI fonts
+        // such as New York).
+        let bold = (Weight::BOLD, Stretch::Normal, Style::Normal);
+        let bold_serif = system_ui_with_design(SystemUiDesign::Serif, bold, None, None)
+            .unwrap()
+            .expect("bold ui-serif face should resolve");
+        assert!(
+            bold_serif.post_script_name != serif_face.post_script_name
+                || bold_serif.variations != serif_face.variations,
+            "bold ui-serif must differ from regular ui-serif in face or variation coordinates: regular=({}, {:?}), bold=({}, {:?})",
+            serif_face.post_script_name,
+            serif_face.variations,
+            bold_serif.post_script_name,
+            bold_serif.variations,
+        );
+
+        // End-to-end FontRegistry::locate for CSS Fonts 4 UI family names.
+        let platform = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+        let catalog = Catalog::builder()
+            .with_platform(platform)
+            .build(&NoopCheckpoint)
+            .unwrap();
+        let registry = FontRegistry::new(catalog);
+        for name in [
+            "-apple-system",
+            "ui-sans-serif",
+            "ui-serif",
+            "ui-rounded",
+            "ui-monospace",
+        ] {
+            let located = registry
+                .locate(&FontQuery::new([name]), &NoopCheckpoint)
+                .unwrap()
+                .unwrap_or_else(|| panic!("Core Text UI design `{name}` should locate"));
+            assert!(located.metadata().post_script_name.is_some());
+        }
+    }
 
     #[test]
     #[ignore = "requires the macOS system UI font catalog"]

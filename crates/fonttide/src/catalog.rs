@@ -115,17 +115,14 @@ pub(crate) struct CatalogInner {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
     ))]
     pub(crate) primary_names: bool,
-    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     pub(crate) refresh_primary_names: bool,
-    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     pub(crate) skip_explicit_cmap_preflight: bool,
-    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     pub(crate) retain_memory_sources: bool,
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     reuse_paths: bool,
@@ -142,7 +139,7 @@ pub(crate) struct CatalogInner {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -157,7 +154,11 @@ pub(crate) struct CatalogInner {
         feature = "fs",
         feature = "platform-query",
         not(target_family = "wasm"),
-        any(target_os = "linux", target_os = "freebsd", target_os = "android")
+        any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd",
+            target_os = "android"
+        )
     ))]
     pub(crate) file_stamps: HashMap<PathBuf, Option<FileStamp>>,
     #[cfg(any(
@@ -168,7 +169,7 @@ pub(crate) struct CatalogInner {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -176,17 +177,20 @@ pub(crate) struct CatalogInner {
     ))]
     pub(crate) aliases: HashMap<PathBuf, PathBuf>,
     #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
-    pub(crate) scanned: Vec<ScannedFace>,
+    pub(crate) scanned: Arc<Vec<ScannedFace>>,
     #[cfg(all(feature = "fs", feature = "system-scan", not(target_family = "wasm")))]
     lazy_scan: bool,
     #[cfg(all(feature = "fs", feature = "system-scan", not(target_family = "wasm")))]
-    scan_roots: Vec<ScanRootRecord>,
+    scan_roots: Arc<Vec<ScanRootRecord>>,
     #[cfg(all(feature = "fs", feature = "system-scan", not(target_family = "wasm")))]
-    scanned_entries: BTreeMap<ScanEntryKey, ScannedFileEntry>,
+    scanned_entries: Arc<BTreeMap<ScanEntryKey, ScannedFileEntry>>,
     family_index: HashMap<UniCase<String>, Vec<usize>>,
     post_script_index: HashMap<String, usize>,
+    index_metadata_bytes: usize,
     #[cfg(feature = "platform-query")]
     pub(crate) platform: Option<PlatformCatalog>,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub(crate) open_files: Arc<crate::io_pool::OpenFilePool>,
     initial_fingerprint: ContentDigest,
     scan_fingerprint: Option<ContentDigest>,
     fingerprint: ContentDigest,
@@ -238,7 +242,11 @@ impl Catalog {
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        any(target_os = "linux", target_os = "freebsd", target_os = "android")
+        any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd",
+            target_os = "android"
+        )
     ))]
     pub(crate) fn explicit_file_stamp(&self, key: &Path) -> Option<crate::source::FileStamp> {
         #[cfg(feature = "fs")]
@@ -300,6 +308,225 @@ impl Catalog {
     #[cfg(feature = "platform-query")]
     pub fn platform(&self) -> Option<&PlatformCatalog> {
         self.0.platform.as_ref()
+    }
+
+    /// Serializes this catalog's system-scanned face index (paths, `FileStamp`s, metadata,
+    /// `cmap`, and verification probes) into a compact SHA-256-verified binary snapshot that can
+    /// be passed to [`CatalogBuilder::with_scan_cache`] or [`SystemScanner::with_index_cache`]
+    /// on the next cold start.
+    #[cfg(feature = "system-scan")]
+    pub fn export_scan_cache(&self, control: &dyn Checkpoint) -> Result<Vec<u8>, Error> {
+        #[cfg(not(target_family = "wasm"))]
+        {
+            crate::scan_cache::encode(
+                &self.0.scanned_entries,
+                self.0.lazy_scan,
+                self.0.refresh_primary_names,
+                control,
+            )
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            control.check(Stage::Discovery)?;
+            Err(Error::FilesystemUnavailable)
+        }
+    }
+
+    /// Creates a new immutable [`Catalog`] layering additional explicit [`FontSource`] items
+    /// (for example embedded document or user-imported fonts) on top of this catalog while
+    /// reusing any system scan results, open-file pool, and native platform service in O(1)
+    /// without rescanning system directories.
+    pub fn with_additional_sources(
+        &self,
+        sources: impl IntoIterator<Item = impl Into<FontSource>>,
+        control: &dyn Checkpoint,
+    ) -> Result<Catalog, Error> {
+        control.check(Stage::Admission)?;
+        let mut loaded = Loader::from_existing(self, control);
+        loaded.load_sources(sources.into_iter().map(Into::into))?;
+
+        #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+        if loaded.stats.scanned_faces > 0 {
+            check_limit(
+                ResourceKind::SystemFaces,
+                loaded
+                    .stats
+                    .initial_faces
+                    .saturating_add(loaded.stats.scanned_faces),
+                self.0.limits.max_system_faces,
+            )?;
+        }
+
+        let initial_fingerprint: ContentDigest = loaded.fingerprint.finalize().into();
+        let mut combined = Sha256::new();
+        combined.update(initial_fingerprint);
+        if let Some(scanned) = self.0.scan_fingerprint {
+            combined.update(scanned);
+        }
+
+        let meta_before_indices = loaded.stats.metadata_bytes;
+        let family_index = build_family_index(
+            &loaded.faces,
+            #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+            &self.0.scanned,
+            &mut loaded.stats.metadata_bytes,
+            self.0.limits.max_metadata_bytes,
+            control,
+            Stage::Admission,
+        )?;
+        let post_script_index = build_post_script_index(
+            &loaded.faces,
+            #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+            &self.0.scanned,
+            &mut loaded.stats.metadata_bytes,
+            self.0.limits.max_metadata_bytes,
+            control,
+            Stage::Admission,
+        )?;
+        let index_metadata_bytes = loaded
+            .stats
+            .metadata_bytes
+            .saturating_sub(meta_before_indices);
+        control.check(Stage::Admission)?;
+
+        Ok(Catalog(Arc::new(CatalogInner {
+            limits: self.0.limits.clone(),
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_vendor = "apple",
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            ))]
+            primary_names: self.0.primary_names,
+            refresh_primary_names: self.0.refresh_primary_names,
+            skip_explicit_cmap_preflight: self.0.skip_explicit_cmap_preflight,
+            retain_memory_sources: self.0.retain_memory_sources,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            reuse_paths: self.0.reuse_paths,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            explicit_sources: loaded.explicit_sources,
+            initial: loaded.faces,
+            blobs: loaded.blobs,
+            #[cfg(any(
+                all(feature = "fs", not(target_family = "wasm")),
+                all(feature = "system-scan", not(target_family = "wasm")),
+                all(
+                    feature = "platform-query",
+                    not(target_family = "wasm"),
+                    any(
+                        windows,
+                        target_vendor = "apple",
+                        all(target_os = "linux", not(target_env = "ohos")),
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
+                )
+            ))]
+            files: {
+                #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+                {
+                    loaded.files
+                }
+                #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
+                {
+                    self.0.files.clone()
+                }
+            },
+            #[cfg(all(
+                feature = "fs",
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            ))]
+            file_stamps: loaded.file_stamps,
+            #[cfg(any(
+                all(feature = "fs", not(target_family = "wasm")),
+                all(
+                    feature = "platform-query",
+                    not(target_family = "wasm"),
+                    any(
+                        windows,
+                        target_vendor = "apple",
+                        all(target_os = "linux", not(target_env = "ohos")),
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
+                )
+            ))]
+            aliases: {
+                #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+                {
+                    loaded.aliases
+                }
+                #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
+                {
+                    self.0.aliases.clone()
+                }
+            },
+            #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+            scanned: Arc::clone(&self.0.scanned),
+            #[cfg(all(feature = "fs", feature = "system-scan", not(target_family = "wasm")))]
+            lazy_scan: self.0.lazy_scan,
+            #[cfg(all(feature = "fs", feature = "system-scan", not(target_family = "wasm")))]
+            scan_roots: Arc::clone(&self.0.scan_roots),
+            #[cfg(all(feature = "fs", feature = "system-scan", not(target_family = "wasm")))]
+            scanned_entries: Arc::clone(&self.0.scanned_entries),
+            family_index,
+            post_script_index,
+            index_metadata_bytes,
+            #[cfg(feature = "platform-query")]
+            platform: self.0.platform.clone(),
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            open_files: Arc::clone(&self.0.open_files),
+            initial_fingerprint,
+            scan_fingerprint: self.0.scan_fingerprint,
+            fingerprint: combined.finalize().into(),
+            stats: loaded.stats,
+        })))
+    }
+
+    /// Releases rebuildable internal lookup caches on any attached native platform service
+    /// and trims pooled open font file descriptors without altering this catalog's immutable
+    /// explicit or scanned faces or dropping OS service handles.
+    pub fn trim_caches(&self, aggressive: bool) {
+        #[cfg(feature = "platform-query")]
+        if let Some(platform) = &self.0.platform {
+            platform.trim_caches(aggressive);
+        }
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        self.0.open_files.trim(aggressive);
+        #[cfg(not(any(
+            feature = "platform-query",
+            all(feature = "fs", not(target_family = "wasm"))
+        )))]
+        let _ = aggressive;
+    }
+
+    /// Returns the number of distinct disk font file descriptors currently held open in this
+    /// catalog's bounded open-file pool. Always `0` without `fs` or on WebAssembly.
+    pub fn open_file_count(&self) -> usize {
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        {
+            self.0.open_files.open_count()
+        }
+        #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
+        {
+            0
+        }
+    }
+
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub(crate) fn open_files(&self) -> Arc<crate::io_pool::OpenFilePool> {
+        Arc::clone(&self.0.open_files)
     }
 
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
@@ -855,7 +1082,7 @@ impl Catalog {
         let resolved_scan_canon_roots: Vec<Option<PathBuf>> =
             if self.0.scan_fingerprint.is_some() || !self.0.scanned_entries.is_empty() {
                 let mut resolved = Vec::with_capacity(self.0.scan_roots.len());
-                for root in &self.0.scan_roots {
+                for root in self.0.scan_roots.iter() {
                     control.check(Stage::Admission)?;
                     let current = match fs::canonicalize(&root.raw) {
                         Ok(canon) => Some(canon),
@@ -1079,7 +1306,11 @@ impl Catalog {
             feature = "system-scan",
             all(
                 feature = "platform-query",
-                any(target_os = "linux", target_os = "freebsd", target_os = "android")
+                any(
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
             )
         ))]
         let mut file_stamps: HashMap<PathBuf, Option<FileStamp>>;
@@ -1097,7 +1328,11 @@ impl Catalog {
                 feature = "system-scan",
                 all(
                     feature = "platform-query",
-                    any(target_os = "linux", target_os = "freebsd", target_os = "android")
+                    any(
+                        all(target_os = "linux", not(target_env = "ohos")),
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
                 )
             ))]
             {
@@ -1352,7 +1587,7 @@ impl Catalog {
                                         all(
                                             feature = "platform-query",
                                             any(
-                                                target_os = "linux",
+                                                all(target_os = "linux", not(target_env = "ohos")),
                                                 target_os = "freebsd",
                                                 target_os = "android"
                                             )
@@ -1413,7 +1648,7 @@ impl Catalog {
                                         all(
                                             feature = "platform-query",
                                             any(
-                                                target_os = "linux",
+                                                all(target_os = "linux", not(target_env = "ohos")),
                                                 target_os = "freebsd",
                                                 target_os = "android"
                                             )
@@ -1748,8 +1983,8 @@ impl Catalog {
 
         #[cfg(feature = "system-scan")]
         let (kept_scanned, scan_roots, scanned_entries) = {
-            let mut scan_roots = self.0.scan_roots.clone();
-            let mut scanned_entries = self.0.scanned_entries.clone();
+            let mut scan_roots = (*self.0.scan_roots).clone();
+            let mut scanned_entries = (*self.0.scanned_entries).clone();
             let mut kept_scanned = Vec::new();
             if self.0.scan_fingerprint.is_some() || !scanned_entries.is_empty() {
                 let mut scan_hashes = ScanHashes::default();
@@ -2517,6 +2752,7 @@ impl Catalog {
         if let Some(scanned_digest) = scan_fingerprint {
             combined.update(scanned_digest);
         }
+        let meta_before_indices = stats.metadata_bytes;
         let family_index = build_family_index(
             &kept_initial,
             #[cfg(feature = "system-scan")]
@@ -2535,6 +2771,8 @@ impl Catalog {
             control,
             Stage::Admission,
         )?;
+        let index_metadata_bytes = stats.metadata_bytes.saturating_sub(meta_before_indices);
+        self.0.open_files.invalidate_path(path);
         control.check(Stage::Admission)?;
         Ok((
             Catalog(Arc::new(CatalogInner {
@@ -2545,7 +2783,7 @@ impl Catalog {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -2561,22 +2799,28 @@ impl Catalog {
                 files,
                 #[cfg(all(
                     feature = "platform-query",
-                    any(target_os = "linux", target_os = "freebsd", target_os = "android")
+                    any(
+                        all(target_os = "linux", not(target_env = "ohos")),
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
                 ))]
                 file_stamps,
                 aliases,
                 #[cfg(feature = "system-scan")]
-                scanned: kept_scanned,
+                scanned: Arc::new(kept_scanned),
                 #[cfg(feature = "system-scan")]
                 lazy_scan: self.0.lazy_scan,
                 #[cfg(feature = "system-scan")]
-                scan_roots,
+                scan_roots: Arc::new(scan_roots),
                 #[cfg(feature = "system-scan")]
-                scanned_entries,
+                scanned_entries: Arc::new(scanned_entries),
                 family_index,
                 post_script_index,
+                index_metadata_bytes,
                 #[cfg(feature = "platform-query")]
                 platform: self.0.platform.clone(),
+                open_files: Arc::clone(&self.0.open_files),
                 initial_fingerprint: initial_digest,
                 scan_fingerprint,
                 fingerprint: combined.finalize().into(),
@@ -2683,6 +2927,8 @@ pub struct CatalogBuilder {
     retain_memory_sources: bool,
     #[cfg(feature = "system-scan")]
     scanner: Option<SystemScanner>,
+    #[cfg(feature = "system-scan")]
+    scan_cache: Option<Vec<u8>>,
     #[cfg(feature = "platform-query")]
     platform: Option<PlatformCatalog>,
 }
@@ -2732,6 +2978,14 @@ impl CatalogBuilder {
         self
     }
 
+    /// Supplies a serialized scan index snapshot previously produced by
+    /// [`Catalog::export_scan_cache`] to accelerate cold-start system scanning.
+    #[cfg(feature = "system-scan")]
+    pub fn with_scan_cache(mut self, bytes: Vec<u8>) -> Self {
+        self.scan_cache = Some(bytes);
+        self
+    }
+
     #[cfg(feature = "platform-query")]
     pub fn with_platform(mut self, platform: PlatformCatalog) -> Self {
         self.platform = Some(platform);
@@ -2749,19 +3003,370 @@ impl CatalogBuilder {
         control: &dyn Checkpoint,
     ) -> Result<Catalog, Error> {
         control.check(Stage::Admission)?;
-        let mut sources = std::mem::take(&mut self.sources)
+        let sources = std::mem::take(&mut self.sources)
             .into_iter()
             .chain(sources.into_iter().map(Into::into));
+        #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+        let scan_cache = self.scan_cache.take();
         let mut loaded = Loader::new(&self, control);
+        loaded.load_sources(sources)?;
+        #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+        let (scanned, scan_fingerprint, scan_roots, scanned_entries) =
+            if let Some(mut scanner) = self.scanner.clone() {
+                if !scanner.has_index_cache()
+                    && let Some(cache_bytes) = scan_cache
+                {
+                    scanner = scanner.with_index_cache(cache_bytes);
+                }
+                let result = scanner.index(&mut loaded, control)?;
+                (
+                    result.faces,
+                    Some(result.fingerprint),
+                    result.scan_roots,
+                    result.scanned_entries,
+                )
+            } else {
+                (Vec::new(), None, Vec::new(), BTreeMap::new())
+            };
+        #[cfg(not(all(feature = "system-scan", not(target_family = "wasm"))))]
+        let scan_fingerprint: Option<ContentDigest> = None;
+        #[cfg(all(feature = "system-scan", target_family = "wasm"))]
+        if self.scanner.is_some() {
+            return Err(Error::FilesystemUnavailable);
+        }
+        let initial_fingerprint = loaded.fingerprint.finalize().into();
+        let mut combined = Sha256::new();
+        combined.update(initial_fingerprint);
+        if let Some(scanned) = scan_fingerprint {
+            combined.update(scanned);
+        }
+        let meta_before_indices = loaded.stats.metadata_bytes;
+        let family_index = build_family_index(
+            &loaded.faces,
+            #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+            &scanned,
+            &mut loaded.stats.metadata_bytes,
+            self.limits.max_metadata_bytes,
+            control,
+            Stage::Admission,
+        )?;
+        let post_script_index = build_post_script_index(
+            &loaded.faces,
+            #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+            &scanned,
+            &mut loaded.stats.metadata_bytes,
+            self.limits.max_metadata_bytes,
+            control,
+            Stage::Admission,
+        )?;
+        let index_metadata_bytes = loaded
+            .stats
+            .metadata_bytes
+            .saturating_sub(meta_before_indices);
+        control.check(Stage::Admission)?;
+        let catalog = CatalogInner {
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_vendor = "apple",
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            ))]
+            primary_names: loaded.primary_names,
+            refresh_primary_names: loaded.primary_names,
+            skip_explicit_cmap_preflight: loaded.skip_explicit_cmap_preflight,
+            retain_memory_sources: loaded.retain_memory_sources,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            reuse_paths: loaded.reuse_paths,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            explicit_sources: loaded.explicit_sources,
+            initial: loaded.faces,
+            blobs: loaded.blobs,
+            #[cfg(any(
+                all(feature = "fs", not(target_family = "wasm")),
+                all(feature = "system-scan", not(target_family = "wasm")),
+                all(
+                    feature = "platform-query",
+                    not(target_family = "wasm"),
+                    any(
+                        windows,
+                        target_vendor = "apple",
+                        all(target_os = "linux", not(target_env = "ohos")),
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
+                )
+            ))]
+            files: loaded.files,
+            #[cfg(all(
+                feature = "fs",
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            ))]
+            file_stamps: loaded.file_stamps,
+            #[cfg(any(
+                all(feature = "fs", not(target_family = "wasm")),
+                all(
+                    feature = "platform-query",
+                    not(target_family = "wasm"),
+                    any(
+                        windows,
+                        target_vendor = "apple",
+                        all(target_os = "linux", not(target_env = "ohos")),
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
+                )
+            ))]
+            aliases: {
+                #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+                {
+                    loaded.aliases
+                }
+                #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
+                {
+                    HashMap::new()
+                }
+            },
+            #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+            scanned: Arc::new(scanned),
+            #[cfg(all(feature = "fs", feature = "system-scan", not(target_family = "wasm")))]
+            lazy_scan: self
+                .scanner
+                .as_ref()
+                .is_some_and(SystemScanner::lazy_hashing),
+            #[cfg(all(feature = "fs", feature = "system-scan", not(target_family = "wasm")))]
+            scan_roots: Arc::new(scan_roots),
+            #[cfg(all(feature = "fs", feature = "system-scan", not(target_family = "wasm")))]
+            scanned_entries: Arc::new(scanned_entries),
+            family_index,
+            post_script_index,
+            index_metadata_bytes,
+            stats: loaded.stats,
+            #[cfg(feature = "platform-query")]
+            platform: self.platform,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            open_files: Arc::new(crate::io_pool::OpenFilePool::new()),
+            initial_fingerprint,
+            scan_fingerprint,
+            fingerprint: combined.finalize().into(),
+            limits: self.limits,
+        };
+        Ok(Catalog(Arc::new(catalog)))
+    }
+}
+
+struct BytesLoadOutcome {
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    hash: ContentDigest,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    byte_len: usize,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    published_faces: Vec<ResolvedFace>,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    retained_blob: Option<FontData>,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    skipped_as_duplicate_digest: bool,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    shadowed_descriptors: Vec<DescriptorDigest>,
+}
+
+pub(crate) struct Loader<'a> {
+    pub(crate) limits: &'a FontLimits,
+    pub(crate) stats: CatalogStats,
+    pub(crate) descriptors: HashSet<DescriptorDigest>,
+    pub(crate) blobs: HashMap<ContentDigest, FontData>,
+    seen: HashSet<ContentDigest>,
+    seen_dropped_memory: HashSet<ContentDigest>,
+    pub(crate) primary_names: bool,
+    skip_explicit_cmap_preflight: bool,
+    retain_memory_sources: bool,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    explicit_sources: Vec<ExplicitSourceEntry>,
+    control: &'a dyn Checkpoint,
+    fingerprint: Sha256,
+    faces: Vec<ResolvedFace>,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    reuse_paths: bool,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub(crate) files: HashMap<PathBuf, FontData>,
+    #[cfg(all(
+        feature = "fs",
+        any(
+            feature = "system-scan",
+            all(
+                feature = "platform-query",
+                any(
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            )
+        ),
+        not(target_family = "wasm")
+    ))]
+    pub(crate) file_stamps: HashMap<PathBuf, Option<FileStamp>>,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    file_digests: HashMap<PathBuf, ContentDigest>,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    aliases: HashMap<PathBuf, PathBuf>,
+}
+
+impl<'a> Loader<'a> {
+    fn new(builder: &'a CatalogBuilder, control: &'a dyn Checkpoint) -> Self {
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        let reuse_paths = builder.retain_memory_sources;
+        #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+        let reuse_paths = reuse_paths || builder.scanner.is_some();
+        #[cfg(all(feature = "platform-query", not(target_family = "wasm")))]
+        let reuse_paths = reuse_paths || builder.platform.is_some();
+        Self {
+            limits: &builder.limits,
+            control,
+            primary_names: builder.primary_names,
+            skip_explicit_cmap_preflight: builder.skip_explicit_cmap_preflight,
+            retain_memory_sources: builder.retain_memory_sources,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            explicit_sources: Vec::new(),
+            stats: CatalogStats::default(),
+            descriptors: HashSet::new(),
+            blobs: HashMap::new(),
+            seen: HashSet::new(),
+            seen_dropped_memory: HashSet::new(),
+            fingerprint: Sha256::new(),
+            faces: Vec::new(),
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            reuse_paths,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            files: HashMap::new(),
+            #[cfg(all(
+                feature = "fs",
+                any(
+                    feature = "system-scan",
+                    all(
+                        feature = "platform-query",
+                        any(
+                            all(target_os = "linux", not(target_env = "ohos")),
+                            target_os = "freebsd",
+                            target_os = "android"
+                        )
+                    )
+                ),
+                not(target_family = "wasm")
+            ))]
+            file_stamps: HashMap::new(),
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            file_digests: HashMap::new(),
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            aliases: HashMap::new(),
+        }
+    }
+
+    fn from_existing(catalog: &'a Catalog, control: &'a dyn Checkpoint) -> Self {
+        let mut stats = catalog.0.stats;
+        stats.metadata_bytes = stats
+            .metadata_bytes
+            .saturating_sub(catalog.0.index_metadata_bytes);
+        let mut fingerprint = Sha256::new();
+        let mut descriptors = HashSet::with_capacity(catalog.0.initial.len());
+        for face in &catalog.0.initial {
+            descriptors.insert(Descriptor::of(face.metadata()).digest());
+            fingerprint.update(face.content_digest());
+            fingerprint.update(face.face_index().to_be_bytes());
+        }
+        let seen: HashSet<ContentDigest> = catalog.0.blobs.keys().copied().collect();
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        let file_digests: HashMap<PathBuf, ContentDigest> = catalog
+            .0
+            .files
+            .iter()
+            .map(|(path, data)| (path.clone(), data.content_digest()))
+            .collect();
+        Self {
+            limits: &catalog.0.limits,
+            control,
+            primary_names: catalog.0.refresh_primary_names,
+            skip_explicit_cmap_preflight: catalog.0.skip_explicit_cmap_preflight,
+            retain_memory_sources: catalog.0.retain_memory_sources,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            explicit_sources: catalog.0.explicit_sources.clone(),
+            stats,
+            descriptors,
+            blobs: catalog.0.blobs.clone(),
+            seen,
+            seen_dropped_memory: HashSet::new(),
+            fingerprint,
+            faces: catalog.0.initial.clone(),
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            reuse_paths: catalog.0.reuse_paths,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            files: catalog.0.files.clone(),
+            #[cfg(all(
+                feature = "fs",
+                any(
+                    feature = "system-scan",
+                    all(
+                        feature = "platform-query",
+                        any(
+                            all(target_os = "linux", not(target_env = "ohos")),
+                            target_os = "freebsd",
+                            target_os = "android"
+                        )
+                    )
+                ),
+                not(target_family = "wasm")
+            ))]
+            file_stamps: {
+                #[cfg(all(
+                    feature = "platform-query",
+                    any(
+                        all(target_os = "linux", not(target_env = "ohos")),
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
+                ))]
+                {
+                    catalog.0.file_stamps.clone()
+                }
+                #[cfg(not(all(
+                    feature = "platform-query",
+                    any(
+                        all(target_os = "linux", not(target_env = "ohos")),
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
+                )))]
+                {
+                    HashMap::new()
+                }
+            },
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            file_digests,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            aliases: catalog.0.aliases.clone(),
+        }
+    }
+
+    fn load_sources(&mut self, mut sources: impl Iterator<Item = FontSource>) -> Result<(), Error> {
+        let control = self.control;
         loop {
             control.check(Stage::Admission)?;
             let Some(source) = sources.next() else { break };
             match source {
                 FontSource::Bytes(bytes) => {
-                    loaded.begin_source()?;
-                    let outcome = loaded.bytes(bytes, FaceProvenance::Memory)?;
+                    self.begin_source()?;
+                    let outcome = self.bytes(bytes, FaceProvenance::Memory)?;
                     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-                    loaded.explicit_sources.push(ExplicitSourceEntry::Memory {
+                    self.explicit_sources.push(ExplicitSourceEntry::Memory {
                         digest: outcome.hash,
                         byte_len: outcome.byte_len,
                         faces: outcome.published_faces,
@@ -2773,10 +3378,8 @@ impl CatalogBuilder {
                 }
                 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
                 FontSource::File(path) => {
-                    let slot = loaded.file_slot(&path, false)?;
-                    loaded
-                        .explicit_sources
-                        .push(ExplicitSourceEntry::File(slot));
+                    let slot = self.file_slot(&path, false)?;
+                    self.explicit_sources.push(ExplicitSourceEntry::File(slot));
                 }
                 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
                 FontSource::Directory(path) => {
@@ -2789,14 +3392,14 @@ impl CatalogBuilder {
                         &BTreeMap::new(),
                         &BTreeSet::new(),
                     );
-                    loaded.stats.metadata_bytes =
-                        loaded.stats.metadata_bytes.saturating_add(header_meta);
+                    self.stats.metadata_bytes =
+                        self.stats.metadata_bytes.saturating_add(header_meta);
                     check_limit(
                         ResourceKind::MetadataBytes,
-                        loaded.stats.metadata_bytes,
+                        self.stats.metadata_bytes,
                         self.limits.max_metadata_bytes,
                     )?;
-                    let before_entries = loaded.stats.explicit_directory_entries;
+                    let before_entries = self.stats.explicit_directory_entries;
                     let mut walk = DirectoryWalk {
                         control,
                         stage: Stage::Admission,
@@ -2865,30 +3468,28 @@ impl CatalogBuilder {
                             })?;
                             let rel_components: Vec<OsString> =
                                 rel.components().map(|c| c.as_os_str().to_owned()).collect();
-                            let slot = loaded.file_slot(file_path, true)?;
+                            let slot = self.file_slot(file_path, true)?;
                             dir_entries.insert(rel_components, slot);
                             Ok(())
                         },
                     )?;
-                    loaded.stats.metadata_bytes =
-                        loaded.stats.metadata_bytes.saturating_add(dirs_meta_bytes);
+                    self.stats.metadata_bytes =
+                        self.stats.metadata_bytes.saturating_add(dirs_meta_bytes);
                     check_limit(
                         ResourceKind::MetadataBytes,
-                        loaded.stats.metadata_bytes,
+                        self.stats.metadata_bytes,
                         max_metadata_bytes,
                     )?;
                     let entry_count = walk.entries.saturating_sub(before_entries);
-                    loaded.stats.explicit_directory_entries = walk.entries;
-                    loaded
-                        .explicit_sources
-                        .push(ExplicitSourceEntry::Directory {
-                            raw_root: path,
-                            canonical_root: Some(canon_root),
-                            entries: dir_entries,
-                            known_dirs,
-                            other_entry_names,
-                            entry_count,
-                        });
+                    self.stats.explicit_directory_entries = walk.entries;
+                    self.explicit_sources.push(ExplicitSourceEntry::Directory {
+                        raw_root: path,
+                        canonical_root: Some(canon_root),
+                        entries: dir_entries,
+                        known_dirs,
+                        other_entry_names,
+                        entry_count,
+                    });
                 }
                 #[cfg(all(feature = "fs", target_family = "wasm"))]
                 FontSource::File(_) | FontSource::Directory(_) => {
@@ -2896,243 +3497,7 @@ impl CatalogBuilder {
                 }
             }
         }
-        #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
-        let (scanned, scan_fingerprint, scan_roots, scanned_entries) =
-            if let Some(scanner) = &self.scanner {
-                let result = scanner.index(&mut loaded, control)?;
-                (
-                    result.faces,
-                    Some(result.fingerprint),
-                    result.scan_roots,
-                    result.scanned_entries,
-                )
-            } else {
-                (Vec::new(), None, Vec::new(), BTreeMap::new())
-            };
-        #[cfg(not(all(feature = "system-scan", not(target_family = "wasm"))))]
-        let scan_fingerprint: Option<ContentDigest> = None;
-        #[cfg(all(feature = "system-scan", target_family = "wasm"))]
-        if self.scanner.is_some() {
-            return Err(Error::FilesystemUnavailable);
-        }
-        let initial_fingerprint = loaded.fingerprint.finalize().into();
-        let mut combined = Sha256::new();
-        combined.update(initial_fingerprint);
-        if let Some(scanned) = scan_fingerprint {
-            combined.update(scanned);
-        }
-        let family_index = build_family_index(
-            &loaded.faces,
-            #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
-            &scanned,
-            &mut loaded.stats.metadata_bytes,
-            self.limits.max_metadata_bytes,
-            control,
-            Stage::Admission,
-        )?;
-        let post_script_index = build_post_script_index(
-            &loaded.faces,
-            #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
-            &scanned,
-            &mut loaded.stats.metadata_bytes,
-            self.limits.max_metadata_bytes,
-            control,
-            Stage::Admission,
-        )?;
-        control.check(Stage::Admission)?;
-        let catalog = CatalogInner {
-            #[cfg(all(
-                feature = "platform-query",
-                not(target_family = "wasm"),
-                any(
-                    windows,
-                    target_vendor = "apple",
-                    target_os = "linux",
-                    target_os = "freebsd",
-                    target_os = "android"
-                )
-            ))]
-            primary_names: loaded.primary_names,
-            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            refresh_primary_names: loaded.primary_names,
-            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            skip_explicit_cmap_preflight: loaded.skip_explicit_cmap_preflight,
-            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            retain_memory_sources: loaded.retain_memory_sources,
-            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            reuse_paths: loaded.reuse_paths,
-            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            explicit_sources: loaded.explicit_sources,
-            initial: loaded.faces,
-            blobs: loaded.blobs,
-            #[cfg(any(
-                all(feature = "fs", not(target_family = "wasm")),
-                all(feature = "system-scan", not(target_family = "wasm")),
-                all(
-                    feature = "platform-query",
-                    not(target_family = "wasm"),
-                    any(
-                        windows,
-                        target_vendor = "apple",
-                        target_os = "linux",
-                        target_os = "freebsd",
-                        target_os = "android"
-                    )
-                )
-            ))]
-            files: loaded.files,
-            #[cfg(all(
-                feature = "fs",
-                feature = "platform-query",
-                not(target_family = "wasm"),
-                any(target_os = "linux", target_os = "freebsd", target_os = "android")
-            ))]
-            file_stamps: loaded.file_stamps,
-            #[cfg(any(
-                all(feature = "fs", not(target_family = "wasm")),
-                all(
-                    feature = "platform-query",
-                    not(target_family = "wasm"),
-                    any(
-                        windows,
-                        target_vendor = "apple",
-                        target_os = "linux",
-                        target_os = "freebsd",
-                        target_os = "android"
-                    )
-                )
-            ))]
-            aliases: {
-                #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-                {
-                    loaded.aliases
-                }
-                #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
-                {
-                    HashMap::new()
-                }
-            },
-            #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
-            scanned,
-            #[cfg(all(feature = "fs", feature = "system-scan", not(target_family = "wasm")))]
-            lazy_scan: self
-                .scanner
-                .as_ref()
-                .is_some_and(SystemScanner::lazy_hashing),
-            #[cfg(all(feature = "fs", feature = "system-scan", not(target_family = "wasm")))]
-            scan_roots,
-            #[cfg(all(feature = "fs", feature = "system-scan", not(target_family = "wasm")))]
-            scanned_entries,
-            family_index,
-            post_script_index,
-            stats: loaded.stats,
-            #[cfg(feature = "platform-query")]
-            platform: self.platform,
-            initial_fingerprint,
-            scan_fingerprint,
-            fingerprint: combined.finalize().into(),
-            limits: self.limits,
-        };
-        Ok(Catalog(Arc::new(catalog)))
-    }
-}
-
-struct BytesLoadOutcome {
-    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-    hash: ContentDigest,
-    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-    byte_len: usize,
-    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-    published_faces: Vec<ResolvedFace>,
-    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-    retained_blob: Option<FontData>,
-    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-    skipped_as_duplicate_digest: bool,
-    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-    shadowed_descriptors: Vec<DescriptorDigest>,
-}
-
-pub(crate) struct Loader<'a> {
-    pub(crate) limits: &'a FontLimits,
-    pub(crate) stats: CatalogStats,
-    pub(crate) descriptors: HashSet<DescriptorDigest>,
-    pub(crate) blobs: HashMap<ContentDigest, FontData>,
-    seen: HashSet<ContentDigest>,
-    seen_dropped_memory: HashSet<ContentDigest>,
-    pub(crate) primary_names: bool,
-    skip_explicit_cmap_preflight: bool,
-    retain_memory_sources: bool,
-    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-    explicit_sources: Vec<ExplicitSourceEntry>,
-    control: &'a dyn Checkpoint,
-    fingerprint: Sha256,
-    faces: Vec<ResolvedFace>,
-    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-    reuse_paths: bool,
-    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-    pub(crate) files: HashMap<PathBuf, FontData>,
-    #[cfg(all(
-        feature = "fs",
-        any(
-            feature = "system-scan",
-            all(
-                feature = "platform-query",
-                any(target_os = "linux", target_os = "freebsd", target_os = "android")
-            )
-        ),
-        not(target_family = "wasm")
-    ))]
-    pub(crate) file_stamps: HashMap<PathBuf, Option<FileStamp>>,
-    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-    file_digests: HashMap<PathBuf, ContentDigest>,
-    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-    aliases: HashMap<PathBuf, PathBuf>,
-}
-
-impl<'a> Loader<'a> {
-    fn new(builder: &'a CatalogBuilder, control: &'a dyn Checkpoint) -> Self {
-        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-        let reuse_paths = builder.retain_memory_sources;
-        #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
-        let reuse_paths = reuse_paths || builder.scanner.is_some();
-        #[cfg(all(feature = "platform-query", not(target_family = "wasm")))]
-        let reuse_paths = reuse_paths || builder.platform.is_some();
-        Self {
-            limits: &builder.limits,
-            control,
-            primary_names: builder.primary_names,
-            skip_explicit_cmap_preflight: builder.skip_explicit_cmap_preflight,
-            retain_memory_sources: builder.retain_memory_sources,
-            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            explicit_sources: Vec::new(),
-            stats: CatalogStats::default(),
-            descriptors: HashSet::new(),
-            blobs: HashMap::new(),
-            seen: HashSet::new(),
-            seen_dropped_memory: HashSet::new(),
-            fingerprint: Sha256::new(),
-            faces: Vec::new(),
-            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            reuse_paths,
-            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            files: HashMap::new(),
-            #[cfg(all(
-                feature = "fs",
-                any(
-                    feature = "system-scan",
-                    all(
-                        feature = "platform-query",
-                        any(target_os = "linux", target_os = "freebsd", target_os = "android")
-                    )
-                ),
-                not(target_family = "wasm")
-            ))]
-            file_stamps: HashMap::new(),
-            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            file_digests: HashMap::new(),
-            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            aliases: HashMap::new(),
-        }
+        Ok(())
     }
 
     fn begin_source(&mut self) -> Result<(), Error> {
@@ -3219,7 +3584,11 @@ impl<'a> Loader<'a> {
                 feature = "system-scan",
                 all(
                     feature = "platform-query",
-                    any(target_os = "linux", target_os = "freebsd", target_os = "android")
+                    any(
+                        all(target_os = "linux", not(target_env = "ohos")),
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
                 )
             ))]
             self.file_stamps.insert(key.clone(), stamp_opened);
@@ -3728,7 +4097,11 @@ fn replay_explicit_file_slot(
         feature = "system-scan",
         all(
             feature = "platform-query",
-            any(target_os = "linux", target_os = "freebsd", target_os = "android")
+            any(
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd",
+                target_os = "android"
+            )
         )
     ))]
     file_stamps: &mut HashMap<PathBuf, Option<FileStamp>>,
@@ -3989,7 +4362,11 @@ fn replay_explicit_file_slot(
                     feature = "system-scan",
                     all(
                         feature = "platform-query",
-                        any(target_os = "linux", target_os = "freebsd", target_os = "android")
+                        any(
+                            all(target_os = "linux", not(target_env = "ohos")),
+                            target_os = "freebsd",
+                            target_os = "android"
+                        )
                     )
                 ))]
                 file_stamps.insert(slot.canonical_path.clone(), slot.stamp);
@@ -4116,7 +4493,11 @@ fn replay_explicit_file_slot(
                 feature = "system-scan",
                 all(
                     feature = "platform-query",
-                    any(target_os = "linux", target_os = "freebsd", target_os = "android")
+                    any(
+                        all(target_os = "linux", not(target_env = "ohos")),
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
                 )
             ))]
             file_stamps.insert(slot.canonical_path.clone(), slot.stamp);

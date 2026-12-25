@@ -84,7 +84,10 @@ fn changed_unsnapshotted_source_fails_but_a_pinned_source_keeps_old_bytes() {
 
 #[cfg(all(
     feature = "platform-query",
-    any(target_os = "linux", target_os = "freebsd")
+    any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    )
 ))]
 mod native_file {
     use super::*;
@@ -168,6 +171,7 @@ mod native_file {
                     candidate,
                     &CandidateRequest::new(cluster, cluster.is_some()),
                     false,
+                    &crate::MaterializeOptions::full_cached(),
                     &NoopCheckpoint,
                 )?
                 .map(|pending| state.publish(registry.catalog(), pending).selected))
@@ -603,6 +607,7 @@ fn equal_content_from_distinct_sources_keeps_both_source_charges() {
                     second,
                     &CandidateRequest::new(None, false),
                     false,
+                    &crate::MaterializeOptions::full_cached(),
                     &NoopCheckpoint,
                 )?
                 .unwrap();
@@ -679,6 +684,7 @@ fn scanned_provenance_follows_the_path_not_the_blob() {
                         record,
                         &CandidateRequest::new(None, false),
                         false,
+                        &crate::MaterializeOptions::full_cached(),
                         &NoopCheckpoint,
                     )?
                     .unwrap();

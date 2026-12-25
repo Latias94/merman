@@ -74,13 +74,66 @@ impl FileStamp {
     }
 
     pub(crate) fn of(path: &std::path::Path) -> Option<Self> {
-        let meta = std::fs::metadata(path).ok()?;
-        Self::from_metadata(&meta)
+        Self::probe(path).stamp()
+    }
+
+    pub(crate) fn probe(path: &std::path::Path) -> FileStampProbe {
+        match std::fs::metadata(path) {
+            Ok(meta) => {
+                Self::from_metadata(&meta).map_or(FileStampProbe::Other, FileStampProbe::Present)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => FileStampProbe::Missing,
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                FileStampProbe::PermissionDenied
+            }
+            Err(_) => FileStampProbe::Other,
+        }
     }
 
     pub(crate) fn of_file(file: &std::fs::File) -> Option<Self> {
         let meta = file.metadata().ok()?;
         Self::from_metadata(&meta)
+    }
+}
+
+/// Outcome of probing a filesystem path for staleness checks without conflating sandbox
+/// `PermissionDenied` errors (e.g. iOS App Extensions reading Core Text system font URLs)
+/// with missing or replaced files.
+#[cfg(all(
+    any(feature = "fs", feature = "system-scan", feature = "platform-query"),
+    not(target_family = "wasm")
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum FileStampProbe {
+    Present(FileStamp),
+    Missing,
+    PermissionDenied,
+    Other,
+}
+
+#[cfg(all(
+    any(feature = "fs", feature = "system-scan", feature = "platform-query"),
+    not(target_family = "wasm")
+))]
+impl FileStampProbe {
+    pub(crate) fn stamp(self) -> Option<FileStamp> {
+        match self {
+            Self::Present(stamp) => Some(stamp),
+            Self::Missing | Self::PermissionDenied | Self::Other => None,
+        }
+    }
+
+    /// Returns `true` when this live probe proves the path changed or disappeared relative to
+    /// `recorded`. A `PermissionDenied` probe never indicates change so sandboxed native font
+    /// handles remain valid across verification and refresh checks.
+    #[cfg(any(feature = "platform-query", test))]
+    pub(crate) fn indicates_change_from(self, recorded: Self) -> bool {
+        match (recorded, self) {
+            (_, Self::PermissionDenied) => false,
+            (Self::PermissionDenied, Self::Present(_)) => false,
+            (Self::Present(prev), Self::Present(cur)) => prev != cur,
+            _ => true,
+        }
     }
 }
 
@@ -462,5 +515,43 @@ impl DirectoryWalk<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(all(
+    test,
+    any(feature = "fs", feature = "system-scan", feature = "platform-query"),
+    not(target_family = "wasm")
+))]
+mod tests {
+    use super::{FileStamp, FileStampProbe};
+    use crate::test_font::TempDir;
+
+    #[test]
+    fn file_stamp_probe_distinguishes_missing_present_and_permission_denied() {
+        let dir = TempDir::new();
+        let file = dir.path().join("sample.ttf");
+        let missing = dir.path().join("missing.ttf");
+        std::fs::write(&file, b"abc").unwrap();
+
+        let present = FileStamp::probe(&file);
+        assert!(matches!(present, FileStampProbe::Present(_)));
+        assert_eq!(FileStamp::probe(&missing), FileStampProbe::Missing);
+        assert_eq!(FileStamp::probe(dir.path()), FileStampProbe::Other);
+
+        // Identical stamp or sandbox PermissionDenied never indicates a stale file.
+        assert!(!present.indicates_change_from(present));
+        assert!(!FileStampProbe::PermissionDenied.indicates_change_from(present));
+        assert!(
+            !FileStampProbe::PermissionDenied
+                .indicates_change_from(FileStampProbe::PermissionDenied)
+        );
+        assert!(!present.indicates_change_from(FileStampProbe::PermissionDenied));
+
+        // Actual disappearance or non-file replacement does indicate change.
+        assert!(FileStampProbe::Missing.indicates_change_from(present));
+        assert!(FileStampProbe::Missing.indicates_change_from(FileStampProbe::PermissionDenied));
+        assert!(FileStampProbe::Other.indicates_change_from(present));
+        assert!(present.indicates_change_from(FileStampProbe::Other));
     }
 }

@@ -15,6 +15,7 @@ fn rebuild(bytes: &[u8], filter: TableSnapshotFilter) -> Result<Vec<u8>, Error> 
                 stretch: Default::default(),
                 style: Default::default(),
                 classification: Default::default(),
+                color_tables: Default::default(),
                 monospaced: false,
                 variation_axes: Vec::new(),
             }),
@@ -31,6 +32,7 @@ fn rebuild(bytes: &[u8], filter: TableSnapshotFilter) -> Result<Vec<u8>, Error> 
     );
     face.build(
         &filter,
+        BitmapStrikeFilter::All,
         FontByteBudget::new(ResourceKind::ResidentBytes, 0, usize::MAX),
         &Control,
     )
@@ -392,5 +394,114 @@ mod disk {
             registry.materialize(&face, &Options::full_uncached(), &Control),
             Err(Error::SourceChanged { .. })
         ));
+    }
+
+    #[test]
+    fn table_directory_read_table_and_positional_read_table_range() {
+        let dir = TempDir::new();
+        let path = dir.path().join("glyf_test.ttf");
+        let mut source = tables("Tide", 400, &[('A', 1)]);
+        source.retain(|(tag, _)| tag != b"glyf");
+        let mut payload = vec![0u8; 256 * 1024];
+        for (i, chunk) in payload.chunks_mut(4).enumerate() {
+            chunk.copy_from_slice(&(i as u32).to_be_bytes());
+        }
+        source.push((*b"glyf", payload.clone()));
+        let bytes = sfnt(&source);
+        fs::write(&path, &bytes).unwrap();
+        let registry = FontRegistry::new(
+            Catalog::builder()
+                .with_source(FontSource::File(path.clone()))
+                .build(&Control)
+                .unwrap(),
+        );
+        let face = registry
+            .locate(&FontQuery::new(["Tide"]), &Control)
+            .unwrap()
+            .unwrap();
+
+        let (entries, dir_reads) = traced(|| face.table_directory(&Control).unwrap());
+        assert!(entries.windows(2).all(|pair| pair[0].tag < pair[1].tag));
+        let glyf_entry = entries.iter().find(|e| e.tag == *b"glyf").unwrap();
+        assert_eq!(glyf_entry.length, Some(payload.len() as u32));
+        // Directory read must not touch the 256 KiB glyf payload.
+        assert!(dir_reads.iter().map(|r| r.end - r.start).sum::<u64>() < 4096);
+        assert!(face.has_table(*b"glyf", &Control).unwrap());
+        assert!(!face.has_table(*b"NONE", &Control).unwrap());
+
+        // Over-limit read_table rejects BEFORE reading the 256 KiB payload.
+        let (err, limit_reads) = traced(|| {
+            face.read_table(*b"glyf", payload.len() - 1, &Control)
+                .unwrap_err()
+        });
+        assert_eq!(
+            err.resource_limit().unwrap().resource,
+            ResourceKind::SystemTableBytes
+        );
+        assert!(limit_reads.iter().map(|r| r.end - r.start).sum::<u64>() < 4096);
+
+        // Absent table returns Ok(None) for both read_table and read_table_range.
+        assert_eq!(face.read_table(*b"NONE", 1024, &Control).unwrap(), None);
+        assert_eq!(
+            face.read_table_range(*b"NONE", 0, 16, &Control).unwrap(),
+            None
+        );
+
+        // Full read_table returns exact bytes.
+        let full = face
+            .read_table(*b"glyf", payload.len(), &Control)
+            .unwrap()
+            .unwrap();
+        assert_eq!(full, payload);
+
+        // Positional read_table_range reads ONLY the requested slice (never the whole 256 KiB).
+        let slice_off = 128 * 1024 + 16;
+        let slice_len = 64;
+        let (slice, range_reads) = traced(|| {
+            face.read_table_range(*b"glyf", slice_off as u32, slice_len, &Control)
+                .unwrap()
+                .unwrap()
+        });
+        assert_eq!(slice, &payload[slice_off..slice_off + slice_len]);
+        let total_range_bytes: u64 = range_reads.iter().map(|r| r.end - r.start).sum();
+        assert!(
+            total_range_bytes < 4096,
+            "positional range read unexpectedly read {total_range_bytes} bytes"
+        );
+
+        // Zero-length valid range returns Ok(Some([])).
+        assert_eq!(
+            face.read_table_range(*b"glyf", payload.len() as u32, 0, &Control)
+                .unwrap(),
+            Some(Vec::new())
+        );
+
+        // Out-of-bounds and u32::MAX overflow ranges fail with InvalidQuery.
+        assert_eq!(
+            face.read_table_range(*b"glyf", payload.len() as u32, 1, &Control)
+                .unwrap_err()
+                .kind(),
+            crate::ErrorKind::InvalidQuery
+        );
+        assert_eq!(
+            face.read_table_range(*b"glyf", u32::MAX, 16, &Control)
+                .unwrap_err()
+                .kind(),
+            crate::ErrorKind::InvalidQuery
+        );
+
+        // Repeated range reads reuse the pooled FD, and aggressive trim_caches releases it.
+        assert_eq!(registry.open_file_count(), 1);
+        registry.trim_caches(true);
+        assert_eq!(registry.open_file_count(), 0);
+        // Subsequent read transparently re-opens via the pool.
+        let again = face
+            .read_table_range(*b"glyf", slice_off as u32, slice_len, &Control)
+            .unwrap()
+            .unwrap();
+        assert_eq!(again, &payload[slice_off..slice_off + slice_len]);
+        assert_eq!(registry.open_file_count(), 1);
+        registry.catalog().trim_caches(true);
+        assert_eq!(registry.open_file_count(), 0);
     }
 }

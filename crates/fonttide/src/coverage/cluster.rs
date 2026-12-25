@@ -128,7 +128,10 @@ fn has_candidate_mapping(text: &str, rtl: bool, mut maps: impl FnMut(char) -> bo
     all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        any(target_os = "linux", target_os = "freebsd")
+        any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        )
     )
 ))]
 pub(crate) fn has_advertised_coverage(
@@ -146,7 +149,10 @@ pub(crate) fn has_advertised_coverage(
     all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        any(target_os = "linux", target_os = "freebsd")
+        any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        )
     )
 ))]
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -160,7 +166,10 @@ pub(crate) struct UnadvertisedVariationCoverage {
     all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        any(target_os = "linux", target_os = "freebsd")
+        any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        )
     )
 ))]
 pub(crate) fn unadvertised_variations(
@@ -358,6 +367,79 @@ pub(crate) fn needs_isolated_shaping_probe(request: GlyphFallback<'_>) -> bool {
     }
 }
 
+/// Cached isolated HarfRust shaping font built once per lazy [`crate::LocatedFace`]
+/// coverage snapshot so repeated cluster probes avoid cloning up to 2.25 MiB of tables.
+pub(crate) struct ShapingProbe {
+    font: harfrust::Font,
+    has_substitutions: bool,
+}
+
+impl std::fmt::Debug for ShapingProbe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShapingProbe")
+            .field("has_substitutions", &self.has_substitutions)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ShapingProbe {
+    /// Builds a reusable shaping probe from already-loaded bounded tables.
+    ///
+    /// Returns `None` when shaping should conservatively accept without probing (e.g. GSUB
+    /// feature variations, oversized shaping tables, or unparseable font tables).
+    pub(crate) fn from_owned_tables(
+        cmap: &[u8],
+        os2: Option<&[u8]>,
+        layout: Vec<(&'static [u8; 4], Vec<u8>)>,
+    ) -> Option<Self> {
+        use harfrust::font::{Blob, TableFunction};
+        use read_fonts::{FontData, FontRead, tables::gsub::Gsub};
+
+        let find_layout = |tag: &[u8; 4]| {
+            layout
+                .iter()
+                .find(|(key, _)| *key == tag)
+                .map(|(_, bytes)| bytes.as_slice())
+        };
+        if find_layout(b"GSUB")
+            .and_then(|bytes| Gsub::read(FontData::new(bytes)).ok())
+            .is_some_and(|gsub| gsub.feature_variations().is_some())
+        {
+            return None;
+        }
+        if SHAPING_TABLES
+            .into_iter()
+            .any(|tag| find_layout(tag).is_some_and(|bytes| bytes.len() > MAX_SHAPING_TABLE_BYTES))
+        {
+            return None;
+        }
+        let has_substitutions = find_layout(b"GSUB").is_some() || find_layout(b"morx").is_some();
+        let mut blobs = Vec::with_capacity(layout.len() + 2);
+        blobs.push((Tag::new(b"cmap"), Blob::from(cmap.to_vec())));
+        if let Some(os2) = os2 {
+            blobs.push((Tag::new(b"OS/2"), Blob::from(os2.to_vec())));
+        }
+        for (tag, bytes) in layout {
+            blobs.push((Tag::new(tag), Blob::from(bytes)));
+        }
+        let source = TableFunction::new(std::sync::Arc::new(move |tag| {
+            blobs
+                .iter()
+                .find(|(key, _)| *key == tag)
+                .map(|(_, table)| table.clone())
+        }));
+        let font = harfrust::Font::new(source, 0)?;
+        Some(Self {
+            font,
+            has_substitutions,
+        })
+    }
+
+    pub(crate) fn may_shape(&self, request: GlyphFallback<'_>) -> bool {
+        shape_with_font(&self.font, self.has_substitutions, request)
+    }
+}
+
 pub(crate) fn may_shape_after_cmap(
     request: GlyphFallback<'_>,
     tables: &[(&'static [u8; 4], &[u8])],
@@ -400,7 +482,15 @@ pub(crate) fn may_shape_after_cmap(
     let Some(font) = harfrust::Font::new(source, 0) else {
         return true;
     };
-    let shaper = ShaperFont::new(&font);
+    shape_with_font(&font, has_substitutions, request)
+}
+
+fn shape_with_font(
+    font: &harfrust::Font,
+    has_substitutions: bool,
+    request: GlyphFallback<'_>,
+) -> bool {
+    let shaper = ShaperFont::new(font);
     let fill = |buffer: &mut Buffer| {
         buffer.push_str(request.text);
         buffer.set_direction(if request.rtl {

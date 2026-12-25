@@ -8,9 +8,10 @@ pub(super) struct Sources {
 }
 
 impl Sources {
-    pub(super) fn clear(&mut self, stats: &mut RegistryStats, catalog: &Catalog) {
-        *self = Self::default();
+    pub(super) fn take_cleared(&mut self, stats: &mut RegistryStats, catalog: &Catalog) -> Self {
+        let evicted = std::mem::take(self);
         self.recount_snapshots(catalog, stats);
+        evicted
     }
 
     pub(super) fn evict_lru_to(
@@ -18,7 +19,8 @@ impl Sources {
         target: usize,
         stats: &mut RegistryStats,
         catalog: &Catalog,
-    ) {
+    ) -> Vec<std::sync::Arc<[u8]>> {
+        let mut dropped = Vec::new();
         let mut order: Vec<_> = self
             .snapshot_cache
             .iter()
@@ -32,7 +34,9 @@ impl Sources {
             let entry = self.snapshot_cache.remove(&key).unwrap();
             self.snapshot_charged_bytes -= entry.bytes.len();
             stats.resident_font_bytes -= entry.bytes.len();
+            dropped.push(entry.bytes);
         }
         self.recount_snapshots(catalog, stats);
+        dropped
     }
 }

@@ -10,11 +10,12 @@ use std::sync::{Arc, Mutex};
 #[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
 use std::time::Duration;
 
-use crate::budget::{FontLimits, ResourceKind, check_limit};
+use crate::budget::{FontByteBudget, FontLimits, ResourceKind, check_limit};
 use crate::catalog::{Catalog, CatalogFace};
 use crate::control::{Checkpoint, NoopCheckpoint, Stage};
 use crate::error::Error;
 use crate::face::{FaceKey, InstanceKey, ResolvedFace};
+use crate::materialize::{MaterializeOptions, TableSnapshotFilter};
 use crate::query::{
     ClusterQuery, FamilyName, FontMatch, FontQuery, MatchSource, TextDirection, choose_family,
     ranked_style, visit_family,
@@ -26,7 +27,7 @@ use crate::query::{
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     )
@@ -44,7 +45,7 @@ use crate::platform::{FontCandidate, coretext};
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -60,7 +61,7 @@ mod location;
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     )
@@ -137,7 +138,7 @@ fn is_nested_operation() -> bool {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -151,7 +152,7 @@ fn is_nested_operation() -> bool {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -174,6 +175,20 @@ impl OperationLock {
             #[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
             released: Condvar::new(),
         }
+    }
+
+    fn try_acquire(&self) -> Result<Option<OperationGuard<'_>>, Error> {
+        let mut held = self
+            .held
+            .lock()
+            .map_err(|_| Error::State("font registry operation is poisoned"))?;
+        if !*held {
+            *held = true;
+            drop(held);
+            ACTIVE_REGISTRY_OPS.with(|depth| depth.set(depth.get().saturating_add(1)));
+            return Ok(Some(OperationGuard { lock: self }));
+        }
+        Ok(None)
     }
 
     #[cfg(all(target_family = "wasm", not(target_feature = "atomics")))]
@@ -271,6 +286,7 @@ impl Drop for OperationGuard<'_> {
 /// selection, admission, or snapshot fork on the same registry.
 pub struct FontRegistry {
     catalog: Catalog,
+    default_materialize_options: MaterializeOptions,
     operation: OperationLock,
     state: Mutex<PublishedState>,
 }
@@ -323,13 +339,14 @@ struct State {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
     ))]
     platform: Option<PlatformCatalog>,
     location_owner: Arc<()>,
+    pruned_explicit: HashMap<FaceKey, ResolvedFace>,
     sources: admission::Sources,
 }
 
@@ -352,22 +369,42 @@ struct LimitSegment {
 }
 
 impl LimitSegment {
-    fn apply(self, state: &mut State, catalog: &Catalog) {
+    fn apply(self, state: &mut State, catalog: &Catalog, cleanup: &mut ControlCleanup) {
         if let Some(min_r) = self.min_resident {
-            apply_single_control(state, catalog, PendingControl::ResidentByteLimit(min_r));
+            apply_single_control(
+                state,
+                catalog,
+                PendingControl::ResidentByteLimit(min_r),
+                cleanup,
+            );
         }
         if let Some(last_r) = self.last_resident
             && self.min_resident != Some(last_r)
         {
-            apply_single_control(state, catalog, PendingControl::ResidentByteLimit(last_r));
+            apply_single_control(
+                state,
+                catalog,
+                PendingControl::ResidentByteLimit(last_r),
+                cleanup,
+            );
         }
         if let (Some(min_e), Some(min_b)) = (self.min_cache_entries, self.min_cache_bytes) {
-            apply_single_control(state, catalog, PendingControl::CacheLimits(min_e, min_b));
+            apply_single_control(
+                state,
+                catalog,
+                PendingControl::CacheLimits(min_e, min_b),
+                cleanup,
+            );
         }
         if let Some((last_e, last_b)) = self.last_cache
             && (self.min_cache_entries != Some(last_e) || self.min_cache_bytes != Some(last_b))
         {
-            apply_single_control(state, catalog, PendingControl::CacheLimits(last_e, last_b));
+            apply_single_control(
+                state,
+                catalog,
+                PendingControl::CacheLimits(last_e, last_b),
+                cleanup,
+            );
         }
     }
 }
@@ -446,31 +483,122 @@ impl PendingControls {
         }
     }
 
-    fn apply(self, state: &mut State, catalog: &Catalog) {
+    fn apply(self, state: &mut State, catalog: &Catalog) -> ControlCleanup {
+        let mut cleanup = ControlCleanup::default();
         if let Some(policy) = self.resident_eviction {
             apply_single_control(
                 state,
                 catalog,
                 PendingControl::ResidentEvictionPolicy(policy),
+                &mut cleanup,
             );
         }
         if self.clear_all {
-            apply_single_control(state, catalog, PendingControl::ClearAll);
+            apply_single_control(state, catalog, PendingControl::ClearAll, &mut cleanup);
         }
         for (idx, seg) in self.segments.into_iter().enumerate() {
             if idx > 0 {
-                apply_single_control(state, catalog, PendingControl::TrimGentle);
+                apply_single_control(state, catalog, PendingControl::TrimGentle, &mut cleanup);
             }
-            seg.apply(state, catalog);
+            seg.apply(state, catalog, &mut cleanup);
         }
+        cleanup
     }
 }
 
-fn apply_single_control(state: &mut State, catalog: &Catalog, op: PendingControl) {
+#[derive(Default)]
+struct ControlCleanup {
+    sources: Vec<admission::Sources>,
+    selections: Vec<HashMap<SelectionKey, SelectionRecord>>,
+    misses: Vec<HashMap<SelectionKey, MissRecord>>,
+    pruned_explicit: Vec<HashMap<FaceKey, ResolvedFace>>,
+    dropped_blobs: Vec<crate::FontData>,
+    dropped_snapshots: Vec<Arc<[u8]>>,
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        any(
+            windows,
+            target_vendor = "apple",
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd",
+            target_os = "android"
+        )
+    ))]
+    platform_trim: Option<(PlatformCatalog, bool)>,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    open_files_trim: Option<(Arc<crate::io_pool::OpenFilePool>, bool)>,
+}
+
+impl ControlCleanup {
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        any(
+            windows,
+            target_vendor = "apple",
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd",
+            target_os = "android"
+        )
+    ))]
+    fn record_platform_trim(&mut self, platform: &PlatformCatalog, aggressive: bool) {
+        match &mut self.platform_trim {
+            Some((_, prev_aggressive)) => *prev_aggressive |= aggressive,
+            None => self.platform_trim = Some((platform.clone(), aggressive)),
+        }
+    }
+
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    fn record_open_files_trim(
+        &mut self,
+        pool: Arc<crate::io_pool::OpenFilePool>,
+        aggressive: bool,
+    ) {
+        match &mut self.open_files_trim {
+            Some((_, prev_aggressive)) => *prev_aggressive |= aggressive,
+            None => self.open_files_trim = Some((pool, aggressive)),
+        }
+    }
+
+    fn finish(self) {
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        ))]
+        if let Some((platform, aggressive)) = self.platform_trim {
+            platform.trim_caches(aggressive);
+        }
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        if let Some((pool, aggressive)) = self.open_files_trim {
+            pool.trim(aggressive);
+        }
+        drop(self.selections);
+        drop(self.misses);
+        drop(self.pruned_explicit);
+        drop(self.dropped_blobs);
+        drop(self.dropped_snapshots);
+        drop(self.sources);
+    }
+}
+
+fn apply_single_control(
+    state: &mut State,
+    catalog: &Catalog,
+    op: PendingControl,
+    cleanup: &mut ControlCleanup,
+) {
     match op {
         PendingControl::ResidentByteLimit(max_bytes) => {
             state.limits.max_bytes = max_bytes;
-            state.evict_resident_to(catalog, max_bytes);
+            state.evict_resident_into(catalog, max_bytes, Some(cleanup));
         }
         PendingControl::ResidentEvictionPolicy(policy) => {
             state.resident_eviction = policy;
@@ -480,8 +608,8 @@ fn apply_single_control(state: &mut State, catalog: &Catalog, op: PendingControl
             state.limits.max_cache_bytes = max_bytes;
             state.evict_misses_to(max_entries, max_bytes);
         }
-        PendingControl::TrimGentle => state.trim_caches_gentle(catalog),
-        PendingControl::ClearAll => state.clear_caches(catalog),
+        PendingControl::TrimGentle => state.trim_caches_gentle(catalog, cleanup),
+        PendingControl::ClearAll => state.clear_caches(catalog, cleanup),
     }
 }
 
@@ -498,7 +626,7 @@ struct PublishedState {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -522,7 +650,7 @@ impl PublishedState {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -543,7 +671,7 @@ impl PublishedState {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -562,17 +690,28 @@ struct ActiveState<'a> {
 
 impl Drop for ActiveState<'_> {
     fn drop(&mut self) {
-        let mut published = self
-            .published
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let pending = std::mem::take(&mut published.pending_controls);
-        if !pending.is_empty() {
-            pending.apply(&mut self.state, self.catalog);
+        loop {
+            let pending = {
+                let mut published = self
+                    .published
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let pending = std::mem::take(&mut published.pending_controls);
+                if pending.is_empty() {
+                    let old_state =
+                        std::mem::replace(&mut published.state, std::mem::take(&mut self.state));
+                    published.sync_from_state();
+                    published.active_operation = false;
+                    drop(published);
+                    drop(old_state);
+                    break;
+                }
+                pending
+            };
+            // Drain pending controls, trim platform caches, and drop evicted font blobs
+            // strictly outside `self.published.lock()`.
+            pending.apply(&mut self.state, self.catalog).finish();
         }
-        published.state = std::mem::take(&mut self.state);
-        published.sync_from_state();
-        published.active_operation = false;
     }
 }
 
@@ -607,7 +746,7 @@ struct SelectionRecord {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -619,7 +758,7 @@ struct SelectionRecord {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -639,7 +778,7 @@ impl SelectionRecord {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -653,7 +792,7 @@ impl SelectionRecord {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -671,7 +810,7 @@ impl SelectionRecord {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -684,7 +823,7 @@ impl SelectionRecord {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -698,7 +837,7 @@ impl SelectionRecord {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -739,7 +878,7 @@ struct Pending {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -766,7 +905,7 @@ impl Pending {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -778,7 +917,7 @@ impl Pending {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -796,7 +935,7 @@ impl Pending {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -911,7 +1050,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -920,6 +1059,7 @@ impl FontRegistry {
         let limits = catalog.limits().clone();
         Self {
             catalog,
+            default_materialize_options: MaterializeOptions::full_cached(),
             operation: OperationLock::new(),
             state: PublishedState::new(State {
                 limits,
@@ -938,7 +1078,7 @@ impl FontRegistry {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -953,6 +1093,26 @@ impl FontRegistry {
         &self.catalog
     }
 
+    /// Sets the default [`MaterializeOptions`] (table filter and [`crate::BitmapStrikeFilter`])
+    /// applied when resolving and admitting faces through [`Self::resolve`],
+    /// [`Self::resolve_with_policy`], [`Self::resolve_fallback`],
+    /// [`Self::resolve_fallback_with_policy`], [`Self::resolve_post_script_name`], and
+    /// [`Self::admit`].
+    ///
+    /// Defaults to [`MaterializeOptions::full_cached`]. When configured with a stripping filter
+    /// (such as [`TableSnapshotFilter::ExternalOutlines`]) or bitmap strike pruning (such as
+    /// [`MaterializeOptions::with_target_bitmap_ppem`]), oversized multi-strike bitmap fonts or
+    /// CJK collections are streamed and pruned before charging [`FontLimits::max_bytes`].
+    pub fn with_default_materialize_options(mut self, options: MaterializeOptions) -> Self {
+        self.default_materialize_options = options;
+        self
+    }
+
+    /// Returns the default [`MaterializeOptions`] applied to registry resolutions and admissions.
+    pub fn default_materialize_options(&self) -> &MaterializeOptions {
+        &self.default_materialize_options
+    }
+
     /// Returns the effective runtime resource ceilings for this registry.
     pub fn limits(&self) -> FontLimits {
         self.state
@@ -962,20 +1122,38 @@ impl FontRegistry {
             .clone()
     }
 
-    /// Updates the runtime resident font byte ceiling (`max_bytes`) and immediately evicts the
-    /// least-recently-used dynamically admitted system or platform font sources (along with
-    /// selections referencing them) until resident bytes fit within `max_bytes` or only immutable
-    /// explicit [`Catalog`] sources remain.
-    ///
-    /// Existing caller-held [`ResolvedFace`] handles remain valid and unaffected.
+    /// Non-blocking maintenance entry point: if no registry operation holds `OperationLock`,
+    /// acquires it without blocking and runs the control (plus evicted blob drops and platform
+    /// cache trims) outside `self.state.lock()`. When an operation is in progress on this or
+    /// another thread, enqueues into `pending_controls` immediately so caller/UI threads never
+    /// stall waiting for an active query or admission; `ActiveState::drop` drains and applies it.
     fn apply_or_queue_control(&self, op: PendingControl) {
-        if self
-            .with_state_cancellable(None, |state| {
-                apply_single_control(state, &self.catalog, op);
-                Ok(())
-            })
-            .is_err()
-        {
+        if let Ok(Some(_operation)) = self.operation.try_acquire() {
+            let (mut state, pending) = {
+                let mut published = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                published.active_operation = true;
+                (
+                    std::mem::take(&mut published.state),
+                    std::mem::take(&mut published.pending_controls),
+                )
+            };
+            if !pending.is_empty() {
+                pending.apply(&mut state, &self.catalog).finish();
+            }
+            let mut active = ActiveState {
+                catalog: &self.catalog,
+                published: &self.state,
+                state,
+            };
+            let mut cleanup = ControlCleanup::default();
+            apply_single_control(&mut active.state, &self.catalog, op, &mut cleanup);
+            cleanup.finish();
+            return;
+        }
+        let cleanup = {
             let mut published = self
                 .state
                 .lock()
@@ -995,12 +1173,19 @@ impl FontRegistry {
                     PendingControl::TrimGentle | PendingControl::ClearAll => {}
                 }
                 published.pending_controls.push(op);
+                None
             } else {
-                // ActiveState::drop already published and returned `state` under this mutex before
-                // releasing `OperationLock`: apply directly so no control is left stranded.
-                apply_single_control(&mut published.state, &self.catalog, op);
+                // `OperationLock` is held in the sub-microsecond window before `active_operation`
+                // flips true or after `ActiveState::drop` returned `state`: apply directly and
+                // defer evicted blob drops and platform cache trims until after releasing the lock.
+                let mut cleanup = ControlCleanup::default();
+                apply_single_control(&mut published.state, &self.catalog, op, &mut cleanup);
                 published.sync_from_state();
+                Some(cleanup)
             }
+        };
+        if let Some(cleanup) = cleanup {
+            cleanup.finish();
         }
     }
 
@@ -1064,6 +1249,12 @@ impl FontRegistry {
         self.trim_caches(true);
     }
 
+    /// Returns the number of distinct disk font file descriptors currently held open in the
+    /// backing catalog's bounded open-file pool. Always `0` without `fs` or on WebAssembly.
+    pub fn open_file_count(&self) -> usize {
+        self.catalog.open_file_count()
+    }
+
     pub fn stats(&self) -> RegistryStats {
         self.state
             .lock()
@@ -1095,14 +1286,15 @@ impl FontRegistry {
 
     /// Starts an independent operation with the same catalog and no lazy admissions.
     pub fn for_operation(&self) -> Self {
-        let registry = Self::new(self.catalog.clone());
+        let mut registry = Self::new(self.catalog.clone());
+        registry.default_materialize_options = self.default_materialize_options.clone();
         #[cfg(all(
             feature = "platform-query",
             not(target_family = "wasm"),
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -1125,7 +1317,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -1158,7 +1350,7 @@ impl FontRegistry {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -1184,6 +1376,7 @@ impl FontRegistry {
             control.check(Stage::Load)?;
             Ok(Self {
                 catalog: self.catalog.clone(),
+                default_materialize_options: self.default_materialize_options.clone(),
                 operation: OperationLock::new(),
                 state: PublishedState::new(state.clone()),
             })
@@ -1208,7 +1401,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -1307,7 +1500,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -1326,6 +1519,8 @@ impl FontRegistry {
     /// [`Self::refresh_path`] to update the catalog metadata alongside the registry state.
     #[cfg(not(target_family = "wasm"))]
     pub fn invalidate_path(&self, path: &Path) -> Result<bool, Error> {
+        #[cfg(feature = "fs")]
+        self.catalog.0.open_files.invalidate_path(path);
         self.with_state_cancellable(None, |state| {
             #[allow(unused_mut)]
             let mut changed = state.invalidate_paths(&self.catalog, path);
@@ -1335,7 +1530,7 @@ impl FontRegistry {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -1413,7 +1608,7 @@ impl FontRegistry {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -1490,7 +1685,7 @@ impl FontRegistry {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -1516,7 +1711,7 @@ impl FontRegistry {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -1549,7 +1744,7 @@ impl FontRegistry {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -1562,12 +1757,57 @@ impl FontRegistry {
                     .transpose()?;
             }
             control.check(Stage::Admission)?;
+            next.pruned_explicit.clear();
             next.bump_generation();
             Ok(Self {
                 catalog: catalog.clone(),
+                default_materialize_options: self.default_materialize_options.clone(),
                 operation: OperationLock::new(),
                 state: PublishedState::new(next),
             })
+        })
+    }
+
+    /// Invalidates cached misses, pinned selections, and platform lookup state for a single
+    /// `family` (case-insensitively) without clearing unrelated cached families or evicting
+    /// unrelated resident font bytes.
+    ///
+    /// Designed for targeted post-download refreshes (for example right after an OS completes
+    /// downloading an on-demand `FaceAvailability::Downloadable` family) so subsequent lookups
+    /// immediately observe the new family while keeping the rest of the hot registry warm.
+    pub fn refresh_family(&self, family: &str, control: &dyn Checkpoint) -> Result<(), Error> {
+        control.check(Stage::Admission)?;
+        if family.is_empty() {
+            return Ok(());
+        }
+        self.check_query(family.len())?;
+        self.with_state_cancellable(Some((control, Stage::Admission)), |state| {
+            control.check(Stage::Admission)?;
+            let mut changed =
+                state.retain_misses(|key| !selection_key_references_family(key, family));
+            changed |= state.retain_selections(|key, record| {
+                !selection_key_references_family(key, family)
+                    && !record.selected.face.metadata().matches_family(family)
+            });
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_vendor = "apple",
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            ))]
+            if let Some(platform) = state.platform.clone() {
+                platform.refresh_family(family, control)?;
+                changed = true;
+            }
+            if changed {
+                state.bump_generation();
+            }
+            Ok(())
         })
     }
 
@@ -1631,7 +1871,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -1653,7 +1893,55 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        )))]
+        Ok(Vec::new())
+    }
+
+    /// Enumerates lightweight metadata for both local and OS-downloadable faces under `family`
+    /// without triggering auto-activation, on-demand font downloads, or full-file reads.
+    #[cfg(feature = "platform-query")]
+    pub fn platform_family_faces_with_availability(
+        &self,
+        family: &str,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<crate::AvailablePlatformFace>, Error> {
+        control.check(Stage::Query)?;
+        if family.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.check_query(family.len())?;
+        #[cfg(all(
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        ))]
+        return self.with_state_cancellable(Some((control, Stage::Query)), |state| {
+            let Some(platform) = state.platform.clone() else {
+                return Ok(Vec::new());
+            };
+            let limits = state.limits.clone();
+            platform.family_faces_with_availability_limits(
+                family,
+                &limits,
+                &mut state.stats.preflight_bytes,
+                control,
+            )
+        });
+        #[cfg(not(all(
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -1841,7 +2129,7 @@ impl FontRegistry {
             )
         };
         if !pending.is_empty() {
-            pending.apply(&mut state, &self.catalog);
+            pending.apply(&mut state, &self.catalog).finish();
         }
         let mut active = ActiveState {
             catalog: &self.catalog,
@@ -2127,6 +2415,7 @@ impl FontRegistry {
             control,
             policy,
             offered_native,
+            None,
         )
     }
 
@@ -2140,6 +2429,7 @@ impl FontRegistry {
         control: &dyn Checkpoint,
         policy: Option<&dyn HostSelectionPolicy>,
         offered_native: Option<&std::cell::Cell<bool>>,
+        mut first_resident_limit: Option<&mut Option<Error>>,
     ) -> Result<Option<Pending>, Error> {
         // With no scanned faces the native service ranks the complete pattern, including
         // aliases and language preferences. When a caller adds scan roots, exhaust each
@@ -2154,6 +2444,7 @@ impl FontRegistry {
                 control,
                 policy,
                 offered_native,
+                first_resident_limit,
             );
         }
         let stage = if request.cluster.is_some() {
@@ -2166,6 +2457,11 @@ impl FontRegistry {
             .filter(|_| request.cluster.is_none())
             .map(FamilyName::Generic);
         let metadata = self.catalog.faces().map(|face| face.metadata());
+        let presentation = request
+            .cluster
+            .map_or(crate::query::PresentationPreference::Neutral, |c| {
+                crate::query::presentation_preference(c.text)
+            });
         for (index, family) in font.families.iter().chain(generic.as_ref()).enumerate() {
             let family_fallback_used = index == font.families.len();
             let candidate_request = request.with_implicit(!matches!(family, FamilyName::Named(_)));
@@ -2183,7 +2479,14 @@ impl FontRegistry {
                                 .expect("family index position exists")
                                 .metadata();
                             if !implicit || face.classification.allows_implicit_text() {
-                                matches.push((ranked_style(font, face), position));
+                                matches.push((
+                                    crate::query::presentation_rank(
+                                        presentation,
+                                        face.color_tables,
+                                    ),
+                                    ranked_style(font, face),
+                                    position,
+                                ));
                             }
                         }
                     }
@@ -2194,15 +2497,22 @@ impl FontRegistry {
                             control,
                             stage,
                             |position, face| {
-                                matches.push((ranked_style(font, face), position));
+                                matches.push((
+                                    crate::query::presentation_rank(
+                                        presentation,
+                                        face.color_tables,
+                                    ),
+                                    ranked_style(font, face),
+                                    position,
+                                ));
                             },
                         )?;
                     }
                 }
                 matches.sort_unstable();
-                for (_, position) in matches {
-                    if attempted.insert(position)
-                        && let Some(pending) = self.prepare_static(
+                for (_, _, position) in matches {
+                    if attempted.insert(position) {
+                        let res = self.prepare_static(
                             state,
                             CatalogFace {
                                 catalog: &self.catalog,
@@ -2211,9 +2521,12 @@ impl FontRegistry {
                             &candidate_request,
                             false,
                             control,
-                        )?
-                    {
-                        return Ok(Some(pending));
+                        );
+                        if let Some(pending) =
+                            maybe_defer_resident_limit(res, first_resident_limit.as_deref_mut())?
+                        {
+                            return Ok(Some(pending));
+                        }
                     }
                 }
             } else {
@@ -2247,6 +2560,7 @@ impl FontRegistry {
                     control,
                     policy,
                     offered_native,
+                    first_resident_limit.as_deref_mut(),
                 )? {
                     return Ok(Some(pending));
                 }
@@ -2275,7 +2589,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -2301,6 +2615,7 @@ impl FontRegistry {
                         candidate,
                         &request,
                         false,
+                        &self.default_materialize_options,
                         control,
                     )
                 },
@@ -2322,6 +2637,7 @@ impl FontRegistry {
         _control: &dyn Checkpoint,
         _policy: Option<&dyn HostSelectionPolicy>,
         _offered_native: Option<&std::cell::Cell<bool>>,
+        mut _first_resident_limit: Option<&mut Option<Error>>,
     ) -> Result<Option<Pending>, Error> {
         #[cfg(all(
             feature = "platform-query",
@@ -2329,7 +2645,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -2354,7 +2670,7 @@ impl FontRegistry {
                     {
                         offered.set(true);
                     }
-                    prepare_native_synced(
+                    let res = prepare_native_synced(
                         _state,
                         &self.catalog,
                         &preflight,
@@ -2362,8 +2678,10 @@ impl FontRegistry {
                         selection.candidate,
                         &_request.with_implicit(implicit),
                         _family_fallback_used || selection.family_fallback_used,
+                        &self.default_materialize_options,
                         _control,
-                    )
+                    );
+                    maybe_defer_resident_limit(res, _first_resident_limit.as_deref_mut())
                 },
             );
             _state.stats.preflight_bytes = preflight.get();
@@ -2396,6 +2714,7 @@ impl FontRegistry {
             &[false]
         };
         let mut first_missing: Option<Error> = None;
+        let mut first_resident_limit: Option<Error> = None;
         for &require_exact_variation in passes {
             let request = CandidateRequest::new(Some(query), true);
             #[cfg(feature = "cluster-fallback")]
@@ -2403,7 +2722,14 @@ impl FontRegistry {
             #[cfg(not(feature = "cluster-fallback"))]
             let _ = require_exact_variation;
 
-            match self.fallback_pass(state, query, &request, control, policy) {
+            match self.fallback_pass(
+                state,
+                query,
+                &request,
+                control,
+                policy,
+                &mut first_resident_limit,
+            ) {
                 Ok(Some(pending)) => return Ok(Some(pending)),
                 Ok(None) => {}
                 Err(error) if require_exact_variation && is_missing_source_error(&error) => {
@@ -2413,6 +2739,9 @@ impl FontRegistry {
                 }
                 Err(error) => return Err(error),
             }
+        }
+        if let Some(error) = first_resident_limit {
+            return Err(error);
         }
         if let Some(error) = first_missing {
             return Err(error);
@@ -2427,40 +2756,85 @@ impl FontRegistry {
         request: &CandidateRequest<'_>,
         control: &dyn Checkpoint,
         policy: Option<&dyn HostSelectionPolicy>,
+        first_resident_limit: &mut Option<Error>,
     ) -> Result<Option<Pending>, Error> {
         let mut attempted = HashSet::new();
         if let Some(font) = query.font
-            && let Some(pending) =
-                self.match_stack(state, font, request, &mut attempted, control, policy, None)?
+            && let Some(pending) = self.match_stack(
+                state,
+                font,
+                request,
+                &mut attempted,
+                control,
+                policy,
+                None,
+                Some(first_resident_limit),
+            )?
         {
             return Ok(Some(pending));
         }
-        let mut deferred = Vec::new();
-        for (position, candidate) in self.catalog.faces().enumerate() {
-            control.check(Stage::Fallback)?;
-            if attempted.contains(&position) {
-                continue;
+        let presentation = crate::query::presentation_preference(query.text);
+        if presentation == crate::query::PresentationPreference::Neutral {
+            let mut deferred = Vec::new();
+            for (position, candidate) in self.catalog.faces().enumerate() {
+                control.check(Stage::Fallback)?;
+                if attempted.contains(&position) {
+                    continue;
+                }
+                let metadata = candidate.metadata();
+                if !state.has_native_queries()
+                    && query.base.is_some_and(|base| {
+                        let base = base.metadata();
+                        base.style != metadata.style
+                            && base.weight != metadata.weight
+                            && base.stretch != metadata.stretch
+                    })
+                {
+                    deferred.push(candidate);
+                    continue;
+                }
+                let res = self.prepare_static(state, candidate, request, false, control);
+                if let Some(face) = defer_resident_limit(res, first_resident_limit)? {
+                    return Ok(Some(face));
+                }
             }
-            let metadata = candidate.metadata();
-            if !state.has_native_queries()
-                && query.base.is_some_and(|base| {
-                    let base = base.metadata();
-                    base.style != metadata.style
-                        && base.weight != metadata.weight
-                        && base.stretch != metadata.stretch
-                })
-            {
-                deferred.push(candidate);
-                continue;
+            for candidate in deferred {
+                control.check(Stage::Fallback)?;
+                let res = self.prepare_static(state, candidate, request, false, control);
+                if let Some(face) = defer_resident_limit(res, first_resident_limit)? {
+                    return Ok(Some(face));
+                }
             }
-            if let Some(face) = self.prepare_static(state, candidate, request, false, control)? {
-                return Ok(Some(face));
+        } else {
+            let mut ranked = Vec::new();
+            for (position, candidate) in self.catalog.faces().enumerate() {
+                control.check(Stage::Fallback)?;
+                if attempted.contains(&position) {
+                    continue;
+                }
+                let metadata = candidate.metadata();
+                let is_deferred = !state.has_native_queries()
+                    && query.base.is_some_and(|base| {
+                        let base = base.metadata();
+                        base.style != metadata.style
+                            && base.weight != metadata.weight
+                            && base.stretch != metadata.stretch
+                    });
+                let pres_rank =
+                    crate::query::presentation_rank(presentation, metadata.color_tables);
+                ranked.push((pres_rank, is_deferred, position));
             }
-        }
-        for candidate in deferred {
-            control.check(Stage::Fallback)?;
-            if let Some(face) = self.prepare_static(state, candidate, request, false, control)? {
-                return Ok(Some(face));
+            ranked.sort_unstable();
+            for (_, _, position) in ranked {
+                control.check(Stage::Fallback)?;
+                let candidate = CatalogFace {
+                    catalog: &self.catalog,
+                    position,
+                };
+                let res = self.prepare_static(state, candidate, request, false, control);
+                if let Some(face) = defer_resident_limit(res, first_resident_limit)? {
+                    return Ok(Some(face));
+                }
             }
         }
         #[cfg(all(
@@ -2469,7 +2843,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -2491,16 +2865,17 @@ impl FontRegistry {
                 _platform.display_density(),
                 control,
                 &mut |face| {
-                    offer(
-                        &mut pending,
-                        state.prepare_native(
+                    let res = state
+                        .prepare_native(
                             &self.catalog,
                             FontCandidate::Native(face),
                             request,
                             false,
+                            &self.default_materialize_options,
                             control,
-                        )?,
-                    )
+                        )
+                        .and_then(|prepared| offer(&mut pending, prepared));
+                    defer_resident_limit(res, first_resident_limit)
                 },
             )?;
             #[cfg(not(target_vendor = "apple"))]
@@ -2514,7 +2889,7 @@ impl FontRegistry {
                     &preflight,
                     control,
                     &mut |candidate| {
-                        prepare_native_synced(
+                        let res = prepare_native_synced(
                             state,
                             &self.catalog,
                             &preflight,
@@ -2522,8 +2897,10 @@ impl FontRegistry {
                             candidate,
                             request,
                             false,
+                            &self.default_materialize_options,
                             control,
-                        )
+                        );
+                        defer_resident_limit(res, first_resident_limit)
                     },
                 );
                 state.stats.preflight_bytes = preflight.get();
@@ -2536,7 +2913,7 @@ impl FontRegistry {
 
     fn prepare_static(
         &self,
-        _state: &mut State,
+        state: &mut State,
         candidate: CatalogFace<'_>,
         request: &CandidateRequest<'_>,
         family_fallback_used: bool,
@@ -2548,24 +2925,117 @@ impl FontRegistry {
             Stage::Query
         })?;
         if let Some(face) = candidate.initial_face() {
-            return Ok(if request.supports(face) {
-                Pending::matched(face.clone(), MatchSource::Explicit, family_fallback_used)
-                    .eligible(request)
-            } else {
-                None
-            });
+            if !request.supports(face) {
+                return Ok(None);
+            }
+            let face =
+                maybe_prune_explicit(state, face, &self.default_materialize_options, control)?;
+            return Ok(
+                Pending::matched(face, MatchSource::Explicit, family_fallback_used)
+                    .eligible(request),
+            );
         }
         #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
         if let Some(face) = candidate.scanned() {
-            return _state.prepare_scanned(
+            return state.prepare_scanned(
                 &self.catalog,
                 face,
                 request,
                 family_fallback_used,
+                &self.default_materialize_options,
                 control,
             );
         }
         Err(Error::State("font candidate is absent from its catalog"))
+    }
+}
+
+fn maybe_prune_explicit(
+    state: &mut State,
+    face: &ResolvedFace,
+    opts: &MaterializeOptions,
+    control: &dyn Checkpoint,
+) -> Result<ResolvedFace, Error> {
+    if opts.is_default_full() {
+        return Ok(face.clone());
+    }
+    let key = face.face_key();
+    if let Some(cached) = state.pruned_explicit.get(&key) {
+        return cached.with_instance(face.variations(), face.scale());
+    }
+    let Ok(raw) = crate::sfnt::RawFace::parse(face.bytes(), face.face_index()) else {
+        return Ok(face.clone());
+    };
+    let filter_strips = opts.filter != TableSnapshotFilter::All
+        && raw
+            .table_records()
+            .iter()
+            .any(|rec| !opts.filter.retains(&rec.tag().to_be_bytes()));
+    let has_bitmap = !opts.bitmap_strikes.is_all()
+        && (raw.table(b"sbix").is_some()
+            || (raw.table(b"CBLC").is_some() && raw.table(b"CBDT").is_some())
+            || (raw.table(b"EBLC").is_some() && raw.table(b"EBDT").is_some()));
+    if !filter_strips && !has_bitmap {
+        return Ok(face.clone());
+    }
+    let path = face
+        .provenance()
+        .path()
+        .unwrap_or_else(|| std::path::Path::new("font"));
+    let budget = FontByteBudget::new(ResourceKind::ResidentBytes, 0, state.limits.max_bytes);
+    let bytes = crate::materialize::assemble_from_bytes(
+        face.bytes(),
+        face.face_index(),
+        path,
+        &opts.filter,
+        opts.bitmap_strikes,
+        budget,
+        control,
+    )?;
+    crate::materialize::validate_output(&bytes)?;
+    let hash = crate::face::digest(&bytes, control, Stage::Repackage)?;
+    let data = crate::face::FontData::new(bytes, hash);
+    let base = ResolvedFace::new(
+        data,
+        0,
+        Arc::new(face.metadata().clone()),
+        face.provenance().clone(),
+    );
+    state.pruned_explicit.insert(key, base.clone());
+    base.with_instance(face.variations(), face.scale())
+}
+
+fn is_resident_limit_error(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Limit(crate::budget::LimitExceeded {
+            resource: ResourceKind::ResidentBytes,
+            ..
+        })
+    )
+}
+
+fn defer_resident_limit<T>(
+    result: Result<Option<T>, Error>,
+    first_resident_limit: &mut Option<Error>,
+) -> Result<Option<T>, Error> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) if is_resident_limit_error(&error) => {
+            first_resident_limit.get_or_insert(error);
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn maybe_defer_resident_limit<T>(
+    result: Result<Option<T>, Error>,
+    first_resident_limit: Option<&mut Option<Error>>,
+) -> Result<Option<T>, Error> {
+    match first_resident_limit {
+        Some(slot) => defer_resident_limit(result, slot),
+        None => result,
     }
 }
 
@@ -2596,7 +3066,7 @@ fn is_missing_source_error(error: &Error) -> bool {
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     )
@@ -2615,7 +3085,7 @@ fn offer(slot: &mut Option<Pending>, pending: Option<Pending>) -> Result<Option<
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     )
@@ -2629,15 +3099,39 @@ fn prepare_native_synced(
     candidate: crate::platform::FontCandidate,
     request: &CandidateRequest<'_>,
     family_fallback_used: bool,
+    opts: &MaterializeOptions,
     control: &dyn Checkpoint,
 ) -> Result<Option<FontMatch>, Error> {
     state.stats.preflight_bytes = preflight.get();
-    let prepared = state.prepare_native(catalog, candidate, request, family_fallback_used, control);
+    let prepared = state.prepare_native(
+        catalog,
+        candidate,
+        request,
+        family_fallback_used,
+        opts,
+        control,
+    );
     // Always sync consumed preflight bytes back into the outer cell even when `prepare_native`
     // aborts, hits a limit, or detects `SourceChanged`, so the post-call restoration cannot
     // erase accounted discovery bytes.
     preflight.set(state.stats.preflight_bytes);
     offer(pending, prepared?)
+}
+
+fn selection_key_references_family(key: &SelectionKey, target: &str) -> bool {
+    let query_matches = |query: &FontQuery| {
+        query.families.iter().any(|family| match family {
+            FamilyName::Named(name) | FamilyName::SystemUiAlias(name) => {
+                unicase::eq(name.as_str(), target)
+            }
+            FamilyName::Generic(_) => false,
+        })
+    };
+    match key {
+        SelectionKey::Primary(query) => query_matches(query),
+        SelectionKey::Fallback { font, .. } => font.as_deref().is_some_and(query_matches),
+        SelectionKey::PostScript(_) => false,
+    }
 }
 
 impl State {
@@ -2648,7 +3142,7 @@ impl State {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -2660,7 +3154,7 @@ impl State {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -2686,7 +3180,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -2747,7 +3241,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -2779,7 +3273,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -2904,6 +3398,41 @@ impl State {
         true
     }
 
+    fn retain_misses(&mut self, mut keep: impl FnMut(&SelectionKey) -> bool) -> bool {
+        let before = self.misses.len();
+        if before == 0 {
+            return false;
+        }
+        let mut removed_bytes = 0usize;
+        let miss_stacks = &mut self.miss_stacks;
+        self.misses.retain(|key, record| {
+            if keep(key) {
+                true
+            } else {
+                let released_stack = key
+                    .font_ref()
+                    .map_or(0, |font| Self::release_stack(miss_stacks, font));
+                removed_bytes = removed_bytes
+                    .saturating_add(record.own_bytes)
+                    .saturating_add(released_stack);
+                false
+            }
+        });
+        if self.misses.len() == before {
+            return false;
+        }
+        self.stats.cached_misses = self.misses.len();
+        if self.misses.is_empty() {
+            self.miss_stacks.clear();
+            self.stats.cached_miss_bytes = 0;
+        } else {
+            self.stats.cached_miss_bytes =
+                self.stats.cached_miss_bytes.saturating_sub(removed_bytes);
+        }
+        self.prune_authored_stacks();
+        true
+    }
+
     fn evict_misses_to(&mut self, max_entries: usize, max_bytes: usize) {
         if self.misses.len() <= max_entries && self.stats.cached_miss_bytes <= max_bytes {
             return;
@@ -2917,7 +3446,7 @@ impl State {
             .iter()
             .map(|(key, record)| (record.last_used, key.clone()))
             .collect();
-        order.sort_by_key(|(last_used, _)| *last_used);
+        order.sort_unstable_by_key(|(last_used, _)| *last_used);
         for (_, key) in order {
             if self.misses.len() <= max_entries && self.stats.cached_miss_bytes <= max_bytes {
                 break;
@@ -3028,7 +3557,7 @@ impl State {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -3066,7 +3595,16 @@ impl State {
         true
     }
 
-    fn evict_resident_to(&mut self, _catalog: &Catalog, _target_resident_bytes: usize) {
+    fn evict_resident_to(&mut self, catalog: &Catalog, target_resident_bytes: usize) {
+        self.evict_resident_into(catalog, target_resident_bytes, None);
+    }
+
+    fn evict_resident_into(
+        &mut self,
+        _catalog: &Catalog,
+        _target_resident_bytes: usize,
+        cleanup: Option<&mut ControlCleanup>,
+    ) {
         #[cfg(not(any(
             all(feature = "system-scan", not(target_family = "wasm")),
             all(
@@ -3075,14 +3613,20 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
             )
         )))]
-        self.sources
-            .evict_lru_to(_target_resident_bytes, &mut self.stats, _catalog);
+        {
+            let dropped =
+                self.sources
+                    .evict_lru_to(_target_resident_bytes, &mut self.stats, _catalog);
+            if let Some(cleanup) = cleanup {
+                cleanup.dropped_snapshots.extend(dropped);
+            }
+        }
         #[cfg(any(
             all(feature = "system-scan", not(target_family = "wasm")),
             all(
@@ -3091,7 +3635,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -3106,15 +3650,29 @@ impl State {
                     Self::selection_survives_eviction(record, &evicted.paths, &evicted.faces)
                 });
             }
+            if let Some(cleanup) = cleanup {
+                cleanup.dropped_blobs.extend(evicted.dropped_blobs);
+                cleanup.dropped_snapshots.extend(evicted.dropped_snapshots);
+            }
         }
     }
 
-    fn trim_caches_gentle(&mut self, catalog: &Catalog) {
-        self.clear_misses();
+    fn trim_caches_gentle(&mut self, catalog: &Catalog, cleanup: &mut ControlCleanup) {
+        if !self.misses.is_empty() {
+            cleanup.misses.push(std::mem::take(&mut self.misses));
+            self.miss_stacks.clear();
+            self.stats.cached_misses = 0;
+            self.stats.cached_miss_bytes = 0;
+            self.prune_authored_stacks();
+        }
         let floor = catalog.stats().initial_resident_bytes;
         let dynamic_bytes = self.stats.resident_font_bytes.saturating_sub(floor);
         if dynamic_bytes > 0 {
-            self.evict_resident_to(catalog, floor.saturating_add(dynamic_bytes / 2));
+            self.evict_resident_into(
+                catalog,
+                floor.saturating_add(dynamic_bytes / 2),
+                Some(cleanup),
+            );
         }
         let target_selections = self.selections.len() / 2;
         if self.selections.len() > target_selections && self.selections.len() > 1 {
@@ -3123,7 +3681,7 @@ impl State {
                 .iter()
                 .map(|(key, record)| (record.last_used, key.clone()))
                 .collect();
-            order.sort_by_key(|(last_used, _)| *last_used);
+            order.sort_unstable_by_key(|(last_used, _)| *last_used);
             let evict_count = self.selections.len().saturating_sub(target_selections);
             let evict_keys: HashSet<SelectionKey> = order
                 .into_iter()
@@ -3132,11 +3690,38 @@ impl State {
                 .collect();
             self.retain_selections(|key, _| !evict_keys.contains(key));
         }
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        ))]
+        if let Some(platform) = self.platform.as_ref() {
+            cleanup.record_platform_trim(platform, false);
+        }
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        cleanup.record_open_files_trim(catalog.open_files(), false);
     }
 
-    fn clear_caches(&mut self, catalog: &Catalog) {
-        self.misses.clear();
-        self.selections.clear();
+    fn clear_caches(&mut self, catalog: &Catalog, cleanup: &mut ControlCleanup) {
+        if !self.misses.is_empty() {
+            cleanup.misses.push(std::mem::take(&mut self.misses));
+        }
+        if !self.selections.is_empty() {
+            cleanup
+                .selections
+                .push(std::mem::take(&mut self.selections));
+        }
+        if !self.pruned_explicit.is_empty() {
+            cleanup
+                .pruned_explicit
+                .push(std::mem::take(&mut self.pruned_explicit));
+        }
         self.authored_stacks.clear();
         self.selection_stacks.clear();
         self.miss_stacks.clear();
@@ -3146,21 +3731,25 @@ impl State {
         self.stats.cached_miss_bytes = 0;
         self.stats.pinned_selections = 0;
         self.stats.pinned_selection_bytes = 0;
-        self.sources.clear(&mut self.stats, catalog);
+        cleanup
+            .sources
+            .push(self.sources.take_cleared(&mut self.stats, catalog));
         #[cfg(all(
             feature = "platform-query",
             not(target_family = "wasm"),
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
         ))]
         if let Some(platform) = self.platform.as_ref() {
-            self.platform = Some(platform.reset_for_invalidation());
+            cleanup.record_platform_trim(platform, true);
         }
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        cleanup.record_open_files_trim(catalog.open_files(), true);
         self.bump_generation();
     }
 
@@ -3198,7 +3787,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -3227,7 +3816,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -3251,7 +3840,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -3271,7 +3860,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -3393,7 +3982,10 @@ fn selection_survives_catalog_refresh<'a>(
         // whenever catalog faces or provenance changed.
         return Ok(false);
     }
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     if has_native_queries && old_catalog.stats().scanned_faces == 0 {
         // When `scanned_faces == 0`, `match_stack` delegates named-family queries to Fontconfig
         // where strong `<alias>` rules can redirect a named family to another family whose

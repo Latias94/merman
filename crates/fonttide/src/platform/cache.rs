@@ -138,6 +138,27 @@ impl<T> SingleFlightCache<T> {
         }
     }
 
+    /// Drops any ready cached value strictly outside the internal mutex and advances the epoch
+    /// so an in-flight build started before `clear` cannot publish stale state after returning.
+    pub(super) fn clear(&self) {
+        let evicted = {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.epoch = guard.epoch.wrapping_add(1);
+            match std::mem::replace(&mut guard.state, BuildState::Empty) {
+                BuildState::Ready(value) => Some(value),
+                BuildState::Empty => None,
+                BuildState::Building(_, _) => {
+                    self.ready.notify_all();
+                    None
+                }
+            }
+        };
+        drop(evicted);
+    }
+
     pub(super) fn get_or_try_init<F>(
         &self,
         control: Option<&dyn Checkpoint>,
@@ -302,6 +323,19 @@ impl<K: Eq + Hash + Clone + AsRef<str>> NegativeFamilyCache<K> {
         self.insert_with_bounds(key, Self::MAX_ENTRIES, Self::MAX_BYTES);
     }
 
+    pub(super) fn remove_family(&mut self, family: &str) -> bool {
+        let before = self.entries.len();
+        self.entries
+            .retain(|entry| !unicase::eq(entry.as_ref(), family));
+        if self.entries.len() == before {
+            return false;
+        }
+        self.order
+            .retain(|entry| !unicase::eq(entry.as_ref(), family));
+        self.bytes = self.entries.iter().map(Self::entry_cost).sum();
+        true
+    }
+
     fn entry_cost(key: &K) -> usize {
         size_of::<K>()
             .saturating_mul(2)
@@ -333,13 +367,6 @@ impl<K: Eq + Hash + Clone + AsRef<str>> NegativeFamilyCache<K> {
         self.bytes = self.bytes.saturating_add(cost);
         self.order.push_back(key.clone());
         self.entries.insert(key);
-    }
-
-    #[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
-    pub(crate) fn clear(&mut self) {
-        self.entries.clear();
-        self.order.clear();
-        self.bytes = 0;
     }
 }
 
@@ -768,5 +795,65 @@ mod tests {
         assert_eq!(*builder2.join().unwrap(), "fresh_A");
         assert_eq!(attempts2.load(Ordering::SeqCst), 2);
         assert_eq!(*cache2.get().unwrap(), "fresh_A");
+    }
+
+    #[test]
+    fn single_flight_clear_drops_value_outside_mutex_and_detaches_inflight() {
+        struct DropProber {
+            cache: Arc<SingleFlightCache<DropProber>>,
+            dropped: Arc<AtomicUsize>,
+        }
+        impl Drop for DropProber {
+            fn drop(&mut self) {
+                // Calling `get()` inside Drop proves the mutex was already released before drop.
+                assert!(self.cache.get().is_none());
+                self.dropped.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let cache = Arc::new(SingleFlightCache::<DropProber>::new());
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let value = cache
+            .get_or_try_init(Some(&NoopCheckpoint), Stage::Query, || {
+                Ok(DropProber {
+                    cache: Arc::clone(&cache),
+                    dropped: Arc::clone(&dropped),
+                })
+            })
+            .unwrap();
+        drop(value);
+        assert_eq!(dropped.load(Ordering::SeqCst), 0);
+        cache.clear();
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        assert!(cache.get().is_none());
+
+        // Clear during an in-flight build detaches the old epoch cleanly.
+        let racing = Arc::new(SingleFlightCache::<usize>::new());
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let b_cache = Arc::clone(&racing);
+        let b_entered = Arc::clone(&entered);
+        let b_release = Arc::clone(&release);
+        let b_attempts = Arc::clone(&attempts);
+        let builder = thread::spawn(move || {
+            b_cache
+                .get_or_try_init(Some(&NoopCheckpoint), Stage::Query, || {
+                    let n = b_attempts.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        b_entered.wait();
+                        b_release.wait();
+                        Ok(1)
+                    } else {
+                        Ok(2)
+                    }
+                })
+                .unwrap()
+        });
+        entered.wait();
+        racing.clear();
+        release.wait();
+        assert_eq!(*builder.join().unwrap(), 2);
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
     }
 }

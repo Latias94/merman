@@ -1,6 +1,10 @@
 //! Requests for ordered families and fallback for caller-segmented text.
 
-use crate::face::{FaceMetadata, FontStretch, FontStyle, FontWeight, InstanceKey, ResolvedFace};
+use crate::face::{
+    ColorTableFlags, FaceMetadata, FontStretch, FontStyle, FontWeight, InstanceKey, ResolvedFace,
+    SyntheticStyle,
+};
+use crate::materialize::LocatedFace;
 use crate::preset::{CjkFallbackPreset, CjkScript};
 
 /// Generic family hints used for classified or native matching.
@@ -151,7 +155,152 @@ impl<'a> ClusterQuery<'a> {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            ))]
+            font: self.font,
+            text: self.text,
+            language: self
+                .language
+                .or_else(|| self.font.and_then(|font| font.language.as_deref())),
+            rtl: self.direction == TextDirection::RightToLeft,
+            require_exact_variation: false,
+        }
+    }
+}
+
+/// A lazy fallback request for a scalar or caller-segmented cluster that locates a
+/// [`LocatedFace`] without admitting full font bytes into resident memory.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy)]
+pub struct LocatedClusterQuery<'a> {
+    pub text: &'a str,
+    /// Authored family and style request, if one was used for the base face.
+    pub font: Option<&'a FontQuery>,
+    /// Located base face supplying style and, for native queries, a fallback starting point.
+    pub base: Option<&'a LocatedFace>,
+    /// Resolved base face used when bridging from [`ClusterQuery`] or mixing resolved and
+    /// located queries. Ignored for style/origin when `base` is also set.
+    pub resolved_base: Option<&'a ResolvedFace>,
+    /// Located faces already tried by the caller. `base` is also excluded.
+    pub excluded: &'a [&'a LocatedFace],
+    /// Resolved instance identities already tried by the caller.
+    pub excluded_instances: &'a [InstanceKey],
+    /// Overrides the language inherited from `font` when supplied.
+    pub language: Option<&'a str>,
+    pub direction: TextDirection,
+}
+
+impl<'a> LocatedClusterQuery<'a> {
+    /// Creates a lazy fallback query for `text` with left-to-right direction.
+    pub const fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            font: None,
+            base: None,
+            resolved_base: None,
+            excluded: &[],
+            excluded_instances: &[],
+            language: None,
+            direction: TextDirection::LeftToRight,
+        }
+    }
+
+    /// Converts a [`ClusterQuery`] into an equivalent lazy [`LocatedClusterQuery`].
+    pub const fn from_cluster(query: &ClusterQuery<'a>) -> Self {
+        Self {
+            text: query.text,
+            font: query.font,
+            base: None,
+            resolved_base: query.base,
+            excluded: &[],
+            excluded_instances: query.excluded,
+            language: query.language,
+            direction: query.direction,
+        }
+    }
+
+    /// Attaches the authored [`FontQuery`] stack to search before general fallback.
+    pub const fn with_font(mut self, font: &'a FontQuery) -> Self {
+        self.font = Some(font);
+        self
+    }
+
+    /// Attaches the located base face (supplies fallback style/origin and is excluded).
+    pub const fn with_base(mut self, base: &'a LocatedFace) -> Self {
+        self.base = Some(base);
+        self
+    }
+
+    /// Attaches a resolved base face (supplies fallback style/origin and is excluded).
+    pub const fn with_resolved_base(mut self, base: &'a ResolvedFace) -> Self {
+        self.resolved_base = Some(base);
+        self
+    }
+
+    /// Excludes already-tried [`LocatedFace`] handles from matching again.
+    pub const fn with_excluded(mut self, excluded: &'a [&'a LocatedFace]) -> Self {
+        self.excluded = excluded;
+        self
+    }
+
+    /// Excludes already-tried [`InstanceKey`] handles from matching again.
+    pub const fn with_excluded_instances(mut self, excluded: &'a [InstanceKey]) -> Self {
+        self.excluded_instances = excluded;
+        self
+    }
+
+    /// Overrides the BCP 47 language tag for native fallback ranking.
+    pub const fn with_language(mut self, language: &'a str) -> Self {
+        self.language = Some(language);
+        self
+    }
+
+    /// Sets the paragraph/run text direction (used for RTL bidi mirroring).
+    pub const fn with_direction(mut self, direction: TextDirection) -> Self {
+        self.direction = direction;
+        self
+    }
+
+    pub(crate) fn base_metadata(&self) -> Option<&'a FaceMetadata> {
+        self.base
+            .map(LocatedFace::metadata)
+            .or_else(|| self.resolved_base.map(ResolvedFace::metadata))
+    }
+
+    pub(crate) fn excludes_located(&self, candidate: &LocatedFace) -> bool {
+        if self.base.is_some_and(|base| candidate.is_same_face(base)) {
+            return true;
+        }
+        if self
+            .excluded
+            .iter()
+            .any(|excluded| candidate.is_same_face(excluded))
+        {
+            return true;
+        }
+        if let Some(resolved_base) = self.resolved_base
+            && candidate.matches_resolved_face(resolved_base)
+        {
+            return true;
+        }
+        self.excluded_instances
+            .iter()
+            .any(|key| candidate.matches_resolved_instance(key))
+    }
+
+    #[cfg(feature = "cluster-fallback")]
+    pub(crate) fn glyph_fallback(&self) -> GlyphFallback<'a> {
+        GlyphFallback {
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_vendor = "apple",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -176,7 +325,7 @@ pub(crate) struct GlyphFallback<'a> {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -217,7 +366,7 @@ impl GlyphFallback<'_> {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -268,6 +417,79 @@ pub struct FontMatch {
     /// Present when a cluster fallback query contained one or more Unicode variation sequences
     /// (`U+FE00..=U+FE0F` or `U+E0100..=U+E01EF`).
     pub variation_match: Option<VariationMatch>,
+}
+
+impl FontMatch {
+    /// Computes synthetic bold/oblique hints for this matched face against `query`.
+    pub fn synthetic_style(&self, query: &FontQuery) -> SyntheticStyle {
+        self.face.synthetic_style_for(query.weight, query.style)
+    }
+
+    /// Computes synthetic bold/oblique hints for this matched face against an explicit
+    /// weight and style.
+    pub fn synthetic_style_for(
+        &self,
+        requested_weight: FontWeight,
+        requested_style: FontStyle,
+    ) -> SyntheticStyle {
+        self.face
+            .synthetic_style_for(requested_weight, requested_style)
+    }
+}
+
+/// Emoji vs. monochrome text presentation preference derived from a cluster's Unicode controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PresentationPreference {
+    Neutral,
+    /// Explicit `U+FE0E` (VS15 Text Presentation Selector).
+    Text,
+    /// Explicit `U+FE0F` (VS16 Emoji Presentation Selector), ZWJ (`U+200D`),
+    /// Fitzpatrick skin-tone modifiers (`U+1F3FB..=U+1F3FF`), or keycap (`U+20E3`).
+    Emoji,
+}
+
+pub(crate) fn presentation_preference(text: &str) -> PresentationPreference {
+    let mut saw_text = false;
+    for ch in text.chars() {
+        match ch {
+            '\u{FE0F}' | '\u{200D}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{20E3}' => {
+                return PresentationPreference::Emoji;
+            }
+            '\u{FE0E}' => saw_text = true,
+            _ => {}
+        }
+    }
+    if saw_text {
+        PresentationPreference::Text
+    } else {
+        PresentationPreference::Neutral
+    }
+}
+
+/// Lower rank is preferred during cluster fallback candidate ordering.
+pub(crate) const fn presentation_rank(
+    preference: PresentationPreference,
+    color_tables: ColorTableFlags,
+) -> u8 {
+    match preference {
+        PresentationPreference::Neutral => 0,
+        PresentationPreference::Text => {
+            if !color_tables.is_color() {
+                0
+            } else if color_tables.is_vector_color() && !color_tables.is_bitmap_color() {
+                1
+            } else {
+                2
+            }
+        }
+        PresentationPreference::Emoji => {
+            if color_tables.is_color() {
+                0
+            } else {
+                1
+            }
+        }
+    }
 }
 
 /// CSS Fonts 4 orders width, style, then weight. The caller preserves input order on ties.
@@ -506,5 +728,56 @@ mod tests {
             &alias_query.families[0],
             FamilyName::SystemUiAlias(name) if name == "Microsoft YaHei"
         ));
+    }
+
+    #[test]
+    fn presentation_preference_and_rank_separate_vs15_text_and_vs16_zwj_emoji() {
+        use super::{PresentationPreference, presentation_preference, presentation_rank};
+        use crate::face::ColorTableFlags;
+
+        assert_eq!(
+            presentation_preference("A"),
+            PresentationPreference::Neutral
+        );
+        assert_eq!(
+            presentation_preference("\u{2764}\u{FE0E}"),
+            PresentationPreference::Text
+        );
+        assert_eq!(
+            presentation_preference("\u{2764}\u{FE0F}"),
+            PresentationPreference::Emoji
+        );
+        assert_eq!(
+            presentation_preference("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"),
+            PresentationPreference::Emoji
+        );
+        assert_eq!(
+            presentation_preference("\u{1F44B}\u{1F3FD}"),
+            PresentationPreference::Emoji
+        );
+        assert_eq!(
+            presentation_preference("1\u{20E3}"),
+            PresentationPreference::Emoji
+        );
+
+        let mono = ColorTableFlags::NONE;
+        let vector_color = ColorTableFlags::COLR | ColorTableFlags::CPAL;
+        let bitmap_color = ColorTableFlags::SBIX;
+        assert!(
+            presentation_rank(PresentationPreference::Text, mono)
+                < presentation_rank(PresentationPreference::Text, vector_color)
+        );
+        assert!(
+            presentation_rank(PresentationPreference::Text, vector_color)
+                < presentation_rank(PresentationPreference::Text, bitmap_color)
+        );
+        assert!(
+            presentation_rank(PresentationPreference::Emoji, bitmap_color)
+                < presentation_rank(PresentationPreference::Emoji, mono)
+        );
+        assert!(
+            presentation_rank(PresentationPreference::Emoji, vector_color)
+                < presentation_rank(PresentationPreference::Emoji, mono)
+        );
     }
 }

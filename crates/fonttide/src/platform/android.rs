@@ -1,8 +1,6 @@
-//! Dynamic Android API 29+ (`ASystemFontIterator` / `AFont`) native font service backend.
-//!
-//! Loads `libandroid.so` at runtime via `libloading` so Android API < 29 binaries still link
-//! cleanly and degrade to `Error::PlatformDiscoveryUnavailable`, while API 29+ devices use the
-//! OS-curated font list (including Android 12+ updatable `/data/fonts/files` and OEM partitions).
+//! Dynamic Android API 29+ (`ASystemFontIterator` / `AFont`) native font service backend
+//! with `/system/etc/font_fallback.xml`, legacy `/system/etc/fonts.xml`, and OEM
+//! `fonts_customization.xml` parsing (including API < 29 XML fallback).
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -14,20 +12,22 @@ use crate::sfnt::{self, FvarTable, name_id};
 use unicase::UniCase;
 
 use crate::budget::{FontLimits, ResourceKind, check_limit};
-use crate::control::{Checkpoint, Stage};
+use crate::control::{Checkpoint, NoopCheckpoint, Stage};
 use crate::error::Error;
 use crate::face::{
-    FaceMetadata, FamilyNameKind, FontStretch as Stretch, FontStyle as Style, FontWeight as Weight,
-    LocalizedFamilyName, Variation,
+    FaceMetadata, FamilyNameKind, FontClassification, FontStretch as Stretch, FontStyle as Style,
+    FontWeight as Weight, LocalizedFamilyName, Variation,
 };
 use crate::names::Records;
 use crate::platform::{
     AcceptFallback, FamilyFace, FamilyQuery, MAX_FVAR_TABLE_BYTES, PlatformFace, PlatformFaceInfo,
-    cache::SingleFlightCache, css_width, locale_match_rank,
+    cache::SingleFlightCache, css_width, locale_match_rank, requested_generic,
 };
-use crate::query::{FontMatch, GlyphFallback, missing_preferred_axes, style_rank};
+use crate::query::{GenericFamily, GlyphFallback, missing_preferred_axes, style_rank};
 use crate::registry::platform_file::{OpenPlatformFont, Probe};
-use crate::source::FileStamp;
+use crate::source::{FileStamp, FileStampProbe};
+
+mod xml;
 
 struct ASystemFontIterator {}
 struct AFont {}
@@ -91,6 +91,9 @@ struct RawAndroidFont {
     style: Style,
     locale: Option<String>,
     variations: Vec<Variation>,
+    xml_families: Vec<String>,
+    fallback_for: Option<String>,
+    xml_priority: Option<usize>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -101,6 +104,9 @@ struct RawAndroidFontKey<'a> {
     style: Style,
     locale: Option<&'a str>,
     variations: Vec<([u8; 4], u32)>,
+    xml_families: &'a [String],
+    fallback_for: Option<&'a str>,
+    xml_priority: Option<usize>,
 }
 
 impl RawAndroidFont {
@@ -116,6 +122,9 @@ impl RawAndroidFont {
                 .iter()
                 .map(|axis| (axis.tag, axis.value.to_bits()))
                 .collect(),
+            xml_families: &self.xml_families,
+            fallback_for: self.fallback_for.as_deref(),
+            xml_priority: self.xml_priority,
         }
     }
 }
@@ -141,9 +150,14 @@ struct IndexedAndroidFace {
     weight: Weight,
     stretch: Stretch,
     style: Style,
+    monospaced: bool,
+    classification: FontClassification,
+    color_tables: crate::face::ColorTableFlags,
     locale: Option<String>,
     variations: Vec<Variation>,
     variation_axes: Vec<crate::face::VariationAxis>,
+    fallback_for: Option<String>,
+    xml_priority: Option<usize>,
 }
 
 impl IndexedAndroidFace {
@@ -154,8 +168,9 @@ impl IndexedAndroidFace {
             weight: self.weight,
             stretch: self.stretch,
             style: self.style,
-            monospaced: false,
-            classification: Default::default(),
+            monospaced: self.monospaced,
+            classification: self.classification,
+            color_tables: self.color_tables,
             variation_axes: self.variation_axes.clone(),
         })
     }
@@ -214,6 +229,7 @@ impl IndexedAndroidFace {
             .saturating_add(self.family.len())
             .saturating_add(self.post_script_name.as_deref().map_or(0, str::len))
             .saturating_add(self.locale.as_deref().map_or(0, str::len))
+            .saturating_add(self.fallback_for.as_deref().map_or(0, str::len))
             .saturating_add(self.variations.len().saturating_mul(size_of::<Variation>()))
             .saturating_add(
                 self.variation_axes
@@ -244,29 +260,54 @@ struct IndexedAndroidCatalog {
     faces: Arc<[IndexedAndroidFace]>,
     family_index: HashMap<UniCase<String>, Vec<usize>>,
     post_script_index: HashMap<String, Vec<usize>>,
+    xml_config: Option<Arc<xml::AndroidFontConfig>>,
     metadata_bytes: usize,
 }
 
 struct AndroidInventory {
     raw_snapshot: Arc<[RawAndroidFont]>,
-    file_stamps: Arc<HashMap<PathBuf, Option<FileStamp>>>,
+    file_stamps: Arc<HashMap<PathBuf, FileStampProbe>>,
+    xml_config: Option<Arc<xml::AndroidFontConfig>>,
+    xml_stamps: Arc<[(PathBuf, FileStampProbe)]>,
 }
 
 impl AndroidInventory {
-    fn new(
-        raw_snapshot: Arc<[RawAndroidFont]>,
+    fn enumerate(
+        api: Option<&'static Api>,
         control: &dyn Checkpoint,
         stage: Stage,
     ) -> Result<Self, Error> {
+        let (xml_config, xml_stamps) = xml::AndroidFontConfig::load_system(control, stage)?;
+        let raw = if let Some(api) = api {
+            let mut enumerated = enumerate_system_fonts(api, control, stage)?;
+            if let Some(ref config) = xml_config {
+                enrich_with_xml(&mut enumerated, config, control, stage)?;
+            }
+            enumerated
+        } else {
+            let Some(ref config) = xml_config else {
+                return Err(Error::PlatformDiscoveryUnavailable { service: "Android" });
+            };
+            let enumerated = raw_fonts_from_xml(config, control, stage)?;
+            if enumerated.is_empty() {
+                return Err(Error::PlatformDiscoveryUnavailable { service: "Android" });
+            }
+            enumerated
+        };
+        let raw_snapshot: Arc<[RawAndroidFont]> = raw.into();
         let file_stamps = Arc::new(collect_file_stamps(&raw_snapshot, control, stage)?);
         Ok(Self {
             raw_snapshot,
             file_stamps,
+            xml_config: xml_config.map(Arc::new),
+            xml_stamps: xml_stamps.into(),
         })
     }
 
     fn matches(&self, other: &Self) -> bool {
-        self.raw_snapshot == other.raw_snapshot && self.file_stamps == other.file_stamps
+        self.raw_snapshot == other.raw_snapshot
+            && self.file_stamps == other.file_stamps
+            && self.xml_stamps == other.xml_stamps
     }
 }
 
@@ -282,35 +323,35 @@ impl AndroidSnapshot {
             indexed: SingleFlightCache::new(),
         }
     }
-
-    fn new(
-        raw_snapshot: Arc<[RawAndroidFont]>,
-        control: &dyn Checkpoint,
-        stage: Stage,
-    ) -> Result<Self, Error> {
-        Ok(Self::from_inventory(Arc::new(AndroidInventory::new(
-            raw_snapshot,
-            control,
-            stage,
-        )?)))
-    }
 }
 
 pub(super) struct Catalog {
-    api: &'static Api,
+    api: Option<&'static Api>,
     raw_snapshot: Arc<SingleFlightCache<AndroidSnapshot>>,
     baseline: OnceLock<Arc<AndroidInventory>>,
 }
 
 impl Catalog {
     pub(super) fn new() -> Result<Self, Error> {
-        let Some(api) = Api::get() else {
-            return Err(Error::PlatformDiscoveryUnavailable { service: "Android" });
-        };
+        if let Some(api) = Api::get() {
+            return Ok(Self {
+                api: Some(api),
+                raw_snapshot: Arc::new(SingleFlightCache::new()),
+                baseline: OnceLock::new(),
+            });
+        }
+        // API < 29 fallback: succeed when Android's `/system/etc/font_fallback.xml` or
+        // `/system/etc/fonts.xml` parses usable font entries on disk.
+        let inv = Arc::new(AndroidInventory::enumerate(
+            None,
+            &NoopCheckpoint,
+            Stage::Admission,
+        )?);
+        let snap = Arc::new(AndroidSnapshot::from_inventory(Arc::clone(&inv)));
         Ok(Self {
-            api,
-            raw_snapshot: Arc::new(SingleFlightCache::new()),
-            baseline: OnceLock::new(),
+            api: None,
+            raw_snapshot: Arc::new(SingleFlightCache::from_ready(snap)),
+            baseline: OnceLock::from(inv),
         })
     }
 
@@ -352,6 +393,12 @@ impl Catalog {
         }
     }
 
+    pub(super) fn trim_caches(&self, aggressive: bool) {
+        if aggressive && let Some(snap) = self.raw_snapshot.get() {
+            snap.indexed.clear();
+        }
+    }
+
     /// Drops both the active raw inventory snapshot and parsed face metadata so the next query
     /// re-enumerates `ASystemFontIterator` cleanly, while preserving the prior inventory baseline
     /// so an immediate `refresh()` still detects OS font changes.
@@ -367,9 +414,11 @@ impl Catalog {
     }
 
     pub(super) fn refresh(&self, control: &dyn Checkpoint) -> Result<(Self, bool), Error> {
-        let fresh_raw: Arc<[RawAndroidFont]> =
-            enumerate_system_fonts(self.api, control, Stage::Admission)?.into();
-        let fresh_inv = Arc::new(AndroidInventory::new(fresh_raw, control, Stage::Admission)?);
+        let fresh_inv = Arc::new(AndroidInventory::enumerate(
+            self.api,
+            control,
+            Stage::Admission,
+        )?);
         let local_baseline = self.baseline.get().cloned();
         if let Some(published) = self.raw_snapshot.get() {
             let published_changed = !published.inventory.matches(&fresh_inv);
@@ -473,9 +522,8 @@ impl Catalog {
         let snap = self
             .raw_snapshot
             .get_or_try_init(Some(control), stage, || {
-                let enumerated: Arc<[RawAndroidFont]> =
-                    enumerate_system_fonts(self.api, control, stage)?.into();
-                AndroidSnapshot::new(enumerated, control, stage)
+                let inv = Arc::new(AndroidInventory::enumerate(self.api, control, stage)?);
+                Ok(AndroidSnapshot::from_inventory(inv))
             })?;
         let _ = self.baseline.set(Arc::clone(&snap.inventory));
         Ok(snap)
@@ -494,6 +542,7 @@ impl Catalog {
             let result = index_raw_fonts(
                 &snapshot.inventory.raw_snapshot,
                 &snapshot.inventory.file_stamps,
+                snapshot.inventory.xml_config.clone(),
                 limits,
                 &mut bytes,
                 control,
@@ -519,15 +568,19 @@ impl Catalog {
         control: &dyn Checkpoint,
     ) -> Result<(Vec<FamilyFace>, usize), Error> {
         let catalog = self.indexed(limits, preflight_bytes, control, Stage::Query)?;
-        let key = UniCase::new(query.name.clone());
-        let Some(indices) = catalog.family_index.get(&key) else {
+        let (indices, alias_weight) = resolve_android_family_indices(&catalog, &query.name);
+        let Some(indices) = indices else {
             return Ok((Vec::new(), catalog.metadata_bytes));
+        };
+        let effective_weight = match alias_weight {
+            Some(weight) if query.weight == Weight::NORMAL => weight,
+            _ => query.weight,
         };
         let mut matched: Vec<&IndexedAndroidFace> =
             indices.iter().map(|&idx| &catalog.faces[idx]).collect();
         sort_android_faces(
             &mut matched,
-            query.weight,
+            effective_weight,
             query.stretch,
             query.style,
             &query.preferred_axes,
@@ -591,8 +644,7 @@ impl Catalog {
         let catalog = self.indexed(limits, &cell, control, Stage::Query);
         *preflight_bytes = cell.get();
         let catalog = catalog?;
-        let key = UniCase::new(family.to_owned());
-        let Some(indices) = catalog.family_index.get(&key) else {
+        let (Some(indices), _) = resolve_android_family_indices(&catalog, family) else {
             return Ok(Vec::new());
         };
         let mut infos = Vec::with_capacity(indices.len());
@@ -612,25 +664,42 @@ impl Catalog {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn fallback(
+    pub(super) fn fallback<T>(
         &self,
+        lazy: bool,
         request: GlyphFallback<'_>,
         base: Option<&FaceMetadata>,
         hant_region: Option<&str>,
         limits: &FontLimits,
         preflight_bytes: &Cell<usize>,
         control: &dyn Checkpoint,
-        accept: &mut AcceptFallback<'_>,
-    ) -> Result<Option<FontMatch>, Error> {
+        accept: &mut AcceptFallback<'_, T>,
+    ) -> Result<Option<T>, Error> {
         control.check(Stage::Fallback)?;
         let catalog = self.indexed(limits, preflight_bytes, control, Stage::Fallback)?;
         let (weight, stretch, style) = request.style(base);
-        let mut ordered: Vec<&IndexedAndroidFace> = catalog.faces.iter().collect();
-        ordered.sort_by_key(|face| {
+        let wanted_fallback_for = match requested_generic(request.font) {
+            Some(GenericFamily::Serif) => Some("serif"),
+            Some(GenericFamily::Monospace) => Some("monospace"),
+            Some(GenericFamily::Cursive) => Some("cursive"),
+            Some(GenericFamily::Fantasy) => Some("fantasy"),
+            _ => None,
+        };
+        let mut ordered: Vec<(usize, &IndexedAndroidFace)> =
+            catalog.faces.iter().enumerate().collect();
+        ordered.sort_unstable_by_key(|&(orig_idx, face)| {
             let lang_rank =
                 locale_match_rank(request.language, face.locale.as_deref(), hant_region);
+            let fallback_for_rank = match (wanted_fallback_for, face.fallback_for.as_deref()) {
+                (Some(wanted), Some(actual)) if actual.eq_ignore_ascii_case(wanted) => 0u8,
+                (Some(_), None) => 1u8,
+                (Some(_), Some(_)) => 2u8,
+                (None, None) => 0u8,
+                (None, Some(_)) => 1u8,
+            };
             (
                 lang_rank,
+                fallback_for_rank,
                 style_rank(
                     f32::from(weight.0),
                     css_width(stretch),
@@ -639,11 +708,15 @@ impl Catalog {
                     css_width(face.stretch),
                     face.style,
                 ),
+                face.xml_priority.unwrap_or(usize::MAX),
+                orig_idx,
             )
         });
-        for face in ordered {
+        for (_, face) in ordered {
             control.check(Stage::Fallback)?;
-            if let Some(selected) = accept(face.to_platform_face().into_file(face.path.clone()))? {
+            let mut physical = face.to_platform_face();
+            physical.location_metadata = lazy.then(|| face.location_metadata());
+            if let Some(selected) = accept(physical.into_file(face.path.clone()))? {
                 return Ok(Some(selected));
             }
         }
@@ -651,11 +724,28 @@ impl Catalog {
     }
 }
 
+fn resolve_android_family_indices<'a>(
+    catalog: &'a IndexedAndroidCatalog,
+    family: &str,
+) -> (Option<&'a [usize]>, Option<Weight>) {
+    let key = UniCase::new(family.to_owned());
+    if let Some(indices) = catalog.family_index.get(&key) {
+        return (Some(indices.as_slice()), None);
+    }
+    if let Some(ref config) = catalog.xml_config
+        && let Some((target, alias_weight)) = config.resolve_alias(family)
+        && let Some(indices) = catalog.family_index.get(&UniCase::new(target.to_owned()))
+    {
+        return (Some(indices.as_slice()), alias_weight);
+    }
+    (None, None)
+}
+
 fn collect_file_stamps(
     raw: &[RawAndroidFont],
     control: &dyn Checkpoint,
     stage: Stage,
-) -> Result<HashMap<PathBuf, Option<FileStamp>>, Error> {
+) -> Result<HashMap<PathBuf, FileStampProbe>, Error> {
     let mut stamps = HashMap::new();
     for (idx, entry) in raw.iter().enumerate() {
         if idx % 16 == 0 {
@@ -663,9 +753,112 @@ fn collect_file_stamps(
         }
         stamps
             .entry(entry.path.clone())
-            .or_insert_with(|| FileStamp::of(&entry.path));
+            .or_insert_with(|| FileStamp::probe(&entry.path));
     }
     Ok(stamps)
+}
+
+fn enrich_with_xml(
+    enumerated: &mut Vec<RawAndroidFont>,
+    config: &xml::AndroidFontConfig,
+    control: &dyn Checkpoint,
+    stage: Stage,
+) -> Result<(), Error> {
+    // Index existing NDK entries by lowercase basename + face index so XML metadata
+    // (`<family name>`, `fallbackFor`, declaration priority) attaches in O(1) without extra I/O.
+    let mut by_name_index: HashMap<(String, u32), Vec<usize>> = HashMap::new();
+    for (pos, font) in enumerated.iter().enumerate() {
+        if let Some(name) = font.path.file_name().and_then(|n| n.to_str()) {
+            by_name_index
+                .entry((name.to_ascii_lowercase(), font.index))
+                .or_default()
+                .push(pos);
+        }
+    }
+    for (priority, family) in config.families.iter().enumerate() {
+        control.check(stage)?;
+        for entry in &family.fonts {
+            let basename = PathBuf::from(&entry.filename)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_ascii_lowercase);
+            let matched_positions = basename
+                .and_then(|name| by_name_index.get(&(name, entry.index)))
+                .cloned();
+            if let Some(positions) = matched_positions {
+                for pos in positions {
+                    let target = &mut enumerated[pos];
+                    if let Some(ref fam_name) = family.name
+                        && !target
+                            .xml_families
+                            .iter()
+                            .any(|existing| existing.eq_ignore_ascii_case(fam_name))
+                    {
+                        target.xml_families.push(fam_name.clone());
+                    }
+                    if target.fallback_for.is_none() {
+                        target.fallback_for = entry.fallback_for.clone();
+                    }
+                    if target.xml_priority.is_none() {
+                        target.xml_priority = Some(priority);
+                    }
+                    if target.locale.is_none() {
+                        target.locale = family.lang.clone();
+                    }
+                }
+            } else if let Some(path) = xml::resolve_font_path(&entry.filename) {
+                let mut xml_families = Vec::new();
+                if let Some(ref fam_name) = family.name {
+                    xml_families.push(fam_name.clone());
+                }
+                enumerated.push(RawAndroidFont {
+                    path,
+                    index: entry.index,
+                    weight: entry.weight.unwrap_or(Weight::NORMAL),
+                    style: entry.style.unwrap_or(Style::Normal),
+                    locale: family.lang.clone(),
+                    variations: entry.variations.clone(),
+                    xml_families,
+                    fallback_for: entry.fallback_for.clone(),
+                    xml_priority: Some(priority),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn raw_fonts_from_xml(
+    config: &xml::AndroidFontConfig,
+    control: &dyn Checkpoint,
+    stage: Stage,
+) -> Result<Vec<RawAndroidFont>, Error> {
+    let mut fonts = Vec::new();
+    for (priority, family) in config.families.iter().enumerate() {
+        control.check(stage)?;
+        for entry in &family.fonts {
+            control.check(stage)?;
+            let Some(path) = xml::resolve_font_path(&entry.filename) else {
+                continue;
+            };
+            let mut xml_families = Vec::new();
+            if let Some(ref fam_name) = family.name {
+                xml_families.push(fam_name.clone());
+            }
+            fonts.push(RawAndroidFont {
+                path,
+                index: entry.index,
+                weight: entry.weight.unwrap_or(Weight::NORMAL),
+                style: entry.style.unwrap_or(Style::Normal),
+                locale: family.lang.clone(),
+                variations: entry.variations.clone(),
+                xml_families,
+                fallback_for: entry.fallback_for.clone(),
+                xml_priority: Some(priority),
+            });
+        }
+    }
+    Ok(fonts)
 }
 
 fn sort_android_faces(
@@ -779,6 +972,9 @@ fn enumerate_system_fonts(
             },
             locale,
             variations,
+            xml_families: Vec::new(),
+            fallback_for: None,
+            xml_priority: None,
         });
     }
     Ok(fonts)
@@ -786,7 +982,8 @@ fn enumerate_system_fonts(
 
 fn index_raw_fonts(
     raw: &[RawAndroidFont],
-    file_stamps: &HashMap<PathBuf, Option<FileStamp>>,
+    file_stamps: &HashMap<PathBuf, FileStampProbe>,
+    xml_config: Option<Arc<xml::AndroidFontConfig>>,
     limits: &FontLimits,
     scan_bytes: &mut usize,
     control: &dyn Checkpoint,
@@ -810,14 +1007,18 @@ fn index_raw_fonts(
     let mut metadata_bytes = 0usize;
     for path in path_order {
         control.check(stage)?;
-        let expected_stamp = file_stamps.get(path).copied().flatten();
+        let expected_probe = file_stamps
+            .get(path)
+            .copied()
+            .unwrap_or(FileStampProbe::Other);
+        let expected_stamp = expected_probe.stamp();
         let mut opened = match OpenPlatformFont::new(path, control) {
             Ok(opened) => opened,
             Err(error) if is_skippable_android_probe_error(&error) => {
                 // Distinguish a stably unreadable OEM font (stat-able with unchanged stamp, yet
                 // `PermissionDenied` on open, which must be skipped so healthy fonts stay usable)
                 // from a file that actually disappeared or changed mid-indexing.
-                if FileStamp::of(path) != expected_stamp {
+                if FileStamp::probe(path).indicates_change_from(expected_probe) {
                     return Err(crate::error::source_changed(
                         path,
                         "Android system font disappeared or changed while indexing",
@@ -855,7 +1056,7 @@ fn index_raw_fonts(
                 slots[pos] = Some(face);
             }
         }
-        if FileStamp::of(path) != Some(expected) {
+        if FileStamp::probe(path).indicates_change_from(FileStampProbe::Present(expected)) {
             return Err(crate::error::source_changed(
                 path,
                 "Android system font changed while indexing",
@@ -939,6 +1140,7 @@ fn index_raw_fonts(
         faces: faces.into(),
         family_index,
         post_script_index,
+        xml_config,
         metadata_bytes,
     })
 }
@@ -1009,6 +1211,16 @@ fn probe_android_face_in_file(
     let mut transient_bytes = start_metadata_bytes;
     let mut all_families =
         records.all_family_names(&mut transient_bytes, limits.max_metadata_bytes)?;
+    for xml_family in &entry.xml_families {
+        if !xml_family.is_empty()
+            && !unicase::eq(xml_family.as_str(), family.as_str())
+            && !all_families
+                .iter()
+                .any(|existing| unicase::eq(existing.as_str(), xml_family.as_str()))
+        {
+            all_families.push(xml_family.clone());
+        }
+    }
     all_families.retain(|name| !unicase::eq(name, &family));
     all_families.shrink_to_fit();
     let other_families = all_families;
@@ -1019,13 +1231,34 @@ fn probe_android_face_in_file(
         stage,
     )?;
     let post_script_name = all_post_script_names.first().cloned();
+    // Read lightweight header prefixes so OS/2, post, and head drive weight/width/style,
+    // monospaced detection, and classification without loading glyph outlines.
+    let head_bytes = match probe.prefix(&directory, b"head", 54) {
+        Ok(bytes) => bytes,
+        Err(error) if is_skippable_android_probe_error(&error) => None,
+        Err(error) => return Err(error),
+    };
+    let post_bytes = match probe.prefix(&directory, b"post", 16) {
+        Ok(bytes) => bytes,
+        Err(error) if is_skippable_android_probe_error(&error) => None,
+        Err(error) => return Err(error),
+    };
+    let monospaced = post_bytes
+        .as_deref()
+        .and_then(sfnt::parse_post_header)
+        .is_some_and(|(_, mono)| mono);
     // Read up to 100 bytes so OS/2 versions 0 through 5 all parse cleanly (preserving usWidthClass).
     let os2_bytes = match probe.prefix(&directory, b"OS/2", 100) {
         Ok(bytes) => bytes,
         Err(error) if is_skippable_android_probe_error(&error) => None,
         Err(error) => return Err(error),
     };
-    let os2 = os2_bytes.and_then(|bytes| sfnt::parse_os2(&bytes));
+    let classification = crate::coverage::classify_lightweight(
+        head_bytes.as_deref(),
+        os2_bytes.as_deref(),
+        monospaced,
+    );
+    let os2 = os2_bytes.as_deref().and_then(sfnt::parse_os2);
     let (weight, stretch, style) = match os2 {
         Some(os2) => (
             if entry.weight.0 != 0 {
@@ -1064,9 +1297,14 @@ fn probe_android_face_in_file(
         weight,
         stretch,
         style,
+        monospaced,
+        classification,
+        color_tables: directory.color_tables(),
         locale: entry.locale.clone(),
         variations: entry.variations.clone(),
         variation_axes,
+        fallback_for: entry.fallback_for.clone(),
+        xml_priority: entry.xml_priority,
     };
     *metadata_bytes = start_metadata_bytes.saturating_add(face.owned_metadata_bytes());
     check_limit(
@@ -1099,9 +1337,14 @@ mod tests {
             weight: Weight::NORMAL,
             stretch: Stretch::Normal,
             style: Style::Normal,
+            monospaced: false,
+            classification: FontClassification::Unclassified,
+            color_tables: crate::ColorTableFlags::default(),
             locale: Some("en-US".to_owned()),
             variations: Vec::new(),
             variation_axes: Vec::new(),
+            fallback_for: None,
+            xml_priority: None,
         };
 
         let family_face = indexed.to_platform_face_for_family("LocalizedAlias_7");

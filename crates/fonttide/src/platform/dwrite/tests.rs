@@ -308,6 +308,7 @@ fn base_metadata(weight: FontWeight) -> FaceMetadata {
         style: FontStyle::Normal,
         monospaced: false,
         classification: FontClassification::Unclassified,
+        color_tables: crate::face::ColorTableFlags::NONE,
         variation_axes: Vec::new(),
     }
 }
@@ -935,23 +936,37 @@ fn system_directwrite_retains_aliases_across_operations_and_pins_post_script_bas
     let _ = ps_op
         .post_script_candidates("FonttideNonexistentPS-987654", &NoopCheckpoint)
         .unwrap();
-    let (_, changed) = ps_op.refresh().unwrap();
+    let (_, changed) = ps_op.refresh(&NoopCheckpoint).unwrap();
     assert!(!changed);
 
     // Immediate refresh on a freshly opened catalog (verifying the `check_for_updates = false`
     // startup handle against the synchronized handle) and repeated refreshes on the SAME parent
     // handle must all be no-ops and only compute the inventory fingerprint at most once.
-    let (refreshed, parent_changed) = parent.refresh().unwrap();
+    let (refreshed, parent_changed) = parent.refresh(&NoopCheckpoint).unwrap();
     assert!(!parent_changed);
     let checks_after_first = parent.fingerprint_check_count();
-    let (_, second_changed) = parent.refresh().unwrap();
+    let (_, second_changed) = parent.refresh(&NoopCheckpoint).unwrap();
     assert!(!second_changed);
-    let (_, third_changed) = refreshed.refresh().unwrap();
+    let (_, third_changed) = refreshed.refresh(&NoopCheckpoint).unwrap();
     assert!(!third_changed);
     assert_eq!(
         parent.fingerprint_check_count(),
         checks_after_first,
         "subsequent refresh() calls on the original parent handle must hit O(1) COM identity"
+    );
+
+    // Trimming caches (gentle and aggressive) keeps the DirectWrite service warm and usable.
+    parent.trim_caches(false);
+    parent.trim_caches(true);
+    let (_, after_trim_changed) = parent.refresh(&NoopCheckpoint).unwrap();
+    assert!(!after_trim_changed);
+
+    // Refresh observes cooperative cancellation checkpoints.
+    let token = crate::CancellationToken::new();
+    token.cancel();
+    assert_eq!(
+        parent.refresh(&token).err().unwrap().kind(),
+        crate::ErrorKind::Cancelled
     );
 
     // On Windows 10+ (`IDWriteFontCollection1::GetFontSet()`), missing EPUB/CJK family names must
@@ -1752,4 +1767,61 @@ fn platform_file_admission_auto_evicts_lru_under_resident_eviction_policy() {
     assert_eq!(held_b.face.bytes(), b_bytes.as_slice());
     assert_eq!(reg.stats().snapshot_files, 2);
     assert!(reg.stats().resident_font_bytes <= two_limit);
+}
+
+#[test]
+fn family_faces_with_availability_returns_local_faces_and_respects_budget() {
+    use crate::{FaceAvailability, FontLimits, ResourceKind};
+
+    let platform = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    let registry = FontRegistry::new(
+        CatalogBuilder::new()
+            .with_platform(platform.clone())
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    let local_only = platform.family_faces("Segoe UI", &NoopCheckpoint).unwrap();
+    assert!(!local_only.is_empty());
+
+    let with_avail = registry
+        .platform_family_faces_with_availability("Segoe UI", &NoopCheckpoint)
+        .unwrap();
+    assert!(with_avail.len() >= local_only.len());
+    let local_count = with_avail
+        .iter()
+        .filter(|face| face.availability == FaceAvailability::Local)
+        .count();
+    assert_eq!(local_count, local_only.len());
+    // Must not admit any resident font bytes.
+    assert_eq!(registry.resident_font_bytes(), 0);
+
+    // Non-existent family returns empty cleanly.
+    assert!(
+        registry
+            .platform_family_faces_with_availability(
+                "FonttideNoSuchCloudFamily-99",
+                &NoopCheckpoint
+            )
+            .unwrap()
+            .is_empty()
+    );
+
+    // Tight metadata budget is enforced.
+    let tight = FontRegistry::new(
+        CatalogBuilder::new()
+            .with_limits(FontLimits {
+                max_metadata_bytes: 1,
+                ..FontLimits::default()
+            })
+            .with_platform(platform)
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    let err = tight
+        .platform_family_faces_with_availability("Segoe UI", &NoopCheckpoint)
+        .unwrap_err();
+    assert_eq!(
+        err.resource_limit().map(|limit| limit.resource),
+        Some(ResourceKind::MetadataBytes)
+    );
 }

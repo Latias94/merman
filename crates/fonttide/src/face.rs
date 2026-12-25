@@ -67,6 +67,143 @@ pub enum FontStyle {
     Oblique,
 }
 
+/// Compact bitmask recording which OpenType color font tables a physical face exposes in
+/// its SFNT table directory (populated from table tags only, without reading color payloads).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct ColorTableFlags(u8);
+
+impl ColorTableFlags {
+    pub const NONE: Self = Self(0);
+    pub const COLR: Self = Self(1 << 0);
+    pub const CPAL: Self = Self(1 << 1);
+    pub const SBIX: Self = Self(1 << 2);
+    pub const CBDT: Self = Self(1 << 3);
+    pub const SVG: Self = Self(1 << 4);
+
+    /// Creates flags from raw bit representation, truncating unknown bits.
+    pub const fn from_bits_truncate(bits: u8) -> Self {
+        Self(bits & 0x1F)
+    }
+
+    /// Returns the raw bitmask value.
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// Returns `true` when no color font tables are present.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Returns `true` when every flag in `other` is set in `self`.
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Returns the union of two flag sets.
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Maps a single 4-byte OpenType table tag to its corresponding color flag.
+    pub const fn from_tag(tag: [u8; 4]) -> Self {
+        match &tag {
+            b"COLR" => Self::COLR,
+            b"CPAL" => Self::CPAL,
+            b"sbix" => Self::SBIX,
+            b"CBDT" => Self::CBDT,
+            b"SVG " => Self::SVG,
+            _ => Self::NONE,
+        }
+    }
+
+    /// Collects color flags from an iterator of 4-byte OpenType table directory tags.
+    pub fn from_table_tags(tags: impl IntoIterator<Item = [u8; 4]>) -> Self {
+        let mut flags = Self::NONE;
+        for tag in tags {
+            flags = flags.union(Self::from_tag(tag));
+        }
+        flags
+    }
+
+    /// Returns `true` when the face exposes any usable OpenType color glyph format
+    /// (`COLR`+`CPAL`, `sbix`, `CBDT`, or `SVG `).
+    pub const fn is_color(self) -> bool {
+        self.is_vector_color() || self.is_bitmap_color()
+    }
+
+    /// Returns `true` when the face exposes bitmap color glyph tables (`sbix` or `CBDT`).
+    pub const fn is_bitmap_color(self) -> bool {
+        self.contains(Self::SBIX) || self.contains(Self::CBDT)
+    }
+
+    /// Returns `true` when the face exposes scalable vector color tables (`COLR`+`CPAL` or `SVG `).
+    pub const fn is_vector_color(self) -> bool {
+        (self.contains(Self::COLR) && self.contains(Self::CPAL)) || self.contains(Self::SVG)
+    }
+
+    #[cfg(any(
+        all(feature = "system-scan", not(target_family = "wasm")),
+        all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        )
+    ))]
+    pub(crate) fn from_raw_directory(dir: &[u8]) -> Self {
+        let mut flags = Self::NONE;
+        for entry in dir.as_chunks::<16>().0 {
+            flags = flags.union(Self::from_tag([entry[0], entry[1], entry[2], entry[3]]));
+        }
+        flags
+    }
+
+    pub(crate) fn from_raw_face(raw: &crate::sfnt::RawFace<'_>) -> Self {
+        Self::from_table_tags(
+            raw.table_records()
+                .iter()
+                .map(|record| record.tag().to_be_bytes()),
+        )
+    }
+}
+
+impl std::ops::BitOr for ColorTableFlags {
+    type Output = Self;
+
+    fn bitor(self, rhs: Self) -> Self::Output {
+        self.union(rhs)
+    }
+}
+
+impl std::ops::BitOrAssign for ColorTableFlags {
+    fn bitor_assign(&mut self, rhs: Self) {
+        *self = self.union(rhs);
+    }
+}
+
+/// Synthetic styling hints indicating whether the renderer should emulate bold or oblique
+/// presentation when a matched face cannot satisfy the requested style natively.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct SyntheticStyle {
+    /// `true` when requested weight is bold (`>= 600`) and exceeds the face's effective weight
+    /// by at least `150` units without an eligible `wght` axis reaching it.
+    pub bold: bool,
+    /// `true` when italic or oblique was requested on an upright face without an active or
+    /// capable `ital` / `slnt` variation axis.
+    pub oblique: bool,
+}
+
+impl SyntheticStyle {
+    /// Returns `true` when no synthetic bold or oblique emulation is needed.
+    pub const fn is_empty(self) -> bool {
+        !self.bold && !self.oblique
+    }
+}
+
 /// A design-space coordinate for an OpenType variation axis.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Variation {
@@ -181,6 +318,8 @@ pub struct FaceMetadata {
     pub style: FontStyle,
     pub monospaced: bool,
     pub classification: FontClassification,
+    /// Color glyph tables advertised in this face's SFNT directory.
+    pub color_tables: ColorTableFlags,
     /// OpenType `fvar` variation axes exposed by this physical face, in table order.
     pub variation_axes: Vec<VariationAxis>,
 }
@@ -199,6 +338,124 @@ impl FaceMetadata {
             .iter()
             .copied()
             .find(|axis| axis.tag == tag)
+    }
+
+    /// Returns clamped OpenType variation coordinates (`wght`, `wdth`, `slnt`, `ital`, `opsz`)
+    /// aligned against this face's declared `fvar` axes for the requested style and optional
+    /// optical size (in points).
+    ///
+    /// Coordinates are emitted in `variation_axes` table order, omitting axes absent from this
+    /// face and ignoring non-finite or non-positive `optical_size` values.
+    pub fn clamped_variation_coordinates(
+        &self,
+        weight: FontWeight,
+        stretch: FontStretch,
+        style: FontStyle,
+        optical_size: Option<f32>,
+    ) -> Vec<Variation> {
+        let has_slnt = self.has_variation_axis(*b"slnt");
+        let mut coords = Vec::new();
+        for axis in &self.variation_axes {
+            let target = match &axis.tag {
+                b"wght" => Some(f32::from(weight.0)),
+                b"wdth" => Some(stretch.percentage()),
+                b"slnt" => Some(match style {
+                    FontStyle::Normal => 0.0,
+                    FontStyle::Italic | FontStyle::Oblique => {
+                        let (lo, hi) = axis.ordered_bounds();
+                        if lo < 0.0 {
+                            (-12.0_f32).clamp(lo, hi)
+                        } else if hi > 0.0 {
+                            12.0_f32.clamp(lo, hi)
+                        } else {
+                            axis.default_value
+                        }
+                    }
+                }),
+                b"ital" => Some(match style {
+                    FontStyle::Normal => 0.0,
+                    FontStyle::Italic => 1.0,
+                    FontStyle::Oblique => {
+                        if has_slnt {
+                            0.0
+                        } else {
+                            1.0
+                        }
+                    }
+                }),
+                b"opsz" => optical_size.filter(|value| value.is_finite() && *value > 0.0),
+                _ => None,
+            };
+            if let Some(value) = target {
+                let clamped = axis.clamp(value);
+                if clamped.is_finite() {
+                    let normalized = if clamped == 0.0 { 0.0 } else { clamped };
+                    coords.push(Variation::new(axis.tag, normalized));
+                }
+            }
+        }
+        coords
+    }
+
+    /// Computes synthetic bold/oblique emulation hints for this face given the requested style
+    /// and active instance `variations`.
+    ///
+    /// - When `variations` supplies an explicit `wght`, `ital`, or `slnt` coordinate, that
+    ///   clamped coordinate determines the effective style.
+    /// - Otherwise, any declared `wght`, `ital`, or `slnt` axis on `self` is checked to see
+    ///   whether it can reach the requested style without synthesis.
+    pub fn synthetic_style_for(
+        &self,
+        requested_weight: FontWeight,
+        requested_style: FontStyle,
+        variations: &[Variation],
+    ) -> SyntheticStyle {
+        let requested_w = f32::from(requested_weight.0);
+        let explicit_wght = variations
+            .iter()
+            .rev()
+            .find(|v| v.tag == *b"wght" && v.value.is_finite())
+            .map(|v| {
+                self.variation_axis(*b"wght")
+                    .map_or(v.value, |axis| axis.clamp(v.value))
+            });
+        let effective_weight = explicit_wght.unwrap_or_else(|| {
+            self.variation_axis(*b"wght")
+                .map_or_else(|| f32::from(self.weight.0), |axis| axis.clamp(requested_w))
+        });
+        let bold = requested_weight.0 >= 600 && (requested_w - effective_weight) >= 150.0;
+
+        let explicit_ital = variations
+            .iter()
+            .rev()
+            .find(|v| v.tag == *b"ital" && v.value.is_finite())
+            .map(|v| {
+                self.variation_axis(*b"ital")
+                    .map_or(v.value, |axis| axis.clamp(v.value))
+            });
+        let explicit_slnt = variations
+            .iter()
+            .rev()
+            .find(|v| v.tag == *b"slnt" && v.value.is_finite())
+            .map(|v| {
+                self.variation_axis(*b"slnt")
+                    .map_or(v.value, |axis| axis.clamp(v.value))
+            });
+        let slant_satisfied = self.style != FontStyle::Normal
+            || if explicit_ital.is_some() || explicit_slnt.is_some() {
+                explicit_ital.is_some_and(|v| v >= 0.5)
+                    || explicit_slnt.is_some_and(|v| v.abs() >= 1.0)
+            } else {
+                self.variation_axis(*b"ital")
+                    .is_some_and(|axis| axis.ordered_bounds().1 >= 0.5)
+                    || self.variation_axis(*b"slnt").is_some_and(|axis| {
+                        let (lo, hi) = axis.ordered_bounds();
+                        lo.abs() >= 1.0 || hi.abs() >= 1.0
+                    })
+            };
+        let oblique = requested_style != FontStyle::Normal && !slant_satisfied;
+
+        SyntheticStyle { bold, oblique }
     }
 
     pub(crate) fn matches_family(&self, requested: &str) -> bool {
@@ -248,6 +505,10 @@ impl FaceMetadata {
             style,
             monospaced: face.is_monospaced(),
             classification: coverage::classify(face),
+            color_tables: face
+                .raw_face()
+                .map(ColorTableFlags::from_raw_face)
+                .unwrap_or_default(),
             variation_axes: face
                 .raw_face()
                 .map(parse_variation_axes)
@@ -288,6 +549,7 @@ impl FaceMetadata {
             style,
             monospaced: post.is_some_and(|data| data.get(12..16) != Some(&[0; 4])),
             classification: parsed.map(coverage::classify).unwrap_or_default(),
+            color_tables: ColorTableFlags::from_raw_face(raw),
             variation_axes: parse_variation_axes(raw),
         };
         metadata.check_size(metadata_bytes, limit)?;
@@ -304,6 +566,7 @@ impl FaceMetadata {
         os2: Option<&[u8]>,
         post: Option<&[u8]>,
         fvar: Option<&[u8]>,
+        color_tables: ColorTableFlags,
         metadata_bytes: usize,
         limit: usize,
         control: &dyn Checkpoint,
@@ -343,6 +606,7 @@ impl FaceMetadata {
                 style,
                 monospaced: post_monospaced,
                 classification,
+                color_tables,
                 variation_axes,
             };
             metadata.check_size(metadata_bytes, limit)?;
@@ -369,6 +633,7 @@ impl FaceMetadata {
             style,
             monospaced: face.is_monospaced() || post_monospaced,
             classification: coverage::classify_probed(face, head, os2),
+            color_tables,
             variation_axes,
         };
         metadata.check_size(metadata_bytes, limit)?;
@@ -509,6 +774,24 @@ impl InstanceKey {
     pub(crate) fn is_default_for(&self, face: FaceKey) -> bool {
         self.face == face && self.scale == 1.0_f32.to_bits() && self.coordinates.is_empty()
     }
+
+    pub(crate) fn matches_face(&self, face: FaceKey, variations: &[Variation], scale: f32) -> bool {
+        if self.face != face || self.scale != scale.to_bits() {
+            return false;
+        }
+        if self.coordinates.len() != variations.len() {
+            return false;
+        }
+        if variations.is_empty() {
+            return true;
+        }
+        let mut coords: Vec<([u8; 4], u32)> = variations
+            .iter()
+            .map(|axis| (axis.tag, (axis.value + 0.0).to_bits()))
+            .collect();
+        coords.sort_unstable();
+        coords.as_slice() == self.coordinates.as_ref()
+    }
 }
 
 /// An admitted face that can outlive the catalog, registry, and source file.
@@ -591,6 +874,17 @@ impl ResolvedFace {
 
     pub fn variations(&self) -> &[Variation] {
         &self.0.variations
+    }
+
+    /// Computes synthetic bold/oblique hints for this resolved face against a requested
+    /// weight and style, factoring in its active instance `variations()`.
+    pub fn synthetic_style_for(
+        &self,
+        requested_weight: FontWeight,
+        requested_style: FontStyle,
+    ) -> SyntheticStyle {
+        self.metadata()
+            .synthetic_style_for(requested_weight, requested_style, self.variations())
     }
 
     /// Relative size of this instance, including any native fallback adjustment.
@@ -687,7 +981,10 @@ impl ResolvedFace {
 mod tests {
     use std::sync::Arc;
 
-    use super::FontData;
+    use super::{
+        ColorTableFlags, FaceMetadata, FontClassification, FontData, FontStretch, FontStyle,
+        FontWeight, SyntheticStyle, Variation, VariationAxis,
+    };
 
     #[test]
     fn font_data_drops_spare_capacity_and_shares_the_bytes() {
@@ -699,5 +996,142 @@ mod tests {
         assert_eq!(shared.capacity(), shared.len());
         assert!(Arc::ptr_eq(&shared, &data.clone().shared_bytes()));
         assert_eq!(data.content_digest(), [42; 32]);
+    }
+
+    #[test]
+    fn color_table_flags_classify_vector_and_bitmap_color_faces() {
+        assert!(!ColorTableFlags::NONE.is_color());
+        assert!(!ColorTableFlags::COLR.is_color());
+        assert!(!ColorTableFlags::CPAL.is_color());
+        let colr_cpal = ColorTableFlags::COLR | ColorTableFlags::CPAL;
+        assert!(colr_cpal.is_color());
+        assert!(colr_cpal.is_vector_color());
+        assert!(!colr_cpal.is_bitmap_color());
+        assert!(ColorTableFlags::SVG.is_vector_color());
+        assert!(ColorTableFlags::SBIX.is_bitmap_color());
+        assert!(ColorTableFlags::CBDT.is_bitmap_color());
+        let from_tags = ColorTableFlags::from_table_tags([*b"head", *b"sbix", *b"COLR", *b"CPAL"]);
+        assert!(from_tags.contains(ColorTableFlags::SBIX));
+        assert!(from_tags.contains(colr_cpal));
+        assert_eq!(
+            ColorTableFlags::from_bits_truncate(0xFF),
+            ColorTableFlags::COLR
+                | ColorTableFlags::CPAL
+                | ColorTableFlags::SBIX
+                | ColorTableFlags::CBDT
+                | ColorTableFlags::SVG
+        );
+    }
+
+    #[test]
+    fn clamped_variation_coordinates_and_synthetic_style_rules() {
+        let static_regular = FaceMetadata {
+            families: Vec::new(),
+            post_script_name: None,
+            weight: FontWeight::NORMAL,
+            stretch: FontStretch::Normal,
+            style: FontStyle::Normal,
+            monospaced: false,
+            classification: FontClassification::Sans,
+            color_tables: ColorTableFlags::NONE,
+            variation_axes: Vec::new(),
+        };
+        assert!(
+            static_regular
+                .clamped_variation_coordinates(
+                    FontWeight::BOLD,
+                    FontStretch::Condensed,
+                    FontStyle::Italic,
+                    Some(14.0),
+                )
+                .is_empty()
+        );
+        assert_eq!(
+            static_regular.synthetic_style_for(FontWeight::BOLD, FontStyle::Italic, &[]),
+            SyntheticStyle {
+                bold: true,
+                oblique: true,
+            }
+        );
+        // 500 is below the 600 bold threshold -> no synthetic bold.
+        assert_eq!(
+            static_regular.synthetic_style_for(FontWeight::MEDIUM, FontStyle::Normal, &[]),
+            SyntheticStyle::default()
+        );
+        // 600 vs static 500 is only 100 delta (< 150) -> no synthetic bold.
+        let mut static_medium = static_regular.clone();
+        static_medium.weight = FontWeight::MEDIUM;
+        assert_eq!(
+            static_medium.synthetic_style_for(FontWeight(600), FontStyle::Normal, &[]),
+            SyntheticStyle::default()
+        );
+
+        // Variable font with full wght/wdth/slnt/opsz range satisfies bold + oblique cleanly.
+        let mut var_full = static_regular.clone();
+        var_full.variation_axes = vec![
+            VariationAxis::new(*b"wght", 100.0, 400.0, 900.0),
+            VariationAxis::new(*b"wdth", 75.0, 100.0, 125.0),
+            VariationAxis::new(*b"slnt", -10.0, 0.0, 0.0),
+            VariationAxis::new(*b"opsz", 8.0, 14.0, 72.0),
+        ];
+        let coords = var_full.clamped_variation_coordinates(
+            FontWeight(950),
+            FontStretch::UltraCondensed,
+            FontStyle::Oblique,
+            Some(96.0),
+        );
+        assert_eq!(
+            coords,
+            vec![
+                Variation::new(*b"wght", 900.0),
+                Variation::new(*b"wdth", 75.0),
+                Variation::new(*b"slnt", -10.0),
+                Variation::new(*b"opsz", 72.0),
+            ]
+        );
+        assert!(
+            var_full
+                .synthetic_style_for(FontWeight::BOLD, FontStyle::Italic, &coords)
+                .is_empty()
+        );
+        // Uninstantiated variable face with capable axes also reports no synthesis needed.
+        assert!(
+            var_full
+                .synthetic_style_for(FontWeight::BOLD, FontStyle::Italic, &[])
+                .is_empty()
+        );
+        // Explicitly pinned to Regular (400) + upright (0) DOES need synthesis for Bold Italic.
+        assert_eq!(
+            var_full.synthetic_style_for(
+                FontWeight::BOLD,
+                FontStyle::Italic,
+                &[
+                    Variation::new(*b"wght", 400.0),
+                    Variation::new(*b"slnt", 0.0),
+                ]
+            ),
+            SyntheticStyle {
+                bold: true,
+                oblique: true,
+            }
+        );
+
+        // Variable font capped at wght=500 cannot reach Bold (700) -> synthetic bold = true.
+        let mut var_light = static_regular;
+        var_light.variation_axes = vec![VariationAxis::new(*b"wght", 200.0, 400.0, 500.0)];
+        let light_coords = var_light.clamped_variation_coordinates(
+            FontWeight::BOLD,
+            FontStretch::Normal,
+            FontStyle::Normal,
+            None,
+        );
+        assert_eq!(light_coords, vec![Variation::new(*b"wght", 500.0)]);
+        assert_eq!(
+            var_light.synthetic_style_for(FontWeight::BOLD, FontStyle::Normal, &light_coords),
+            SyntheticStyle {
+                bold: true,
+                oblique: false,
+            }
+        );
     }
 }

@@ -3,7 +3,7 @@
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -15,7 +15,7 @@ use crate::control::{Checkpoint, Stage};
 use crate::error::Error;
 #[cfg(any(
     windows,
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -23,7 +23,7 @@ use crate::face::FaceMetadata;
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -31,7 +31,7 @@ use crate::face::ResolvedFace;
 use crate::face::{FontStretch, FontStyle, FontWeight, LocalizedFamilyName};
 use crate::preset::DisplayDensity;
 #[cfg(any(
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android",
     test
@@ -44,7 +44,7 @@ use crate::query::style_rank;
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -54,14 +54,14 @@ use crate::query::{
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
 use crate::registry::HostSelectionPolicy;
 #[cfg(any(
     windows,
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -75,17 +75,20 @@ use crate::{
 use std::collections::HashMap;
 #[cfg(any(
     windows,
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
 use std::path::Path;
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "freebsd"
+))]
 use std::sync::OnceLock;
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -93,10 +96,13 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(all(test, not(target_os = "android")))]
+#[path = "platform/android/xml.rs"]
+mod android_xml_tests;
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -105,8 +111,16 @@ pub(crate) mod cache;
 pub(crate) mod coretext;
 #[cfg(windows)]
 pub(crate) mod dwrite;
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "freebsd"
+))]
 mod fontconfig;
+#[cfg(all(target_os = "linux", target_env = "ohos"))]
+pub(crate) mod ohos;
+#[cfg(all(test, not(all(target_os = "linux", target_env = "ohos"))))]
+#[path = "platform/ohos.rs"]
+mod ohos_tests;
 #[cfg(target_vendor = "apple")]
 pub(crate) mod sfnt;
 
@@ -149,7 +163,7 @@ impl PlatformFaceInfo {
     #[cfg(any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     ))]
@@ -168,7 +182,28 @@ impl PlatformFaceInfo {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+/// Local installation status of a native platform font candidate.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum FaceAvailability {
+    /// Installed locally and immediately usable without download or activation.
+    #[default]
+    Local,
+    /// Advertised by the OS catalog as downloadable on demand; not locally present.
+    Downloadable,
+}
+
+/// Lightweight native face metadata paired with its local/downloadable availability state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvailablePlatformFace {
+    pub info: PlatformFaceInfo,
+    pub availability: FaceAvailability,
+}
+
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "freebsd"
+))]
 struct FontconfigState {
     catalog: Arc<fontconfig::Catalog>,
     needs_reload: bool,
@@ -182,9 +217,15 @@ pub struct PlatformCatalog {
     dwrite: Arc<dwrite::Catalog>,
     #[cfg(target_os = "android")]
     android: Arc<android::Catalog>,
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     fontconfig: Arc<Mutex<FontconfigState>>,
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     generation: Arc<OnceLock<Arc<fontconfig::Catalog>>>,
     #[cfg(target_vendor = "apple")]
     inventory_stamp: Arc<Mutex<Option<u64>>>,
@@ -197,7 +238,7 @@ pub struct PlatformCatalog {
     #[cfg(any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     ))]
@@ -205,7 +246,7 @@ pub struct PlatformCatalog {
     #[cfg(any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     ))]
@@ -213,7 +254,7 @@ pub struct PlatformCatalog {
     #[cfg(not(any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     )))]
@@ -239,12 +280,15 @@ impl PlatformCatalog {
         #[cfg(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         ))]
         {
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            #[cfg(any(
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd"
+            ))]
             let config = Arc::new(fontconfig::Catalog::new_with_control(Some(control))?);
             #[cfg(target_vendor = "apple")]
             let (apple_collection, apple_stamp) = coretext::open_snapshot(control)?;
@@ -253,12 +297,18 @@ impl PlatformCatalog {
                 dwrite: Arc::new(dwrite::Catalog::new()?),
                 #[cfg(target_os = "android")]
                 android: Arc::new(android::Catalog::new()?),
-                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                #[cfg(any(
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd"
+                ))]
                 fontconfig: Arc::new(Mutex::new(FontconfigState {
                     catalog: config.clone(),
                     needs_reload: false,
                 })),
-                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                #[cfg(any(
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd"
+                ))]
                 generation: Arc::new(OnceLock::from(config)),
                 #[cfg(target_vendor = "apple")]
                 inventory_stamp: Arc::new(Mutex::new(Some(apple_stamp))),
@@ -274,7 +324,7 @@ impl PlatformCatalog {
                 #[cfg(any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 ))]
@@ -282,7 +332,7 @@ impl PlatformCatalog {
                 #[cfg(any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 ))]
@@ -294,7 +344,7 @@ impl PlatformCatalog {
         #[cfg(not(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )))]
@@ -303,7 +353,13 @@ impl PlatformCatalog {
         })
     }
 
-    #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
+    #[cfg(all(
+        test,
+        any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        )
+    ))]
     pub(in crate::platform) fn from_fontconfig_for_test(config: Arc<fontconfig::Catalog>) -> Self {
         Self {
             fontconfig: Arc::new(Mutex::new(FontconfigState {
@@ -321,14 +377,17 @@ impl PlatformCatalog {
         return "DirectWrite";
         #[cfg(target_vendor = "apple")]
         return "Core Text";
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         return "Fontconfig";
         #[cfg(target_os = "android")]
         return "Android";
         #[cfg(not(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )))]
@@ -345,7 +404,7 @@ impl PlatformCatalog {
         not(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )),
@@ -355,7 +414,7 @@ impl PlatformCatalog {
         #[cfg(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         ))]
@@ -368,7 +427,7 @@ impl PlatformCatalog {
         #[cfg(not(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )))]
@@ -382,7 +441,7 @@ impl PlatformCatalog {
         #[cfg(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         ))]
@@ -392,7 +451,7 @@ impl PlatformCatalog {
         #[cfg(not(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )))]
@@ -409,7 +468,7 @@ impl PlatformCatalog {
         not(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )),
@@ -419,7 +478,7 @@ impl PlatformCatalog {
         #[cfg(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         ))]
@@ -429,7 +488,7 @@ impl PlatformCatalog {
         #[cfg(not(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )))]
@@ -442,7 +501,7 @@ impl PlatformCatalog {
         #[cfg(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         ))]
@@ -452,7 +511,7 @@ impl PlatformCatalog {
         #[cfg(not(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )))]
@@ -464,7 +523,10 @@ impl PlatformCatalog {
     /// Asks the host for a usable default family without retaining font bytes.
     pub fn default_family(&self, control: &dyn Checkpoint) -> Result<Option<String>, Error> {
         control.check(Stage::Query)?;
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         return self.config(Some(control))?.default_family(control);
         #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
         {
@@ -491,7 +553,7 @@ impl PlatformCatalog {
         #[cfg(not(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )))]
@@ -509,6 +571,79 @@ impl PlatformCatalog {
     ) -> Result<Vec<PlatformFaceInfo>, Error> {
         let mut preflight = 0;
         self.family_faces_with_limits(family, &FontLimits::default(), &mut preflight, control)
+    }
+
+    /// Enumerates lightweight metadata for both locally installed and OS-downloadable faces
+    /// under `family` without triggering auto-activation, on-demand download, or full-file reads.
+    pub fn family_faces_with_availability(
+        &self,
+        family: &str,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<AvailablePlatformFace>, Error> {
+        let mut preflight = 0;
+        self.family_faces_with_availability_limits(
+            family,
+            &FontLimits::default(),
+            &mut preflight,
+            control,
+        )
+    }
+
+    pub(crate) fn family_faces_with_availability_limits(
+        &self,
+        family: &str,
+        limits: &FontLimits,
+        preflight_bytes: &mut usize,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<AvailablePlatformFace>, Error> {
+        control.check(Stage::Query)?;
+        if family.is_empty() {
+            return Ok(Vec::new());
+        }
+        #[cfg(target_vendor = "apple")]
+        {
+            coretext::family_faces_with_availability(
+                family,
+                Some(&self.localized_aliases),
+                limits,
+                preflight_bytes,
+                control,
+            )
+        }
+        #[cfg(windows)]
+        {
+            let _ = preflight_bytes;
+            self.dwrite
+                .family_faces_with_availability(family, limits, control)
+        }
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd",
+            target_os = "android"
+        ))]
+        {
+            Ok(self
+                .family_faces_with_limits(family, limits, preflight_bytes, control)?
+                .into_iter()
+                .map(|info| AvailablePlatformFace {
+                    info,
+                    availability: FaceAvailability::Local,
+                })
+                .collect())
+        }
+        #[cfg(not(any(
+            windows,
+            target_vendor = "apple",
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd",
+            target_os = "android"
+        )))]
+        {
+            let _ = (limits, preflight_bytes);
+            Err(Error::PlatformDiscoveryUnavailable {
+                service: self.service(),
+            })
+        }
     }
 
     pub(crate) fn family_faces_with_limits(
@@ -532,7 +667,10 @@ impl PlatformCatalog {
         );
         #[cfg(windows)]
         return self.dwrite.family_face_infos(family, _limits, control);
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         return self.config(Some(control))?.family_face_infos(
             family,
             _limits,
@@ -546,7 +684,7 @@ impl PlatformCatalog {
         #[cfg(not(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )))]
@@ -558,7 +696,7 @@ impl PlatformCatalog {
     #[cfg(any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     ))]
@@ -568,9 +706,15 @@ impl PlatformCatalog {
             dwrite: Arc::new(self.dwrite.for_operation()),
             #[cfg(target_os = "android")]
             android: Arc::new(self.android.for_operation()),
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            #[cfg(any(
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd"
+            ))]
             fontconfig: self.fontconfig.clone(),
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            #[cfg(any(
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd"
+            ))]
             generation: Arc::default(),
             #[cfg(target_vendor = "apple")]
             inventory_stamp: Arc::new(Mutex::new(self.clone_inventory_stamp())),
@@ -599,7 +743,7 @@ impl PlatformCatalog {
         #[cfg(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         ))]
@@ -613,7 +757,7 @@ impl PlatformCatalog {
         #[cfg(not(any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )))]
@@ -625,13 +769,16 @@ impl PlatformCatalog {
     #[cfg(any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     ))]
     pub(crate) fn refreshed(&self, control: &dyn Checkpoint) -> Result<(Self, bool), Error> {
         control.check(Stage::Admission)?;
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         {
             // Snapshot state and release `self.fontconfig` BEFORE calling into Fontconfig refresh
             // (which invokes host `Checkpoint` callbacks) so re-entrant `PlatformCatalog` calls
@@ -677,7 +824,7 @@ impl PlatformCatalog {
         }
         #[cfg(windows)]
         {
-            let (fresh, changed) = self.dwrite.refresh()?;
+            let (fresh, changed) = self.dwrite.refresh(control)?;
             if !changed {
                 return Ok((self.clone(), false));
             }
@@ -746,7 +893,7 @@ impl PlatformCatalog {
     #[cfg(any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     ))]
@@ -757,7 +904,10 @@ impl PlatformCatalog {
         if let Some(control) = control {
             control.check(Stage::Admission)?;
         }
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         {
             let current = self
                 .fontconfig
@@ -816,12 +966,197 @@ impl PlatformCatalog {
         }
     }
 
+    /// Releases rebuildable in-memory lookup caches in response to memory pressure without
+    /// dropping OS font service handles or triggering expensive full reloads (such as
+    /// `FcInitLoadConfigAndFonts()`).
+    ///
+    /// When `aggressive` is `false`, clears query/negative lookup caches while retaining
+    /// expensive alias/family indices. When `aggressive` is `true`, also releases rebuildable
+    /// alias and family/PostScript indices so peak memory drops immediately.
+    pub fn trim_caches(&self, aggressive: bool) {
+        #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+        {
+            let evicted_families = {
+                let mut cache = self
+                    .family_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                #[cfg(target_vendor = "apple")]
+                {
+                    cache.empty_generation = cache.empty_generation.wrapping_add(1);
+                }
+                cache.bytes = 0;
+                #[cfg(windows)]
+                {
+                    cache.cmap_bytes = 0;
+                }
+                std::mem::take(&mut cache.entries)
+            };
+            let evicted_ps = {
+                let mut cache = self
+                    .post_script_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                #[cfg(target_vendor = "apple")]
+                {
+                    cache.empty_generation = cache.empty_generation.wrapping_add(1);
+                }
+                cache.bytes = 0;
+                std::mem::take(&mut cache.entries)
+            };
+            drop(evicted_families);
+            drop(evicted_ps);
+        }
+        #[cfg(windows)]
+        self.dwrite.trim_caches(aggressive);
+        #[cfg(target_vendor = "apple")]
+        self.localized_aliases.trim_caches(aggressive);
+        #[cfg(target_os = "android")]
+        self.android.trim_caches(aggressive);
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
+        {
+            let shared = self
+                .fontconfig
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .catalog
+                .clone();
+            shared.trim_caches(aggressive);
+            if let Some(pinned) = self.generation.get()
+                && !Arc::ptr_eq(pinned, &shared)
+            {
+                pinned.trim_caches(aggressive);
+            }
+        }
+        #[cfg(not(any(
+            windows,
+            target_vendor = "apple",
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd",
+            target_os = "android"
+        )))]
+        let _ = aggressive;
+    }
+
+    /// Aggressively releases all rebuildable in-memory lookup caches while retaining OS service
+    /// handles (equivalent to `self.trim_caches(true)`).
+    pub fn clear_caches(&self) {
+        self.trim_caches(true);
+    }
+
+    /// Invalidates cached lookup results and negative misses for a single `family`
+    /// (case-insensitively) without clearing unrelated families or rebuilding the full catalog.
+    ///
+    /// Useful after an on-demand OS font download (such as Core Text downloadable CJK faces)
+    /// completes so the newly available family resolves immediately while unrelated families stay
+    /// warm.
+    pub fn refresh_family(&self, family: &str, control: &dyn Checkpoint) -> Result<(), Error> {
+        control.check(Stage::Admission)?;
+        if family.is_empty() {
+            return Ok(());
+        }
+        #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+        {
+            let mut evicted = Vec::new();
+            {
+                let mut cache = self
+                    .family_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut removed_any = false;
+                let mut removed_bytes = 0usize;
+                #[cfg(windows)]
+                let mut removed_cmap_bytes = 0usize;
+                cache.entries.retain(|query, entry| {
+                    if unicase::eq(query.name.as_str(), family) {
+                        removed_any = true;
+                        removed_bytes = removed_bytes.saturating_add(entry.bytes);
+                        #[cfg(windows)]
+                        {
+                            removed_cmap_bytes =
+                                removed_cmap_bytes.saturating_add(entry.cmap_bytes);
+                        }
+                        evicted.push(entry.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if removed_any {
+                    #[cfg(target_vendor = "apple")]
+                    {
+                        cache.empty_generation = cache.empty_generation.wrapping_add(1);
+                    }
+                    cache.bytes = cache.bytes.saturating_sub(removed_bytes);
+                    #[cfg(windows)]
+                    {
+                        cache.cmap_bytes = cache.cmap_bytes.saturating_sub(removed_cmap_bytes);
+                    }
+                }
+            }
+            drop(evicted);
+        }
+        #[cfg(windows)]
+        self.dwrite.refresh_family(family, control)?;
+        #[cfg(target_vendor = "apple")]
+        {
+            self.localized_aliases.remove_missing_family(family);
+            let live = coretext::SharedCollection::open();
+            if coretext::family_is_present(
+                family,
+                Some(&live),
+                Some(&self.localized_aliases),
+                control,
+            )? {
+                let (fresh_collection, stamp) = coretext::open_snapshot(control)?;
+                let changed = {
+                    let mut guard = self
+                        .inventory_stamp
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if *guard != Some(stamp) {
+                        *guard = Some(stamp);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    self.localized_aliases
+                        .install_fresh_snapshot(fresh_collection, stamp);
+                }
+            }
+        }
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
+        {
+            let shared = self
+                .fontconfig
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .catalog
+                .clone();
+            shared.refresh_family(family);
+            if let Some(pinned) = self.generation.get()
+                && !Arc::ptr_eq(pinned, &shared)
+            {
+                pinned.refresh_family(family);
+            }
+        }
+        Ok(())
+    }
+
     /// Resets native lookup caches and operation generation for explicit invalidation paths
-    /// (`invalidate_path`, `refresh_path`, `clear_caches`) without mutating existing forks.
+    /// (`invalidate_path`, `refresh_path`) without mutating existing forks.
     #[cfg(any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     ))]
@@ -833,7 +1168,7 @@ impl PlatformCatalog {
     #[cfg(any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     ))]
@@ -844,7 +1179,10 @@ impl PlatformCatalog {
         if let Some(control) = control {
             control.check(Stage::Admission)?;
         }
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         let fontconfig = {
             let current = self
                 .fontconfig
@@ -870,9 +1208,15 @@ impl PlatformCatalog {
             dwrite: Arc::new(self.dwrite.reset_for_invalidation()),
             #[cfg(target_os = "android")]
             android: Arc::new(self.android.reset_for_invalidation()),
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            #[cfg(any(
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd"
+            ))]
             fontconfig,
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            #[cfg(any(
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd"
+            ))]
             generation: Arc::default(),
             #[cfg(target_vendor = "apple")]
             inventory_stamp: Arc::new(Mutex::new(self.clone_inventory_stamp())),
@@ -887,7 +1231,10 @@ impl PlatformCatalog {
         })
     }
 
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     fn config(&self, control: Option<&dyn Checkpoint>) -> Result<&fontconfig::Catalog, Error> {
         if let Some(config) = self.generation.get() {
             return Ok(config);
@@ -927,7 +1274,7 @@ impl PlatformCatalog {
     #[cfg(any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     ))]
@@ -947,7 +1294,10 @@ impl PlatformCatalog {
         } else {
             Stage::Query
         })?;
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         return self.config(Some(control))?.select_with_limits(
             font,
             explicit,
@@ -974,29 +1324,34 @@ impl PlatformCatalog {
     #[cfg(any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     ))]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn locate(
         &self,
         font: &FontQuery,
         explicit: ExplicitFaces<'_>,
+        fallback: Option<GlyphFallback<'_>>,
         limits: &FontLimits,
+        preflight: &Cell<usize>,
         control: &dyn Checkpoint,
         accept: &mut AcceptFont<'_, crate::LocatedFace>,
     ) -> Result<Option<crate::LocatedFace>, Error> {
-        let preflight = Cell::new(0);
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         {
             let config = self.config(Some(control))?;
             config.select_with_limits(
                 font,
                 explicit,
-                None,
+                fallback,
                 self.hant_region.as_deref(),
                 limits,
-                &preflight,
+                preflight,
                 control,
                 &mut |mut selection, implicit| {
                     if let FontCandidate::File { path, expected, .. } = &mut selection.candidate {
@@ -1009,7 +1364,7 @@ impl PlatformCatalog {
         }
         #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
         self.select_families(
-            true, font, explicit, None, limits, &preflight, control, accept,
+            true, font, explicit, fallback, limits, preflight, control, accept,
         )
     }
 
@@ -1043,24 +1398,33 @@ impl PlatformCatalog {
         windows,
         target_vendor = "apple",
         target_os = "android",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd"
     ))]
     pub(crate) fn locate_family_candidates(
         &self,
         family: &str,
         limits: &FontLimits,
+        preflight: &Cell<usize>,
         control: &dyn Checkpoint,
     ) -> Result<Vec<FontCandidate>, Error> {
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        return self
-            .config(Some(control))?
-            .locate_family_candidates(family, limits, control);
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
+        {
+            let mut bytes = preflight.get();
+            let result = self
+                .config(Some(control))?
+                .locate_family_candidates(family, limits, &mut bytes, control);
+            preflight.set(bytes);
+            result
+        }
         #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
         {
             let query = FamilyQuery::new(family, &FontQuery::default(), None);
             Ok(self
-                .lazy_family(&query, limits, &Cell::new(0), control)?
+                .lazy_family(&query, limits, preflight, control)?
                 .iter()
                 .map(|face| face.candidate.clone())
                 .collect())
@@ -1071,17 +1435,21 @@ impl PlatformCatalog {
         windows,
         target_vendor = "apple",
         target_os = "android",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd"
     ))]
     pub(crate) fn locate_post_script(
         &self,
         name: &str,
         _limits: &FontLimits,
+        _preflight: &Cell<usize>,
         control: &dyn Checkpoint,
         accept: &mut AcceptFallback<'_, crate::LocatedFace>,
     ) -> Result<Option<crate::LocatedFace>, Error> {
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         return self
             .config(Some(control))?
             .select_post_script_name(name, _limits, control, accept);
@@ -1097,7 +1465,7 @@ impl PlatformCatalog {
             #[cfg(target_os = "android")]
             let faces = self
                 .android
-                .post_script_candidates(name, _limits, &Cell::new(0), true, control)?
+                .post_script_candidates(name, _limits, _preflight, true, control)?
                 .0;
             for face in faces {
                 if let Some(found) = accept(face.candidate)? {
@@ -1112,7 +1480,7 @@ impl PlatformCatalog {
         windows,
         target_vendor = "apple",
         target_os = "android",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd"
     ))]
     pub(crate) fn select_post_script_name(
@@ -1127,7 +1495,10 @@ impl PlatformCatalog {
         if post_script_name.is_empty() {
             return Ok(None);
         }
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         {
             let _ = preflight_bytes;
             return self.config(Some(control))?.select_post_script_name(
@@ -1153,7 +1524,7 @@ impl PlatformCatalog {
 
     #[cfg(any(
         windows,
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     ))]
@@ -1166,11 +1537,40 @@ impl PlatformCatalog {
         control: &dyn Checkpoint,
         accept: &mut AcceptFallback<'_>,
     ) -> Result<Option<FontMatch>, Error> {
+        self.fallback_with_mode(
+            false,
+            request,
+            base,
+            limits,
+            preflight_bytes,
+            control,
+            accept,
+        )
+    }
+
+    #[cfg(any(
+        windows,
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd",
+        target_os = "android"
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fallback_with_mode<T>(
+        &self,
+        lazy: bool,
+        request: GlyphFallback<'_>,
+        base: Option<&FaceMetadata>,
+        limits: &FontLimits,
+        preflight_bytes: &Cell<usize>,
+        control: &dyn Checkpoint,
+        accept: &mut AcceptFallback<'_, T>,
+    ) -> Result<Option<T>, Error> {
         control.check(Stage::Fallback)?;
         #[cfg(windows)]
         {
             let _ = (limits, preflight_bytes);
-            self.dwrite.fallback(
+            self.dwrite.fallback_with_mode(
+                lazy,
                 request,
                 base,
                 self.hant_region.as_deref(),
@@ -1182,6 +1582,7 @@ impl PlatformCatalog {
         #[cfg(target_os = "android")]
         {
             self.android.fallback(
+                lazy,
                 request,
                 base,
                 self.hant_region.as_deref(),
@@ -1191,12 +1592,16 @@ impl PlatformCatalog {
                 accept,
             )
         }
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         {
             let (weight, stretch, style) = request.style(base);
             let family = base.and_then(FaceMetadata::family);
             let mut first_missing = None;
-            let result = self.config(Some(control))?.candidates_with_limits(
+            let config = self.config(Some(control))?;
+            let result = config.candidates_with_limits(
                 fontconfig::Query {
                     families: family.as_slice(),
                     weight,
@@ -1217,7 +1622,11 @@ impl PlatformCatalog {
                 preflight_bytes,
                 control,
                 None,
-                |candidate, _| {
+                |mut candidate, _| {
+                    if lazy && let FontCandidate::File { path, expected, .. } = &mut candidate {
+                        Arc::make_mut(expected).expected_file_stamp =
+                            config.recorded_file_stamp(path);
+                    }
                     accept(candidate).or_else(|error| {
                         fontconfig::defer_missing_source(error, &mut first_missing)
                     })
@@ -1234,7 +1643,7 @@ impl PlatformCatalog {
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -1247,7 +1656,7 @@ pub(crate) struct ExplicitFaces<'a> {
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -1317,7 +1726,7 @@ impl<'a> ExplicitFaces<'a> {
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -1341,7 +1750,7 @@ fn recover_inventory_stamp(lock: &Mutex<Option<u64>>) -> Option<u64> {
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -1350,7 +1759,7 @@ pub(crate) type AcceptFallback<'a, T = FontMatch> =
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -1360,7 +1769,7 @@ pub(crate) type AcceptFont<'a, T = FontMatch> =
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -1372,7 +1781,7 @@ pub(crate) struct FontSelection {
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -1383,7 +1792,7 @@ pub(crate) enum FontCandidate {
     Native(coretext::NativeFace),
     #[cfg(any(
         windows,
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     ))]
@@ -1397,7 +1806,7 @@ pub(crate) enum FontCandidate {
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -1435,7 +1844,7 @@ impl DwriteFileIdentity {
 
 #[cfg(any(
     windows,
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -1456,24 +1865,43 @@ pub(crate) struct PlatformFace {
     pub(crate) dwrite_identity: Option<DwriteFileIdentity>,
     #[cfg(windows)]
     pub(crate) fvar_digest: Option<[u8; 32]>,
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     pub(crate) named_instance: Option<u16>,
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     pub(crate) post_script_alias_filter: bool,
-    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "android"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd",
+        target_os = "android"
+    ))]
     pub(crate) expected_file_stamp: Option<crate::source::FileStamp>,
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     // An empty list requires any exact UVS. Otherwise each listed pair needs a variant glyph.
     pub(crate) required_uvs: Option<Vec<(char, char)>>,
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     pub(crate) unmapped_uvs_marks: Vec<char>,
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     pub(crate) allowed_symbol_pages: Option<[bool; 2]>,
 }
 
 #[cfg(any(
     windows,
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -1491,7 +1919,10 @@ impl PlatformFace {
         if self.fvar_digest.is_some() {
             return true;
         }
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         if self.named_instance.is_some() {
             return true;
         }
@@ -1565,8 +1996,9 @@ impl FamilyQuery {
 struct CachedCandidates {
     faces: Arc<[FamilyFace]>,
     index_metadata_bytes: usize,
-    #[cfg(target_vendor = "apple")]
     bytes: usize,
+    #[cfg(windows)]
+    cmap_bytes: usize,
 }
 
 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
@@ -1782,6 +2214,47 @@ impl PlatformCatalog {
                 FamilyName::SystemUiAlias(_) => &FamilyName::Generic(GenericFamily::SystemUi),
                 family => family,
             };
+            #[cfg(target_vendor = "apple")]
+            let apple_ui_design = match family {
+                FamilyName::SystemUiAlias(alias) => {
+                    coretext::SystemUiDesign::from_family_name(alias)
+                }
+                FamilyName::Named(name) => coretext::SystemUiDesign::from_named_ui_family(name),
+                FamilyName::Generic(GenericFamily::SystemUi) => {
+                    Some(coretext::SystemUiDesign::Default)
+                }
+                FamilyName::Generic(_) => None,
+            };
+            #[cfg(target_vendor = "apple")]
+            if let Some(design) = apple_ui_design
+                && design != coretext::SystemUiDesign::Default
+            {
+                let query = FamilyQuery {
+                    system_ui: true,
+                    ..FamilyQuery::new(design.canonical_name(), font, language)
+                };
+                let candidates = if lazy {
+                    self.lazy_family(&query, limits, preflight_bytes, control)?
+                } else {
+                    self.family_candidates(query, limits, preflight_bytes, control)?
+                };
+                for face in &*candidates {
+                    control.check(stage)?;
+                    if let Some(selected) = try_candidate(face.candidate.clone())? {
+                        return Ok(Some(selected));
+                    }
+                }
+            }
+            #[cfg(target_vendor = "apple")]
+            let native_family = match family {
+                FamilyName::Named(name)
+                    if coretext::SystemUiDesign::from_named_ui_family(name)
+                        == Some(coretext::SystemUiDesign::Default) =>
+                {
+                    &FamilyName::Generic(GenericFamily::SystemUi)
+                }
+                _ => native_family,
+            };
             for name in family_names(
                 native_family,
                 language,
@@ -1894,8 +2367,9 @@ impl PlatformCatalog {
         let entry = CachedCandidates {
             faces: candidates.clone(),
             index_metadata_bytes,
-            #[cfg(target_vendor = "apple")]
             bytes,
+            #[cfg(windows)]
+            cmap_bytes: 0,
         };
         let mut cache = self.post_script_cache.lock().map_err(|_| poisoned())?;
         if let Some(cached) = cache.entries.get(post_script_name) {
@@ -1975,7 +2449,9 @@ impl PlatformCatalog {
         let (candidates, index_metadata_bytes): (Arc<[FamilyFace]>, usize) = {
             let (faces, meta) = if query.system_ui {
                 (
-                    coretext::system_ui(
+                    coretext::system_ui_with_design(
+                        coretext::SystemUiDesign::from_family_name(&query.name)
+                            .unwrap_or(coretext::SystemUiDesign::Default),
                         query.weight,
                         query.stretch,
                         query.style,
@@ -2020,11 +2496,14 @@ impl PlatformCatalog {
                     .saturating_add(candidate_metadata_bytes(&face.candidate))
             },
         );
+        #[cfg(windows)]
+        let entry_cmap_bytes = available.saturating_sub(remaining);
         let entry = CachedCandidates {
             faces: candidates.clone(),
             index_metadata_bytes,
-            #[cfg(target_vendor = "apple")]
             bytes,
+            #[cfg(windows)]
+            cmap_bytes: entry_cmap_bytes,
         };
         let mut cache = self.family_cache.lock().map_err(|_| poisoned())?;
         if let Some(cached) = cache.entries.get(&query) {
@@ -2139,7 +2618,7 @@ pub(crate) fn locale_match_rank(
     }
 }
 
-#[cfg(any(windows, target_vendor = "apple"))]
+#[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
 pub(crate) fn requested_generic(font: Option<&FontQuery>) -> Option<GenericFamily> {
     let font = font?;
     font.families
@@ -2191,7 +2670,7 @@ pub(crate) fn family_names<'a>(
         #[cfg(target_os = "android")]
         {
             match generic {
-                SystemUi | SansSerif => &["Roboto", "Noto Sans", "Droid Sans"],
+                SystemUi | SansSerif => &["Roboto", "Roboto Flex", "Noto Sans", "Droid Sans"],
                 Serif => &["Noto Serif", "Droid Serif", "Roboto"],
                 Monospace => &["Droid Sans Mono", "Roboto Mono", "Cutive Mono"],
                 Cursive => &["Dancing Script", "Roboto"],
@@ -2280,7 +2759,7 @@ fn ranked_axis_faces<T>(
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
@@ -2295,7 +2774,7 @@ fn matches_post_script_name(face: &ResolvedFace, expected: &str) -> bool {
 #[cfg(any(
     windows,
     target_vendor = "apple",
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]

@@ -471,7 +471,7 @@ impl<'a> Records<'a> {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -595,7 +595,7 @@ fn mac_roman_char(byte: u8) -> char {
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     )
@@ -623,7 +623,10 @@ fn text_matches_str(text: &Text<'_>, expected: &str) -> bool {
 #[cfg(all(
     feature = "platform-query",
     not(target_family = "wasm"),
-    any(target_os = "linux", target_os = "freebsd")
+    any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    )
 ))]
 pub(crate) fn post_script_record_matches(
     platform_id: u16,
@@ -645,7 +648,7 @@ pub(crate) fn post_script_record_matches(
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     )

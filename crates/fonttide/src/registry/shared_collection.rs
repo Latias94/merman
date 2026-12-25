@@ -112,17 +112,27 @@ fn probe_collection(
     if &header[..4] != b"ttcf" {
         return Ok(None);
     }
-    let count = be_u32(&header[8..]);
-    let directory_start = 12 + 4 * u64::from(count);
-    if count < 2 || count as usize > max_faces || directory_start > size as u64 {
+    let info = match crate::sfnt::read_ttc_directory_header(&header, size as u64, |pos| {
+        let mut word = [0; 4];
+        probe.read(pos, &mut word)?;
+        Ok(be_u32(&word))
+    }) {
+        Ok(info) => info,
+        Err(crate::sfnt::TtcError::Invalid(_)) => return Ok(None),
+        Err(crate::sfnt::TtcError::Reader(err)) => return Err(err),
+    };
+    let Some(directory_end) = info.offsets_end() else {
+        return Ok(None);
+    };
+    if info.count < 2 || info.count as usize > max_faces || directory_end > size as u64 {
         return Ok(None);
     }
     let mut first = None;
-    for index in 0..count {
+    for index in 0..info.count {
         let mut offset = [0; 4];
-        probe.read(12 + 4 * u64::from(index), &mut offset)?;
+        probe.read(info.offsets_start + 4 * u64::from(index), &mut offset)?;
         let offset = u64::from(be_u32(&offset));
-        if offset < directory_start {
+        if offset < directory_end {
             return Ok(None);
         }
         probe.read(offset, &mut header)?;
@@ -392,6 +402,7 @@ mod tests {
                         crate::platform::FontCandidate::Native(candidate),
                         &CandidateRequest::new(None, false),
                         false,
+                        &crate::MaterializeOptions::full_cached(),
                         &NoopCheckpoint,
                     )?
                     .unwrap();
