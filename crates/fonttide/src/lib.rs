@@ -50,8 +50,8 @@ pub use face::{
     LocalizedFamilyName, ResolvedFace, SyntheticStyle, Variation, VariationAxis,
 };
 pub use materialize::{
-    FontSnapshot, LocatedFace, MaterializeMode, MaterializeOptions, TableDirectoryEntry,
-    TableSnapshotFilter,
+    BitmapStrikeFilter, FontSnapshot, LocatedFace, MaterializeMode, MaterializeOptions,
+    TableDirectoryEntry, TableSnapshotFilter,
 };
 #[cfg(feature = "platform-query")]
 pub use platform::{AvailablePlatformFace, FaceAvailability, PlatformCatalog, PlatformFaceInfo};

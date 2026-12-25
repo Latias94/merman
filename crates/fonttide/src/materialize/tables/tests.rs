@@ -32,6 +32,7 @@ fn rebuild(bytes: &[u8], filter: TableSnapshotFilter) -> Result<Vec<u8>, Error> 
     );
     face.build(
         &filter,
+        BitmapStrikeFilter::All,
         FontByteBudget::new(ResourceKind::ResidentBytes, 0, usize::MAX),
         &Control,
     )

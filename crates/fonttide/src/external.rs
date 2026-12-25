@@ -1486,7 +1486,7 @@ fn open_backing(located: &LocatedFace, control: &dyn Checkpoint) -> Result<Reade
             if let Some(path) = face.path.as_deref()
                 && let crate::source::FileStampProbe::Present(stamp) =
                     crate::source::FileStamp::probe(path)
-                && let Ok(Some(directory)) = try_coretext_disk_directory(
+                && let Ok(Some((_file, raw_dir))) = crate::materialize::try_coretext_disk_directory(
                     face,
                     path,
                     stamp,
@@ -1495,6 +1495,12 @@ fn open_backing(located: &LocatedFace, control: &dyn Checkpoint) -> Result<Reade
                     control,
                 )
             {
+                let mut directory = BTreeMap::new();
+                for (tag, (off, len)) in raw_dir {
+                    if let Ok(len_u32) = u32::try_from(len) {
+                        directory.insert(tag, (off, len_u32));
+                    }
+                }
                 return Ok(ReaderBacking::Disk {
                     path: path.to_path_buf(),
                     stamp,
@@ -1510,108 +1516,6 @@ fn open_backing(located: &LocatedFace, control: &dyn Checkpoint) -> Result<Reade
             })
         }
     }
-}
-
-#[cfg(all(feature = "platform-query", target_vendor = "apple"))]
-type DiskTableDirectory = BTreeMap<[u8; 4], (u32, u32)>;
-
-#[cfg(all(feature = "platform-query", target_vendor = "apple"))]
-fn try_coretext_disk_directory(
-    face: &crate::platform::coretext::NativeFace,
-    path: &std::path::Path,
-    stamp: FileStamp,
-    pool: &OpenFilePool,
-    max_open_files: usize,
-    control: &dyn Checkpoint,
-) -> Result<Option<DiskTableDirectory>, Error> {
-    let Some(expected_head) = face.read_table_bounded(b"head", 54, control)? else {
-        return Ok(None);
-    };
-    if expected_head.len() < 12 {
-        return Ok(None);
-    }
-    let Ok(file) = pool.acquire(path, stamp, max_open_files, control, Stage::Load) else {
-        return Ok(None);
-    };
-    let size = file.size();
-    if size < 12 {
-        return Ok(None);
-    }
-    let mut header = [0u8; 12];
-    if file
-        .read_exact_at(0, &mut header, control, Stage::Load)
-        .is_err()
-    {
-        return Ok(None);
-    }
-    let face_count: u32 = if &header[..4] == b"ttcf" {
-        match crate::sfnt::read_ttc_directory_header(&header, size, |pos| {
-            let mut word = [0u8; 4];
-            file.read_exact_at(pos, &mut word, control, Stage::Load)
-                .map(|()| u32::from_be_bytes(word))
-        }) {
-            Ok(info) => info.count.min(512),
-            Err(_) => return Ok(None),
-        }
-    } else if crate::sfnt::is_sfnt_version(&header[..4]) {
-        1
-    } else {
-        return Ok(None);
-    };
-    let mut matched: Option<BTreeMap<[u8; 4], (u32, u32)>> = None;
-    let mut head_buf = alloc_zeroed(expected_head.len())?;
-    for idx in 0..face_count {
-        control.check(Stage::Load)?;
-        let Ok(raw_dir) = crate::materialize::file_directory(
-            |offset, dest| file.read_exact_at(offset, dest, control, Stage::Load),
-            path,
-            size,
-            idx,
-            #[cfg(feature = "system-scan")]
-            None,
-        ) else {
-            continue;
-        };
-        let Some(&(head_off, head_len)) = raw_dir.get(b"head") else {
-            continue;
-        };
-        if head_len != expected_head.len() {
-            continue;
-        }
-        if file
-            .read_exact_at(u64::from(head_off), &mut head_buf, control, Stage::Load)
-            .is_err()
-        {
-            continue;
-        }
-        if head_buf[..8] != expected_head[..8] || head_buf[12..] != expected_head[12..] {
-            continue;
-        }
-        if !face.post_script_name.is_empty()
-            && let Some(&(name_off, name_len)) = raw_dir.get(b"name")
-            && name_len <= 1024 * 1024
-        {
-            let mut name_buf = alloc_zeroed(name_len)?;
-            if file
-                .read_exact_at(u64::from(name_off), &mut name_buf, control, Stage::Load)
-                .is_ok()
-                && !crate::names::has_post_script_name(&name_buf, &face.post_script_name)
-            {
-                continue;
-            }
-        }
-        let mut dir = BTreeMap::new();
-        for (tag, (off, len)) in raw_dir {
-            if let Ok(len_u32) = u32::try_from(len) {
-                dir.insert(tag, (off, len_u32));
-            }
-        }
-        if matched.replace(dir).is_some() {
-            // Ambiguous TTC match; fall back safely to CoreText table access.
-            return Ok(None);
-        }
-    }
-    Ok(matched)
 }
 
 fn resolve_table_len(

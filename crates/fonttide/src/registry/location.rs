@@ -36,6 +36,7 @@ pub(super) struct SnapshotKey {
     identity: SourceIdentity,
     index: u32,
     filter: TableSnapshotFilter,
+    bitmap_strikes: crate::BitmapStrikeFilter,
 }
 
 impl SnapshotKey {
@@ -932,6 +933,7 @@ impl FontRegistry {
                 identity: located.identity(),
                 index: located.index,
                 filter: options.filter.canonical(),
+                bitmap_strikes: options.bitmap_strikes,
             };
             let snapshot = |bytes: Arc<[u8]>, digest| -> Result<FontSnapshot, Error> {
                 let info = located.info.clone();
@@ -954,6 +956,7 @@ impl FontRegistry {
                     digest,
                     info,
                     filter: options.filter.clone(),
+                    bitmap_strikes: options.bitmap_strikes,
                 })
             };
             if cached && let Some(entry) = state.sources.snapshot_cache.get(&key) {
@@ -978,7 +981,7 @@ impl FontRegistry {
             };
             let budget =
                 FontByteBudget::new(ResourceKind::ResidentBytes, used, state.limits.max_bytes);
-            let data = located.build(&key.filter, budget, control)?;
+            let data = located.build(&key.filter, key.bitmap_strikes, budget, control)?;
             validate_output(&data)?;
             let digest = crate::face::digest(&data, control, Stage::Repackage)?;
             let bytes: Arc<[u8]> = data.into();

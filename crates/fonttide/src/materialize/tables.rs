@@ -5,7 +5,7 @@ use super::*;
 use crate::{error::source_changed, io_pool::PooledFile, source::verify_font_file};
 use std::{collections::BTreeMap, path::Path};
 
-type Directory = BTreeMap<[u8; 4], (u32, usize)>;
+pub(crate) type Directory = BTreeMap<[u8; 4], (u32, usize)>;
 
 enum Input<'a> {
     #[cfg(all(feature = "platform-query", windows))]
@@ -185,6 +185,146 @@ pub(crate) fn file_directory(
     Ok(directory)
 }
 
+#[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+pub(crate) fn try_coretext_disk_directory(
+    face: &crate::platform::coretext::NativeFace,
+    path: &Path,
+    stamp: FileStamp,
+    pool: &crate::io_pool::OpenFilePool,
+    max_open_files: usize,
+    control: &dyn Checkpoint,
+) -> Result<Option<(Arc<PooledFile>, Directory)>, Error> {
+    let Some(expected_head) = face.read_table_bounded(b"head", 54, control)? else {
+        return Ok(None);
+    };
+    if expected_head.len() < 12 {
+        return Ok(None);
+    }
+    let Ok(file) = pool.acquire(path, stamp, max_open_files, control, Stage::Load) else {
+        return Ok(None);
+    };
+    let size = file.size();
+    if size < 12 {
+        return Ok(None);
+    }
+    let mut header = [0u8; 12];
+    if file
+        .read_exact_at(0, &mut header, control, Stage::Load)
+        .is_err()
+    {
+        return Ok(None);
+    }
+    let face_count: u32 = if &header[..4] == b"ttcf" {
+        match crate::sfnt::read_ttc_directory_header(&header, size, |pos| {
+            let mut word = [0u8; 4];
+            file.read_exact_at(pos, &mut word, control, Stage::Load)
+                .map(|()| u32::from_be_bytes(word))
+        }) {
+            Ok(info) => info.count.min(512),
+            Err(_) => return Ok(None),
+        }
+    } else if crate::sfnt::is_sfnt_version(&header[..4]) {
+        1
+    } else {
+        return Ok(None);
+    };
+    let mut matched: Option<Directory> = None;
+    let mut head_buf = alloc_zeroed(expected_head.len())?;
+    for idx in 0..face_count {
+        control.check(Stage::Load)?;
+        let Ok(raw_dir) = file_directory(
+            |offset, dest| file.read_exact_at(offset, dest, control, Stage::Load),
+            path,
+            size,
+            idx,
+            #[cfg(feature = "system-scan")]
+            None,
+        ) else {
+            continue;
+        };
+        let Some(&(head_off, head_len)) = raw_dir.get(b"head") else {
+            continue;
+        };
+        if head_len != expected_head.len() {
+            continue;
+        }
+        if file
+            .read_exact_at(u64::from(head_off), &mut head_buf, control, Stage::Load)
+            .is_err()
+        {
+            continue;
+        }
+        if head_buf[..8] != expected_head[..8] || head_buf[12..] != expected_head[12..] {
+            continue;
+        }
+        if !face.post_script_name.is_empty()
+            && let Some(&(name_off, name_len)) = raw_dir.get(b"name")
+            && name_len <= 1024 * 1024
+        {
+            let mut name_buf = alloc_zeroed(name_len)?;
+            if file
+                .read_exact_at(u64::from(name_off), &mut name_buf, control, Stage::Load)
+                .is_ok()
+                && !crate::names::has_post_script_name(&name_buf, &face.post_script_name)
+            {
+                continue;
+            }
+        }
+        if matched.replace(raw_dir).is_some() {
+            // Ambiguous TTC match; fall back safely to CoreText table access.
+            return Ok(None);
+        }
+    }
+    Ok(matched.map(|dir| (file, dir)))
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[allow(clippy::too_many_arguments, dead_code)]
+pub(crate) fn assemble_from_pooled_file(
+    file: Arc<PooledFile>,
+    directory: Directory,
+    path: &Path,
+    filter: &TableSnapshotFilter,
+    bitmap_strikes: BitmapStrikeFilter,
+    budget: FontByteBudget,
+    control: &dyn Checkpoint,
+    #[cfg(feature = "system-scan")] probe: Option<&crate::scan::FaceProbe>,
+) -> Result<Vec<u8>, Error> {
+    validate_ranges(&directory)?;
+    let mut tables = Tables {
+        input: Input::File(file),
+        directory,
+        path,
+        control,
+        #[cfg(feature = "system-scan")]
+        probe,
+    };
+    tables.assemble(filter, bitmap_strikes, budget)
+}
+
+#[allow(dead_code)]
+pub(crate) fn assemble_from_bytes(
+    bytes: &[u8],
+    index: u32,
+    path: &Path,
+    filter: &TableSnapshotFilter,
+    bitmap_strikes: BitmapStrikeFilter,
+    budget: FontByteBudget,
+    control: &dyn Checkpoint,
+) -> Result<Vec<u8>, Error> {
+    let directory = memory_directory(bytes, index)?;
+    validate_ranges(&directory)?;
+    let mut tables = Tables {
+        input: Input::Bytes(bytes),
+        directory,
+        path,
+        control,
+        #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+        probe: None,
+    };
+    tables.assemble(filter, bitmap_strikes, budget)
+}
+
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub(crate) fn check_path(
     path: &Path,
@@ -350,9 +490,27 @@ impl LocatedFace {
                 (Input::File(file), directory)
             }
             #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
-            LocatedSource::CoreText(face, _) => {
+            LocatedSource::CoreText(face, pool) => {
                 self.verify(control)?;
-                (Input::Native(face), Directory::new())
+                // Prefer pooled disk `pread` whenever the Core Text font URL is readable so
+                // table directory, range reads, and strike pruning never call CTFontCopyTable
+                // on huge artwork tables like 183 MiB `sbix`. Fall back to Core Text only on
+                // pathless/sandboxed (PermissionDenied) or ambiguous handles.
+                if let Some(disk_path) = face.path.as_deref()
+                    && let Some(stamp) = self.native_stamp.or_else(|| FileStamp::of(disk_path))
+                    && let Some((file, directory)) = try_coretext_disk_directory(
+                        face,
+                        disk_path,
+                        stamp,
+                        pool,
+                        self.limits.max_open_files,
+                        control,
+                    )?
+                {
+                    (Input::File(file), directory)
+                } else {
+                    (Input::Native(face), Directory::new())
+                }
             }
         };
         validate_ranges(&directory)?;
@@ -622,14 +780,103 @@ impl Tables<'_> {
     pub(super) fn assemble(
         &mut self,
         filter: &TableSnapshotFilter,
+        bitmap_strikes: BitmapStrikeFilter,
         budget: FontByteBudget,
     ) -> Result<Vec<u8>, Error> {
         filter.validate(|tag| self.directory.contains_key(tag))?;
+
+        enum TableSource {
+            RawRange {
+                tag: [u8; 4],
+                offset: u32,
+            },
+            Inline(Vec<u8>),
+            PrunedStream {
+                tag: [u8; 4],
+                table_offset: u32,
+                plan: super::bitmap::PrunedStreamPlan,
+            },
+        }
+
         let directory = self.directory.clone();
-        let entries = directory
+        let mut overrides: BTreeMap<[u8; 4], TableSource> = BTreeMap::new();
+
+        if !bitmap_strikes.is_all() {
+            if filter.retains(b"sbix")
+                && let Some(&(sbix_offset, sbix_len)) = directory.get(b"sbix")
+                && let Ok(sbix_len_u32) = u32::try_from(sbix_len)
+                && let super::bitmap::SbixPlan::Pruned(plan) = super::bitmap::plan_sbix_prune(
+                    sbix_len_u32,
+                    bitmap_strikes,
+                    self.control,
+                    |off, dest| self.read(b"sbix", sbix_offset, off as usize, dest),
+                )?
+            {
+                overrides.insert(
+                    *b"sbix",
+                    TableSource::PrunedStream {
+                        tag: *b"sbix",
+                        table_offset: sbix_offset,
+                        plan,
+                    },
+                );
+            }
+
+            for (loc_tag, data_tag) in [(b"CBLC", b"CBDT"), (b"EBLC", b"EBDT")] {
+                if filter.retains(loc_tag)
+                    && filter.retains(data_tag)
+                    && let Some(&(loc_off, loc_len)) = directory.get(loc_tag)
+                    && let Some(&(data_off, data_len)) = directory.get(data_tag)
+                    && (8..=8 * 1024 * 1024).contains(&loc_len)
+                    && data_len >= 4
+                    && let Ok(data_len_u32) = u32::try_from(data_len)
+                {
+                    let mut loc_bytes = alloc_zeroed(loc_len)?;
+                    self.read(loc_tag, loc_off, 0, &mut loc_bytes)?;
+                    let mut data_hdr = [0u8; 4];
+                    self.read(data_tag, data_off, 0, &mut data_hdr)?;
+                    if let super::bitmap::BitmapPairPlan::Pruned {
+                        loc_bytes: pruned_loc,
+                        data_plan,
+                    } = super::bitmap::plan_eblc_cbdt_prune(
+                        &loc_bytes,
+                        data_hdr,
+                        data_len_u32,
+                        bitmap_strikes,
+                        self.control,
+                    )? {
+                        overrides.insert(*loc_tag, TableSource::Inline(pruned_loc));
+                        overrides.insert(
+                            *data_tag,
+                            TableSource::PrunedStream {
+                                tag: *data_tag,
+                                table_offset: data_off,
+                                plan: data_plan,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+
+        let entries: Vec<(u32, usize, TableSource)> = directory
             .into_iter()
             .filter(|(tag, _)| filter.retains(tag))
-            .map(|(tag, (offset, len))| (u32::from_be_bytes(tag), len, (tag, offset)));
+            .map(|(tag, (offset, len))| {
+                let tag_u32 = u32::from_be_bytes(tag);
+                if let Some(overridden) = overrides.remove(&tag) {
+                    let out_len = match &overridden {
+                        TableSource::Inline(bytes) => bytes.len(),
+                        TableSource::PrunedStream { plan, .. } => plan.total_len,
+                        TableSource::RawRange { .. } => len,
+                    };
+                    (tag_u32, out_len, overridden)
+                } else {
+                    (tag_u32, len, TableSource::RawRange { tag, offset })
+                }
+            })
+            .collect();
+
         #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
         use sha2::{Digest, Sha256};
         #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
@@ -639,23 +886,42 @@ impl Tables<'_> {
             budget,
             self.control,
             self.path,
-            |&(_tag, offset), part, dest| {
-                self.read(&_tag, offset, part, dest)?;
-                #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
-                if let Some((_, len, expected)) = self
-                    .probe
-                    .and_then(|p| p.tables.iter().find(|(tag, ..)| *tag == _tag))
-                    && part < *len
-                {
-                    let take = (*len - part).min(dest.len());
-                    hash.update(&dest[..take]);
-                    if part + take == *len
-                        && ContentDigest::from(hash.finalize_reset()) != *expected
+            |source, part, dest| match source {
+                TableSource::RawRange { tag, offset } => {
+                    self.read(tag, *offset, part, dest)?;
+                    #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+                    if let Some((_, len, expected)) = self
+                        .probe
+                        .and_then(|p| p.tables.iter().find(|(probe_tag, ..)| probe_tag == tag))
+                        && part < *len
                     {
-                        return Err(source_changed(self.path, "scanned table changed"));
+                        let take = (*len - part).min(dest.len());
+                        hash.update(&dest[..take]);
+                        if part + take == *len
+                            && ContentDigest::from(hash.finalize_reset()) != *expected
+                        {
+                            return Err(source_changed(self.path, "scanned table changed"));
+                        }
                     }
+                    Ok(())
                 }
-                Ok(())
+                TableSource::Inline(bytes) => {
+                    let end = part
+                        .checked_add(dest.len())
+                        .ok_or_else(|| invalid("inline table range overflow"))?;
+                    let slice = bytes
+                        .get(part..end)
+                        .ok_or_else(|| invalid("inline table range out of bounds"))?;
+                    dest.copy_from_slice(slice);
+                    Ok(())
+                }
+                TableSource::PrunedStream {
+                    tag,
+                    table_offset,
+                    plan,
+                } => plan.read_chunk(part, dest, |src_off, dst| {
+                    self.read(tag, *table_offset, src_off as usize, dst)
+                }),
             },
         )
     }

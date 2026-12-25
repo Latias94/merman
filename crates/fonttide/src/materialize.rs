@@ -10,11 +10,88 @@ use crate::{
 };
 use std::sync::{Arc, OnceLock};
 
+pub(crate) mod bitmap;
 mod tables;
+#[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+pub(crate) use tables::assemble_from_pooled_file;
 #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
 pub(crate) use tables::check_path;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub(crate) use tables::file_directory;
+#[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+pub(crate) use tables::try_coretext_disk_directory;
+
+/// Policy controlling which bitmap strikes (`sbix`, `CBLC`/`CBDT`, `EBLC`/`EBDT`) are retained
+/// when assembling a standalone SFNT snapshot.
+///
+/// Pruning happens via positional disk I/O (`pread`/`seek_read`) **before** charging the resident
+/// byte budget, reducing multi-strike emoji fonts such as 183 MiB `Apple Color Emoji.ttc` to a
+/// standard ~8–20 MiB single-strike SFNT with zero custom rasterizer glue.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum BitmapStrikeFilter {
+    /// Keep every bitmap strike unchanged.
+    #[default]
+    All,
+    /// Keep the single best strike: the smallest strike with `ppem >= target_ppem`, or if all
+    /// strikes are smaller than `target_ppem`, the largest available strike.
+    ///
+    /// Never produces an empty 0-strike bitmap table when the source has at least one strike.
+    NearestSingle { target_ppem: u16 },
+    /// Keep every strike with `ppem <= max_ppem`, falling back to the smallest available strike
+    /// if every strike exceeds `max_ppem`.
+    ///
+    /// Never produces an empty 0-strike bitmap table when the source has at least one strike.
+    MaxPpem { max_ppem: u16 },
+}
+
+impl BitmapStrikeFilter {
+    pub const fn is_all(self) -> bool {
+        matches!(self, Self::All)
+    }
+
+    /// Selects the kept strike indices (in original table order) from a slice of per-strike ppems.
+    pub(crate) fn select_indices(self, ppems: &[u16]) -> Vec<usize> {
+        if ppems.is_empty() {
+            return Vec::new();
+        }
+        match self {
+            Self::All => (0..ppems.len()).collect(),
+            Self::NearestSingle { target_ppem } => {
+                let ge = ppems
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, &ppem)| ppem >= target_ppem)
+                    .min_by_key(|&(idx, &ppem)| (ppem, idx));
+                let chosen = ge.or_else(|| {
+                    ppems
+                        .iter()
+                        .enumerate()
+                        .max_by(|&(idx_a, &ppem_a), &(idx_b, &ppem_b)| {
+                            ppem_a.cmp(&ppem_b).then_with(|| idx_b.cmp(&idx_a))
+                        })
+                });
+                chosen.map(|(idx, _)| vec![idx]).unwrap_or_default()
+            }
+            Self::MaxPpem { max_ppem } => {
+                let kept: Vec<usize> = ppems
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, &ppem)| (ppem <= max_ppem).then_some(idx))
+                    .collect();
+                if !kept.is_empty() {
+                    return kept;
+                }
+                let smallest = ppems
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|&(idx, &ppem)| (ppem, idx))
+                    .map(|(idx, _)| idx);
+                smallest.into_iter().collect()
+            }
+        }
+    }
+}
 
 /// An entry in a located face's OpenType SFNT table directory.
 #[non_exhaustive]
@@ -175,6 +252,8 @@ pub struct MaterializeOptions {
     pub mode: MaterializeMode,
     /// Tables to include in the standalone SFNT.
     pub filter: TableSnapshotFilter,
+    /// Bitmap strike pruning policy for `sbix`, `CBLC`/`CBDT`, and `EBLC`/`EBDT`.
+    pub bitmap_strikes: BitmapStrikeFilter,
 }
 
 impl Default for MaterializeOptions {
@@ -189,6 +268,7 @@ impl MaterializeOptions {
         Self {
             mode: MaterializeMode::Cached,
             filter: TableSnapshotFilter::All,
+            bitmap_strikes: BitmapStrikeFilter::All,
         }
     }
     /// Return a full face owned by the caller.
@@ -223,6 +303,24 @@ impl MaterializeOptions {
         self.filter = filter;
         self
     }
+    /// Change the bitmap strike pruning policy (`sbix`, `CBLC`/`CBDT`, `EBLC`/`EBDT`).
+    pub fn with_bitmap_strike_filter(mut self, bitmap_strikes: BitmapStrikeFilter) -> Self {
+        self.bitmap_strikes = bitmap_strikes;
+        self
+    }
+    /// Shorthand for `.with_bitmap_strike_filter(BitmapStrikeFilter::NearestSingle { target_ppem })`.
+    pub fn with_target_bitmap_ppem(self, target_ppem: u16) -> Self {
+        self.with_bitmap_strike_filter(BitmapStrikeFilter::NearestSingle { target_ppem })
+    }
+    /// Shorthand for `.with_bitmap_strike_filter(BitmapStrikeFilter::MaxPpem { max_ppem })`.
+    pub fn with_max_bitmap_ppem(self, max_ppem: u16) -> Self {
+        self.with_bitmap_strike_filter(BitmapStrikeFilter::MaxPpem { max_ppem })
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_default_full(&self) -> bool {
+        self.filter == TableSnapshotFilter::All && self.bitmap_strikes.is_all()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -240,6 +338,7 @@ pub struct FontSnapshot {
     pub(crate) digest: ContentDigest,
     pub(crate) info: FaceInfo,
     pub(crate) filter: TableSnapshotFilter,
+    pub(crate) bitmap_strikes: BitmapStrikeFilter,
 }
 
 impl AsRef<[u8]> for FontSnapshot {
@@ -280,6 +379,10 @@ impl FontSnapshot {
     /// Requested table policy.
     pub fn filter(&self) -> &TableSnapshotFilter {
         &self.filter
+    }
+    /// Requested bitmap strike pruning policy.
+    pub const fn bitmap_strikes(&self) -> BitmapStrikeFilter {
+        self.bitmap_strikes
     }
     /// Standalone snapshots always have index zero.
     pub const fn face_index(&self) -> u32 {
@@ -1013,15 +1116,23 @@ impl LocatedFace {
     pub(crate) fn build(
         &self,
         filter: &TableSnapshotFilter,
+        bitmap_strikes: BitmapStrikeFilter,
         budget: FontByteBudget,
         control: &dyn Checkpoint,
     ) -> Result<Vec<u8>, Error> {
         #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
-        if let LocatedSource::CoreText(face, _) = self.backing.as_ref() {
-            return face.snapshot_filtered(filter, budget, control);
+        if let LocatedSource::CoreText(face, pool) = self.backing.as_ref() {
+            self.verify(control)?;
+            return face.snapshot_with_options(
+                filter,
+                bitmap_strikes,
+                Some((pool.as_ref(), self.limits.max_open_files, self.native_stamp)),
+                budget,
+                control,
+            );
         }
         self.with_tables(control, |tables| {
-            let bytes = tables.assemble(filter, budget)?;
+            let bytes = tables.assemble(filter, bitmap_strikes, budget)?;
             #[cfg(all(
                 feature = "platform-query",
                 any(

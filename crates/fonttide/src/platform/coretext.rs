@@ -55,8 +55,6 @@ const REQUIRED_TABLES: [u32; 5] = [
 const LOCAL_FONT_OPTIONS: CTFontOptions =
     CTFontOptions::PreventAutoActivation.union(CTFontOptions::PreventAutoDownload);
 
-type FontTables = Vec<(u32, CFRetained<CFData>)>;
-
 /// An immutable selection created exclusively through Core Text.
 ///
 /// Keep the handle private: neither a raw CTFont nor its toll-free NSFont bridge may
@@ -558,13 +556,66 @@ impl NativeFace {
         })
     }
 
-    pub(crate) fn snapshot_filtered(
+    /// Rebuilds this face at index zero under `filter` and `bitmap_strikes`.
+    ///
+    /// Whenever `self.path` is readable on disk and matches this face's `head` + PostScript
+    /// identity, streams kept tables (and pruned bitmap strikes) straight from disk via
+    /// [`crate::io_pool::OpenFilePool`] `pread` without ever invoking `CTFontCopyTable` on
+    /// multi-megabyte tables such as `sbix`. Falls back cleanly to `CTFontCopyTable` (still
+    /// applying `filter` and `bitmap_strikes`) on pathless or sandboxed (`PermissionDenied`)
+    /// handles.
+    pub(crate) fn snapshot_with_options(
         &self,
         filter: &crate::TableSnapshotFilter,
+        bitmap_strikes: crate::BitmapStrikeFilter,
+        disk_pool: Option<(
+            &crate::io_pool::OpenFilePool,
+            usize,
+            Option<crate::source::FileStamp>,
+        )>,
         budget: FontByteBudget,
         control: &dyn Checkpoint,
     ) -> Result<Vec<u8>, Error> {
         let path = self.diagnostic_path();
+        if let Some(disk_path) = self.path.as_deref() {
+            let transient_pool;
+            let (pool, max_open_files, expected_stamp) = match disk_pool {
+                Some((pool, max_open, stamp)) => (pool, max_open, stamp),
+                None => {
+                    transient_pool = crate::io_pool::OpenFilePool::new();
+                    (&transient_pool, 0usize, None)
+                }
+            };
+            if let Some(stamp) = expected_stamp.or_else(|| crate::source::FileStamp::of(disk_path))
+                && let Some((file, directory)) = crate::materialize::try_coretext_disk_directory(
+                    self,
+                    disk_path,
+                    stamp,
+                    pool,
+                    max_open_files,
+                    control,
+                )?
+            {
+                let assembled = crate::materialize::assemble_from_pooled_file(
+                    file.clone(),
+                    directory,
+                    disk_path,
+                    filter,
+                    bitmap_strikes,
+                    budget,
+                    control,
+                    #[cfg(feature = "system-scan")]
+                    None,
+                )?;
+                if !file.verify_open_stamp() {
+                    pool.evict_entry(disk_path, stamp);
+                    return Err(source_changed(disk_path, "font changed while reading"));
+                }
+                return Ok(assembled);
+            }
+        }
+
+        // Sandboxed (PermissionDenied) or pathless Core Text handle fallback.
         let mut tags = table_tags(&self.font, Some(control), Stage::Repackage)?
             .ok_or_else(|| source_error(path, "Core Text exposed no tables"))?;
         tags.sort_unstable();
@@ -577,35 +628,150 @@ impl NativeFace {
         filter.validate(|tag| tags.binary_search(&u32::from_be_bytes(*tag)).is_ok())?;
         tags.retain(|tag| filter.retains(&tag.to_be_bytes()));
         let count = snapshot_table_count(&tags)?;
-        let mut size = sfnt::HEADER_LEN + count * sfnt::TABLE_RECORD_LEN;
-        budget.check(size as u64)?;
-        check_disk_snapshot_budget(&self.font, self.path.as_deref(), &tags, budget, control)?;
+        let header_and_dir = sfnt::HEADER_LEN + count * sfnt::TABLE_RECORD_LEN;
+        budget.check(header_and_dir as u64)?;
+        if bitmap_strikes.is_all() {
+            check_disk_snapshot_budget(&self.font, self.path.as_deref(), &tags, budget, control)?;
+        }
         tags.sort_unstable_by_key(|&tag| (is_large_artwork_or_outline_table(tag), tag));
-        let mut tables = Vec::with_capacity(count);
+        enum HeldTable {
+            Cf(CFRetained<CFData>),
+            Owned(Vec<u8>),
+        }
+        impl HeldTable {
+            fn bytes(&self) -> &[u8] {
+                match self {
+                    Self::Cf(data) => table_bytes(data),
+                    Self::Owned(bytes) => bytes.as_slice(),
+                }
+            }
+        }
+        let mut held: Vec<(u32, HeldTable)> = Vec::with_capacity(count);
+        let mut size = header_and_dir;
+        let has_tag = |t: &[u8; 4]| tags.contains(&u32::from_be_bytes(*t));
+        let mut handled_pairs: HashSet<u32> = HashSet::new();
+
+        if !bitmap_strikes.is_all() {
+            for (loc_tag, data_tag) in [(b"CBLC", b"CBDT"), (b"EBLC", b"EBDT")] {
+                if has_tag(loc_tag) && has_tag(data_tag) {
+                    let loc_u32 = u32::from_be_bytes(*loc_tag);
+                    let data_u32 = u32::from_be_bytes(*data_tag);
+                    let loc_cf = read_table(&self.font, loc_u32, Some(control), Stage::Repackage)?
+                        .ok_or_else(|| source_error(path, "missing advertised Core Text table"))?;
+                    let data_cf =
+                        read_table(&self.font, data_u32, Some(control), Stage::Repackage)?
+                            .ok_or_else(|| {
+                                source_error(path, "missing advertised Core Text table")
+                            })?;
+                    let data_slice = table_bytes(&data_cf);
+                    if data_slice.len() >= 4
+                        && let Ok(data_len_u32) = u32::try_from(data_slice.len())
+                        && let crate::materialize::bitmap::BitmapPairPlan::Pruned {
+                            loc_bytes,
+                            data_plan,
+                        } = crate::materialize::bitmap::plan_eblc_cbdt_prune(
+                            table_bytes(&loc_cf),
+                            [data_slice[0], data_slice[1], data_slice[2], data_slice[3]],
+                            data_len_u32,
+                            bitmap_strikes,
+                            control,
+                        )?
+                    {
+                        let pruned_data = data_plan.materialize_from_slice(data_slice, control)?;
+                        for (t, bytes) in [(loc_u32, loc_bytes), (data_u32, pruned_data)] {
+                            size = bytes
+                                .len()
+                                .checked_add(3)
+                                .and_then(|len| size.checked_add(len & !3))
+                                .ok_or_else(|| {
+                                    source_error(path, "Core Text table size overflow")
+                                })?;
+                            budget.check(size as u64)?;
+                            held.push((t, HeldTable::Owned(bytes)));
+                        }
+                        handled_pairs.insert(loc_u32);
+                        handled_pairs.insert(data_u32);
+                    }
+                }
+            }
+        }
+
         for tag in tags {
+            if handled_pairs.contains(&tag) {
+                continue;
+            }
             let data = read_table(&self.font, tag, Some(control), Stage::Repackage)?
                 .ok_or_else(|| source_error(path, "missing advertised Core Text table"))?;
-            size = data
+            let entry = if !bitmap_strikes.is_all() && tag == u32::from_be_bytes(*b"sbix") {
+                let slice = table_bytes(&data);
+                if let Ok(len_u32) = u32::try_from(slice.len())
+                    && let crate::materialize::bitmap::SbixPlan::Pruned(plan) =
+                        crate::materialize::bitmap::plan_sbix_prune(
+                            len_u32,
+                            bitmap_strikes,
+                            control,
+                            |off, dest| {
+                                let start = off as usize;
+                                let end = start
+                                    .checked_add(dest.len())
+                                    .ok_or_else(|| source_error(path, "sbix slice overflow"))?;
+                                let src = slice.get(start..end).ok_or_else(|| {
+                                    source_error(path, "sbix slice outside Core Text table")
+                                })?;
+                                dest.copy_from_slice(src);
+                                Ok(())
+                            },
+                        )?
+                {
+                    HeldTable::Owned(plan.materialize_from_slice(slice, control)?)
+                } else {
+                    HeldTable::Cf(data)
+                }
+            } else {
+                HeldTable::Cf(data)
+            };
+            size = entry
+                .bytes()
                 .len()
                 .checked_add(3)
                 .and_then(|len| size.checked_add(len & !3))
                 .ok_or_else(|| source_error(path, "Core Text table size overflow"))?;
             budget.check(size as u64)?;
-            tables.push((tag, data));
+            held.push((tag, entry));
         }
         sfnt::from_tables(
-            tables.iter().map(|(tag, data)| (*tag, table_bytes(data))),
+            held.iter().map(|(tag, data)| (*tag, data.bytes())),
             budget,
             control,
             path,
         )
     }
 
-    /// Returns the largest outline table available in the retained face.
+    /// Returns the largest outline table available in the retained face, preferring the disk
+    /// SFNT directory when readable to avoid copying large `glyf`/`CFF ` tables via Core Text.
     pub(crate) fn largest_outline(
         &self,
         control: &dyn Checkpoint,
     ) -> Result<Option<(crate::sfnt::Tag, usize)>, Error> {
+        if let Some(disk_path) = self.path.as_deref()
+            && let Some(stamp) = crate::source::FileStamp::of(disk_path)
+        {
+            let pool = crate::io_pool::OpenFilePool::new();
+            if let Some((_file, directory)) = crate::materialize::try_coretext_disk_directory(
+                self, disk_path, stamp, &pool, 0, control,
+            )? {
+                let mut largest = None;
+                for tag in [b"glyf", b"CFF ", b"CFF2"] {
+                    if let Some(&(_, length)) = directory.get(tag)
+                        && length > 0
+                        && largest.is_none_or(|(_, previous)| length > previous)
+                    {
+                        largest = Some((crate::sfnt::Tag::new(tag), length));
+                    }
+                }
+                return Ok(largest);
+            }
+        }
         let mut largest = None;
         for tag in [b"glyf", b"CFF ", b"CFF2"].map(crate::sfnt::Tag::new) {
             if let Some(table) = read_table(
@@ -623,19 +789,18 @@ impl NativeFace {
         Ok(largest)
     }
 
-    /// Repackages this selection at index zero without opening its source file.
+    /// Repackages this selection at index zero, preferring pooled disk `pread` when readable.
     pub(crate) fn snapshot(
         &self,
         budget: FontByteBudget,
         control: &dyn Checkpoint,
     ) -> Result<Vec<u8>, Error> {
-        let path = self.diagnostic_path();
-        let tables = collect_tables(&self.font, self.path.as_deref(), path, budget, control)?;
-        sfnt::from_tables(
-            tables.iter().map(|(tag, data)| (*tag, table_bytes(data))),
+        self.snapshot_with_options(
+            &crate::TableSnapshotFilter::All,
+            crate::BitmapStrikeFilter::All,
+            None,
             budget,
             control,
-            path,
         )
     }
 
@@ -1040,46 +1205,6 @@ fn check_disk_snapshot_budget(
         budget.check(projected as u64)?;
     }
     Ok(())
-}
-
-/// Bounds retained table payloads before serialization.
-fn collect_tables(
-    font: &CTFont,
-    disk_path: Option<&Path>,
-    path: &Path,
-    budget: FontByteBudget,
-    control: &dyn Checkpoint,
-) -> Result<FontTables, Error> {
-    let stage = Stage::Repackage;
-    let control = Some(control);
-    checkpoint(control, stage)?;
-    budget.check(sfnt::HEADER_LEN as u64)?;
-    let tags = table_tags(font, control, stage)?
-        .ok_or_else(|| source_error(path, "selected Core Text face exposes no tables"))?;
-    if tags.contains(&HVGL) {
-        return Err(source_error(path, "selected Core Text face exposes hvgl"));
-    }
-    let count = snapshot_table_count(&tags)?;
-    let mut total = sfnt::HEADER_LEN + count * sfnt::TABLE_RECORD_LEN;
-    budget.check(total as u64)?;
-    let mut retained: Vec<u32> = tags.into_iter().filter(|&tag| tag != DSIG).collect();
-    if let Some(ctrl) = control {
-        check_disk_snapshot_budget(font, disk_path, &retained, budget, ctrl)?;
-    }
-    retained.sort_unstable_by_key(|&tag| (is_large_artwork_or_outline_table(tag), tag));
-    let mut tables = Vec::with_capacity(count);
-    for tag in retained {
-        let table = read_table(font, tag, control, stage)?
-            .ok_or_else(|| source_error(path, "Core Text omitted an advertised font table"))?;
-        let aligned = table.len().checked_add(3).map(|length| length & !3);
-        total = aligned
-            .and_then(|length| total.checked_add(length))
-            .ok_or_else(|| source_error(path, "selected font table sizes overflow"))?;
-        budget.check(total as u64)?;
-        tables.push((tag, table));
-    }
-    checkpoint(control, stage)?;
-    Ok(tables)
 }
 
 fn checkpoint(control: Option<&dyn Checkpoint>, stage: Stage) -> Result<(), Error> {
