@@ -221,6 +221,356 @@ fn binary_all_primitives() {
 }
 
 #[test]
+fn encode_paint_scene_binary_is_byte_identical_to_draw_list_roundtrip() {
+    let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+    for expand_markers in [false, true] {
+        let options = draw_list::DrawListOptions { expand_markers };
+        with_sequence_paint(|scene| {
+            let reference = if expand_markers {
+                DrawList::from_paint_scene_with_options(
+                    "sequence",
+                    scene,
+                    SceneEdgeLayers::default(),
+                    &draw_list::DrawListOptions {
+                        expand_markers: false,
+                    },
+                    &meter,
+                )
+                .unwrap()
+                .into_expanded_markers_for_binary(&meter)
+                .unwrap()
+                .to_binary_bounded(&meter)
+                .unwrap()
+            } else {
+                DrawList::from_paint_scene_with_options(
+                    "sequence",
+                    scene,
+                    SceneEdgeLayers::default(),
+                    &options,
+                    &meter,
+                )
+                .unwrap()
+                .to_binary_bounded(&meter)
+                .unwrap()
+            };
+            let direct = DrawList::encode_paint_scene_binary(
+                "sequence",
+                scene,
+                SceneEdgeLayers::default(),
+                &options,
+                &meter,
+            )
+            .unwrap();
+            assert_eq!(
+                direct, reference,
+                "sequence expand_markers={expand_markers}"
+            );
+        });
+        for separate_markers in [false, true] {
+            with_compound_marker_scene(separate_markers, |scene, layers| {
+                let reference = if expand_markers {
+                    DrawList::from_paint_scene_with_options(
+                        "flowchart",
+                        scene,
+                        layers,
+                        &draw_list::DrawListOptions {
+                            expand_markers: false,
+                        },
+                        &meter,
+                    )
+                    .unwrap()
+                    .into_expanded_markers_for_binary(&meter)
+                    .unwrap()
+                    .to_binary_bounded(&meter)
+                    .unwrap()
+                } else {
+                    DrawList::from_paint_scene_with_options(
+                        "flowchart",
+                        scene,
+                        layers,
+                        &options,
+                        &meter,
+                    )
+                    .unwrap()
+                    .to_binary_bounded(&meter)
+                    .unwrap()
+                };
+                let direct = DrawList::encode_paint_scene_binary(
+                    "flowchart",
+                    scene,
+                    layers,
+                    &options,
+                    &meter,
+                )
+                .unwrap();
+                assert_eq!(
+                    direct, reference,
+                    "compound separate_markers={separate_markers} expand_markers={expand_markers}"
+                );
+            });
+        }
+    }
+
+    // Synthetic scene covering every SceneItem variant, dirty text normalization, and repeated styles.
+    let fill = SceneColor {
+        red: 12.0,
+        green: 34.0,
+        blue: 56.0,
+        alpha: 0.75,
+    };
+    let stroke = SceneStroke {
+        color: SceneColor {
+            red: 200.0,
+            green: 100.0,
+            blue: 50.0,
+            alpha: 1.0,
+        },
+        width: 1.5,
+        dash: Some([4.0, 2.0]),
+        line_cap: SceneLineCap::Round,
+        line_join: SceneLineJoin::Bevel,
+    };
+    let paint = ScenePaint {
+        fill: Some(fill),
+        stroke: Some(stroke),
+    };
+    let families = [
+        SceneFontFamily::Named("Trebuchet MS"),
+        SceneFontFamily::Generic(GenericFontFamily::SansSerif),
+    ];
+    let text_style = SceneTextStyle {
+        families: &families,
+        size: 16.0,
+        weight: Some(600),
+        style: FontStyle::Italic,
+        fill,
+    };
+    let bounds = SceneBox {
+        x: 1.0,
+        y: 2.0,
+        width: 40.0,
+        height: 20.0,
+    };
+    let clip_box = SceneBox {
+        x: 0.0,
+        y: 0.0,
+        width: 100.0,
+        height: 100.0,
+    };
+    let commands = [
+        ScenePathCommand::MoveTo([0.0, 0.0]),
+        ScenePathCommand::LineTo([10.5, 0.0]),
+        ScenePathCommand::QuadTo {
+            control: [15.0, 5.0],
+            end: [20.0, 10.0],
+        },
+        ScenePathCommand::CubicTo {
+            control1: [21.0, 11.0],
+            control2: [22.0, 12.0],
+            end: [23.0, 13.0],
+        },
+        ScenePathCommand::ArcTo {
+            radii: [5.0, 3.0],
+            x_axis_rotation_deg: -15.5,
+            large_arc: true,
+            clockwise: false,
+            end: [30.0, 20.0],
+        },
+        ScenePathCommand::Close,
+    ];
+    let marker_cmds = [
+        ScenePathCommand::MoveTo([0.0, 0.0]),
+        ScenePathCommand::LineTo([10.0, 5.0]),
+        ScenePathCommand::Close,
+    ];
+    let marker = SceneMarker {
+        view_box: Some(bounds),
+        reference: [5.0, 5.0],
+        width: 10.0,
+        height: 10.0,
+        units: SceneMarkerUnits::UserSpaceOnUse,
+        orient: SceneMarkerOrient::Angle(-45.25),
+        round_stroke: true,
+        commands: &marker_cmds,
+        paint,
+        extra_parts: &[],
+        overflow_visible: Some(true),
+    };
+    let markers = [marker, marker];
+    let poly_pts = [[0.0, 0.0], [10.0, 0.0], [5.0, 10.0]];
+    let runs = [
+        SceneTextRun {
+            text: "Line 1\r\n\0\u{fffe}OK",
+            position: [5.0, 10.0],
+            dy: 0.0,
+        },
+        SceneTextRun {
+            text: "Line 2",
+            position: [5.0, 24.0],
+            dy: 1.5,
+        },
+    ];
+    let items = [
+        SceneItem::Rect(SceneRect {
+            bounds,
+            radius: 4.0,
+            paint,
+        }),
+        SceneItem::Circle(SceneCircle {
+            center: [10.0, 10.0],
+            radius: 5.0,
+            paint,
+        }),
+        SceneItem::Ellipse(SceneEllipse {
+            center: [20.0, 20.0],
+            radii: [6.0, 4.0],
+            paint,
+        }),
+        SceneItem::Polygon(ScenePolygon {
+            points: &poly_pts,
+            offset: [1.5, -2.5],
+            paint,
+        }),
+        SceneItem::Path(ScenePath {
+            commands: &commands,
+            paint,
+            start_marker: Some(SceneMarkerRef(0)),
+            end_marker: Some(SceneMarkerRef(1)),
+        }),
+        SceneItem::Text(SceneText {
+            text: "Node A",
+            position: [12.0, 14.0],
+            dy: 0.0,
+            anchor: SceneTextAnchor::Middle,
+            baseline: SceneTextBaseline::Central,
+            style: text_style,
+            reserved_bounds: Some(bounds),
+        }),
+        SceneItem::Text(SceneText {
+            text: "Node B\r\n\u{ffff}!",
+            position: [12.0, 34.0],
+            dy: 0.5,
+            anchor: SceneTextAnchor::Middle,
+            baseline: SceneTextBaseline::Central,
+            style: text_style,
+            reserved_bounds: None,
+        }),
+        SceneItem::TextWithFontStack {
+            text: SceneText {
+                text: "Custom stack",
+                position: [12.0, 54.0],
+                dy: 0.0,
+                anchor: SceneTextAnchor::Start,
+                baseline: SceneTextBaseline::Alphabetic,
+                style: text_style,
+                reserved_bounds: None,
+            },
+            font_family: "'Fira Code', monospace",
+        },
+        SceneItem::TextRuns(SceneTextRuns {
+            runs: &runs,
+            anchor: SceneTextAnchor::End,
+            baseline: SceneTextBaseline::Middle,
+            style: text_style,
+            text_length: Some(42.5),
+            reserved_bounds: Some(bounds),
+        }),
+    ];
+    let viewport_items = [
+        SceneItem::ViewportRect {
+            rect: SceneRect {
+                bounds,
+                radius: 0.0,
+                paint,
+            },
+            clip: clip_box,
+        },
+        SceneItem::ViewportPath {
+            path: ScenePath {
+                commands: &commands,
+                paint,
+                start_marker: None,
+                end_marker: None,
+            },
+            clip: clip_box,
+        },
+    ];
+    let interaction = SceneInteraction {
+        owner_id: "node-1",
+        href: Some("https://example.org"),
+        target: Some("_blank"),
+        tooltip: Some("Tooltip"),
+    };
+    let effects = SceneGroupEffects {
+        transform: Some(SceneGroupTransform {
+            columns: [[1.0, 0.0], [0.0, 1.0]],
+            translation: [5.0, -5.0],
+        }),
+        opacity: Some(0.9),
+        clip: None,
+    };
+    let groups = [
+        SceneGroup {
+            id: None,
+            role: SceneRole::Node,
+            effects: Some(&effects),
+            interaction: Some(&interaction),
+            items: &items,
+        },
+        SceneGroup {
+            id: None,
+            role: SceneRole::Node,
+            effects: None,
+            interaction: None,
+            items: &viewport_items,
+        },
+        SceneGroup {
+            id: None,
+            role: SceneRole::Annotation,
+            effects: None,
+            interaction: None,
+            items: &[],
+        },
+    ];
+    let full_scene = PaintScene {
+        viewport: SceneViewport {
+            view_box: clip_box,
+            width: 100.0,
+            height: 100.0,
+            canvas: Some(fill),
+        },
+        metadata: SceneMetadata {
+            title: Some("Title\r\n\0Line"),
+            description: Some("Desc"),
+        },
+        markers: &markers,
+        groups: &groups,
+    };
+    let options = draw_list::DrawListOptions {
+        expand_markers: false,
+    };
+    let reference = DrawList::from_paint_scene_with_options(
+        "synthetic",
+        &full_scene,
+        SceneEdgeLayers::default(),
+        &options,
+        &meter,
+    )
+    .unwrap()
+    .to_binary_bounded(&meter)
+    .unwrap();
+    let direct = DrawList::encode_paint_scene_binary(
+        "synthetic",
+        &full_scene,
+        SceneEdgeLayers::default(),
+        &options,
+        &meter,
+    )
+    .unwrap();
+    assert_eq!(direct, reference);
+}
+
+#[test]
 fn binary_exact_ceiling_and_cancellation() {
     let draw = binary_fixture();
     let bytes = draw.to_binary().unwrap();

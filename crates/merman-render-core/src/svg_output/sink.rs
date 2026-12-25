@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use crate::resources::{OperationWorkMeter, SvgByteBudget};
 
-const MAX_HINTED_SVG_CAPACITY: usize = 32 * 1024;
+const MAX_HINTED_SVG_CAPACITY: usize = 1024 * 1024;
 const XML_TEXT_CHUNK_BYTES: usize = 2_048;
 
 /// Source-owned text that can be appended as one unchanged XML character-data chunk.
@@ -561,10 +561,12 @@ impl<'a> BoundedSvgOutput<'a> {
         };
         // Skip intermediate geometric allocations without changing the append's byte credit.
         // An admitted growth has a positive capacity, so every iteration advances to the limit.
+        let cap = limit.min(MAX_HINTED_SVG_CAPACITY);
+        let target = hinted_end.min(cap);
         let mut preferred = admitted_capacity;
-        while preferred < hinted_end.min(limit) {
-            let next = preferred.saturating_mul(2).min(limit);
-            if next > MAX_HINTED_SVG_CAPACITY {
+        while preferred < target {
+            let next = preferred.saturating_mul(2).min(cap);
+            if next <= preferred {
                 break;
             }
             preferred = next;
@@ -664,11 +666,12 @@ impl SvgOutput for BoundedSvgOutput<'_> {
 
     #[inline]
     fn hint_additional_capacity(&mut self, additional: usize) {
-        self.hinted_end = self
-            .out
-            .len()
-            .saturating_add(additional)
-            .min(MAX_HINTED_SVG_CAPACITY);
+        self.hinted_end = self.hinted_end.max(
+            self.out
+                .len()
+                .saturating_add(additional)
+                .min(MAX_HINTED_SVG_CAPACITY),
+        );
     }
 
     #[inline]

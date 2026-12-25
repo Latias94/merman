@@ -166,6 +166,10 @@ pub fn render_parity(
                 &mut bbox_max_x,
                 &mut bbox_max_y,
             );
+            let estimated_svg_bytes = 12_288usize
+                .saturating_add(model.nodes.len().saturating_mul(900))
+                .saturating_add(model.edges.len().saturating_mul(800))
+                .saturating_add(model.subgraphs.len().saturating_mul(512));
             let document = prepare_flowchart_svg_document(FlowchartSvgDocumentRequest {
                 root_viewport: services.root_viewport.clone(),
                 document_scope,
@@ -183,7 +187,8 @@ pub fn render_parity(
                 diagram_title: diagram_title.as_deref(),
                 title_anchor_x,
                 title_top_margin,
-            });
+            })
+            .with_capacity_hint(estimated_svg_bytes);
             let title = diagram_title
                 .as_deref()
                 .filter(|_| uses_measured_title(ctx))

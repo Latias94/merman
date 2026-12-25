@@ -13,6 +13,8 @@ mod expand_markers;
 
 #[cfg(all(feature = "draw-list-binary", any(test, feature = "draw-list-decode")))]
 pub use binary::decode_draw_list_binary;
+#[cfg(feature = "draw-list-binary")]
+pub use binary::encode_paint_scene_binary;
 
 pub use super::{SceneLineCap as DrawLineCap, SceneLineJoin as DrawLineJoin};
 
@@ -675,8 +677,8 @@ impl DrawList {
         };
         let viewport = scene.viewport;
         let mut paths = (!layers.paths.is_empty()).then(|| layers.paths.iter().copied());
-        let mut groups = Vec::new();
-        let mut edge_paths = Vec::new();
+        let mut groups = Vec::with_capacity(scene.groups.len());
+        let mut edge_paths = Vec::with_capacity(layers.paths.len());
         for_each_paint_group(scene, |group| {
             meter.charge_emit_work(1)?;
             let effects = group.effects.copied().map(effects).transpose()?;
@@ -687,7 +689,7 @@ impl DrawList {
                 .interaction
                 .map(|interaction| interaction.owner_id)
                 .or_else(|| group.id.map(SvgId::semantic_str));
-            let mut items = Vec::new();
+            let mut items = Vec::with_capacity(group.items.len());
             for item in group.items {
                 items.push(project.item(*item)?);
                 if matches!(group.role, SceneRole::Edge)
@@ -1178,6 +1180,18 @@ impl Projection<'_> {
 
     fn text(&self, value: &str) -> Result<String> {
         self.meter.charge_emit_work(value.len().div_ceil(64))?;
+        if value.is_empty() {
+            return Ok(String::new());
+        }
+        if value.len() <= 1024
+            && value
+                .as_bytes()
+                .iter()
+                .all(|&b| (b >= 0x20 || b == b'\t' || b == b'\n') && b != 0xef)
+        {
+            self.meter.checkpoint(OperationPhase::Emit)?;
+            return Ok(value.to_owned());
+        }
         let mut text = String::with_capacity(value.len());
         let mut chars = value.chars().peekable();
         let mut index = 0usize;
@@ -1253,53 +1267,51 @@ impl Projection<'_> {
             Some(ScenePathCommand::MoveTo(_))
         ))?;
         self.meter.charge_emit_work(commands.len())?;
-        commands
-            .iter()
-            .enumerate()
-            .map(|(index, command)| {
-                if index.is_multiple_of(64) {
-                    self.meter.checkpoint(OperationPhase::Emit)?;
-                }
-                Ok(match *command {
-                    ScenePathCommand::MoveTo(end) => DrawPathCommand::MoveTo {
-                        end: coordinates(end)?,
-                    },
-                    ScenePathCommand::LineTo(end) => DrawPathCommand::LineTo {
-                        end: coordinates(end)?,
-                    },
-                    ScenePathCommand::QuadTo { control, end } => DrawPathCommand::QuadTo {
-                        control: coordinates(control)?,
-                        end: coordinates(end)?,
-                    },
-                    ScenePathCommand::CubicTo {
-                        control1,
-                        control2,
-                        end,
-                    } => DrawPathCommand::CubicTo {
-                        control1: coordinates(control1)?,
-                        control2: coordinates(control2)?,
-                        end: coordinates(end)?,
-                    },
-                    ScenePathCommand::ArcTo {
-                        radii,
-                        x_axis_rotation_deg,
+        let mut out = Vec::with_capacity(commands.len());
+        for (index, command) in commands.iter().enumerate() {
+            if index.is_multiple_of(64) {
+                self.meter.checkpoint(OperationPhase::Emit)?;
+            }
+            out.push(match *command {
+                ScenePathCommand::MoveTo(end) => DrawPathCommand::MoveTo {
+                    end: coordinates(end)?,
+                },
+                ScenePathCommand::LineTo(end) => DrawPathCommand::LineTo {
+                    end: coordinates(end)?,
+                },
+                ScenePathCommand::QuadTo { control, end } => DrawPathCommand::QuadTo {
+                    control: coordinates(control)?,
+                    end: coordinates(end)?,
+                },
+                ScenePathCommand::CubicTo {
+                    control1,
+                    control2,
+                    end,
+                } => DrawPathCommand::CubicTo {
+                    control1: coordinates(control1)?,
+                    control2: coordinates(control2)?,
+                    end: coordinates(end)?,
+                },
+                ScenePathCommand::ArcTo {
+                    radii,
+                    x_axis_rotation_deg,
+                    large_arc,
+                    clockwise,
+                    end,
+                } => {
+                    radii.into_iter().try_for_each(nonnegative)?;
+                    DrawPathCommand::ArcTo {
+                        radii: radii.map(canonicalize_number),
+                        x_axis_rotation_deg: number(x_axis_rotation_deg)?,
                         large_arc,
                         clockwise,
-                        end,
-                    } => {
-                        radii.into_iter().try_for_each(nonnegative)?;
-                        DrawPathCommand::ArcTo {
-                            radii: radii.map(canonicalize_number),
-                            x_axis_rotation_deg: number(x_axis_rotation_deg)?,
-                            large_arc,
-                            clockwise,
-                            end: coordinates(end)?,
-                        }
+                        end: coordinates(end)?,
                     }
-                    ScenePathCommand::Close => DrawPathCommand::Close,
-                })
-            })
-            .collect()
+                }
+                ScenePathCommand::Close => DrawPathCommand::Close,
+            });
+        }
+        Ok(out)
     }
 
     fn path(&self, path: ScenePath<'_>) -> Result<DrawPath> {
@@ -1473,23 +1485,20 @@ impl Projection<'_> {
         validate_font_families(style.families)?;
         validate_font_weight(style.weight)?;
         self.meter.charge_emit_work(style.families.len())?;
-        let families = style
-            .families
-            .iter()
-            .map(|family| {
-                Ok(match family {
-                    SceneFontFamily::Named(name) => DrawFontFamily::Named(self.string(name)?),
-                    SceneFontFamily::Generic(family) => DrawFontFamily::Generic(match family {
-                        GenericFontFamily::Serif => DrawGenericFontFamily::Serif,
-                        GenericFontFamily::SansSerif => DrawGenericFontFamily::SansSerif,
-                        GenericFontFamily::Monospace => DrawGenericFontFamily::Monospace,
-                        GenericFontFamily::Cursive => DrawGenericFontFamily::Cursive,
-                        GenericFontFamily::Fantasy => DrawGenericFontFamily::Fantasy,
-                        GenericFontFamily::SystemUi => DrawGenericFontFamily::SystemUi,
-                    }),
-                })
-            })
-            .collect::<Result<_>>()?;
+        let mut families = Vec::with_capacity(style.families.len());
+        for family in style.families {
+            families.push(match family {
+                SceneFontFamily::Named(name) => DrawFontFamily::Named(self.string(name)?),
+                SceneFontFamily::Generic(family) => DrawFontFamily::Generic(match family {
+                    GenericFontFamily::Serif => DrawGenericFontFamily::Serif,
+                    GenericFontFamily::SansSerif => DrawGenericFontFamily::SansSerif,
+                    GenericFontFamily::Monospace => DrawGenericFontFamily::Monospace,
+                    GenericFontFamily::Cursive => DrawGenericFontFamily::Cursive,
+                    GenericFontFamily::Fantasy => DrawGenericFontFamily::Fantasy,
+                    GenericFontFamily::SystemUi => DrawGenericFontFamily::SystemUi,
+                }),
+            });
+        }
         Ok(DrawTextStyle {
             families,
             size: positive_number(style.size)?,

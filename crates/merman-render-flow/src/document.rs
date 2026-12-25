@@ -64,6 +64,7 @@ pub struct FlowchartSvgDocument<'a> {
     title_anchor_x: f64,
     title_top_margin: f64,
     diagram_padding: f64,
+    capacity_hint: usize,
 }
 
 pub fn prepare_flowchart_svg_document(
@@ -89,6 +90,7 @@ pub fn prepare_flowchart_svg_document(
         title_anchor_x: request.title_anchor_x,
         title_top_margin: request.title_top_margin,
         diagram_padding: request.diagram_padding,
+        capacity_hint: 0,
     }
 }
 
@@ -229,6 +231,12 @@ impl WrittenFlowchartSvg<'_> {
 }
 
 impl FlowchartSvgDocument<'_> {
+    #[inline]
+    pub(crate) fn with_capacity_hint(mut self, bytes: usize) -> Self {
+        self.capacity_hint = bytes;
+        self
+    }
+
     /// Writes the root and its document-level children on a single operation-owned sink.
     ///
     /// `emit_graph_children` appends complete children of the graph group and reports whether
@@ -254,6 +262,9 @@ impl FlowchartSvgDocument<'_> {
         emit_graph_children: impl FnOnce(&mut BoundedSvgOutput<'work>) -> Result<(bool, Option<Bounds>)>,
     ) -> Result<WrittenFlowchartSvg<'work>> {
         let mut out = BoundedSvgOutput::new(work_meter);
+        if self.capacity_hint > 0 {
+            out.hint_additional_capacity(self.capacity_hint);
+        }
         let diagram_id = stylesheet.diagram_id;
         let diagram_type = stylesheet.diagram_type;
         let gradient_id = stylesheet.gradient_id;
