@@ -1212,6 +1212,7 @@ mod tests {
             rx: Some(10.0),
             ry: Some(10.0),
             shape: "rect".to_string(),
+            deferred_pseudostate: None,
             position: None,
             color_index: None,
             wrapping_width: None,

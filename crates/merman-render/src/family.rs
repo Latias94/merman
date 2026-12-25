@@ -1351,7 +1351,10 @@ impl<'parsed> GanttFamilyArtifact<'parsed> {
 #[derive(Debug)]
 #[cfg(feature = "diagram-state")]
 pub(crate) struct StateFamilyArtifact<'parsed> {
-    pair: FamilyPair<&'parsed diagrams::state::StateDiagramRenderModel, StateDiagramLayout>,
+    pair: FamilyPair<
+        std::borrow::Cow<'parsed, diagrams::state::StateDiagramRenderModel>,
+        StateDiagramLayout,
+    >,
     #[cfg_attr(
         not(any(
             feature = "parity-svg",
@@ -1410,7 +1413,10 @@ pub(crate) struct StateFamilyArtifact<'parsed> {
 impl<'parsed> StateFamilyArtifact<'parsed> {
     pub(crate) fn pair(
         &self,
-    ) -> &FamilyPair<&'parsed diagrams::state::StateDiagramRenderModel, StateDiagramLayout> {
+    ) -> &FamilyPair<
+        std::borrow::Cow<'parsed, diagrams::state::StateDiagramRenderModel>,
+        StateDiagramLayout,
+    > {
         &self.pair
     }
 }

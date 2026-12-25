@@ -69,6 +69,7 @@ fn direct_state_node(
         rx: None,
         ry: None,
         shape: shape.to_string(),
+        deferred_pseudostate: None,
         position: position.map(str::to_string),
         color_index: None,
         wrapping_width: None,
