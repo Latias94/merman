@@ -289,7 +289,7 @@ jobs:
           components: clippy
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.13
+        uses: taiki-e/install-action@v2.91.6
         with:
           tool: nextest@0.9.151
 
@@ -337,7 +337,7 @@ jobs:
           persist-credentials: false
 
       - name: Install Nix
-        uses: DeterminateSystems/determinate-nix-action@v3.24.3
+        uses: DeterminateSystems/determinate-nix-action@v3.24.5
 
       - name: Cache Nix store
         uses: nix-community/cache-nix-action@v7.0.2
@@ -457,7 +457,7 @@ jobs:
           done
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.13
+        uses: taiki-e/install-action@v2.91.6
         with:
           tool: nextest@0.9.151
 
@@ -741,7 +741,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.13
+        uses: taiki-e/install-action@v2.91.6
         with:
           tool: nextest@0.9.151
 
@@ -855,7 +855,7 @@ jobs:
           fi
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.13
+        uses: taiki-e/install-action@v2.91.6
         with:
           tool: nextest@0.9.151
 
@@ -1219,7 +1219,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.13
+        uses: taiki-e/install-action@v2.91.6
         with:
           tool: nextest@0.9.151
 
@@ -1436,7 +1436,7 @@ jobs:
 
       - name: Install pinned wasm-pack for real Node candidates
         if: matrix.candidate == 'node-wasm'
-        uses: taiki-e/install-action@v2.90.13
+        uses: taiki-e/install-action@v2.91.6
         with:
           tool: wasm-pack@0.15.1
 
@@ -1569,7 +1569,7 @@ jobs:
           cache-on-failure: false
 
       - name: Install wasm-tools
-        uses: taiki-e/install-action@v2.90.13
+        uses: taiki-e/install-action@v2.91.6
         with:
           tool: wasm-tools@1.263.0
 
@@ -1599,7 +1599,7 @@ jobs:
           "${typst_root}/typst" --version
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.13
+        uses: taiki-e/install-action@v2.91.6
         with:
           tool: nextest@0.9.151
 
@@ -1672,7 +1672,7 @@ jobs:
           cache-on-failure: false
 
       - name: Install wasm-tools
-        uses: taiki-e/install-action@v2.90.13
+        uses: taiki-e/install-action@v2.91.6
         with:
           tool: wasm-tools@1.263.0
 
@@ -1797,7 +1797,7 @@ jobs:
           cache-on-failure: false
 
       - name: Setup Flutter
-        uses: subosito/flutter-action@v2.23.0
+        uses: subosito/flutter-action@v2.24.0
         with:
           flutter-version: "3.47.9"
           channel: stable
@@ -1857,7 +1857,7 @@ jobs:
           problem-matcher: true
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6.4.1
+        uses: gradle/actions/setup-gradle@v6.5.0
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4.0.4
