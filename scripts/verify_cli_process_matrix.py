@@ -336,14 +336,47 @@ def run_case_subprocess(
     return subprocess.CompletedProcess(command, returncode)
 
 
+def parse_shard(spec: str) -> tuple[int, int]:
+    """Parse a 1-based shard specification like ``1/2``."""
+
+    parts = spec.split("/")
+    if len(parts) != 2 or not all(part.isdigit() for part in parts):
+        raise ValueError(f"invalid --shard specification {spec!r}; expected INDEX/TOTAL")
+    index, total = int(parts[0]), int(parts[1])
+    if total < 1 or index < 1 or index > total:
+        raise ValueError(
+            f"invalid --shard specification {spec!r}; require 1 <= INDEX <= TOTAL"
+        )
+    return index, total
+
+
+def select_shard_profiles(
+    profiles: Sequence[ProfileCase],
+    shard: tuple[int, int] | None,
+) -> tuple[ProfileCase, ...]:
+    """Deterministically partition profile cases across 1-based shards."""
+
+    if shard is None:
+        return tuple(profiles)
+    index, total = shard
+    return tuple(
+        profile
+        for position, profile in enumerate(profiles)
+        if position % total == index - 1
+    )
+
+
 def cargo_nextest_args(
     profile: ProfileCase,
     *,
     locked: bool = False,
+    nextest_profile: str | None = None,
 ) -> list[str]:
     """Project one profile row into its exact nextest invocation."""
 
     args = ["cargo", "nextest", "run"]
+    if nextest_profile:
+        args.extend(["--profile", nextest_profile])
     if locked:
         args.append("--locked")
     args.extend(["-p", "merman-cli"])
@@ -368,12 +401,15 @@ def run_process_matrix(
     environment: Mapping[str, str] | None = None,
     runner: CommandRunner = run_case_subprocess,
     profiles: Sequence[ProfileCase] = PROFILE_CASES,
+    nextest_profile: str | None = None,
 ) -> None:
     """Run each exact profile sequentially and stop at its first failure."""
 
     base_environment = dict(os.environ if environment is None else environment)
     for index, profile in enumerate(profiles, start=1):
-        command = cargo_nextest_args(profile, locked=locked)
+        command = cargo_nextest_args(
+            profile, locked=locked, nextest_profile=nextest_profile
+        )
         case_environment = dict(base_environment)
         case_environment[PROFILE_CASE_ENV] = profile.case_id
         print(
@@ -415,13 +451,33 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Pass --locked to every Cargo invocation.",
     )
+    parser.add_argument(
+        "--shard",
+        default=None,
+        help="Run only shard INDEX/TOTAL (1-based) of the process matrix.",
+    )
+    parser.add_argument(
+        "--nextest-profile",
+        default=None,
+        help="Pass --profile PROFILE to every cargo nextest invocation.",
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    kwargs: dict[str, object] = {"locked": args.locked}
+    if args.shard is not None:
+        try:
+            shard = parse_shard(args.shard)
+        except ValueError as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+        kwargs["profiles"] = select_shard_profiles(PROFILE_CASES, shard)
+    if args.nextest_profile is not None:
+        kwargs["nextest_profile"] = args.nextest_profile
     try:
-        run_process_matrix(locked=args.locked)
+        run_process_matrix(**kwargs)
     except ProcessMatrixError as error:
         print(f"error: {error}", file=sys.stderr)
         if error.returncode is not None and 1 <= error.returncode <= 255:

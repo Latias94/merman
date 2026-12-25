@@ -94,6 +94,33 @@ _GENERATED_PYTHON_CONTRACTS = frozenset({
     "platforms/python/merman/src/merman/_resource_options.py",
 })
 _LIVE_PUSH_OWNERS = _ALL_OWNERS - {"arch"}
+_ARCH_SNAPSHOT_WORKFLOW = ".github/workflows/arch-package.yml"
+_GITHUB_ACTION_SNAPSHOT_WORKFLOW = ".github/workflows/cli-distribution.yml"
+_SCOPED_HOST_MATRIX_EXACT_PATHS = frozenset({
+    "crates/merman/Cargo.toml",
+    "crates/merman/src/render/environment.rs",
+    "crates/merman/src/svg/mod.rs",
+    "crates/merman/tests/direct_export.rs",
+    "crates/merman/tests/native_flowchart_typography.rs",
+    "crates/merman/tests/native_memory_allocator.rs",
+    "crates/merman/tests/native_swimlane_typography.rs",
+    "crates/merman/tests/render_timezone.rs",
+    "crates/merman/tests/runtime_determinism.rs",
+    "crates/merman/tests/sequence_layout_export.rs",
+    "crates/merman-bindings-core/Cargo.toml",
+    "crates/merman-bindings-core/src/metadata.rs",
+    "crates/merman-bindings-core/src/resource_contract.rs",
+    "crates/merman-bindings-core/src/services.rs",
+    "crates/merman-bindings-core/src/transport_boundary.rs",
+    "crates/merman-bindings-core/src/transport_contract.rs",
+    "crates/merman-bindings-core/src/transport_handles.rs",
+})
+_SCOPED_HOST_MATRIX_PREFIXES = (
+    "crates/merman/tests/native_export",
+    "crates/merman/tests/native_font",
+    "crates/merman-bindings-core/src/artifact_contract",
+)
+_SCOPED_HOST_MATRIX_TOKENS = ("font", "export", "platform", "ffi")
 _ZERO_OID = "0" * 40
 _GIT_OBJECT_ID = re.compile(r"[0-9a-f]{40}")
 
@@ -163,7 +190,7 @@ _CRATE_SPECS: tuple[_CrateSpec, ...] = (
     _CrateSpec(
         "crates/merman-bindings-core/",
         frozenset({"core", "hygiene", "node", "npm", "platform", "python", "web"}),
-        lanes=frozenset({"feature_matrix", "host_matrix"}),
+        lanes=frozenset({"feature_matrix"}),
     ),
     _CrateSpec(
         "crates/merman-cli/assets/",
@@ -240,7 +267,7 @@ _CRATE_SPECS: tuple[_CrateSpec, ...] = (
     _CrateSpec(
         "crates/merman/",
         frozenset({"core", "fuzz", "hygiene"}),
-        lanes=frozenset({"feature_matrix", "host_matrix", "shoal_stress"}),
+        lanes=frozenset({"feature_matrix", "shoal_stress"}),
         fuzz_groups=frozenset({"ffi", "parse", "render"}),
     ),
     _CrateSpec("crates/dugong/", _CORE_OWNERS, svg_parity=True),
@@ -751,6 +778,32 @@ def parse_name_status_z(raw: bytes) -> list[Change]:
     return changes
 
 
+def _changes_touch_arch(changes: Sequence[Change]) -> bool:
+    return any(
+        path == _ARCH_SNAPSHOT_WORKFLOW or path.startswith("distribution/arch/")
+        for change in changes
+        for path in change.paths
+    )
+
+
+def _changes_touch_github_action(changes: Sequence[Change]) -> bool:
+    return any(
+        path == _GITHUB_ACTION_SNAPSHOT_WORKFLOW
+        or path.startswith("distribution/github-action/")
+        for change in changes
+        for path in change.paths
+    )
+
+
+def _requires_scoped_host_matrix(path: str) -> bool:
+    if path in _SCOPED_HOST_MATRIX_EXACT_PATHS or path.startswith(_SCOPED_HOST_MATRIX_PREFIXES):
+        return True
+    if path.startswith(("crates/merman/", "crates/merman-bindings-core/")):
+        lowered = path.lower()
+        return any(token in lowered for token in _SCOPED_HOST_MATRIX_TOKENS)
+    return False
+
+
 def _pr_tiered_lanes(changes: Sequence[Change]) -> dict[str, str]:
     reasons: dict[str, str] = {}
     for change in changes:
@@ -827,9 +880,27 @@ def plan_changes(
             break
 
     if fallback_reason is not None:
-        owners = {name: True for name in OWNER_NAMES}
-        reasons = {name: [fallback_reason] for name in OWNER_NAMES}
-        lanes = {name: True for name in LANE_NAMES}
+        include_arch = _changes_touch_arch(changes)
+        include_github_action = _changes_touch_github_action(changes)
+        tiered_reasons = _pr_tiered_lanes(changes)
+        owners = {
+            name: (name in _LIVE_PUSH_OWNERS or (name == "arch" and include_arch))
+            for name in OWNER_NAMES
+        }
+        reasons = {
+            name: [fallback_reason] if owners[name] else []
+            for name in OWNER_NAMES
+        }
+        lanes = {
+            name: (
+                include_github_action
+                if name == "github_action"
+                else (merge_group or name in tiered_reasons)
+                if name in _TIERED_LANE_OWNERS
+                else True
+            )
+            for name in LANE_NAMES
+        }
         fuzz_groups = set(_ALL_FUZZ_GROUPS)
         svg_parity = True
     else:
@@ -1420,6 +1491,8 @@ def _classify_path(path: str) -> _PathDecision:
                     owners.add("performance")
                 if filename == "Cargo.toml" and "core" in owners:
                     lanes.add("feature_matrix")
+                if _requires_scoped_host_matrix(path):
+                    lanes.add("host_matrix")
                 if path.startswith(_THEME_CONTRACT_PREFIXES):
                     lanes.add("theme_contracts")
                 return _PathDecision(
@@ -1765,11 +1838,25 @@ def _validate_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
     if plan["fallback"]:
         if not isinstance(fallback_reason, str) or not fallback_reason.strip():
             raise GateError("fallback planner output must include a reason")
-        if not all(owners.values()):
+        required_owners = _ALL_OWNERS if not changes else _LIVE_PUSH_OWNERS
+        if not all(owners[owner] for owner in required_owners):
             raise GateError("fallback planner output must select every owner")
-        if not svg_parity or not all(lanes.values()) or fuzz_targets != list(FUZZ_TARGET_GROUPS):
+        required_lanes = (
+            _ALL_LANES
+            if not changes
+            else (
+                _CORE_LANES
+                | {"parser_diff"}
+                | (set(_TIERED_LANE_OWNERS) if plan["merge_group"] else set())
+            )
+        )
+        if (
+            not svg_parity
+            or not all(lanes[lane] for lane in required_lanes)
+            or fuzz_targets != list(FUZZ_TARGET_GROUPS)
+        ):
             raise GateError("fallback planner output is missing required lanes or fuzz groups")
-        if any(fallback_reason not in reasons[owner] for owner in OWNER_NAMES):
+        if any(fallback_reason not in reasons[owner] for owner in OWNER_NAMES if owners[owner]):
             raise GateError("fallback planner reason must explain every selected owner")
     elif fallback_reason is not None:
         raise GateError("non-fallback planner output cannot include a fallback reason")

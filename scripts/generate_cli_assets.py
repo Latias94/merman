@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -36,6 +37,76 @@ def cargo_feature_args() -> list[str]:
     if recipe.features:
         arguments.extend(("--features", recipe.feature_argument))
     return arguments
+
+
+def build_test_executable(environment: dict[str, str]) -> Path:
+    command = [
+        "cargo",
+        "test",
+        "--locked",
+        "-p",
+        PACKAGE,
+        *cargo_feature_args(),
+        "--lib",
+        "--no-run",
+        "--message-format=json",
+    ]
+    completed = subprocess.run(
+        command,
+        cwd=REPO_ROOT,
+        env=environment,
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    package_target = PACKAGE.replace("-", "_")
+    executable: Path | None = None
+    for line in completed.stdout.splitlines():
+        if not line.strip().startswith("{"):
+            continue
+        message = json.loads(line)
+        if message.get("reason") != "compiler-artifact":
+            continue
+        target = message.get("target") or {}
+        profile = message.get("profile") or {}
+        if (
+            target.get("name") == package_target
+            and "lib" in target.get("kind", [])
+            and profile.get("test") is True
+            and isinstance(message.get("executable"), str)
+        ):
+            executable = Path(message["executable"])
+    if executable is None:
+        raise RuntimeError(
+            f"Cargo did not report a lib test executable for {PACKAGE!r} ({PROFILE!r})"
+        )
+    return executable
+
+
+def run_test_executable(
+    executable: Path, test_name: str, *, ignored: bool, environment: dict[str, str]
+) -> None:
+    discovery_command = [str(executable), test_name, "--list", "--format", "terse"]
+    if ignored:
+        discovery_command.append("--ignored")
+    discovery = subprocess.run(
+        discovery_command,
+        cwd=REPO_ROOT,
+        env=environment,
+        check=True,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    expected = f"{test_name}: test"
+    if expected not in discovery.stdout.splitlines():
+        raise RuntimeError(
+            f"Cargo did not discover required CLI asset test {test_name!r} "
+            f"for artifact profile {PROFILE!r}"
+        )
+    run_command = [str(executable), test_name, "--exact"]
+    if ignored:
+        run_command.append("--ignored")
+    subprocess.run(run_command, cwd=REPO_ROOT, env=environment, check=True)
 
 
 def cargo_test(test_name: str, *, ignored: bool, environment: dict[str, str]) -> None:
@@ -117,12 +188,13 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     environment = os.environ.copy()
+    executable = build_test_executable(environment)
     if args.write:
-        environment["MERMAN_UPDATE_CLI_ASSETS"] = "1"
-        cargo_test(WRITE_TEST, ignored=True, environment=environment)
+        write_environment = environment | {"MERMAN_UPDATE_CLI_ASSETS": "1"}
+        run_test_executable(executable, WRITE_TEST, ignored=True, environment=write_environment)
     for temporal_environment in TEMPORAL_CHECK_ENVIRONMENTS:
         check_environment = environment | temporal_environment
-        cargo_test(CHECK_TEST, ignored=False, environment=check_environment)
+        run_test_executable(executable, CHECK_TEST, ignored=False, environment=check_environment)
     verify_source_package()
     return 0
 

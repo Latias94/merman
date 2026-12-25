@@ -438,6 +438,40 @@ class CliProcessMatrixTests(unittest.TestCase):
             ):
                 self.assertEqual(matrix.main([]), 1)
 
+    def test_shard_partition_is_disjoint_complete_and_validates_bounds(self) -> None:
+        shard1 = matrix.select_shard_profiles(matrix.PROFILE_CASES, matrix.parse_shard("1/2"))
+        shard2 = matrix.select_shard_profiles(matrix.PROFILE_CASES, matrix.parse_shard("2/2"))
+        self.assertEqual(len(shard1) + len(shard2), len(matrix.PROFILE_CASES))
+        self.assertEqual(
+            {p.case_id for p in shard1} | {p.case_id for p in shard2},
+            {p.case_id for p in matrix.PROFILE_CASES},
+        )
+        self.assertEqual({p.case_id for p in shard1} & {p.case_id for p in shard2}, set())
+        self.assertIn("default", {p.case_id for p in shard1})
+        self.assertIn("release", {p.case_id for p in shard2})
+
+        for invalid in ("0/2", "3/2", "1/0", "abc", "1/2/3"):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(ValueError):
+                    matrix.parse_shard(invalid)
+                with mock.patch.object(sys, "stderr", io.StringIO()):
+                    self.assertEqual(matrix.main(["--shard", invalid]), 2)
+
+    def test_main_forwards_shard_and_nextest_profile(self) -> None:
+        with mock.patch.object(matrix, "run_process_matrix") as run:
+            self.assertEqual(
+                matrix.main(["--locked", "--shard", "2/2", "--nextest-profile", "ci"]), 0
+            )
+        run.assert_called_once_with(
+            locked=True,
+            profiles=matrix.select_shard_profiles(matrix.PROFILE_CASES, (2, 2)),
+            nextest_profile="ci",
+        )
+        command = matrix.cargo_nextest_args(
+            matrix.PROFILE_CASES[0], locked=True, nextest_profile="ci"
+        )
+        self.assertEqual(command[:6], ["cargo", "nextest", "run", "--profile", "ci", "--locked"])
+
 
 if __name__ == "__main__":
     unittest.main()

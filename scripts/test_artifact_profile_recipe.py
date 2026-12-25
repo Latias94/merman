@@ -484,7 +484,7 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
                 library = root / "target" / target / recipe.cargo_profile / "libmerman_uniffi.a"
                 library.parent.mkdir(parents=True)
                 library.write_text("stale", encoding="utf-8")
-            binding_target = root / "target/apple-xcframework/binding-generator-target"
+            binding_target = root / "target/binding-generator"
             command = textwrap.dedent("""\
                 set -euo pipefail
                 ensure_rust_target_installed() { :; }
@@ -538,7 +538,7 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
         )
 
         self.assertIn(
-            'BINDING_GENERATOR_TARGET_DIR="$OUT_DIR/binding-generator-target"',
+            'BINDING_GENERATOR_TARGET_DIR="$REPO_ROOT/target/binding-generator"',
             script,
         )
         self.assertIn(
