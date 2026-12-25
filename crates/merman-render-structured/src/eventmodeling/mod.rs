@@ -15,6 +15,7 @@ use merman_render_core::{
     },
 };
 use merman_theme_contract::v2::FamilyTheme;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -105,14 +106,25 @@ pub fn prepare_eventmodeling_diagram(
     let native = style.native();
     work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
     let cfg = theme.layout_settings;
-    let mut label_config = effective_config.as_config().clone();
-    if label_config.get_str("securityLevel").is_none() {
-        label_config.set_value("securityLevel", serde_json::json!("strict"));
-    }
+    let base_config = effective_config.as_config();
+    let label_config: Cow<'_, merman_model::MermaidConfig> =
+        if base_config.get_str("securityLevel").is_some() {
+            Cow::Borrowed(base_config)
+        } else {
+            let mut owned = base_config.clone().with_shared_sections();
+            owned.set_value("securityLevel", serde_json::json!("strict"));
+            Cow::Owned(owned)
+        };
     // Author text is sanitized before wrapping, as in pinned db.ts::calculateTextProps.
     // The second pass serializes generated markup; it must not escape it as author text.
-    let mut fragment_config = label_config.clone();
-    fragment_config.set_value("securityLevel", serde_json::json!("loose"));
+    let fragment_config: Cow<'_, merman_model::MermaidConfig> =
+        if base_config.get_str("securityLevel") == Some("loose") {
+            Cow::Borrowed(base_config)
+        } else {
+            let mut owned = base_config.clone().with_shared_sections();
+            owned.set_value("securityLevel", serde_json::json!("loose"));
+            Cow::Owned(owned)
+        };
     let mut prepared_labels = EventModelingPreparedLabels::default();
     let mut data_entities = HashMap::new();
     for entity in &model.data_entities {
@@ -121,6 +133,8 @@ pub fn prepare_eventmodeling_diagram(
     }
 
     let mut swimlanes: BTreeMap<i64, SwimlaneState> = BTreeMap::new();
+    let mut swimlane_by_namespace: HashMap<(usize, &str), i64> = HashMap::new();
+    let mut max_swimlane_in_bucket: [i64; 3] = [0, 100, 200];
     let mut boxes = Vec::new();
     let mut frame_to_box = HashMap::new();
     let mut relation_specs = Vec::new();
@@ -134,8 +148,8 @@ pub fn prepare_eventmodeling_diagram(
         let label = EventModelingPreparedHtmlLabel::prepare(
             frame,
             body,
-            &label_config,
-            &fragment_config,
+            label_config.as_ref(),
+            fragment_config.as_ref(),
             native,
             measurer,
             work_meter,
@@ -147,25 +161,30 @@ pub fn prepare_eventmodeling_diagram(
         let event_height = text_dimension.height + 2.0 * BOX_TEXT_PADDING;
         let width = event_width.clamp(BOX_MIN_WIDTH, BOX_MAX_WIDTH) + 2.0 * BOX_PADDING;
         let height = event_height.clamp(BOX_MIN_HEIGHT, BOX_MAX_HEIGHT) + 2.0 * BOX_PADDING;
-        let swimlane_props = calculate_swimlane_props(frame, &swimlanes);
-        let swimlane = swimlanes
-            .entry(swimlane_props.index)
-            .or_insert_with(|| SwimlaneState {
-                index: swimlane_props.index,
-                label: swimlane_props.label.clone(),
-                namespace: swimlane_props.namespace.clone(),
+        let (swimlane_index, swimlane_namespace, default_label, prefix) = resolve_swimlane_target(
+            frame,
+            &mut swimlane_by_namespace,
+            &mut max_swimlane_in_bucket,
+        );
+        let swimlane = swimlanes.entry(swimlane_index).or_insert_with(|| {
+            let label = match swimlane_namespace {
+                Some(ns) => format!("{prefix}{ns}"),
+                None => default_label.to_string(),
+            };
+            let content_start_x = native.map_or(CONTENT_START_X, |style| {
+                (measurer.measure(&label, &style.heading).width + 45.0).max(CONTENT_START_X)
+            });
+            SwimlaneState {
+                index: swimlane_index,
+                label,
+                namespace: swimlane_namespace.map(str::to_owned),
                 r: 0.0,
                 y: 0.0,
                 height: SWIMLANE_MIN_HEIGHT,
                 max_height: SWIMLANE_MIN_HEIGHT,
-                content_start_x: native.map_or(CONTENT_START_X, |style| {
-                    (measurer
-                        .measure(&swimlane_props.label, &style.heading)
-                        .width
-                        + 45.0)
-                        .max(CONTENT_START_X)
-                }),
-            });
+                content_start_x,
+            }
+        });
 
         let previous_swimlane_index = previous_frame.map(|(_, lane)| lane);
         let x = calculate_x(swimlane, previous_swimlane_index, boxes.last());
@@ -202,7 +221,7 @@ pub fn prepare_eventmodeling_diagram(
         frame_to_box.insert(frame.name.clone(), target_box_idx);
         boxes.push(box_state);
 
-        if previous_swimlane_index != Some(swimlane_props.index) {
+        if previous_swimlane_index != Some(swimlane_index) {
             last_frame_before_current_lane_run = previous_frame.map(|(index, _)| index);
         }
         if frame.source_frames.is_empty() {
@@ -227,7 +246,7 @@ pub fn prepare_eventmodeling_diagram(
             }
         }
 
-        previous_frame = Some((target_box_idx, swimlane_props.index));
+        previous_frame = Some((target_box_idx, swimlane_index));
     }
 
     recalculate_swimlane_y(&mut swimlanes);
@@ -358,13 +377,6 @@ pub fn prepare_eventmodeling_diagram(
 }
 
 #[derive(Debug, Clone)]
-struct SwimlaneProps {
-    index: i64,
-    label: String,
-    namespace: Option<String>,
-}
-
-#[derive(Debug, Clone)]
 struct SwimlaneState {
     index: i64,
     label: String,
@@ -405,72 +417,40 @@ struct TextDimension {
     height: f64,
 }
 
-fn calculate_swimlane_props(
-    frame: &EventModelingFrame,
-    swimlanes: &BTreeMap<i64, SwimlaneState>,
-) -> SwimlaneProps {
+fn resolve_swimlane_target<'a>(
+    frame: &'a EventModelingFrame,
+    swimlane_by_namespace: &mut HashMap<(usize, &'a str), i64>,
+    max_in_bucket: &mut [i64; 3],
+) -> (i64, Option<&'a str>, &'static str, &'static str) {
     let namespace = extract_namespace(&frame.entity_identifier);
-    match frame.model_entity_type.as_str() {
-        "ui" | "pcr" | "processor" => {
-            namespaced_or_default_swimlane(swimlanes, namespace, 0, 100, "UI/Automation", "UI/A: ")
-        }
-        "rmo" | "readmodel" | "cmd" | "command" => namespaced_or_default_swimlane(
-            swimlanes,
-            namespace,
-            100,
-            200,
-            "Command/Read Model",
-            "C/RM: ",
-        ),
-        "evt" | "event" => {
-            namespaced_or_default_swimlane(swimlanes, namespace, 200, 300, "Events", "Stream: ")
-        }
-        _ => namespaced_or_default_swimlane(swimlanes, namespace, 200, 300, "Events", "Stream: "),
+    let (bucket, boundary_min, boundary_max, default_label, prefix) = match frame
+        .model_entity_type
+        .as_str()
+    {
+        "ui" | "pcr" | "processor" => (0, 0, 100, "UI/Automation", "UI/A: "),
+        "rmo" | "readmodel" | "cmd" | "command" => (1, 100, 200, "Command/Read Model", "C/RM: "),
+        // "evt", "event", and unrecognized types default to the Events bucket.
+        _ => (2, 200, 300, "Events", "Stream: "),
+    };
+    let Some(namespace) = namespace else {
+        return (boundary_min, None, default_label, prefix);
+    };
+    if let Some(&index) = swimlane_by_namespace.get(&(bucket, namespace)) {
+        return (index, Some(namespace), default_label, prefix);
     }
+    let next_index = max_in_bucket[bucket] + 1;
+    if next_index < boundary_max {
+        max_in_bucket[bucket] = next_index;
+        swimlane_by_namespace.insert((bucket, namespace), next_index);
+    }
+    (next_index, Some(namespace), default_label, prefix)
 }
 
-fn namespaced_or_default_swimlane(
-    swimlanes: &BTreeMap<i64, SwimlaneState>,
-    namespace: Option<String>,
-    boundary_min: i64,
-    boundary_max: i64,
-    default_label: &str,
-    prefix: &str,
-) -> SwimlaneProps {
-    if let Some(namespace) = namespace {
-        if let Some(swimlane) =
-            find_swimlane_by_namespace(swimlanes, &namespace, boundary_min, boundary_max)
-        {
-            return SwimlaneProps {
-                index: swimlane.index,
-                label: swimlane.label.clone(),
-                namespace: Some(namespace),
-            };
-        }
-
-        SwimlaneProps {
-            index: find_next_available_index(swimlanes, boundary_min, boundary_max),
-            label: format!("{prefix}{namespace}"),
-            namespace: Some(namespace),
-        }
-    } else {
-        SwimlaneProps {
-            index: boundary_min,
-            label: default_label.to_string(),
-            namespace: None,
-        }
-    }
-}
-
-fn extract_namespace(entity_identifier: &str) -> Option<String> {
+fn extract_namespace(entity_identifier: &str) -> Option<&str> {
     let mut parts = entity_identifier.split('.');
     let namespace = parts.next()?;
     let name = parts.next()?;
-    parts
-        .next()
-        .is_none()
-        .then(|| (!namespace.is_empty() && !name.is_empty()).then(|| namespace.to_string()))
-        .flatten()
+    (parts.next().is_none() && !namespace.is_empty() && !name.is_empty()).then_some(namespace)
 }
 
 fn extract_name(entity_identifier: &str) -> &str {
@@ -486,32 +466,6 @@ fn extract_name(entity_identifier: &str) -> &str {
     } else {
         first
     }
-}
-
-fn find_swimlane_by_namespace<'a>(
-    swimlanes: &'a BTreeMap<i64, SwimlaneState>,
-    namespace: &str,
-    boundary_min: i64,
-    boundary_max: i64,
-) -> Option<&'a SwimlaneState> {
-    swimlanes.values().find(|swimlane| {
-        swimlane.index > boundary_min
-            && swimlane.index < boundary_max
-            && swimlane.namespace.as_deref() == Some(namespace)
-    })
-}
-
-fn find_next_available_index(
-    swimlanes: &BTreeMap<i64, SwimlaneState>,
-    boundary_min: i64,
-    boundary_max: i64,
-) -> i64 {
-    swimlanes
-        .keys()
-        .copied()
-        .filter(|index| *index > boundary_min && *index < boundary_max)
-        .fold(boundary_min, i64::max)
-        + 1
 }
 
 fn calculate_x(

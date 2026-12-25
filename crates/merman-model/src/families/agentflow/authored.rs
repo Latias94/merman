@@ -1,6 +1,4 @@
 use crate::families::flowchart::FlowEdgeDefaults;
-#[cfg(feature = "presentation-data")]
-use crate::families::flowchart::FlowchartModel;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -70,46 +68,5 @@ impl AgentflowAuthoredStyles {
         self.edges
             .get(id)
             .and_then(|edge| edge.label_type.as_deref())
-    }
-
-    #[cfg(feature = "presentation-data")]
-    pub(super) fn apply_to_flowchart(&self, model: &mut FlowchartModel) {
-        model.class_defs = self.class_defs.clone();
-        model.edge_defaults = self.edge_defaults.clone();
-        model.tooltips = self
-            .tooltips
-            .iter()
-            .map(|(id, text)| (id.clone(), text.clone()))
-            .collect();
-        for node in &mut model.nodes {
-            if let Some(presentation) = self.nodes.get(&node.id) {
-                node.label_type = self.node_label_type(&node.id).map(str::to_owned);
-                node.classes.extend(presentation.classes.iter().cloned());
-                node.styles = presentation.styles.clone();
-                node.link = presentation.link.clone();
-                node.link_target = presentation.link_target.clone();
-                node.have_callback = presentation.have_callback;
-            }
-        }
-        for edge in &mut model.edges {
-            if let Some(presentation) = self.edges.get(&edge.id) {
-                edge.label_type = self.edge_label_type(&edge.id).map(str::to_owned);
-                edge.classes = presentation.classes.clone();
-                edge.style = presentation.styles.clone();
-                edge.interpolate = presentation.interpolate.clone();
-                edge.animate = presentation.animate;
-                edge.animation = presentation.animation.clone();
-            }
-        }
-        for graph in &mut model.subgraphs {
-            graph.label_type = self.subgraph_label_types.get(&graph.id).cloned();
-            // addNodeFromVertex overrides container CSS when the id also has a vertex record.
-            if let Some(vertex) = self.nodes.get(&graph.id) {
-                graph.classes = vertex.classes.clone();
-                graph.styles = vertex.styles.clone();
-            } else if let Some(classes) = self.subgraph_classes.get(&graph.id) {
-                graph.classes = classes.clone();
-            }
-        }
     }
 }

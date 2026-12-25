@@ -97,31 +97,30 @@ fn inset_contact(
 
 const ANCHOR_COUNT: usize = OPTICAL_FRACTIONS.len() + 3;
 
-fn anchors(
+struct MeasuredRoute {
+    shaft: f64,
+    longest: (f64, f64, [RoutePoint; 2]),
+}
+
+fn measure_route(
     route: &[RoutePoint],
     ends: [RoutePoint; 2],
     style: RoutingStyle,
     [start_marker, end_marker]: [f64; 2],
-    contour_limits: Option<[f64; 2]>,
     arcs: &mut Vec<ArcTable>,
     work: &mut Work<'_>,
-) -> LayoutResult<[Option<Anchor>; ANCHOR_COUNT]> {
-    let legs = || {
-        route.windows(2).enumerate().map(|(i, leg)| {
-            let a = if i == 0 { ends[0] } else { leg[0] };
-            let b = if i + 2 == route.len() {
-                ends[1]
-            } else {
-                leg[1]
-            };
-            let curved = style == RoutingStyle::Curved && a.x != b.x && a.y != b.y;
-            (a, b, curved)
-        })
-    };
+) -> LayoutResult<Option<MeasuredRoute>> {
     let mut total = 0.0;
     let mut longest = (0.0, 0.0, ends);
     arcs.clear();
-    for (a, b, curved) in legs() {
+    for (i, leg) in route.windows(2).enumerate() {
+        let a = if i == 0 { ends[0] } else { leg[0] };
+        let b = if i + 2 == route.len() {
+            ends[1]
+        } else {
+            leg[1]
+        };
+        let curved = style == RoutingStyle::Curved && a.x != b.x && a.y != b.y;
         work.visit(1)?;
         let size = if curved {
             work.visit(ARC_STEPS)?;
@@ -136,73 +135,148 @@ fn anchors(
         }
         total += size;
     }
-    let mut anchors = [None; ANCHOR_COUNT];
     let shaft = total - start_marker - end_marker;
     if shaft <= 0.0 || !shaft.is_finite() {
-        return Ok(anchors);
+        return Ok(None);
     }
-    let (size, start, [a, b]) = longest;
-    anchors[ANCHOR_COUNT - 1] = Some(anchor(
-        a,
-        b,
-        0.5,
-        style,
-        ((start + size * 0.5 - start_marker) / shaft).clamp(0.0, 1.0),
-    ));
+    Ok(Some(MeasuredRoute { shaft, longest }))
+}
+
+fn primary_anchor(
+    route: &[RoutePoint],
+    ends: [RoutePoint; 2],
+    style: RoutingStyle,
+    start_marker: f64,
+    shaft: f64,
+    arcs: &[ArcTable],
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Anchor>> {
+    let fraction = OPTICAL_FRACTIONS[0];
+    let target = fraction * shaft + start_marker;
     let mut start = 0.0;
     let mut samples = arcs.iter();
-    for (a, b, curved) in legs() {
+    for (i, leg) in route.windows(2).enumerate() {
+        let a = if i == 0 { ends[0] } else { leg[0] };
+        let b = if i + 2 == route.len() {
+            ends[1]
+        } else {
+            leg[1]
+        };
+        let curved = style == RoutingStyle::Curved && a.x != b.x && a.y != b.y;
         work.visit(1)?;
         let arc = curved.then(|| samples.next().expect("one sample table per curved leg"));
         let size = arc.map_or_else(|| (b.x - a.x).hypot(b.y - a.y), |arc| arc[ARC_STEPS]);
-        for (slot, fraction) in anchors.iter_mut().zip(OPTICAL_FRACTIONS) {
-            let distance = fraction * shaft + start_marker - start;
-            if slot.is_none() && size > 0.0 && (0.0..=size).contains(&distance) {
-                let t = if let Some(arc) = arc {
-                    parameter(arc, distance)
-                } else {
-                    distance / size
-                };
-                *slot = Some(anchor(a, b, t, style, fraction));
-            }
-        }
-        if let (Some(arc), Some(limits)) = (arc, contour_limits) {
-            for (slot, y) in anchors[OPTICAL_FRACTIONS.len()..ANCHOR_COUNT - 1]
-                .iter_mut()
-                .zip(limits)
-            {
-                if slot.is_none() && a.y < y && y < b.y {
-                    // An optical midpoint outside the gap can be closer to this
-                    // boundary than any of the regularly spaced candidates.
-                    let (mut low, mut high) = (0.0_f64, 1.0);
-                    for _ in 0..ARC_STEPS {
-                        work.visit(1)?;
-                        let t = low.midpoint(high);
-                        if anchor(a, b, t, style, 0.0).at.y < y {
-                            low = t;
-                        } else {
-                            high = t;
-                        }
-                    }
-                    let t = low.midpoint(high);
-                    let sample = t * ARC_STEPS as f64;
-                    let i = (sample as usize).min(ARC_STEPS - 1);
-                    let length = (arc[i + 1] - arc[i]).mul_add(sample - i as f64, arc[i]);
-                    *slot = Some(anchor(
-                        a,
-                        b,
-                        t,
-                        style,
-                        (start + length - start_marker) / shaft,
-                    ));
-                }
-            }
+        let distance = target - start;
+        if size > 0.0 && (0.0..=size).contains(&distance) {
+            let t = if let Some(arc) = arc {
+                parameter(arc, distance)
+            } else {
+                distance / size
+            };
+            return Ok(Some(anchor(a, b, t, style, fraction)));
         }
         start += size;
     }
-    Ok(anchors)
+    Ok(None)
 }
 
+impl Label<'_> {
+    fn fill_anchors(
+        &self,
+        style: RoutingStyle,
+        measured: MeasuredRoute,
+        contour_limits: Option<[f64; 2]>,
+        arcs: &[ArcTable],
+        first_anchor: Option<Option<Anchor>>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<[Option<Anchor>; ANCHOR_COUNT]> {
+        let route = self.route;
+        let ends = self.ends;
+        let start_marker = self.markers[0];
+        let mut anchors = [None; ANCHOR_COUNT];
+        if let Some(first) = first_anchor {
+            anchors[0] = first;
+        }
+        let MeasuredRoute {
+            shaft,
+            longest: (size, start, [a, b]),
+            ..
+        } = measured;
+        anchors[ANCHOR_COUNT - 1] = Some(anchor(
+            a,
+            b,
+            0.5,
+            style,
+            ((start + size * 0.5 - start_marker) / shaft).clamp(0.0, 1.0),
+        ));
+        let mut start = 0.0;
+        let mut samples = arcs.iter();
+        let skip_first = first_anchor.is_some();
+        for (i, leg) in route.windows(2).enumerate() {
+            let a = if i == 0 { ends[0] } else { leg[0] };
+            let b = if i + 2 == route.len() {
+                ends[1]
+            } else {
+                leg[1]
+            };
+            let curved = style == RoutingStyle::Curved && a.x != b.x && a.y != b.y;
+            work.visit(1)?;
+            let arc = curved.then(|| samples.next().expect("one sample table per curved leg"));
+            let size = arc.map_or_else(|| (b.x - a.x).hypot(b.y - a.y), |arc| arc[ARC_STEPS]);
+            let start_slot = usize::from(skip_first);
+            for (slot, &fraction) in anchors[start_slot..OPTICAL_FRACTIONS.len()]
+                .iter_mut()
+                .zip(&OPTICAL_FRACTIONS[start_slot..])
+            {
+                let distance = fraction * shaft + start_marker - start;
+                if slot.is_none() && size > 0.0 && (0.0..=size).contains(&distance) {
+                    let t = if let Some(arc) = arc {
+                        parameter(arc, distance)
+                    } else {
+                        distance / size
+                    };
+                    *slot = Some(anchor(a, b, t, style, fraction));
+                }
+            }
+            if let (Some(arc), Some(limits)) = (arc, contour_limits) {
+                for (slot, y) in anchors[OPTICAL_FRACTIONS.len()..ANCHOR_COUNT - 1]
+                    .iter_mut()
+                    .zip(limits)
+                {
+                    if slot.is_none() && a.y < y && y < b.y {
+                        // An optical midpoint outside the gap can be closer to this
+                        // boundary than any of the regularly spaced candidates.
+                        let (mut low, mut high) = (0.0_f64, 1.0);
+                        for _ in 0..ARC_STEPS {
+                            work.visit(1)?;
+                            let t = low.midpoint(high);
+                            if anchor(a, b, t, style, 0.0).at.y < y {
+                                low = t;
+                            } else {
+                                high = t;
+                            }
+                        }
+                        let t = low.midpoint(high);
+                        let sample = t * ARC_STEPS as f64;
+                        let i = (sample as usize).min(ARC_STEPS - 1);
+                        let length = (arc[i + 1] - arc[i]).mul_add(sample - i as f64, arc[i]);
+                        *slot = Some(anchor(
+                            a,
+                            b,
+                            t,
+                            style,
+                            (start + length - start_marker) / shaft,
+                        ));
+                    }
+                }
+            }
+            start += size;
+        }
+        Ok(anchors)
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Label<'a> {
     edge: usize,
     route: &'a [RoutePoint],
@@ -228,12 +302,82 @@ impl Candidate {
     }
 }
 
+#[derive(Clone, Copy)]
+struct LabelBoxLimits {
+    pad: f64,
+    half_height: f64,
+    top_limit: f64,
+    bottom_limit: f64,
+}
+
 impl Label<'_> {
+    fn evaluate_anchor(
+        &self,
+        (anchor, ordinal): (Anchor, usize),
+        limits: LabelBoxLimits,
+        best: &mut Option<(f64, Point, Bounds)>,
+        alternatives: &mut Option<&mut Vec<Candidate>>,
+        clearance: &mut Clearance,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        if !clearance.visit(work)? {
+            return Ok(false);
+        }
+        let at = anchor.at;
+        let along = self.size.width * 0.5 * anchor.tangent.x.abs()
+            + self.size.height * 0.5 * anchor.tangent.y.abs();
+        // The box face below a clipped departure is already outside its outline.
+        // Keep transverse clearance while the label approaches the optical center.
+        let padded =
+            Bounds::from_half_extents(at, self.size.width * 0.5 + limits.pad, limits.half_height);
+        let displacement = (anchor.fraction - 0.5).abs();
+        let bend = (along - anchor.bend_room).clamp(0.0, 12.0);
+        let score = displacement * 32.0 + bend / 24.0;
+        if !padded.finite()
+            || !score.is_finite()
+            || padded.y[0] < limits.top_limit
+            || padded.y[1] > limits.bottom_limit
+            || best.is_some_and(|winner| score >= winner.0)
+            || !clearance.clear(padded, self.edge, work)?
+        {
+            return Ok(true);
+        }
+        let bounds = Bounds::centered(at, self.size);
+        if bounds.x[0] < at.x && at.x < bounds.x[1] && bounds.y[0] < at.y && at.y < bounds.y[1] {
+            if let Some(choices) = alternatives.as_deref_mut() {
+                let item = Candidate {
+                    at,
+                    bounds,
+                    padded,
+                    displacement,
+                    bend,
+                    ordinal,
+                };
+                if choices
+                    .iter()
+                    .any(|other| other.at == at && other.key() <= item.key())
+                {
+                    return Ok(true);
+                }
+                choices.retain(|other| other.at != at);
+                let slot = choices.partition_point(|other| other.key() < item.key());
+                if slot < 4 {
+                    choices.truncate(3);
+                    choices.insert(slot, item);
+                }
+            } else {
+                *best = Some((score, at, bounds));
+            }
+        }
+        Ok(true)
+    }
+
     fn choose(
         &self,
         clearance: &mut Clearance,
         options: &Options,
         arcs: &mut Vec<ArcTable>,
+        cached_anchors: Option<&mut Option<[Option<Anchor>; ANCHOR_COUNT]>>,
         mut alternatives: Option<&mut Vec<Candidate>>,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<(Point, Bounds)>> {
@@ -245,74 +389,107 @@ impl Label<'_> {
             along_label_padding(options.spacing)
         };
         let half_height = self.size.height * 0.5 + along_pad;
-        let top_limit = self.gap[0].min(self.ends[0].y);
-        let bottom_limit = self.gap[1].max(self.ends[1].y);
+        let limits = LabelBoxLimits {
+            pad,
+            half_height,
+            top_limit: self.gap[0].min(self.ends[0].y),
+            bottom_limit: self.gap[1].max(self.ends[1].y),
+        };
         let contour_limits = contour_departure.then_some([
             self.gap[0] + half_height + 0.02,
             self.gap[1] - half_height - 0.02,
         ]);
         let mut best = None::<(f64, Point, Bounds)>;
-        for (ordinal, anchor) in anchors(
+
+        if let Some(Some(all)) = cached_anchors.as_deref() {
+            for (ordinal, anchor) in all.iter().copied().flatten().enumerate() {
+                if !self.evaluate_anchor(
+                    (anchor, ordinal),
+                    limits,
+                    &mut best,
+                    &mut alternatives,
+                    clearance,
+                    work,
+                )? {
+                    return Ok(None);
+                }
+                if alternatives.is_none() && best.is_some_and(|(score, ..)| score == 0.0) {
+                    break;
+                }
+            }
+            return Ok(best.map(|(_, at, bounds)| (at, bounds)));
+        }
+
+        let Some(measured) = measure_route(
             self.route,
             self.ends,
             options.routing,
             self.markers,
-            contour_limits,
             arcs,
             work,
         )?
-        .into_iter()
-        .flatten()
-        .enumerate()
-        {
-            if !clearance.visit(work)? {
+        else {
+            return Ok(None);
+        };
+
+        let mut evaluated_first = false;
+        let mut first_anchor = None;
+        if alternatives.is_none() {
+            let primary = primary_anchor(
+                self.route,
+                self.ends,
+                options.routing,
+                self.markers[0],
+                measured.shaft,
+                arcs,
+                work,
+            )?;
+            first_anchor = Some(primary);
+            if let Some(anchor) = primary {
+                evaluated_first = true;
+                if !self.evaluate_anchor(
+                    (anchor, 0),
+                    limits,
+                    &mut best,
+                    &mut alternatives,
+                    clearance,
+                    work,
+                )? {
+                    return Ok(None);
+                }
+                // `score` is strictly non-negative, so a clear optical midpoint with zero bend
+                // penalty cannot be improved by any later anchor or contour bisection.
+                if best.is_some_and(|(score, ..)| score == 0.0) {
+                    return Ok(best.map(|(_, at, bounds)| (at, bounds)));
+                }
+            }
+        }
+
+        let all = self.fill_anchors(
+            options.routing,
+            measured,
+            contour_limits,
+            arcs,
+            first_anchor,
+            work,
+        )?;
+        if let Some(slot) = cached_anchors {
+            *slot = Some(all);
+        }
+        let skip = usize::from(evaluated_first);
+        for (ordinal, anchor) in all.into_iter().flatten().enumerate().skip(skip) {
+            if !self.evaluate_anchor(
+                (anchor, ordinal),
+                limits,
+                &mut best,
+                &mut alternatives,
+                clearance,
+                work,
+            )? {
                 return Ok(None);
             }
-            let at = anchor.at;
-            let along = self.size.width * 0.5 * anchor.tangent.x.abs()
-                + self.size.height * 0.5 * anchor.tangent.y.abs();
-            // The box face below a clipped departure is already outside its outline.
-            // Keep transverse clearance while the label approaches the optical center.
-            let padded = Bounds::from_half_extents(at, self.size.width * 0.5 + pad, half_height);
-            let displacement = (anchor.fraction - 0.5).abs();
-            let bend = (along - anchor.bend_room).clamp(0.0, 12.0);
-            let score = displacement * 32.0 + bend / 24.0;
-            if !padded.finite()
-                || !score.is_finite()
-                || padded.y[0] < top_limit
-                || padded.y[1] > bottom_limit
-                || best.is_some_and(|winner| score >= winner.0)
-                || !clearance.clear(padded, self.edge, work)?
-            {
-                continue;
-            }
-            let bounds = Bounds::centered(at, self.size);
-            if bounds.x[0] < at.x && at.x < bounds.x[1] && bounds.y[0] < at.y && at.y < bounds.y[1]
-            {
-                if let Some(choices) = alternatives.as_deref_mut() {
-                    let item = Candidate {
-                        at,
-                        bounds,
-                        padded,
-                        displacement,
-                        bend,
-                        ordinal,
-                    };
-                    if choices
-                        .iter()
-                        .any(|other| other.at == at && other.key() <= item.key())
-                    {
-                        continue;
-                    }
-                    choices.retain(|other| other.at != at);
-                    let slot = choices.partition_point(|other| other.key() < item.key());
-                    if slot < 4 {
-                        choices.truncate(3);
-                        choices.insert(slot, item);
-                    }
-                } else {
-                    best = Some((score, at, bounds));
-                }
+            if alternatives.is_none() && best.is_some_and(|(score, ..)| score == 0.0) {
+                break;
             }
         }
         Ok(best.map(|(_, at, bounds)| (at, bounds)))
@@ -371,16 +548,25 @@ impl JointSearch<'_> {
 }
 
 fn joint(
-    labels: &[Label<'_>],
+    group: &[usize],
+    prepared: &[Label<'_>],
+    cached_anchors: &mut [Option<[Option<Anchor>; ANCHOR_COUNT]>],
     clearance: &mut Clearance,
     options: &Options,
     arcs: &mut Vec<ArcTable>,
     work: &mut Work<'_>,
 ) -> LayoutResult<Option<Vec<Candidate>>> {
-    let mut choices = reserved(labels.len())?;
-    for label in labels {
+    let mut choices = reserved(group.len())?;
+    for &i in group {
         let mut candidates = reserved(4)?;
-        label.choose(clearance, options, arcs, Some(&mut candidates), work)?;
+        prepared[i].choose(
+            clearance,
+            options,
+            arcs,
+            Some(&mut cached_anchors[i]),
+            Some(&mut candidates),
+            work,
+        )?;
         if candidates.is_empty() || clearance.exhausted() {
             return Ok(None);
         }
@@ -389,7 +575,7 @@ fn joint(
         choices.push(candidates);
     }
     let mut order = std::array::from_fn(|i| i);
-    order[..labels.len()].sort_unstable_by_key(|&i| (choices[i].len(), i));
+    order[..group.len()].sort_unstable_by_key(|&i| (choices[i].len(), i));
     let mut search = JointSearch {
         choices: &choices,
         order,
@@ -402,7 +588,7 @@ fn joint(
     let Some((_, _, selected)) = search.best else {
         return Ok(None);
     };
-    let mut assignment = reserved(labels.len())?;
+    let mut assignment = reserved(group.len())?;
     for (list, slot) in choices.iter().zip(selected) {
         assignment.push(list[slot]);
     }
@@ -431,6 +617,8 @@ pub(super) fn place(
     debug_assert_eq!(labels.len(), gaps.len());
     work.charge(labels.len())?;
     let mut placed = reserved(labels.len())?;
+    let mut prepared = reserved(labels.len())?;
+    let mut cached_anchors: Vec<Option<[Option<Anchor>; ANCHOR_COUNT]>> = reserved(labels.len())?;
     let mut blocked = Vec::new();
     let mut arcs = Vec::new();
     let prepare = |i: usize| {
@@ -469,7 +657,11 @@ pub(super) fn place(
     };
     let mut retry = false;
     for (i, label) in labels.iter().enumerate() {
-        match prepare(i).choose(&mut clearance, options, &mut arcs, None, work)? {
+        let item = prepare(i);
+        prepared.push(item);
+        cached_anchors.push(None);
+        let cache_slot = label.competing.then_some(&mut cached_anchors[i]);
+        match item.choose(&mut clearance, options, &mut arcs, cache_slot, None, work)? {
             Some((at, bounds)) => {
                 clearance.occupy(bounds, work)?;
                 placed.push(Some(at));
@@ -495,7 +687,7 @@ pub(super) fn place(
             if blocked.binary_search(&label.gap).is_ok() {
                 push(&mut pending, i)?;
             } else if let Some(at) = placed[i] {
-                clearance.occupy(Bounds::centered(at, prepare(i).size), work)?;
+                clearance.occupy(Bounds::centered(at, prepared[i].size), work)?;
             }
         }
         work.sort(&mut pending, |&i, &j| {
@@ -504,18 +696,24 @@ pub(super) fn place(
         blocked.clear();
         for group in pending.chunk_by(|&i, &j| labels[i].gap == labels[j].gap) {
             work.visit(group.len())?;
-            if (2..=GAP_SIZE).contains(&group.len()) {
-                let mut batch = reserved(group.len())?;
-                batch.extend(group.iter().map(|&i| prepare(i)));
-                if let Some(Some(assignment)) = work.compare_with_limit(Some(8192), |trial| {
-                    joint(&batch, &mut clearance, options, &mut arcs, trial)
-                })? {
-                    for (&i, item) in group.iter().zip(assignment) {
-                        clearance.occupy(item.bounds, work)?;
-                        placed[i] = Some(item.at);
-                    }
-                    continue;
+            if (2..=GAP_SIZE).contains(&group.len())
+                && let Some(Some(assignment)) = work.compare_with_limit(Some(8192), |trial| {
+                    joint(
+                        group,
+                        &prepared,
+                        &mut cached_anchors,
+                        &mut clearance,
+                        options,
+                        &mut arcs,
+                        trial,
+                    )
+                })?
+            {
+                for (&i, item) in group.iter().zip(assignment) {
+                    clearance.occupy(item.bounds, work)?;
+                    placed[i] = Some(item.at);
                 }
+                continue;
             }
             blocked.push(labels[group[0]].gap);
         }

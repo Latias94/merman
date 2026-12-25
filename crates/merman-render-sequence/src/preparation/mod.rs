@@ -16,6 +16,7 @@ use merman_render_core::{
 };
 use merman_theme_contract::v2::{Color, FamilyTheme};
 use rustc_hash::FxHashMap;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -70,7 +71,7 @@ pub use theme_binding::SequenceCompatBinding;
 use actors::{SequenceActorLayoutPlan, SequenceActorLayoutPlanContext, plan_sequence_actors};
 use block_steps::{BlockStepPlanContext, calculate_sequence_block_widths};
 use config::SequenceLayoutSettings;
-use message_metrics::SequenceMessageMetricSidecar;
+use message_metrics::{SequenceMessageMeasurementBinding, SequenceMessageMetricSidecar};
 use orchestration::{SequenceLayoutGraph, SequenceLayoutGraphContext, build_sequence_layout_graph};
 use root_bounds::{
     SequenceRootBoundsContext, SequenceRootGeometry, prepare_sequence_root_geometry,
@@ -161,6 +162,107 @@ pub(crate) struct SequenceBoxLayout {
     pub(crate) width: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SequenceBlockWidthSettingsKey {
+    actor_margin_bits: u64,
+    activation_width_bits: u64,
+    sequence_default_width_bits: u64,
+    wrap_padding_bits: u64,
+    note_margin_bits: u64,
+    is_neo: bool,
+    legacy_mathml: Option<bool>,
+    force_legacy_mathml: Option<bool>,
+}
+
+impl SequenceBlockWidthSettingsKey {
+    fn from_settings(settings: &SequenceLayoutSettings, config: &PresentationConfig) -> Self {
+        Self {
+            actor_margin_bits: settings.actor_margin.to_bits(),
+            activation_width_bits: settings.activation_width.to_bits(),
+            sequence_default_width_bits: settings.sequence_default_width.to_bits(),
+            wrap_padding_bits: settings.wrap_padding.to_bits(),
+            note_margin_bits: settings.note_margin.to_bits(),
+            is_neo: settings.is_neo,
+            legacy_mathml: config.get_bool("legacyMathML"),
+            force_legacy_mathml: config.get_bool("forceLegacyMathML"),
+        }
+    }
+}
+
+/// Operation-bound cache of block frame widths computed during `plan_sequence_blocks`.
+///
+/// Only populated on built-in measurement routes so custom/host measurers always replay every
+/// text callback across the prepare -> emit split.
+#[derive(Debug)]
+struct SequenceBlockWidthsSidecar {
+    model_messages_identity: usize,
+    model_messages_len: usize,
+    model_actors_identity: usize,
+    model_actors_len: usize,
+    settings_key: SequenceBlockWidthSettingsKey,
+    msg_binding: Option<SequenceMessageMeasurementBinding>,
+    note_binding: Option<SequenceMessageMeasurementBinding>,
+    widths_by_id: FxHashMap<String, f64>,
+}
+
+impl SequenceBlockWidthsSidecar {
+    fn new(
+        model: &SequenceDiagramModel,
+        settings: &SequenceLayoutSettings,
+        effective_config: &PresentationConfig,
+        measurer: &dyn TextMeasurer,
+        widths_by_id: FxHashMap<String, f64>,
+    ) -> Self {
+        let msg_binding =
+            SequenceMessageMeasurementBinding::for_measurer(&settings.msg_text_style, measurer);
+        let note_binding =
+            SequenceMessageMeasurementBinding::for_measurer(&settings.note_text_style, measurer);
+        let retain = msg_binding.is_some() && note_binding.is_some();
+        Self {
+            model_messages_identity: model.messages.as_ptr() as usize,
+            model_messages_len: model.messages.len(),
+            model_actors_identity: model.actor_order.as_ptr() as usize,
+            model_actors_len: model.actor_order.len(),
+            settings_key: SequenceBlockWidthSettingsKey::from_settings(settings, effective_config),
+            msg_binding,
+            note_binding,
+            widths_by_id: if retain {
+                widths_by_id
+            } else {
+                FxHashMap::default()
+            },
+        }
+    }
+
+    fn get(
+        &self,
+        model: &SequenceDiagramModel,
+        settings: &SequenceLayoutSettings,
+        effective_config: &PresentationConfig,
+        measurer: &dyn TextMeasurer,
+    ) -> Option<&FxHashMap<String, f64>> {
+        if self.model_messages_identity == model.messages.as_ptr() as usize
+            && self.model_messages_len == model.messages.len()
+            && self.model_actors_identity == model.actor_order.as_ptr() as usize
+            && self.model_actors_len == model.actor_order.len()
+            && self.settings_key
+                == SequenceBlockWidthSettingsKey::from_settings(settings, effective_config)
+            && self
+                .msg_binding
+                .as_ref()
+                .is_some_and(|b| b.matches(&settings.msg_text_style, measurer))
+            && self
+                .note_binding
+                .as_ref()
+                .is_some_and(|b| b.matches(&settings.note_text_style, measurer))
+        {
+            Some(&self.widths_by_id)
+        } else {
+            None
+        }
+    }
+}
+
 /// Internal Sequence render artifact that keeps operation-owned measurements attached to layout.
 ///
 /// Do not expose or detach this from the paired semantic model: the metric sidecar is valid only
@@ -174,6 +276,7 @@ pub struct SequencePreparedArtifact {
     actor_popup_layouts: HashMap<String, actors::SequenceActorPopupLayout>,
     actor_label_footprints: Vec<Option<SequenceActorLabelFootprint>>,
     message_metrics: SequenceMessageMetricSidecar,
+    block_widths: SequenceBlockWidthsSidecar,
     box_indices: Vec<Option<usize>>,
     frame_placements: Vec<Option<usize>>,
     math_sidecar: SequenceMathSidecar,
@@ -458,6 +561,56 @@ pub fn sequence_block_label_wrap_width(block_width: f64, wrap_padding: f64) -> f
     (block_width - 2.0 * wrap_padding).max(1.0)
 }
 
+fn actor_top_nodes_match_prepared(
+    prepared: &SequencePreparedArtifact,
+    actor_count: usize,
+    nodes_by_id: &FxHashMap<&str, &LayoutNode>,
+) -> bool {
+    let Some(top_nodes) = prepared.layout.nodes.get(..actor_count) else {
+        return false;
+    };
+    top_nodes.iter().all(|node| {
+        node.id.starts_with("actor-top-")
+            && nodes_by_id
+                .get(node.id.as_str())
+                .is_some_and(|&candidate| std::ptr::eq(candidate, node))
+    })
+}
+
+pub(crate) fn sequence_block_widths_for_prepared_render<'a>(
+    model: &SequenceDiagramModel,
+    prepared: &'a SequencePreparedArtifact,
+    nodes_by_id: &FxHashMap<&str, &LayoutNode>,
+    effective_config: &PresentationConfig,
+    measurer: &dyn TextMeasurer,
+    work_meter: &OperationWorkMeter,
+) -> Result<Cow<'a, FxHashMap<String, f64>>> {
+    let checkpoints = SequenceOperationCheckpoints::for_emit(work_meter);
+    checkpoints.checkpoint()?;
+    let mut settings =
+        SequenceLayoutSettings::from_effective_config(effective_config, prepared.typography());
+    if let Some(native) = prepared.native() {
+        settings.apply_density(native.form.density, effective_config);
+    }
+    if let Some(retained) = prepared
+        .block_widths
+        .get(model, &settings, effective_config, measurer)
+        && actor_top_nodes_match_prepared(prepared, model.actor_order.len(), nodes_by_id)
+    {
+        return Ok(Cow::Borrowed(retained));
+    }
+    sequence_block_widths_with_settings(
+        model,
+        prepared,
+        nodes_by_id,
+        effective_config,
+        &settings,
+        measurer,
+        checkpoints,
+    )
+    .map(Cow::Owned)
+}
+
 pub fn sequence_block_widths_for_render(
     model: &SequenceDiagramModel,
     prepared: &SequencePreparedArtifact,
@@ -466,13 +619,26 @@ pub fn sequence_block_widths_for_render(
     measurer: &dyn TextMeasurer,
     work_meter: &OperationWorkMeter,
 ) -> Result<FxHashMap<String, f64>> {
-    let checkpoints = SequenceOperationCheckpoints::for_emit(work_meter);
-    checkpoints.checkpoint()?;
-    let mut settings =
-        SequenceLayoutSettings::from_effective_config(effective_config, prepared.typography());
-    if let Some(native) = prepared.native() {
-        settings.apply_density(native.form.density, effective_config);
-    }
+    Ok(sequence_block_widths_for_prepared_render(
+        model,
+        prepared,
+        nodes_by_id,
+        effective_config,
+        measurer,
+        work_meter,
+    )?
+    .into_owned())
+}
+
+fn sequence_block_widths_with_settings(
+    model: &SequenceDiagramModel,
+    prepared: &SequencePreparedArtifact,
+    nodes_by_id: &FxHashMap<&str, &LayoutNode>,
+    effective_config: &PresentationConfig,
+    settings: &SequenceLayoutSettings,
+    measurer: &dyn TextMeasurer,
+    checkpoints: SequenceOperationCheckpoints<'_>,
+) -> Result<FxHashMap<String, f64>> {
     // SVG frame emission reconstructs Mermaid's `calculateLoopBounds` after Rust layout has
     // already completed. Only the built-in operation route may carry its earlier message bounds
     // across this private split; host and custom routes deliberately replay every callback.
@@ -496,7 +662,7 @@ pub fn sequence_block_widths_for_render(
         actor_widths.push(node.width);
     }
 
-    let widths = calculate_sequence_block_widths(BlockStepPlanContext {
+    let widths_by_id = calculate_sequence_block_widths(BlockStepPlanContext {
         model,
         actor_index: &actor_index,
         actor_centers_x: &actor_centers_x,
@@ -529,11 +695,6 @@ pub fn sequence_block_widths_for_render(
         message_metrics,
         checkpoints,
     })?;
-    let mut widths_by_id = FxHashMap::default();
-    for (index, (id, width)) in widths.into_iter().enumerate() {
-        checkpoints.checkpoint_loop(index)?;
-        widths_by_id.insert(id, width);
-    }
     checkpoints.checkpoint()?;
     Ok(widths_by_id)
 }
@@ -681,6 +842,7 @@ pub fn prepare_sequence_diagram_with_math_policy(
         nodes,
         edges,
         block_layouts_by_id,
+        block_widths_by_id,
         activations,
         activation_geometry,
         bottom_box_top_y,
@@ -805,6 +967,13 @@ pub fn prepare_sequence_diagram_with_math_policy(
 
     let math_sidecar = math_sidecar_builder.finish()?;
     checkpoints.checkpoint()?;
+    let block_widths = SequenceBlockWidthsSidecar::new(
+        model,
+        &settings,
+        effective_config,
+        measurer,
+        block_widths_by_id,
+    );
     let css = SequencePreparedCss::resolve(&typography);
     Ok(SequencePreparedArtifact {
         visible_model,
@@ -822,6 +991,7 @@ pub fn prepare_sequence_diagram_with_math_policy(
         actor_popup_layouts,
         actor_label_footprints,
         message_metrics,
+        block_widths,
         math_sidecar,
         native: native_style,
         typography,
@@ -1416,5 +1586,127 @@ mod resource_tests {
             .work_units(),
             None
         );
+    }
+
+    #[test]
+    fn sequence_block_widths_borrow_retained_map_on_builtin_route_and_replay_on_custom_measurer() {
+        use merman_model::families::sequence::{
+            SequenceActor, SequenceDiagramModel, SequenceMessage, SequenceMessagePayload,
+        };
+        use merman_render_core::text::measurement::{
+            TextMeasurementPhase, TextMeasurementPolicy, TextMeasurementSession,
+        };
+        use std::borrow::Cow;
+        use std::collections::BTreeMap;
+
+        let mut actors = BTreeMap::new();
+        for id in ["Alice", "Bob"] {
+            actors.insert(
+                id.to_string(),
+                SequenceActor {
+                    name: id.to_string(),
+                    description: id.to_string(),
+                    actor_type: "participant".to_string(),
+                    wrap: false,
+                    links: Default::default(),
+                    properties: Default::default(),
+                },
+            );
+        }
+        let model = SequenceDiagramModel {
+            acc_title: None,
+            acc_descr: None,
+            title: None,
+            actor_order: vec!["Alice".to_string(), "Bob".to_string()],
+            actors,
+            boxes: Vec::new(),
+            messages: vec![
+                SequenceMessage {
+                    id: "loop-1".to_string(),
+                    from: None,
+                    to: None,
+                    message_type: 10,
+                    message: SequenceMessagePayload::Text("Every minute".to_string()),
+                    wrap: false,
+                    activate: false,
+                    placement: None,
+                    central_connection: 0,
+                },
+                SequenceMessage {
+                    id: "msg-1".to_string(),
+                    from: Some("Alice".to_string()),
+                    to: Some("Bob".to_string()),
+                    message_type: 0,
+                    message: SequenceMessagePayload::Text("Ping".to_string()),
+                    wrap: false,
+                    activate: false,
+                    placement: None,
+                    central_connection: 0,
+                },
+                SequenceMessage {
+                    id: "loop-end".to_string(),
+                    from: None,
+                    to: None,
+                    message_type: 11,
+                    message: SequenceMessagePayload::Text(String::new()),
+                    wrap: false,
+                    activate: false,
+                    placement: None,
+                    central_connection: 0,
+                },
+            ],
+            notes: Vec::new(),
+            created_actors: BTreeMap::new(),
+            destroyed_actors: BTreeMap::new(),
+            actor_lifecycles: None,
+        };
+        let config = presentation_config(json!({}));
+        let work_meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        ));
+        let session = TextMeasurementSession::new(TextMeasurementPolicy::deterministic());
+        let routed = session.routed(&work_meter, TextMeasurementPhase::Layout, None);
+        let prepared = prepare_sequence_diagram_typed_with_title_and_work_meter(
+            &model,
+            None,
+            &config,
+            None,
+            &routed,
+            None,
+            Arc::clone(&work_meter),
+        )
+        .unwrap();
+        let nodes_by_id: FxHashMap<&str, &LayoutNode> = prepared
+            .layout()
+            .nodes
+            .iter()
+            .map(|node| (node.id.as_str(), node))
+            .collect();
+
+        let emit_routed = session.routed(&work_meter, TextMeasurementPhase::SvgBBox, None);
+        let borrowed = super::sequence_block_widths_for_prepared_render(
+            &model,
+            &prepared,
+            &nodes_by_id,
+            &config,
+            &emit_routed,
+            &work_meter,
+        )
+        .unwrap();
+        assert!(matches!(borrowed, Cow::Borrowed(_)));
+        assert!(borrowed.contains_key("loop-1"));
+
+        let opaque = DeterministicTextMeasurer::default();
+        let replayed = super::sequence_block_widths_for_prepared_render(
+            &model,
+            &prepared,
+            &nodes_by_id,
+            &config,
+            &opaque,
+            &work_meter,
+        )
+        .unwrap();
+        assert!(matches!(replayed, Cow::Owned(_)));
+        assert_eq!(borrowed.as_ref(), replayed.as_ref());
     }
 }

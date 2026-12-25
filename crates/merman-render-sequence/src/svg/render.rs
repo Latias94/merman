@@ -383,7 +383,7 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
         actor_index: None,
         checkpoints,
     };
-    let block_widths_by_id = crate::preparation::sequence_block_widths_for_render(
+    let block_widths_by_id = crate::preparation::sequence_block_widths_for_prepared_render(
         model,
         prepared,
         &nodes_by_id,
@@ -401,7 +401,7 @@ pub fn render_parity(request: SequenceSvgRequest<'_>) -> Result<root_svg::Rooted
         keyword_paint: &keyword_paint,
         note_paint: &note_paint,
         model,
-        block_widths_by_id: &block_widths_by_id,
+        block_widths_by_id: block_widths_by_id.as_ref(),
         frames: &layout.frames,
         frame_placements: prepared.frame_placements(),
         nodes_by_id: &nodes_by_id,

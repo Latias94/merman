@@ -1,7 +1,8 @@
 //! Gantt preparation, time and task layout, and SVG emission.
 
+use std::borrow::Cow;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, hash_map::Entry};
+use std::collections::{BinaryHeap, HashMap, HashSet, hash_map::Entry};
 use std::fmt::Write as _;
 
 use merman_model::{
@@ -105,66 +106,114 @@ fn ordinal_suffix(n: u32) -> &'static str {
     }
 }
 
-fn format_dayjs_like(ms: i64, fmt: &str, local_time_zone: &LocalTimeZone) -> Option<String> {
-    let dt = instant_to_local(ms, local_time_zone)?;
+fn format_dayjs_like_into(dt: OffsetDateTime, ms: i64, fmt: &str, out: &mut String) {
     let civil = dt.local_datetime();
     let fmt = fmt.trim();
-
-    let mut out = String::new();
-    let chars: Vec<char> = fmt.chars().collect();
+    let bytes = fmt.as_bytes();
+    out.clear();
     let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '[' {
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
             i += 1;
-            while i < chars.len() && chars[i] != ']' {
-                out.push(chars[i]);
-                i += 1;
-            }
-            if i < chars.len() && chars[i] == ']' {
-                i += 1;
+            if let Some(rel_end) = fmt[i..].find(']') {
+                out.push_str(&fmt[i..i + rel_end]);
+                i += rel_end + 1;
+            } else {
+                out.push_str(&fmt[i..]);
+                break;
             }
             continue;
         }
 
-        let rest: String = chars[i..].iter().collect();
-        let token = [
-            "YYYY", "MMMM", "MMM", "dddd", "ddd", "YY", "MM", "DD", "Do", "HH", "hh", "mm", "ss",
-            "SSS", "ZZ", "Z", "A", "a", "x", "X", "M", "D", "H", "h", "m", "s",
-        ]
-        .into_iter()
-        .find(|t| rest.starts_with(t));
+        let rest = &fmt[i..];
+        let token = match bytes[i] {
+            b'Y' if rest.starts_with("YYYY") => Some("YYYY"),
+            b'Y' if rest.starts_with("YY") => Some("YY"),
+            b'M' if rest.starts_with("MMMM") => Some("MMMM"),
+            b'M' if rest.starts_with("MMM") => Some("MMM"),
+            b'M' if rest.starts_with("MM") => Some("MM"),
+            b'M' => Some("M"),
+            b'd' if rest.starts_with("dddd") => Some("dddd"),
+            b'd' if rest.starts_with("ddd") => Some("ddd"),
+            b'D' if rest.starts_with("DD") => Some("DD"),
+            b'D' if rest.starts_with("Do") => Some("Do"),
+            b'D' => Some("D"),
+            b'H' if rest.starts_with("HH") => Some("HH"),
+            b'H' => Some("H"),
+            b'h' if rest.starts_with("hh") => Some("hh"),
+            b'h' => Some("h"),
+            b'm' if rest.starts_with("mm") => Some("mm"),
+            b'm' => Some("m"),
+            b's' if rest.starts_with("ss") => Some("ss"),
+            b's' => Some("s"),
+            b'S' if rest.starts_with("SSS") => Some("SSS"),
+            b'Z' if rest.starts_with("ZZ") => Some("ZZ"),
+            b'Z' => Some("Z"),
+            b'A' => Some("A"),
+            b'a' => Some("a"),
+            b'x' => Some("x"),
+            b'X' => Some("X"),
+            _ => None,
+        };
 
         if let Some(t) = token {
             match t {
-                "YYYY" => out.push_str(&format!("{:04}", civil.year())),
-                "YY" => out.push_str(&format!("{:02}", (civil.year() % 100).abs())),
+                "YYYY" => {
+                    let _ = write!(out, "{:04}", civil.year());
+                }
+                "YY" => {
+                    let _ = write!(out, "{:02}", (civil.year() % 100).abs());
+                }
                 "MMMM" => out.push_str(month_name_long(civil.month())),
                 "MMM" => out.push_str(month_name_short(civil.month())),
-                "MM" => out.push_str(&format!("{:02}", civil.month())),
-                "M" => out.push_str(&format!("{}", civil.month())),
-                "DD" => out.push_str(&format!("{:02}", civil.day())),
-                "D" => out.push_str(&format!("{}", civil.day())),
-                "Do" => out.push_str(&format!("{}{}", civil.day(), ordinal_suffix(civil.day()))),
+                "MM" => {
+                    let _ = write!(out, "{:02}", civil.month());
+                }
+                "M" => {
+                    let _ = write!(out, "{}", civil.month());
+                }
+                "DD" => {
+                    let _ = write!(out, "{:02}", civil.day());
+                }
+                "D" => {
+                    let _ = write!(out, "{}", civil.day());
+                }
+                "Do" => {
+                    let _ = write!(out, "{}{}", civil.day(), ordinal_suffix(civil.day()));
+                }
                 "dddd" => out.push_str(civil.weekday().full_name()),
                 "ddd" => out.push_str(civil.weekday().short_name()),
-                "HH" => out.push_str(&format!("{:02}", civil.hour())),
-                "H" => out.push_str(&format!("{}", civil.hour())),
+                "HH" => {
+                    let _ = write!(out, "{:02}", civil.hour());
+                }
+                "H" => {
+                    let _ = write!(out, "{}", civil.hour());
+                }
                 "hh" => {
                     let h = civil.hour() % 12;
                     let h = if h == 0 { 12 } else { h };
-                    out.push_str(&format!("{:02}", h));
+                    let _ = write!(out, "{:02}", h);
                 }
                 "h" => {
                     let h = civil.hour() % 12;
                     let h = if h == 0 { 12 } else { h };
-                    out.push_str(&format!("{}", h));
+                    let _ = write!(out, "{}", h);
                 }
-                "mm" => out.push_str(&format!("{:02}", civil.minute())),
-                "m" => out.push_str(&format!("{}", civil.minute())),
-                "ss" => out.push_str(&format!("{:02}", civil.second())),
-                "s" => out.push_str(&format!("{}", civil.second())),
-                "SSS" => out.push_str(&format!("{:03}", civil.millisecond())),
+                "mm" => {
+                    let _ = write!(out, "{:02}", civil.minute());
+                }
+                "m" => {
+                    let _ = write!(out, "{}", civil.minute());
+                }
+                "ss" => {
+                    let _ = write!(out, "{:02}", civil.second());
+                }
+                "s" => {
+                    let _ = write!(out, "{}", civil.second());
+                }
+                "SSS" => {
+                    let _ = write!(out, "{:03}", civil.millisecond());
+                }
                 "A" => out.push_str(if civil.hour() < 12 { "AM" } else { "PM" }),
                 "a" => out.push_str(if civil.hour() < 12 { "am" } else { "pm" }),
                 "Z" => {
@@ -173,7 +222,7 @@ fn format_dayjs_like(ms: i64, fmt: &str, local_time_zone: &LocalTimeZone) -> Opt
                     let off = off.abs();
                     let hh = off / 3600;
                     let mm = (off % 3600) / 60;
-                    out.push_str(&format!("{sign}{:02}:{:02}", hh, mm));
+                    let _ = write!(out, "{sign}{:02}:{:02}", hh, mm);
                 }
                 "ZZ" => {
                     let off = dt.offset().seconds();
@@ -181,25 +230,50 @@ fn format_dayjs_like(ms: i64, fmt: &str, local_time_zone: &LocalTimeZone) -> Opt
                     let off = off.abs();
                     let hh = off / 3600;
                     let mm = (off % 3600) / 60;
-                    out.push_str(&format!("{sign}{:02}{:02}", hh, mm));
+                    let _ = write!(out, "{sign}{:02}{:02}", hh, mm);
                 }
-                "x" => out.push_str(&format!("{ms}")),
-                "X" => out.push_str(&format!("{}", dt.timestamp_seconds())),
+                "x" => {
+                    let _ = write!(out, "{ms}");
+                }
+                "X" => {
+                    let _ = write!(out, "{}", dt.timestamp_seconds());
+                }
                 _ => {}
             }
             i += t.len();
             continue;
         }
 
-        out.push(c);
-        i += 1;
+        let ch = rest.chars().next().expect("non-empty format suffix");
+        out.push(ch);
+        i += ch.len_utf8();
     }
+}
 
+#[cfg_attr(not(test), allow(dead_code))]
+fn format_dayjs_like(ms: i64, fmt: &str, local_time_zone: &LocalTimeZone) -> Option<String> {
+    let dt = instant_to_local(ms, local_time_zone)?;
+    let mut out = String::with_capacity(fmt.len().max(16));
+    format_dayjs_like_into(dt, ms, fmt, &mut out);
     Some(out)
 }
 
+fn format_yyyy_mm_dd_into(civil: CivilDateTime, out: &mut String) {
+    out.clear();
+    let _ = write!(
+        out,
+        "{:04}-{:02}-{:02}",
+        civil.year(),
+        civil.month(),
+        civil.day()
+    );
+}
+
 fn format_yyyy_mm_dd(ms: i64, local_time_zone: &LocalTimeZone) -> Option<String> {
-    format_dayjs_like(ms, "YYYY-MM-DD", local_time_zone)
+    let dt = instant_to_local(ms, local_time_zone)?;
+    let mut out = String::with_capacity(10);
+    format_yyyy_mm_dd_into(dt.local_datetime(), &mut out);
+    Some(out)
 }
 
 fn weekend_start_day(weekend: &str) -> u32 {
@@ -209,48 +283,115 @@ fn weekend_start_day(weekend: &str) -> u32 {
     }
 }
 
-fn is_invalid_date(
-    ms: i64,
-    date_format: &str,
-    excludes: &[String],
-    includes: &[String],
-    weekend: &str,
-    local_time_zone: &LocalTimeZone,
-) -> bool {
-    let Some(formatted_date) = format_dayjs_like(ms, date_format, local_time_zone) else {
-        return false;
-    };
-    let Some(date_only) = format_yyyy_mm_dd(ms, local_time_zone) else {
-        return false;
-    };
-
-    if includes
-        .iter()
-        .any(|t| t == &formatted_date || t == &date_only)
-    {
-        return false;
+fn weekday_keyword_index(token: &str) -> Option<usize> {
+    match token {
+        "monday" => Some(0),
+        "tuesday" => Some(1),
+        "wednesday" => Some(2),
+        "thursday" => Some(3),
+        "friday" => Some(4),
+        "saturday" => Some(5),
+        "sunday" => Some(6),
+        _ => None,
     }
+}
 
-    let Some(dt) = instant_to_local(ms, local_time_zone) else {
-        return false;
-    };
-    let iso_weekday = dt.weekday().number_from_monday();
+struct GanttExcludeMatcher<'a> {
+    date_format: &'a str,
+    format_is_iso: bool,
+    includes: HashSet<&'a str>,
+    exclude_weekends: bool,
+    weekend_start: u32,
+    exclude_weekdays: [bool; 7],
+    exclude_dates: HashSet<&'a str>,
+    formatted_buf: String,
+    iso_buf: String,
+}
 
-    if excludes.iter().any(|t| t == "weekends") {
-        let start = weekend_start_day(weekend);
-        if iso_weekday == start || iso_weekday == start + 1 {
-            return true;
+impl<'a> GanttExcludeMatcher<'a> {
+    fn new(
+        date_format: &'a str,
+        excludes: &'a [String],
+        includes: &'a [String],
+        weekend: &str,
+    ) -> Self {
+        let trimmed_format = date_format.trim();
+        let format_is_iso = trimmed_format == "YYYY-MM-DD";
+        let has_literal_brackets = trimmed_format.contains('[');
+        let includes_set: HashSet<&'a str> = includes.iter().map(String::as_str).collect();
+        let mut exclude_weekends = false;
+        let mut exclude_weekdays = [false; 7];
+        let mut exclude_dates = HashSet::new();
+        for token in excludes {
+            let s = token.as_str();
+            if s == "weekends" {
+                exclude_weekends = true;
+                if has_literal_brackets {
+                    exclude_dates.insert(s);
+                }
+            } else if let Some(idx) = weekday_keyword_index(s) {
+                exclude_weekdays[idx] = true;
+                if has_literal_brackets {
+                    exclude_dates.insert(s);
+                }
+            } else {
+                exclude_dates.insert(s);
+            }
+        }
+        Self {
+            date_format: trimmed_format,
+            format_is_iso,
+            includes: includes_set,
+            exclude_weekends,
+            weekend_start: weekend_start_day(weekend),
+            exclude_weekdays,
+            exclude_dates,
+            formatted_buf: String::with_capacity(trimmed_format.len().max(16)),
+            iso_buf: String::with_capacity(10),
         }
     }
 
-    let weekday_lower = dt.weekday().full_name().to_lowercase();
-    if excludes.iter().any(|t| t == &weekday_lower) {
-        return true;
+    fn format_buffers(&mut self, dt: OffsetDateTime, ms: i64) {
+        format_yyyy_mm_dd_into(dt.local_datetime(), &mut self.iso_buf);
+        if !self.format_is_iso {
+            format_dayjs_like_into(dt, ms, self.date_format, &mut self.formatted_buf);
+        }
     }
 
-    excludes
-        .iter()
-        .any(|t| t == &formatted_date || t == &date_only)
+    fn matches_set(&self, set: &HashSet<&str>) -> bool {
+        set.contains(self.iso_buf.as_str())
+            || (!self.format_is_iso && set.contains(self.formatted_buf.as_str()))
+    }
+
+    fn is_invalid(&mut self, ms: i64, local_time_zone: &LocalTimeZone) -> bool {
+        let Some(dt) = instant_to_local(ms, local_time_zone) else {
+            return false;
+        };
+        let mut formatted = false;
+        if !self.includes.is_empty() {
+            self.format_buffers(dt, ms);
+            formatted = true;
+            if self.matches_set(&self.includes) {
+                return false;
+            }
+        }
+        let iso_weekday = dt.weekday().number_from_monday();
+        if self.exclude_weekends
+            && (iso_weekday == self.weekend_start || iso_weekday == self.weekend_start + 1)
+        {
+            return true;
+        }
+        if self.exclude_weekdays[(iso_weekday - 1) as usize] {
+            return true;
+        }
+        if !self.exclude_dates.is_empty() {
+            if !formatted {
+                self.format_buffers(dt, ms);
+            }
+            return self.matches_set(&self.exclude_dates);
+        }
+        false
+    }
 }
 
 fn start_of_day_ms(ms: i64, local_time_zone: &LocalTimeZone) -> Option<i64> {
@@ -1247,8 +1388,7 @@ fn layout_gantt_diagram_typed(
 ) -> Result<(GanttDiagramLayout, Vec<usize>)> {
     work_meter.charge(model.tasks.len())?;
     let categories = GanttCategories::from_tasks(&model.tasks);
-    let mut m = model.clone();
-    let title = m.title.as_deref().or(diagram_title).map(str::to_owned);
+    let title = model.title.as_deref().or(diagram_title).map(str::to_owned);
 
     let gantt_cfg = gantt_section_or_root(config);
     let bar_gap = cfg_f64(gantt_cfg, &["barGap"]).unwrap_or(4.0);
@@ -1293,18 +1433,24 @@ fn layout_gantt_diagram_typed(
         .unwrap_or(container_width);
     let gap = bar_height + bar_gap;
 
-    let is_compact = m.display_mode == "compact" || cfg_display_mode == "compact";
+    let is_compact = model.display_mode == "compact" || cfg_display_mode == "compact";
+    let mut tasks_view: Cow<'_, [GanttRenderTask]> = if is_compact {
+        Cow::Owned(model.tasks.clone())
+    } else {
+        Cow::Borrowed(model.tasks.as_slice())
+    };
 
     let category_key = |section: &str| match section_array_index(section) {
         Some(index) => (false, index),
         None => (true, 0),
     };
     let category_heights: Vec<(String, i64)> = if is_compact {
-        work_meter.charge(m.tasks.len())?;
+        let compact_tasks = tasks_view.to_mut();
+        work_meter.charge(compact_tasks.len())?;
         let mut heights = Vec::new();
         let mut section_order: Vec<String> = Vec::new();
         let mut section_map: HashMap<String, Vec<usize>> = HashMap::new();
-        for (idx, t) in m.tasks.iter().enumerate() {
+        for (idx, t) in compact_tasks.iter().enumerate() {
             if t.vert {
                 continue;
             }
@@ -1325,7 +1471,7 @@ fn layout_gantt_diagram_typed(
         for sec in section_order {
             let mut indexes = section_map.remove(&sec).unwrap_or_default();
             let max_i =
-                get_max_intersections(&mut m.tasks, &mut indexes, order_offset, work_meter)?;
+                get_max_intersections(compact_tasks, &mut indexes, order_offset, work_meter)?;
             let height = max_i + 1;
             order_offset += height;
             heights.push((sec, height));
@@ -1352,7 +1498,7 @@ fn layout_gantt_diagram_typed(
     };
     let native = style.native();
     let (height, grid_line_start_padding) =
-        if native.is_some() && m.tasks.iter().any(|task| task.vert) {
+        if native.is_some() && tasks_view.iter().any(|task| task.vert) {
             // A marker-only chart still needs a plot band. Keep late grid starts
             // within that band so the date marker has at least one bar's depth.
             let marker_depth = bar_height.max(1.0);
@@ -1372,31 +1518,34 @@ fn layout_gantt_diagram_typed(
         max_y: height,
     };
 
-    let has_tasks = !m.tasks.is_empty();
+    let has_tasks = !tasks_view.is_empty();
     let (min_ms, max_ms) = if has_tasks {
-        let min_ms = m.tasks.iter().map(|t| t.start_ms).min().unwrap_or(0);
-        let max_ms = m.tasks.iter().map(|t| t.end_ms).max().unwrap_or(min_ms);
+        let min_ms = tasks_view.iter().map(|t| t.start_ms).min().unwrap_or(0);
+        let max_ms = tasks_view.iter().map(|t| t.end_ms).max().unwrap_or(min_ms);
         (min_ms, max_ms)
     } else {
         (0, 0)
     };
     let range = (width - left_padding - right_padding).max(1.0);
     let has_excludes_layer = has_tasks
-        && (!m.excludes.is_empty() || !m.includes.is_empty())
+        && (!model.excludes.is_empty() || !model.includes.is_empty())
         && supports_exclude_range(min_ms, max_ms, local_time_zone);
 
     // Sort by start time for rendering while retaining the source semantic occurrence. Theme
     // selectors are resolved against source order, so a render-order index is not interchangeable
     // with the semantic occurrence index.
-    let mut indexed_tasks = std::mem::take(&mut m.tasks)
-        .into_iter()
-        .enumerate()
-        .collect::<Vec<_>>();
+    let mut indexed_tasks = tasks_view.iter().enumerate().collect::<Vec<_>>();
     indexed_tasks.sort_by_key(|(_, task)| task.start_ms);
 
     // Exclude day ranges.
     let mut excludes_layout: Vec<GanttExcludeRangeLayout> = Vec::new();
     if has_excludes_layer {
+        let mut exclude_matcher = GanttExcludeMatcher::new(
+            &model.date_format,
+            &model.excludes,
+            &model.includes,
+            &model.weekend,
+        );
         // Mermaid matches each calendar day at the first task's clock, then floors only geometry.
         let mut cur = min_ms;
         let mut range_start: Option<i64> = None;
@@ -1424,14 +1573,7 @@ fn layout_gantt_diagram_typed(
 
         while cur <= max_ms {
             work_meter.charge(1)?;
-            let invalid = is_invalid_date(
-                cur,
-                &m.date_format,
-                &m.excludes,
-                &m.includes,
-                &m.weekend,
-                local_time_zone,
-            );
+            let invalid = exclude_matcher.is_invalid(cur, local_time_zone);
             if invalid {
                 if range_start.is_none() {
                     range_start = Some(cur);
@@ -1733,8 +1875,9 @@ fn layout_gantt_diagram_typed(
         });
     }
 
-    let axis_format = axis_format_to_strftime(&m.axis_format, &m.date_format, cfg_axis_format);
-    let tick_interval = m
+    let axis_format =
+        axis_format_to_strftime(&model.axis_format, &model.date_format, cfg_axis_format);
+    let tick_interval = model
         .tick_interval
         .as_deref()
         .filter(|interval| !interval.is_empty())
@@ -1743,10 +1886,10 @@ fn layout_gantt_diagram_typed(
                 .get("tickInterval")
                 .and_then(|value| value.as_str())
         });
-    let week_start = if m.weekday.trim().is_empty() {
+    let week_start = if model.weekday.trim().is_empty() {
         gantt_cfg.get("weekday").and_then(|v| v.as_str())
     } else {
-        Some(m.weekday.as_str())
+        Some(model.weekday.as_str())
     };
     let bottom_ticks = if has_tasks {
         build_ticks(GanttTickRequest {
@@ -1763,7 +1906,7 @@ fn layout_gantt_diagram_typed(
     } else {
         Vec::new()
     };
-    let top_axis_enabled = m.top_axis || cfg_top_axis;
+    let top_axis_enabled = model.top_axis || cfg_top_axis;
     let top_ticks = if has_tasks && top_axis_enabled {
         build_ticks(GanttTickRequest {
             min_ms,
@@ -1815,16 +1958,16 @@ fn layout_gantt_diagram_typed(
         font_size,
         section_font_size,
         number_section_styles,
-        display_mode: if m.display_mode.is_empty() {
+        display_mode: if model.display_mode.is_empty() {
             cfg_display_mode
         } else {
-            m.display_mode.clone()
+            model.display_mode.clone()
         },
-        date_format: m.date_format.clone(),
-        axis_format: m.axis_format.clone(),
-        tick_interval: m.tick_interval.clone(),
+        date_format: model.date_format.clone(),
+        axis_format: model.axis_format.clone(),
+        tick_interval: model.tick_interval.clone(),
         top_axis: top_axis_enabled,
-        today_marker: m.today_marker.clone(),
+        today_marker: model.today_marker.clone(),
         categories: categories
             .counts
             .into_iter()
@@ -2469,6 +2612,45 @@ mod tests {
                 Some(expected)
             );
         }
+    }
+
+    #[test]
+    fn dayjs_formatter_and_exclude_matcher_handle_brackets_custom_formats_and_includes() {
+        let utc = merman_model::time::LocalTimeZone::utc();
+        // 2024-01-06 00:00:00 UTC is Saturday.
+        let saturday = utc
+            .resolve_local(CivilDate::new(2024, 1, 6).unwrap().at_midnight())
+            .unwrap()
+            .timestamp_millis();
+        // 2024-01-08 00:00:00 UTC is Monday.
+        let monday = utc
+            .resolve_local(CivilDate::new(2024, 1, 8).unwrap().at_midnight())
+            .unwrap()
+            .timestamp_millis();
+
+        assert_eq!(
+            format_dayjs_like(saturday, "[Day] YYYY/MM/DD dddd Do [literal]", &utc).as_deref(),
+            Some("Day 2024/01/06 Saturday 6th literal")
+        );
+
+        let excludes = vec!["weekends".to_string(), "monday".to_string()];
+        let includes = vec!["2024-01-06".to_string()];
+        let mut matcher =
+            super::GanttExcludeMatcher::new("YYYY-MM-DD", &excludes, &includes, "saturday");
+        assert!(
+            !matcher.is_invalid(saturday, &utc),
+            "includes must override weekends"
+        );
+        assert!(
+            matcher.is_invalid(monday, &utc),
+            "weekday exclude must match Monday"
+        );
+
+        let custom_excludes = vec!["06/01/2024".to_string()];
+        let mut custom =
+            super::GanttExcludeMatcher::new("DD/MM/YYYY", &custom_excludes, &[], "saturday");
+        assert!(custom.is_invalid(saturday, &utc));
+        assert!(!custom.is_invalid(monday, &utc));
     }
 
     #[test]

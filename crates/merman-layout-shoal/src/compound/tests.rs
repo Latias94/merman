@@ -959,8 +959,166 @@ fn memoized_siblings_respect_the_remaining_dummy_budget() {
     let both_fit = draw(&mut frames, 2);
     assert_eq!(memo.borrow().arena.get(both_fit[1]).stats.dummy_nodes, 1);
     assert_ne!(
+        warm[1], tight[1],
+        "tight cap must not reuse the uncapped sibling frame"
+    );
+    assert_eq!(
         warm[1], both_fit[1],
-        "the second sibling had different remaining caps"
+        "uncapped sibling frame is reused whenever the remaining dummy budget still covers it"
+    );
+}
+
+#[test]
+fn downstream_unchanged_subgraph_hits_level_memo_when_upstream_dummy_count_changes() {
+    let mut graph = Graph::default();
+    for group in 0..2 {
+        graph.groups.push(GroupSpec::new(group));
+        let first = 4 * group;
+        for i in 0..4 {
+            let mut node = NodeSpec::new(
+                Size {
+                    width: 48.0,
+                    height: 26.0,
+                },
+                first + i,
+            );
+            node.parent = Some(GroupId(group));
+            graph.nodes.push(node);
+        }
+        // Group 0 gets a spanning edge whose dummy count changes when its entry/exit port
+        // hints change; Group 1 stays completely unchanged across passes.
+        for (from, to) in [(0, 1), (1, 2), (2, 3), (0, 3)] {
+            graph.edges.push(EdgeSpec::new(
+                NodeId(first + from).into(),
+                NodeId(first + to).into(),
+            ));
+        }
+    }
+    // Cross-group border on group 0 only so changing its port hint alters group 0's solve.
+    let mut outside = NodeSpec::new(
+        Size {
+            width: 48.0,
+            height: 26.0,
+        },
+        8,
+    );
+    outside.parent = None;
+    graph.nodes.push(outside);
+    graph
+        .edges
+        .push(EdgeSpec::new(NodeId(8).into(), NodeId(0).into()));
+    graph
+        .edges
+        .push(EdgeSpec::new(NodeId(8).into(), NodeId(2).into()));
+
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let options = Options {
+        compact_ranks: false,
+        ..Default::default()
+    };
+    let topology = Topology::new(&graph, &options, &mut work).unwrap();
+    let mut expanded = Expanded::default();
+    let mut frames = Frames::new(topology.hierarchy.levels.len()).unwrap();
+    let item_count = graph.nodes.len() + graph.groups.len();
+    let no_items = vec![None; item_count];
+    let ports_a = vec![None; topology.hierarchy.borders.len()];
+    let mut ports_b = vec![None; topology.hierarchy.borders.len()];
+    for (idx, hint) in ports_b.iter_mut().enumerate() {
+        *hint = Some(-(idx as f64) * 100.0);
+    }
+
+    let base_pass = Pass {
+        graph: &graph,
+        hierarchy: &topology.hierarchy,
+        options: &options,
+        sides: &topology.sides,
+        items: &no_items,
+        ports: &ports_a,
+        ordered_by_editor: false,
+        #[cfg(feature = "lanes")]
+        lane_order_cache: None,
+        leaf_orders: None,
+        memo: Some(&topology.memo),
+    };
+    frames
+        .draw(&base_pass, &mut expanded, None, &mut work)
+        .unwrap();
+    let group1_first = frames.levels[1].unwrap();
+    // Simulate a refinement pass where upstream budget shifted by 1 dummy (e.g. an upstream
+    // subgraph changed its dummy count), while group 1's own inputs remained identical.
+    let mut shifted_options = options;
+    shifted_options.caps.max_dummies -= 1;
+    let shifted_pass = Pass {
+        options: &shifted_options,
+        ports: &ports_b,
+        ..base_pass
+    };
+    let mut cand = frames.clone_from(&mut work).unwrap();
+    cand.draw(&shifted_pass, &mut expanded, None, &mut work)
+        .unwrap();
+    let group1_second = cand.levels[1].unwrap();
+    assert_eq!(
+        group1_first, group1_second,
+        "unchanged downstream subgraph must hit LevelMemo even when remaining max_dummies shifts"
+    );
+}
+
+#[test]
+fn compound_ordering_and_port_refinement_avoid_500_edge_cliff_when_borders_are_sparse() {
+    let mut graph = Graph::default();
+    for group in 0..2 {
+        graph.groups.push(GroupSpec::new(group));
+    }
+    // Two subgraphs with 520 internal edges total (> default max_ordered_compound_edges = 500)
+    // and 4 intentionally crossed inter-group edges.
+    for group in 0..2_u32 {
+        let base = group * 265;
+        for i in 0..265 {
+            let mut node = NodeSpec::new(
+                Size {
+                    width: 40.0,
+                    height: 24.0,
+                },
+                base + i,
+            );
+            node.parent = Some(GroupId(group));
+            graph.nodes.push(node);
+        }
+        for i in 0..260 {
+            graph.edges.push(EdgeSpec::new(
+                NodeId(base + i).into(),
+                NodeId(base + i + 1).into(),
+            ));
+        }
+    }
+    // 4 reversed cross-group edges between group 0 and group 1 (8 borders total).
+    for k in 0..4_u32 {
+        graph.edges.push(EdgeSpec::new(
+            NodeId(k).into(),
+            NodeId(265 + (3 - k)).into(),
+        ));
+    }
+    assert!(graph.edges.len() > Options::default().caps.max_ordered_compound_edges);
+
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let options = Options::default();
+    let topology = Topology::new(&graph, &options, &mut work).unwrap();
+    let mut expanded = Expanded::default();
+
+    let ordered = topology
+        .order(&graph, &options, &mut expanded, &mut work)
+        .unwrap();
+    assert!(
+        ordered.hints.is_some(),
+        "sparse cross-group ordering must stay active past 500 total edges"
+    );
+
+    let prepared = Prepared::draw(&graph, &options, &topology, &mut expanded, &mut work).unwrap();
+    assert!(
+        prepared.order.refine_ports,
+        "port refinement must stay active past 500 total edges when cross-group borders are sparse"
     );
 }
 

@@ -169,27 +169,25 @@ impl SoftClearance<'_> {
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
         let endpoints = Bounds::between(at(span.start.0), at(span.end.0));
-        if frame
-            .map(Bounds::new)
-            .transpose()?
-            .is_some_and(|frame| !frame.encloses(endpoints))
-        {
+        let outer_scope = frame.map(Bounds::new).transpose()?;
+        if outer_scope.is_some_and(|frame| !frame.encloses(endpoints)) {
             return Ok(None);
         }
         // Allow room for a short elbow past the terminals. Try the same local corridor
         // with both clearances before searching the perimeter of the whole scene.
         let interior = endpoints.pad(padded.trails.spacing.max(padded.exterior_pad));
         let local = Some(clipped_window(interior, frame));
-        let path = padded.route_span(span, local, self.routing, true, work)?;
+        let path = padded.route_span_scoped(span, local, outer_scope, self.routing, true, work)?;
         if path.is_some() {
             return Ok(path);
         }
-        let path = self.route_tight(padded, span, local, work)?;
+        let path = self.route_tight(padded, span, local, outer_scope, work)?;
         if path.is_some() {
             return Ok(path);
         }
-        let Some(path) = padded.route_span(span, frame, self.routing, true, work)? else {
-            return self.route_tight(padded, span, frame, work);
+        let Some(path) = padded.route_span_scoped(span, frame, None, self.routing, true, work)?
+        else {
+            return self.route_tight(padded, span, frame, None, work);
         };
         // Some edges must go around a wide block. Compare inside the padded route's
         // envelope, leaving enough room for a tighter route on either side of the terminals.
@@ -198,8 +196,13 @@ impl SoftClearance<'_> {
             let p = at(knot);
             extent.union(Bounds::between(p, p))
         });
-        let candidate =
-            self.route_tight(padded, span, Some(clipped_window(extent, frame)), work)?;
+        let candidate = self.route_tight(
+            padded,
+            span,
+            Some(clipped_window(extent, frame)),
+            outer_scope,
+            work,
+        )?;
         if let Some(candidate) = candidate
             && search::path_cost(&candidate, span, &padded.trails, work)?
                 < search::path_cost(&path, span, &padded.trails, work)?
@@ -214,6 +217,7 @@ impl SoftClearance<'_> {
         padded: &mut OrthoRouter,
         span: OrthogonalSpan,
         window: Option<Rect>,
+        outer_scope: Option<Bounds>,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
         let tight = match &mut self.tight {
@@ -229,7 +233,7 @@ impl SoftClearance<'_> {
         // Only the chosen path may enter the trail index. Both searches see the same
         // accepted paths, with no rebuild or replay.
         std::mem::swap(&mut padded.trails, &mut tight.trails);
-        let result = tight.route_span(span, window, self.routing, true, work);
+        let result = tight.route_span_scoped(span, window, outer_scope, self.routing, true, work);
         std::mem::swap(&mut padded.trails, &mut tight.trails);
         result
     }
@@ -341,12 +345,14 @@ pub(crate) struct OrthoRouter {
     channels: Visibility,
     search: Search,
     trails: Trails,
+    scratch_rays: Vec<OrthoSegment>,
 }
 
 #[derive(Default)]
 struct Visibility {
     corridors: Option<Vec<OrthoSegment>>,
     grid: Grid,
+    outer_exceeds_cap: Option<(Bounds, bool, usize)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -372,6 +378,7 @@ struct StageQuery<'a> {
     request: OrthoRequest,
     goal: &'a search::Goal,
     bounds: Bounds,
+    scope_bounds: Option<Bounds>,
     guarded: bool,
     anchors: [Point; 2],
     lower_bound: f64,
@@ -389,12 +396,24 @@ impl OrthoRouter {
         prefer_channels: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
+        self.route_span_scoped(span, bounds, None, routing, prefer_channels, work)
+    }
+
+    fn route_span_scoped(
+        &mut self,
+        span: OrthogonalSpan,
+        bounds: Option<Rect>,
+        scope_bounds: Option<Bounds>,
+        routing: RoutingStyle,
+        prefer_channels: bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Vec<RoutePoint>>> {
         if routing == RoutingStyle::Polyline
             && let Some(path) = self.direct_polyline(span, bounds, work)?
         {
             return Ok(Some(path));
         }
-        self.route_with_preference(
+        self.route_with_preference_scoped(
             OrthoRequest {
                 start: span.start.0,
                 end: span.end.0,
@@ -402,6 +421,7 @@ impl OrthoRouter {
                 end_side: Some(span.end.1),
                 bounds,
             },
+            scope_bounds,
             prefer_channels,
             work,
         )
@@ -462,6 +482,7 @@ impl OrthoRouter {
             channels: Default::default(),
             search: Search::default(),
             trails: Trails::default(),
+            scratch_rays: Vec::new(),
         })
     }
 
@@ -517,7 +538,7 @@ impl OrthoRouter {
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
         work.check()?;
-        let result = self.route_inner(request, false, true, work)?;
+        let result = self.route_inner(request, None, false, true, work)?;
         work.finish()?;
         Ok(result)
     }
@@ -536,8 +557,18 @@ impl OrthoRouter {
         prefer_channels: bool,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Vec<RoutePoint>>> {
+        self.route_with_preference_scoped(request, None, prefer_channels, work)
+    }
+
+    fn route_with_preference_scoped(
+        &mut self,
+        request: OrthoRequest,
+        scope_bounds: Option<Bounds>,
+        prefer_channels: bool,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Vec<RoutePoint>>> {
         work.check()?;
-        let result = self.route_inner(request, prefer_channels, false, work)?;
+        let result = self.route_inner(request, scope_bounds, prefer_channels, false, work)?;
         work.finish()?;
         Ok(result)
     }
@@ -545,6 +576,7 @@ impl OrthoRouter {
     fn route_inner(
         &mut self,
         request: OrthoRequest,
+        scope_bounds: Option<Bounds>,
         prefer_channels: bool,
         require_separation: bool,
         work: &mut Work<'_>,
@@ -615,6 +647,7 @@ impl OrthoRouter {
             request,
             goal: &goal,
             bounds,
+            scope_bounds: scope_bounds.filter(|&outer| outer != bounds && outer.encloses(bounds)),
             guarded: explicit.is_some(),
             anchors: [start, end],
             lower_bound,
@@ -786,22 +819,71 @@ impl OrthoRouter {
                 &mut self.visibility[1]
             }
         };
-        let query = GridQuery {
-            bounds: q.bounds,
-            guarded: q.guarded,
-            anchors: q.anchors,
-            rays,
-            cap: self.max_ortho_grid_nodes,
-        };
-        let terminals = match view.grid.build(
-            view.corridors.as_deref().unwrap_or_default(),
-            &self.obstacles,
-            query,
-            work,
-        )? {
-            GridBuild::Ready(terminals) => terminals,
-            GridBuild::MissingTerminal => return Ok(StageResult::Unchanged),
-            GridBuild::ExceedsCap => return Ok(StageResult::ExceedsCap),
+        let corridors = view.corridors.as_deref().unwrap_or_default();
+        let cap = self.max_ortho_grid_nodes;
+        let (terminals, search_bounds) = if let Some(outer) = q.scope_bounds
+            && view.outer_exceeds_cap != Some((outer, q.guarded, cap))
+        {
+            self.scratch_rays.clear();
+            self.scratch_rays
+                .try_reserve(rays.len() + 8)
+                .map_err(|_| LayoutError::AllocationLimit)?;
+            self.scratch_rays.extend_from_slice(rays);
+            view.grid.collect_window_border_rays(
+                &self.obstacles,
+                outer,
+                q.bounds,
+                q.guarded,
+                &mut self.scratch_rays,
+                work,
+            )?;
+            let scoped_query = GridQuery {
+                bounds: outer,
+                guarded: q.guarded,
+                anchors: q.anchors,
+                rays: &mut self.scratch_rays,
+                cap,
+            };
+            match view
+                .grid
+                .build(corridors, &self.obstacles, scoped_query, work)?
+            {
+                GridBuild::Ready(terminals) => (terminals, Some(q.bounds)),
+                GridBuild::MissingTerminal => return Ok(StageResult::Unchanged),
+                GridBuild::ExceedsCap => {
+                    if view.grid.crossing_cache_exceeds_cap() {
+                        view.outer_exceeds_cap = Some((outer, q.guarded, cap));
+                    }
+                    let fallback_query = GridQuery {
+                        bounds: q.bounds,
+                        guarded: q.guarded,
+                        anchors: q.anchors,
+                        rays,
+                        cap,
+                    };
+                    match view
+                        .grid
+                        .build(corridors, &self.obstacles, fallback_query, work)?
+                    {
+                        GridBuild::Ready(terminals) => (terminals, None),
+                        GridBuild::MissingTerminal => return Ok(StageResult::Unchanged),
+                        GridBuild::ExceedsCap => return Ok(StageResult::ExceedsCap),
+                    }
+                }
+            }
+        } else {
+            let query = GridQuery {
+                bounds: q.bounds,
+                guarded: q.guarded,
+                anchors: q.anchors,
+                rays,
+                cap,
+            };
+            match view.grid.build(corridors, &self.obstacles, query, work)? {
+                GridBuild::Ready(terminals) => (terminals, None),
+                GridBuild::MissingTerminal => return Ok(StageResult::Unchanged),
+                GridBuild::ExceedsCap => return Ok(StageResult::ExceedsCap),
+            }
         };
         let expansion_limit =
             if cutoff.is_finite() && (refining_grid || stage == Stage::BlockerFaces) {
@@ -810,7 +892,7 @@ impl OrthoRouter {
                 usize::MAX
             };
         let Some((path, cost)) = self.search.route(
-            (&view.grid, terminals),
+            (&view.grid, terminals, search_bounds),
             q.request,
             q.goal,
             &self.trails,

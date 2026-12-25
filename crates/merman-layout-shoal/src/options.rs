@@ -215,6 +215,7 @@ pub(crate) struct BudgetCaps {
     /// Maximum intermediate group-boundary ports. An authored group endpoint remains an endpoint.
     pub max_border_ports: usize,
     pub max_ordered_compound_ports: usize,
+    /// Maximum edges admitted to the global compound-ordering proxy graph and cross-group refinement gate.
     pub max_ordered_compound_edges: usize,
     /// Maximum vertices in the optional orthogonal visibility graph.
     pub max_ortho_grid_nodes: usize,

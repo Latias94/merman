@@ -481,7 +481,6 @@ fn weighted_barycenters_use_neighbor_offsets_and_hold_only_unconnected_slots() {
     };
     sweep
         .run::<false>(
-            &g,
             &mut order,
             &ports,
             (true, false),
@@ -496,7 +495,6 @@ fn weighted_barycenters_use_neighbor_offsets_and_hold_only_unconnected_slots() {
     );
     sweep
         .run::<false>(
-            &g,
             &mut order,
             &ports,
             (true, true),

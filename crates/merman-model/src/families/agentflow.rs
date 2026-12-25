@@ -307,11 +307,15 @@ pub const ALLOWED_SHAPES: &[&str] = &[
 ];
 
 #[cfg(feature = "presentation-data")]
-fn normalized_render_shape(shape: Option<&str>) -> &str {
-    match shape {
-        Some(shape) if ALLOWED_SHAPES.contains(&shape) => shape,
-        _ => "roundedRect",
-    }
+fn normalized_render_shape(shape: Option<&str>) -> &'static str {
+    shape
+        .and_then(|shape| {
+            ALLOWED_SHAPES
+                .iter()
+                .copied()
+                .find(|&allowed| allowed == shape)
+        })
+        .unwrap_or("roundedRect")
 }
 
 impl AgentflowDiagnostic {

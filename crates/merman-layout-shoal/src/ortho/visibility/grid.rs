@@ -148,9 +148,69 @@ pub(in crate::ortho) struct Grid {
     tails: Vec<Option<usize>>,
     active: ActiveRuns,
     packed: PackedGrid,
+    #[cfg(test)]
+    scope_builds: usize,
 }
 
 impl Grid {
+    pub(in crate::ortho) fn crossing_cache_exceeds_cap(&self) -> bool {
+        self.crossing_cache == CrossingCache::ExceedsCap
+    }
+
+    #[cfg(test)]
+    pub(in crate::ortho) fn scope_builds(&self) -> usize {
+        self.scope_builds
+    }
+
+    /// Appends the clear border runs of `window` for sides strictly interior to `outer`.
+    pub(in crate::ortho) fn collect_window_border_rays(
+        &mut self,
+        obstacles: &Obstacles,
+        outer: Bounds,
+        window: Bounds,
+        guarded: bool,
+        out: &mut Vec<OrthoSegment>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        for blocked in self.blocked.iter_mut().flatten() {
+            blocked.clear();
+        }
+        if guarded {
+            obstacles.frame_blockers(window, &mut self.blocked, work)?;
+        }
+        for (axis, blocked) in [Axis::Horizontal, Axis::Vertical]
+            .into_iter()
+            .zip(&mut self.blocked)
+        {
+            let ([min, max], across) = window.project(axis);
+            let (_, outer_across) = outer.project(axis);
+            for ((fixed, outer_fixed), blocked) in across.into_iter().zip(outer_across).zip(blocked)
+            {
+                if fixed == outer_fixed {
+                    continue;
+                }
+                sort(blocked, |a, b| a[0].total_cmp(&b[0]), work)?;
+                let mut start = min;
+                for [a, b] in blocked.iter().copied().chain([[max, max]]) {
+                    work.visit(1)?;
+                    if start < a {
+                        push(
+                            out,
+                            OrthoSegment {
+                                axis,
+                                fixed,
+                                min: start,
+                                max: a,
+                            },
+                        )?;
+                    }
+                    start = start.max(b);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::ortho) fn build(
         &mut self,
         corridors: &[OrthoSegment],
@@ -567,6 +627,10 @@ impl Grid {
         self.scoped_events.extend_from_slice(&self.far_frame_events);
         work.charge(0)?;
         self.scope = Some((bounds, guarded, cap));
+        #[cfg(test)]
+        {
+            self.scope_builds += 1;
+        }
         Ok(())
     }
 

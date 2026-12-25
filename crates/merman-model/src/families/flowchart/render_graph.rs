@@ -317,9 +317,9 @@ pub struct RenderGraph {
     )]
     pub warning_facts: Vec<DiagramWarningFact>,
     #[serde(skip)]
-    pub(super) indexed_endpoints: Option<Vec<[u32; 2]>>,
+    pub(crate) indexed_endpoints: Option<Vec<[u32; 2]>>,
     #[serde(skip)]
-    pub(super) node_index: ValidatedIndex,
+    pub(crate) node_index: ValidatedIndex,
 }
 impl From<FlowchartModel> for RenderGraph {
     fn from(value: FlowchartModel) -> Self {
@@ -403,7 +403,7 @@ impl RenderGraph {
 
 /// A clone has mutable rows again. Only freezing can re-enable numeric lookups.
 #[derive(Debug, Default)]
-pub(super) struct ValidatedIndex(Option<RenderNodeIndex>);
+pub(crate) struct ValidatedIndex(Option<RenderNodeIndex>);
 
 impl Clone for ValidatedIndex {
     fn clone(&self) -> Self {

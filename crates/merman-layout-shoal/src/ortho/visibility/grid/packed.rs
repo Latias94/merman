@@ -7,8 +7,9 @@ use crate::ortho::reset;
 use crate::work::{LayoutError, LayoutResult, Work};
 
 const WORD: usize = u128::BITS as usize;
-const RUN_LIMIT: usize = 2 * WORD;
-const RAY_LIMIT: usize = u16::BITS as usize;
+const WORDS: usize = 4;
+const RUN_LIMIT: usize = WORDS * WORD;
+const RAY_LIMIT: usize = u32::BITS as usize;
 const RUN_BITS: usize = RUN_LIMIT.ilog2() as usize;
 const RUN_INDEX: usize = RUN_LIMIT - 1;
 // Search adds an axis bit to the vertex key. Keep it representable on wasm32.
@@ -16,7 +17,7 @@ const PACKED_VERTEX_LIMIT: usize = 1 << (31 - 2 * RUN_BITS);
 const MIN_SCOPED_RUNS: usize = 24;
 
 #[derive(Clone, Copy, Default)]
-struct RunMask([u128; 2]);
+struct RunMask([u128; WORDS]);
 
 impl RunMask {
     fn set(&mut self, run: usize, present: bool) {
@@ -26,49 +27,57 @@ impl RunMask {
     }
 
     fn before(self, end: usize) -> Self {
-        let prefix = |n| if n == 0 { 0 } else { u128::MAX >> (WORD - n) };
-        Self([
-            self.0[0] & prefix(end.min(WORD)),
-            self.0[1] & prefix(end.saturating_sub(WORD)),
-        ])
+        let mut words = [0_u128; WORDS];
+        let full = (end / WORD).min(WORDS);
+        for (dst, &src) in words[..full].iter_mut().zip(&self.0[..full]) {
+            *dst = src;
+        }
+        let rem = end % WORD;
+        if full < WORDS && rem != 0 {
+            words[full] = self.0[full] & (u128::MAX >> (WORD - rem));
+        }
+        Self(words)
     }
 
     fn between(self, first: usize, end: usize) -> Self {
-        let [a, b] = self.before(first).0;
-        let [x, y] = self.before(end).0;
-        Self([x & !a, y & !b])
+        let a = self.before(first).0;
+        let b = self.before(end).0;
+        Self(std::array::from_fn(|i| b[i] & !a[i]))
     }
 
     fn count(self) -> usize {
-        (self.0[0].count_ones() + self.0[1].count_ones()) as usize
+        self.0.iter().map(|w| w.count_ones() as usize).sum()
     }
 
     fn previous(self, end: usize) -> Option<usize> {
-        let [low, high] = self.before(end).0;
-        if high != 0 {
-            Some(RUN_LIMIT - 1 - high.leading_zeros() as usize)
-        } else {
-            (low != 0).then(|| WORD - 1 - low.leading_zeros() as usize)
+        let words = self.before(end).0;
+        for i in (0..WORDS).rev() {
+            if words[i] != 0 {
+                return Some((i + 1) * WORD - 1 - words[i].leading_zeros() as usize);
+            }
         }
+        None
     }
 
     fn next(self, start: usize) -> Option<usize> {
-        if start < WORD {
-            let low = self.0[0] >> start;
-            if low != 0 {
-                return Some(start + low.trailing_zeros() as usize);
-            }
+        if start >= RUN_LIMIT {
+            return None;
         }
-        if start < RUN_LIMIT {
-            let start = start.max(WORD);
-            let high = self.0[1] >> (start - WORD);
-            return (high != 0).then(|| start + high.trailing_zeros() as usize);
+        let first_word = start / WORD;
+        let first_bits = self.0[first_word] >> (start % WORD);
+        if first_bits != 0 {
+            return Some(start + first_bits.trailing_zeros() as usize);
+        }
+        for (i, &word) in self.0.iter().enumerate().skip(first_word + 1) {
+            if word != 0 {
+                return Some(i * WORD + word.trailing_zeros() as usize);
+            }
         }
         None
     }
 
     fn intersect(self, other: Self) -> Self {
-        Self([self.0[0] & other.0[0], self.0[1] & other.0[1]])
+        Self(std::array::from_fn(|i| self.0[i] & other.0[i]))
     }
 
     fn contains(self, run: usize) -> bool {
@@ -107,19 +116,19 @@ struct RunPosition {
 }
 
 impl RunPosition {
-    fn rays_before(self) -> u16 {
-        ((1_u32 << self.ray) - 1) as u16
+    fn rays_before(self) -> u32 {
+        ((1_u64 << self.ray) - 1) as u32
     }
 
-    fn rays_through(self) -> u16 {
-        ((1_u32 << (self.ray + usize::from(!self.retained))) - 1) as u16
+    fn rays_through(self) -> u32 {
+        ((1_u64 << (self.ray + usize::from(!self.retained))) - 1) as u32
     }
 }
 
 #[derive(Clone, Copy, Default)]
 struct Run {
     scoped: RunMask,
-    rays: u16,
+    rays: u32,
     position: RunPosition,
     // The first vertex ordinal on a vertical run in the original sweep order.
     first: usize,
@@ -686,5 +695,60 @@ mod tests {
             assert_eq!(ordinals(terminals), expected);
             assert_eq!(grid.len(), cap);
         }
+    }
+
+    #[test]
+    fn packed_grid_handles_more_than_256_runs_per_axis_bit_identically_to_swept() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let walls = Obstacles::new(&[], &[], 0.0, &mut work).unwrap();
+        let bounds = Bounds {
+            x: [0.0, 320.0],
+            y: [0.0, 320.0],
+        };
+        let mut corridors = Vec::new();
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            for i in 1..280 {
+                let p = f64::from(i);
+                let start = f64::from((i * 5) % 280);
+                corridors.push(run(axis, p, [start, (start + 4.0).min(320.0)]));
+            }
+        }
+        let mut packed = Grid::default();
+        let mut swept = Grid::default();
+        let cap = 4_096;
+        let mut rays = [
+            run(Axis::Horizontal, 10.5, [0.0, 320.0]),
+            run(Axis::Horizontal, 270.5, [0.0, 320.0]),
+            run(Axis::Vertical, 10.5, [0.0, 320.0]),
+            run(Axis::Vertical, 270.5, [0.0, 320.0]),
+        ];
+        let mut swept_rays = rays;
+        let anchors = [Point { x: 10.5, y: 10.5 }, Point { x: 270.5, y: 270.5 }];
+        let query = |rays| GridQuery {
+            bounds,
+            guarded: false,
+            anchors,
+            rays,
+            cap,
+        };
+        let found = packed
+            .build(&corridors, &walls, query(&mut rays), &mut work)
+            .unwrap();
+        assert!(
+            packed.packed.active,
+            "expected >256 runs/axis to stay packed"
+        );
+        swept
+            .prepare_scope(&corridors, &walls, (bounds, false, cap), &mut work)
+            .unwrap();
+        swept.merge_rays(&mut swept_rays, &mut work).unwrap();
+        let horizontal = horizontal_runs(&swept.lines);
+        assert!(horizontal > 256);
+        let expected = swept
+            .build_swept(horizontal, query(&mut swept_rays), false, &mut work)
+            .unwrap();
+        assert_eq!(ordinals(found), expected);
+        assert_eq!(packed.len(), swept.nodes.len());
     }
 }
