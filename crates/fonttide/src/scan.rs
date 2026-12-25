@@ -7,6 +7,7 @@ use std::path::PathBuf;
 pub struct SystemScanner {
     roots: Option<Vec<PathBuf>>,
     lazy_hashing: bool,
+    index_cache: Option<std::sync::Arc<[u8]>>,
 }
 
 impl SystemScanner {
@@ -20,7 +21,25 @@ impl SystemScanner {
         Self {
             roots: Some(roots.into_iter().map(Into::into).collect()),
             lazy_hashing: false,
+            index_cache: None,
         }
+    }
+
+    /// Supplies a serialized scan index snapshot previously produced by
+    /// [`crate::Catalog::export_scan_cache`] to accelerate cold-start discovery.
+    ///
+    /// During discovery, each file whose `(path, FileStamp)` matches the cached entry reuses its
+    /// probed metadata and `cmap` without opening or reading the font file. Modified or new files
+    /// are probed normally; deleted files are pruned; corrupt, mismatched, or truncated caches
+    /// fall back gracefully to a full scan.
+    pub fn with_index_cache(mut self, bytes: Vec<u8>) -> Self {
+        self.index_cache = Some(std::sync::Arc::from(bytes));
+        self
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn has_index_cache(&self) -> bool {
+        self.index_cache.is_some()
     }
 
     /// Avoids eager full-file reads and SHA-256 hashing during [`crate::CatalogBuilder::build`].
@@ -271,6 +290,16 @@ impl SystemScanner {
                 }
             }
         }
+        let mut decoded_cache = match self.index_cache.as_deref() {
+            Some(bytes) => crate::scan_cache::decode(
+                bytes,
+                self.lazy_hashing,
+                loader.primary_names,
+                loader.limits,
+                control,
+            )?,
+            None => None,
+        };
         let mut scanned_entries: BTreeMap<ScanEntryKey, ScannedFileEntry> = BTreeMap::new();
         let skip_unreadable = self.roots.is_none();
         let raw_roots = self.roots();
@@ -384,6 +413,22 @@ impl SystemScanner {
                             let probed = if let Some(explicit_data) = explicit_files.get(path) {
                                 let stamp = explicit_stamps.get(path).copied().flatten();
                                 scan.file_from_explicit_bytes(path, explicit_data, stamp)?
+                            } else if let Some(cached) = decoded_cache
+                                .as_mut()
+                                .and_then(|cache| cache.entries.remove(path))
+                            {
+                                let live_stamp = FileStamp::of(path);
+                                let limit_u64 = scan.limits.max_single_source_bytes as u64;
+                                let stamp_matches = live_stamp == Some(cached.stamp);
+                                // Re-probe if a previously oversized file now fits under a raised
+                                // `max_single_source_bytes` limit.
+                                let still_valid_oversized =
+                                    !cached.oversized || cached.stamp.len > limit_u64;
+                                if stamp_matches && still_valid_oversized {
+                                    scan.replay_cached_entry(path, cached)?
+                                } else {
+                                    scan.file_entry(path)?
+                                }
                             } else {
                                 scan.file_entry(path)?
                             };
@@ -581,6 +626,121 @@ impl Scan<'_> {
         } else {
             self.file_eager(path)
         }
+    }
+
+    fn replay_cached_entry(
+        &mut self,
+        path: &Path,
+        cached: crate::scan_cache::CachedFileEntry,
+    ) -> Result<ScannedFileEntry, Error> {
+        self.control.check(Stage::Discovery)?;
+        self.stats.system_files = self.stats.system_files.saturating_add(1);
+        check_limit(
+            ResourceKind::SystemFiles,
+            self.stats.system_files,
+            self.limits.max_system_files,
+        )?;
+        let limit_u64 = self.limits.max_single_source_bytes as u64;
+        if cached.oversized || cached.stamp.len > limit_u64 {
+            self.stats.skipped_oversized_files =
+                self.stats.skipped_oversized_files.saturating_add(1);
+            return Ok(ScannedFileEntry {
+                canonical_path: path.to_owned(),
+                oversized: true,
+                digest: None,
+                digest_is_full: false,
+                file_len: Some(cached.stamp.len),
+                stamp: Some(cached.stamp),
+                published_faces: Vec::new(),
+                shadowed_descriptors: Vec::new(),
+                skipped_as_duplicate_digest: false,
+            });
+        }
+        if let Some(digest_key) = cached.digest {
+            let inserted = if cached.digest_is_full {
+                self.hashes.insert_full(digest_key, cached.file_len)
+            } else {
+                self.hashes.probe.insert(digest_key)
+            };
+            if !inserted {
+                return Ok(ScannedFileEntry {
+                    canonical_path: path.to_owned(),
+                    oversized: false,
+                    digest: Some(digest_key),
+                    digest_is_full: cached.digest_is_full,
+                    file_len: cached.file_len,
+                    stamp: Some(cached.stamp),
+                    published_faces: Vec::new(),
+                    shadowed_descriptors: Vec::new(),
+                    skipped_as_duplicate_digest: true,
+                });
+            }
+        }
+        let mut published_faces = Vec::with_capacity(cached.faces.len());
+        let mut shadowed_descriptors = Vec::new();
+        let mut local_published: HashSet<DescriptorDigest> = HashSet::new();
+        for face in cached.faces {
+            self.control.check(Stage::Discovery)?;
+            let desc = Descriptor::of(&face.metadata).digest();
+            if !self.descriptors.insert(desc) {
+                if !local_published.contains(&desc) && !shadowed_descriptors.contains(&desc) {
+                    self.stats.metadata_bytes = self
+                        .stats
+                        .metadata_bytes
+                        .saturating_add(size_of::<DescriptorDigest>());
+                    check_limit(
+                        ResourceKind::MetadataBytes,
+                        self.stats.metadata_bytes,
+                        self.limits.max_metadata_bytes,
+                    )?;
+                    shadowed_descriptors.push(desc);
+                }
+                continue;
+            }
+            check_limit(
+                ResourceKind::SystemFaces,
+                self.stats
+                    .initial_faces
+                    .saturating_add(self.existing_scanned_faces)
+                    .saturating_add(self.faces.len())
+                    .saturating_add(1),
+                self.limits.max_system_faces,
+            )?;
+            self.stats.system_cmap_bytes =
+                self.stats.system_cmap_bytes.saturating_add(face.cmap.len());
+            check_limit(
+                ResourceKind::SystemCmapBytes,
+                self.stats.system_cmap_bytes,
+                self.limits.max_system_cmap_bytes,
+            )?;
+            self.stats.metadata_bytes = self
+                .stats
+                .metadata_bytes
+                .saturating_add(size_of::<FaceMetadata>())
+                .saturating_add(face.metadata.heap_bytes())
+                .saturating_add(face.extra_post_script_bytes());
+            check_limit(
+                ResourceKind::MetadataBytes,
+                self.stats.metadata_bytes,
+                self.limits.max_metadata_bytes,
+            )?;
+            self.fingerprint.update(face.digest.fingerprint_digest());
+            self.fingerprint.update(face.face_index.to_be_bytes());
+            local_published.insert(desc);
+            published_faces.push(face.clone());
+            self.faces.push(face);
+        }
+        Ok(ScannedFileEntry {
+            canonical_path: path.to_owned(),
+            oversized: false,
+            digest: cached.digest,
+            digest_is_full: cached.digest_is_full,
+            file_len: cached.file_len,
+            stamp: Some(cached.stamp),
+            published_faces,
+            shadowed_descriptors,
+            skipped_as_duplicate_digest: false,
+        })
     }
 
     fn entry_from_probed_summary(

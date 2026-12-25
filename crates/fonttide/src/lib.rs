@@ -28,6 +28,8 @@ pub mod source;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 mod io_pool;
 mod names;
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+mod scan_cache;
 mod sfnt;
 
 #[cfg(test)]

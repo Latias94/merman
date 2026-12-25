@@ -1042,6 +1042,110 @@ impl PlatformCatalog {
         self.trim_caches(true);
     }
 
+    /// Invalidates cached lookup results and negative misses for a single `family`
+    /// (case-insensitively) without clearing unrelated families or rebuilding the full catalog.
+    ///
+    /// Useful after an on-demand OS font download (such as Core Text downloadable CJK faces)
+    /// completes so the newly available family resolves immediately while unrelated families stay
+    /// warm.
+    pub fn refresh_family(&self, family: &str, control: &dyn Checkpoint) -> Result<(), Error> {
+        control.check(Stage::Admission)?;
+        if family.is_empty() {
+            return Ok(());
+        }
+        #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+        {
+            let mut evicted = Vec::new();
+            {
+                let mut cache = self
+                    .family_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut removed_any = false;
+                let mut removed_bytes = 0usize;
+                #[cfg(windows)]
+                let mut removed_cmap_bytes = 0usize;
+                cache.entries.retain(|query, entry| {
+                    if unicase::eq(query.name.as_str(), family) {
+                        removed_any = true;
+                        removed_bytes = removed_bytes.saturating_add(entry.bytes);
+                        #[cfg(windows)]
+                        {
+                            removed_cmap_bytes =
+                                removed_cmap_bytes.saturating_add(entry.cmap_bytes);
+                        }
+                        evicted.push(entry.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if removed_any {
+                    #[cfg(target_vendor = "apple")]
+                    {
+                        cache.empty_generation = cache.empty_generation.wrapping_add(1);
+                    }
+                    cache.bytes = cache.bytes.saturating_sub(removed_bytes);
+                    #[cfg(windows)]
+                    {
+                        cache.cmap_bytes = cache.cmap_bytes.saturating_sub(removed_cmap_bytes);
+                    }
+                }
+            }
+            drop(evicted);
+        }
+        #[cfg(windows)]
+        self.dwrite.refresh_family(family, control)?;
+        #[cfg(target_vendor = "apple")]
+        {
+            self.localized_aliases.remove_missing_family(family);
+            let live = coretext::SharedCollection::open();
+            if coretext::family_is_present(
+                family,
+                Some(&live),
+                Some(&self.localized_aliases),
+                control,
+            )? {
+                let (fresh_collection, stamp) = coretext::open_snapshot(control)?;
+                let changed = {
+                    let mut guard = self
+                        .inventory_stamp
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if *guard != Some(stamp) {
+                        *guard = Some(stamp);
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if changed {
+                    self.localized_aliases
+                        .install_fresh_snapshot(fresh_collection, stamp);
+                }
+            }
+        }
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
+        {
+            let shared = self
+                .fontconfig
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .catalog
+                .clone();
+            shared.refresh_family(family);
+            if let Some(pinned) = self.generation.get()
+                && !Arc::ptr_eq(pinned, &shared)
+            {
+                pinned.refresh_family(family);
+            }
+        }
+        Ok(())
+    }
+
     /// Resets native lookup caches and operation generation for explicit invalidation paths
     /// (`invalidate_path`, `refresh_path`) without mutating existing forks.
     #[cfg(any(
@@ -1887,8 +1991,9 @@ impl FamilyQuery {
 struct CachedCandidates {
     faces: Arc<[FamilyFace]>,
     index_metadata_bytes: usize,
-    #[cfg(target_vendor = "apple")]
     bytes: usize,
+    #[cfg(windows)]
+    cmap_bytes: usize,
 }
 
 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
@@ -2216,8 +2321,9 @@ impl PlatformCatalog {
         let entry = CachedCandidates {
             faces: candidates.clone(),
             index_metadata_bytes,
-            #[cfg(target_vendor = "apple")]
             bytes,
+            #[cfg(windows)]
+            cmap_bytes: 0,
         };
         let mut cache = self.post_script_cache.lock().map_err(|_| poisoned())?;
         if let Some(cached) = cache.entries.get(post_script_name) {
@@ -2342,11 +2448,14 @@ impl PlatformCatalog {
                     .saturating_add(candidate_metadata_bytes(&face.candidate))
             },
         );
+        #[cfg(windows)]
+        let entry_cmap_bytes = available.saturating_sub(remaining);
         let entry = CachedCandidates {
             faces: candidates.clone(),
             index_metadata_bytes,
-            #[cfg(target_vendor = "apple")]
             bytes,
+            #[cfg(windows)]
+            cmap_bytes: entry_cmap_bytes,
         };
         let mut cache = self.family_cache.lock().map_err(|_| poisoned())?;
         if let Some(cached) = cache.entries.get(&query) {

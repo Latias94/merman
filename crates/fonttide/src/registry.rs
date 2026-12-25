@@ -1738,6 +1738,49 @@ impl FontRegistry {
         })
     }
 
+    /// Invalidates cached misses, pinned selections, and platform lookup state for a single
+    /// `family` (case-insensitively) without clearing unrelated cached families or evicting
+    /// unrelated resident font bytes.
+    ///
+    /// Designed for targeted post-download refreshes (for example right after an OS completes
+    /// downloading an on-demand `FaceAvailability::Downloadable` family) so subsequent lookups
+    /// immediately observe the new family while keeping the rest of the hot registry warm.
+    pub fn refresh_family(&self, family: &str, control: &dyn Checkpoint) -> Result<(), Error> {
+        control.check(Stage::Admission)?;
+        if family.is_empty() {
+            return Ok(());
+        }
+        self.check_query(family.len())?;
+        self.with_state_cancellable(Some((control, Stage::Admission)), |state| {
+            control.check(Stage::Admission)?;
+            let mut changed =
+                state.retain_misses(|key| !selection_key_references_family(key, family));
+            changed |= state.retain_selections(|key, record| {
+                !selection_key_references_family(key, family)
+                    && !record.selected.face.metadata().matches_family(family)
+            });
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_vendor = "apple",
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            ))]
+            if let Some(platform) = state.platform.clone() {
+                platform.refresh_family(family, control)?;
+                changed = true;
+            }
+            if changed {
+                state.bump_generation();
+            }
+            Ok(())
+        })
+    }
+
     /// Resolves a face by its exact OpenType PostScript name (`name` ID 6) without falling back
     /// to a directory scan on misses.
     pub fn resolve_post_script_name(
@@ -2974,6 +3017,22 @@ fn prepare_native_synced(
     offer(pending, prepared?)
 }
 
+fn selection_key_references_family(key: &SelectionKey, target: &str) -> bool {
+    let query_matches = |query: &FontQuery| {
+        query.families.iter().any(|family| match family {
+            FamilyName::Named(name) | FamilyName::SystemUiAlias(name) => {
+                unicase::eq(name.as_str(), target)
+            }
+            FamilyName::Generic(_) => false,
+        })
+    };
+    match key {
+        SelectionKey::Primary(query) => query_matches(query),
+        SelectionKey::Fallback { font, .. } => font.as_deref().is_some_and(query_matches),
+        SelectionKey::PostScript(_) => false,
+    }
+}
+
 impl State {
     fn has_native_queries(&self) -> bool {
         #[cfg(all(
@@ -3234,6 +3293,41 @@ impl State {
         self.miss_stacks.clear();
         self.stats.cached_misses = 0;
         self.stats.cached_miss_bytes = 0;
+        self.prune_authored_stacks();
+        true
+    }
+
+    fn retain_misses(&mut self, mut keep: impl FnMut(&SelectionKey) -> bool) -> bool {
+        let before = self.misses.len();
+        if before == 0 {
+            return false;
+        }
+        let mut removed_bytes = 0usize;
+        let miss_stacks = &mut self.miss_stacks;
+        self.misses.retain(|key, record| {
+            if keep(key) {
+                true
+            } else {
+                let released_stack = key
+                    .font_ref()
+                    .map_or(0, |font| Self::release_stack(miss_stacks, font));
+                removed_bytes = removed_bytes
+                    .saturating_add(record.own_bytes)
+                    .saturating_add(released_stack);
+                false
+            }
+        });
+        if self.misses.len() == before {
+            return false;
+        }
+        self.stats.cached_misses = self.misses.len();
+        if self.misses.is_empty() {
+            self.miss_stacks.clear();
+            self.stats.cached_miss_bytes = 0;
+        } else {
+            self.stats.cached_miss_bytes =
+                self.stats.cached_miss_bytes.saturating_sub(removed_bytes);
+        }
         self.prune_authored_stacks();
         true
     }

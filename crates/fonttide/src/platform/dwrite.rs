@@ -195,6 +195,17 @@ impl CollectionSnapshot {
         }
     }
 
+    fn remove_missing_family(&self, family: &str) {
+        self.font_set_missing_families
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove_family(family);
+        self.legacy_missing_families
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove_family(family);
+    }
+
     fn canonical_path(&self, path: &Path, stamp: Option<u64>) -> PathBuf {
         let cached = self
             .canonical_paths
@@ -446,6 +457,39 @@ impl Catalog {
                 snap.trim_caches(aggressive);
             }
         }
+    }
+
+    pub(super) fn refresh_family(
+        &self,
+        family: &str,
+        control: &dyn Checkpoint,
+    ) -> Result<(), FontError> {
+        control.check(Stage::Admission)?;
+        let shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut seen = Vec::with_capacity(3);
+        for snap in [
+            self.pinned_snapshot.get().cloned(),
+            self.baseline_snapshot.get().cloned(),
+            shared,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let ptr = Arc::as_ptr(&snap);
+            if !seen.contains(&ptr) {
+                seen.push(ptr);
+                snap.remove_missing_family(family);
+            }
+        }
+        if self.factory.is_some() {
+            self.pending_update_check
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+        Ok(())
     }
 
     pub(super) fn refresh(&self, control: &dyn Checkpoint) -> Result<(Self, bool), FontError> {

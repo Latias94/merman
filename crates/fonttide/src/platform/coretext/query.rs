@@ -422,6 +422,35 @@ impl LocalizedAliasIndex {
         drop(evicted);
     }
 
+    pub(in crate::platform) fn remove_missing_family(&self, family: &str) {
+        let mut guard = self
+            .missing_families
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.cache.remove_family(family) {
+            guard.generation = guard.generation.wrapping_add(1);
+        }
+    }
+
+    pub(in crate::platform) fn install_fresh_snapshot(
+        &self,
+        fresh_collection: Arc<SharedCollection>,
+        fresh_stamp: u64,
+    ) {
+        let old = {
+            let mut guard = self
+                .generation
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.replace(Arc::new(CoreTextGeneration {
+                collection: fresh_collection,
+                stamp: fresh_stamp,
+                aliases: Arc::new(SingleFlightCache::new()),
+            }))
+        };
+        drop(old);
+    }
+
     pub(in crate::platform) fn trim_caches(&self, aggressive: bool) {
         self.clear_missing_families();
         if aggressive {

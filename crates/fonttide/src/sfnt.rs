@@ -33,9 +33,10 @@ pub(crate) mod name_id {
 }
 
 #[cfg(any(
-    feature = "fs",
-    feature = "system-scan",
-    feature = "platform-query",
+    all(
+        any(feature = "fs", feature = "system-scan", feature = "platform-query"),
+        not(target_family = "wasm")
+    ),
     test
 ))]
 pub(crate) fn is_sfnt_version(tag: &[u8]) -> bool {
@@ -43,9 +44,10 @@ pub(crate) fn is_sfnt_version(tag: &[u8]) -> bool {
 }
 
 #[cfg(any(
-    feature = "fs",
-    feature = "system-scan",
-    feature = "platform-query",
+    all(
+        any(feature = "fs", feature = "system-scan", feature = "platform-query"),
+        not(target_family = "wasm")
+    ),
     test
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,9 +57,10 @@ pub(crate) struct TtcHeaderInfo {
 }
 
 #[cfg(any(
-    feature = "fs",
-    feature = "system-scan",
-    feature = "platform-query",
+    all(
+        any(feature = "fs", feature = "system-scan", feature = "platform-query"),
+        not(target_family = "wasm")
+    ),
     test
 ))]
 impl TtcHeaderInfo {
@@ -68,9 +71,10 @@ impl TtcHeaderInfo {
 }
 
 #[cfg(any(
-    feature = "fs",
-    feature = "system-scan",
-    feature = "platform-query",
+    all(
+        any(feature = "fs", feature = "system-scan", feature = "platform-query"),
+        not(target_family = "wasm")
+    ),
     test
 ))]
 #[derive(Debug)]
@@ -82,9 +86,10 @@ pub(crate) enum TtcError<E> {
 /// Parses a TrueType/OpenType collection (`ttcf`) header, supporting both legacy v1.0/v2.0
 /// headers and extended TTC v1.1/v2.1 face offset directories.
 #[cfg(any(
-    feature = "fs",
-    feature = "system-scan",
-    feature = "platform-query",
+    all(
+        any(feature = "fs", feature = "system-scan", feature = "platform-query"),
+        not(target_family = "wasm")
+    ),
     test
 ))]
 pub(crate) fn read_ttc_directory_header<E>(
@@ -127,9 +132,10 @@ pub(crate) fn read_ttc_directory_header<E>(
 /// Resolves the byte offset of face `index` inside a TrueType/OpenType collection (`ttcf`),
 /// handling TTC v1.0, v1.1, v2.0, and v2.1 extended directories.
 #[cfg(any(
-    feature = "fs",
-    feature = "system-scan",
-    feature = "platform-query",
+    all(
+        any(feature = "fs", feature = "system-scan", feature = "platform-query"),
+        not(target_family = "wasm")
+    ),
     test
 ))]
 pub(crate) fn read_ttc_face_offset<E>(

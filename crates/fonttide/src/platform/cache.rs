@@ -323,6 +323,19 @@ impl<K: Eq + Hash + Clone + AsRef<str>> NegativeFamilyCache<K> {
         self.insert_with_bounds(key, Self::MAX_ENTRIES, Self::MAX_BYTES);
     }
 
+    pub(super) fn remove_family(&mut self, family: &str) -> bool {
+        let before = self.entries.len();
+        self.entries
+            .retain(|entry| !unicase::eq(entry.as_ref(), family));
+        if self.entries.len() == before {
+            return false;
+        }
+        self.order
+            .retain(|entry| !unicase::eq(entry.as_ref(), family));
+        self.bytes = self.entries.iter().map(Self::entry_cost).sum();
+        true
+    }
+
     fn entry_cost(key: &K) -> usize {
         size_of::<K>()
             .saturating_mul(2)

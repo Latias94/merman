@@ -136,4 +136,9 @@ impl PlatformCatalog {
     pub fn clear_caches(&self) {
         self.trim_caches(true);
     }
+
+    pub fn refresh_family(&self, _family: &str, control: &dyn Checkpoint) -> Result<(), Error> {
+        control.check(Stage::Admission)?;
+        Ok(())
+    }
 }

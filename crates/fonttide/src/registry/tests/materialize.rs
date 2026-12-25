@@ -860,3 +860,205 @@ fn vs15_prefers_monochrome_and_vs16_zwj_prefer_color_emoji_faces() {
         }
     );
 }
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn persistent_scan_cache_roundtrip_zero_rereads_invalidation_and_corrupt_fallback() {
+    use crate::{ColorTableFlags, SystemScanner, test_font::TempDir};
+
+    let dir = TempDir::new();
+    let alpha_path = dir.path().join("alpha.ttf");
+    let mut beta_tables = tables("BetaColor", 700, &[('B', 1)]);
+    beta_tables.push((*b"COLR", vec![0u8; 16]));
+    beta_tables.push((*b"CPAL", vec![0u8; 16]));
+    let beta_path = dir.path().join("beta.ttf");
+    std::fs::write(&alpha_path, font("AlphaBook", 400, &[('A', 1)])).unwrap();
+    std::fs::write(&beta_path, sfnt(&beta_tables)).unwrap();
+
+    // 1. Cold scan + export binary scan cache (lazy hashing mode).
+    let cold = Catalog::builder()
+        .with_system_scanner(SystemScanner::from_roots([dir.path()]).with_lazy_hashing(true))
+        .build(&Control)
+        .unwrap();
+    assert!(cold.stats().system_scan_bytes > 0);
+    assert_eq!(cold.stats().scanned_faces, 2);
+    let cache_bytes = cold.export_scan_cache(&Control).unwrap();
+    assert!(cache_bytes.starts_with(b"FTIC"));
+
+    // 2. Warm cold-start with cache: ZERO font bytes read, identical fingerprint & metadata!
+    let warm = Catalog::builder()
+        .with_system_scanner(SystemScanner::from_roots([dir.path()]).with_lazy_hashing(true))
+        .with_scan_cache(cache_bytes.clone())
+        .build(&Control)
+        .unwrap();
+    assert_eq!(
+        warm.stats().system_scan_bytes,
+        0,
+        "warm FileStamp hits must not open or read font files"
+    );
+    assert_eq!(warm.stats().scanned_faces, 2);
+    assert_eq!(warm.fingerprint(), cold.fingerprint());
+    assert_eq!(warm.scan_fingerprint(), cold.scan_fingerprint());
+    let beta_face = warm.faces_by_family("BetaColor").next().unwrap();
+    assert_eq!(
+        beta_face.metadata().color_tables,
+        ColorTableFlags::COLR | ColorTableFlags::CPAL
+    );
+    // Materializing a cache-restored face still verifies cleanly!
+    let warm_reg = FontRegistry::new(warm);
+    let located = warm_reg
+        .locate(&FontQuery::new(["AlphaBook"]), &Control)
+        .unwrap()
+        .unwrap();
+    let snap = warm_reg
+        .materialize(
+            &located,
+            &crate::MaterializeOptions::full_cached(),
+            &Control,
+        )
+        .unwrap();
+    assert!(!snap.as_bytes().is_empty());
+
+    // 3. Modify alpha.ttf (different length -> FileStamp changes) & delete beta.ttf:
+    //    alpha is re-probed incrementally, beta is pruned automatically!
+    let mut updated_alpha = tables("AlphaRevised", 400, &[('A', 1), ('C', 2)]);
+    updated_alpha.push((*b"TIDE", vec![7u8; 128]));
+    std::fs::write(&alpha_path, sfnt(&updated_alpha)).unwrap();
+    std::fs::remove_file(&beta_path).unwrap();
+
+    let updated = Catalog::builder()
+        .with_system_scanner(
+            SystemScanner::from_roots([dir.path()])
+                .with_lazy_hashing(true)
+                .with_index_cache(cache_bytes.clone()),
+        )
+        .build(&Control)
+        .unwrap();
+    assert_eq!(updated.stats().scanned_faces, 1);
+    assert!(updated.stats().system_scan_bytes > 0);
+    assert!(updated.faces_by_family("AlphaRevised").next().is_some());
+    assert!(updated.faces_by_family("BetaColor").next().is_none());
+
+    // 4. Corrupted checksum, bad magic, truncated buffer, and mismatched flags all gracefully
+    //    degrade to a normal scan instead of failing startup.
+    let mut flipped = cache_bytes.clone();
+    let last = flipped.len() - 1;
+    flipped[last] ^= 0xFF;
+    let mut bad_magic = cache_bytes.clone();
+    bad_magic[0] = b'X';
+    let truncated = cache_bytes[..16].to_vec();
+    for bad in [flipped, bad_magic, truncated, Vec::new()] {
+        let fallback = Catalog::builder()
+            .with_system_scanner(SystemScanner::from_roots([dir.path()]).with_lazy_hashing(true))
+            .with_scan_cache(bad)
+            .build(&Control)
+            .unwrap();
+        assert_eq!(fallback.stats().scanned_faces, 1);
+        assert!(fallback.faces_by_family("AlphaRevised").next().is_some());
+    }
+}
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn catalog_with_additional_sources_reuses_scan_and_layers_overlay_in_o1() {
+    use crate::{FontSource, SystemScanner, test_font::TempDir};
+
+    let dir = TempDir::new();
+    std::fs::write(
+        dir.path().join("sys.ttf"),
+        font("SharedFamily", 400, &[('S', 1)]),
+    )
+    .unwrap();
+    let base = Catalog::builder()
+        .with_system_scanner(SystemScanner::from_roots([dir.path()]).with_lazy_hashing(true))
+        .build(&Control)
+        .unwrap();
+    let base_scan_fp = base.scan_fingerprint();
+    let base_scan_bytes = base.stats().system_scan_bytes;
+
+    // Overlay an EPUB embedded memory font with the same family name + a brand new family.
+    let epub_override = font("SharedFamily", 400, &[('E', 1)]);
+    let epub_extra = font("EpubDisplay", 700, &[('D', 1)]);
+    let overlaid = base
+        .with_additional_sources(
+            [
+                FontSource::Bytes(epub_override),
+                FontSource::Bytes(epub_extra),
+            ],
+            &Control,
+        )
+        .unwrap();
+
+    // Original catalog stays immutable; scan fingerprint & bytes are preserved without rescanning.
+    assert_eq!(base.stats().initial_faces, 0);
+    assert_eq!(overlaid.stats().initial_faces, 2);
+    assert_eq!(overlaid.stats().scanned_faces, 1);
+    assert_eq!(overlaid.scan_fingerprint(), base_scan_fp);
+    assert_eq!(overlaid.stats().system_scan_bytes, base_scan_bytes);
+
+    let reg = FontRegistry::new(overlaid);
+    let resolved_override = reg
+        .resolve(&FontQuery::new(["SharedFamily"]), &Control)
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved_override.source, crate::MatchSource::Explicit);
+    assert!(crate::coverage::covers_scalar(&resolved_override.face, 'E'));
+
+    let resolved_extra = reg
+        .resolve(&FontQuery::new(["EpubDisplay"]), &Control)
+        .unwrap()
+        .unwrap();
+    assert_eq!(resolved_extra.face.metadata().family(), Some("EpubDisplay"));
+}
+
+#[test]
+fn registry_refresh_family_evicts_only_target_family_preserving_unrelated_cache() {
+    use crate::FontSource;
+
+    let catalog = Catalog::builder()
+        .with_source(FontSource::Bytes(font("TargetFam", 400, &[('T', 1)])))
+        .with_source(FontSource::Bytes(font("UnrelatedFam", 400, &[('U', 1)])))
+        .build(&Control)
+        .unwrap();
+    let registry = FontRegistry::new(catalog);
+
+    // Populate pinned selections for TargetFam and UnrelatedFam plus misses for MissingTarget and MissingOther.
+    assert!(
+        registry
+            .resolve(&FontQuery::new(["TargetFam"]), &Control)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        registry
+            .resolve(&FontQuery::new(["UnrelatedFam"]), &Control)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        registry
+            .resolve(&FontQuery::new(["MissingTarget"]), &Control)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        registry
+            .resolve(&FontQuery::new(["MissingOther"]), &Control)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(registry.stats().pinned_selections, 2);
+    assert_eq!(registry.stats().cached_misses, 2);
+    let resident_before = registry.resident_font_bytes();
+
+    // Refresh only TargetFam (case-insensitively) -> UnrelatedFam & both misses stay intact!
+    registry.refresh_family("targetfam", &Control).unwrap();
+    assert_eq!(registry.stats().pinned_selections, 1);
+    assert_eq!(registry.stats().cached_misses, 2);
+    assert_eq!(registry.resident_font_bytes(), resident_before);
+
+    // Refresh only MissingTarget -> MissingOther stays cached, UnrelatedFam stays pinned!
+    registry.refresh_family("missingtarget", &Control).unwrap();
+    assert_eq!(registry.stats().pinned_selections, 1);
+    assert_eq!(registry.stats().cached_misses, 1);
+}

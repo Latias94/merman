@@ -188,6 +188,30 @@ impl NamedMissCache {
         self.order.push_back(key.clone());
         self.entries.insert(key, (preferred, entry_bytes));
     }
+
+    fn remove_family(&mut self, family: &str) {
+        let mut removed_any = false;
+        self.entries.retain(|key, (_, entry_bytes)| {
+            if key
+                .families
+                .iter()
+                .any(|item| unicase::eq(item.as_ref(), family))
+            {
+                self.bytes = self.bytes.saturating_sub(*entry_bytes);
+                removed_any = true;
+                false
+            } else {
+                true
+            }
+        });
+        if removed_any {
+            self.order.retain(|key| {
+                !key.families
+                    .iter()
+                    .any(|item| unicase::eq(item.as_ref(), family))
+            });
+        }
+    }
 }
 
 pub(super) struct Catalog {
@@ -567,6 +591,13 @@ impl Catalog {
                 .take();
             drop(evicted_base);
         }
+    }
+
+    pub(super) fn refresh_family(&self, family: &str) {
+        self.named_misses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove_family(family);
     }
 
     pub(super) fn default_family(&self, control: &dyn Checkpoint) -> Result<Option<String>, Error> {
