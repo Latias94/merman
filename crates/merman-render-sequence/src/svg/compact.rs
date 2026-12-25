@@ -69,6 +69,7 @@ pub struct SequenceCompactPolicy<'a> {
     pub canvas: Option<&'a Paint>,
     pub textures: &'a [Texture],
     pub allows_trusted_theme_css: bool,
+    pub theme_css_admitted: bool,
     pub math_fallback: NativeMathFallbackPolicy,
 }
 
@@ -106,25 +107,6 @@ fn admit_token(raw: &str, meter: &OperationWorkMeter) -> Result<()> {
     }
     meter.charge_emit_work(1 + raw.len().div_ceil(32))?;
     Ok(())
-}
-
-fn has_authored_css(raw: &str, meter: &OperationWorkMeter) -> Result<bool> {
-    meter.charge_emit_work(raw.len().div_ceil(64))?;
-    let mut start = None;
-    let mut end = 0;
-    let mut next_check = 64;
-    for (index, character) in raw.char_indices() {
-        if index >= next_check {
-            meter.checkpoint(OperationPhase::Emit)?;
-            next_check = index.saturating_add(64);
-        }
-        if !character.is_whitespace() {
-            start.get_or_insert(index);
-            end = index + character.len_utf8();
-        }
-    }
-    meter.checkpoint(OperationPhase::Emit)?;
-    Ok(start.is_some_and(|start| &raw[start..end] != "{ /* ERROR: Unbalanced CSS */ }"))
 }
 
 #[derive(Clone, Copy)]
@@ -978,11 +960,19 @@ fn prepare_sequence_compact<'a>(
     let compat = prepared.typography().compat_binding();
     let native = prepared.native();
     let root = ResolvedRootConfig::from_presentation(config);
-    if has_authored_css(config.get_str("themeCSS").unwrap_or(""), meter)? {
-        if !policy.allows_trusted_theme_css {
-            return Err(Error::UntrustedThemeCss.into());
+    if !policy.theme_css_admitted {
+        match merman_render_core::config::admit_compact_theme_css(
+            config,
+            policy.allows_trusted_theme_css,
+            meter,
+            "authored-css",
+        ) {
+            Ok(()) => {}
+            Err(Error::UnsupportedSvgOutputProfile { reason, .. }) => {
+                return Err(unsupported(meter, reason));
+            }
+            Err(error) => return Err(error.into()),
         }
-        return Err(unsupported(meter, "authored-css"));
     }
     if compat.actor_palette.enabled() || root.look().as_str() != "classic" {
         return Err(unsupported(meter, "sequence-look-or-palette"));

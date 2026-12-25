@@ -13,14 +13,15 @@ use merman_render_core::{
 
 pub(crate) fn check_presentation(
     config: &dyn ConfigLookup,
+    trusted_theme_css: bool,
     meter: &OperationWorkMeter,
 ) -> Result<()> {
-    if let Some(css) = config.get("themeCSS").and_then(serde_json::Value::as_str) {
-        meter.charge_emit_work(css.len().div_ceil(32))?;
-        if !matches!(css.trim(), "" | "{ /* ERROR: Unbalanced CSS */ }") {
-            return Err(unsupported("custom theme CSS"));
-        }
-    }
+    merman_render_core::config::admit_compact_theme_css(
+        config,
+        trusted_theme_css,
+        meter,
+        "custom theme CSS",
+    )?;
     if let Some(look) = config.get("look").and_then(serde_json::Value::as_str) {
         meter.charge_emit_work(look.len().div_ceil(32))?;
         if !matches!(look.trim(), "classic" | "default") {

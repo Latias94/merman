@@ -77,6 +77,7 @@ fn render(source: &str, html: bool, shoal: bool) -> Result<String> {
         &labels,
         &config,
         &options,
+        true,
         |scene| {
             assert!(
                 scene

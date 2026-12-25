@@ -1314,15 +1314,12 @@ pub fn with_json_compact_scene<T>(
     if matches!(config.get_str("look"), Some("handDrawn")) {
         return Err(unsupported("json look"));
     }
-    if let Some(css) = config.get_str("themeCSS") {
-        meter.charge_emit_work(css.len().div_ceil(32))?;
-        if !matches!(css.trim(), "" | "{ /* ERROR: Unbalanced CSS */ }") {
-            if !allows_trusted_theme_css {
-                return Err(Error::UntrustedThemeCss);
-            }
-            return Err(unsupported("json authored CSS"));
-        }
-    }
+    merman_render_core::config::admit_compact_theme_css(
+        config,
+        allows_trusted_theme_css,
+        meter,
+        "json authored CSS",
+    )?;
 
     let pal = &layout.palette;
     let body_font = body_text_style();

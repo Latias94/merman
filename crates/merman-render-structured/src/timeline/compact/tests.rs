@@ -107,6 +107,7 @@ impl Timeline {
             &self.measurer,
             &Self::viewport(),
             None,
+            true,
             meter,
             visit,
         )
@@ -580,6 +581,7 @@ fn emit_budget_and_mid_scene_cancellation_prevent_visitor_calls() {
         &CancellingMeasurer(&control),
         &Timeline::viewport(),
         None,
+        true,
         &cancelled,
         |_| panic!("partial scene"),
     );

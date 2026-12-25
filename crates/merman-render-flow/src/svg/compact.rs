@@ -224,16 +224,12 @@ fn admit_request(
     if !include_interactions && !model.tooltips.is_empty() {
         return Err(unsupported(meter, "flowchart-interaction"));
     }
-    if let Some(css) = request.effective_config.get_str("themeCSS") {
-        admit_token(css, meter)?;
-        let css = css.trim();
-        if !css.is_empty() && css != "{ /* ERROR: Unbalanced CSS */ }" {
-            if !trusted_theme_css {
-                return Err(Error::UntrustedThemeCss);
-            }
-            return Err(unsupported(meter, "flowchart-authored-css"));
-        }
-    }
+    merman_render_core::config::admit_compact_theme_css(
+        request.effective_config,
+        trusted_theme_css,
+        meter,
+        "flowchart-authored-css",
+    )?;
     Ok(())
 }
 

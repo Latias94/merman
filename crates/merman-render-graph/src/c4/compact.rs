@@ -83,12 +83,20 @@ pub fn with_c4_compact_scene<T>(
     effective_config: &(impl ConfigLookup + ?Sized),
     diagram_title: Option<&str>,
     context: &C4SvgContext<'_>,
+    trusted_theme_css: bool,
     visit: impl FnOnce(&PaintScene<'_>) -> Result<T>,
 ) -> Result<T> {
     let work = context.work_meter;
     work.checkpoint(OperationPhase::Emit)?;
     let config = C4ConfigView::new(effective_config);
-    admit(artifact, model, effective_config, &config, context)?;
+    admit(
+        artifact,
+        model,
+        effective_config,
+        &config,
+        context,
+        trusted_theme_css,
+    )?;
 
     let layout = artifact.layout();
     let typography = &artifact.typography_theme;
@@ -980,6 +988,7 @@ fn admit(
     config: &(impl ConfigLookup + ?Sized),
     c4: &C4ConfigView<'_>,
     context: &C4SvgContext<'_>,
+    trusted_theme_css: bool,
 ) -> Result<()> {
     let work = context.work_meter;
     crate::require_rough_svg(
@@ -1013,15 +1022,12 @@ fn admit(
             }
         }
     }
-    if let Some(css) = config.get("themeCSS").filter(|css| !css.is_null()) {
-        let css = css
-            .as_str()
-            .ok_or_else(|| unsupported("C4 authored theme CSS"))?;
-        work.charge_emit_work(1 + css.len().div_ceil(32))?;
-        if !matches!(css.trim(), "" | "{ /* ERROR: Unbalanced CSS */ }") {
-            return Err(unsupported("C4 authored theme CSS"));
-        }
-    }
+    merman_render_core::config::admit_compact_theme_css(
+        config,
+        trusted_theme_css,
+        work,
+        "C4 authored theme CSS",
+    )?;
     if let Some(theme) = artifact.typography_theme.native_style() {
         if !theme.flat_elevation {
             return Err(unsupported("C4 Theme v2 elevation"));

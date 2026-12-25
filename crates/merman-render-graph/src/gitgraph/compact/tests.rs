@@ -109,6 +109,7 @@ impl Fixture {
             &self.measurer,
             &context(work),
             None,
+            true,
             visit,
         )
     }

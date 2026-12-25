@@ -113,6 +113,7 @@ impl Journey {
             &self.measurer,
             &viewport(),
             None,
+            true,
             meter,
             visit,
         )
@@ -844,6 +845,7 @@ fn budget_and_cancellation_stop_before_the_visitor() {
             &CancellingMeasurer(&control),
             &viewport(),
             None,
+            true,
             &cancelled,
             |_| panic!("visitor called after cancellation"),
         );

@@ -128,6 +128,7 @@ fn with_measured_pair<T>(
             canvas: family_theme.map(|theme| &theme.roles.canvas),
             textures: native.map_or(&[], |theme| theme.canvas().textures.as_slice()),
             allows_trusted_theme_css: false,
+            theme_css_admitted: false,
         },
     )
 }

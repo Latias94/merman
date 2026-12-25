@@ -40,12 +40,13 @@ pub fn with_gantt_compact_scene<T>(
     effective_config: &dyn ConfigLookup,
     context: &GanttSvgContext<'_>,
     canvas: Option<SceneColor>,
+    trusted_theme_css: bool,
     measurer: &dyn TextMeasurer,
     visit: impl FnOnce(&PaintScene<'_>) -> Result<T>,
 ) -> Result<T> {
     let meter = context.work_meter;
     meter.checkpoint(OperationPhase::Emit)?;
-    check_presentation(effective_config, meter)?;
+    check_presentation(effective_config, trusted_theme_css, meter)?;
     if !model.links.is_empty() || !model.click_events.is_empty() {
         return Err(unsupported("gantt task interactions"));
     }

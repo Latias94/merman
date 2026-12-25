@@ -81,6 +81,7 @@ pub(crate) fn with_native_compact_c4_scene<T>(
         effective_config,
         diagram_title,
         &context,
+        options.family.session().allows_trusted_theme_css(),
         |scene| visit(scene, Default::default(), diagram_id),
     )
 }

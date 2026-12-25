@@ -40,10 +40,11 @@ pub fn with_compact_scene<T>(
     id: SvgId<'_>,
     meter: &Arc<OperationWorkMeter>,
     canvas: Option<Color>,
+    trusted_theme_css: bool,
     visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgId<'_>) -> Result<T>,
 ) -> Result<T> {
     meter.checkpoint(OperationPhase::Layout)?;
-    admit_plain_config(&metadata.effective_config, meter)?;
+    admit_plain_config(&metadata.effective_config, trusted_theme_css, meter)?;
     admit_plain_model(model, metadata.title.as_deref(), meter)?;
     let fallback = NativeMathFallbackPolicy::Strict;
     let prepared = prepare_sequence_diagram_with_math_policy(
@@ -68,7 +69,8 @@ pub fn with_compact_scene<T>(
     let policy = SequenceCompactPolicy {
         canvas: None,
         textures: &[],
-        allows_trusted_theme_css: false,
+        allows_trusted_theme_css: trusted_theme_css,
+        theme_css_admitted: true,
         math_fallback: fallback,
     };
     compact::with_compact_scene(&request, policy, visit).map_err(|error| match error {
@@ -84,13 +86,17 @@ fn unsupported(reason: &'static str) -> Error {
     }
 }
 
-fn admit_plain_config(config: &PresentationConfig, meter: &OperationWorkMeter) -> Result<()> {
-    if let Some(css) = config.get_str("themeCSS") {
-        meter.charge(1 + css.len().div_ceil(32))?;
-        if !css.trim().is_empty() {
-            return Err(unsupported(SourceCapability::CssStyles.id()));
-        }
-    }
+fn admit_plain_config(
+    config: &PresentationConfig,
+    trusted_theme_css: bool,
+    meter: &OperationWorkMeter,
+) -> Result<()> {
+    merman_render_core::config::admit_compact_theme_css(
+        config,
+        trusted_theme_css,
+        meter,
+        SourceCapability::CssStyles.id(),
+    )?;
     if config.explicit_config_owns_path("htmlLabels") && config.get_bool("htmlLabels") == Some(true)
     {
         return Err(unsupported(SourceCapability::RichHtml.id()));
@@ -176,6 +182,7 @@ mod tests {
                 id,
                 &meter,
                 None,
+                false,
                 |_, _, _| -> Result<()> { panic!("unsupported input must not visit a scene") },
             )
         };

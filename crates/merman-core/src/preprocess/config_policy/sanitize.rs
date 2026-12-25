@@ -170,7 +170,7 @@ fn sanitize_source_shape(
                         && let Value::String(css) = child
                         && !css_braces_are_balanced(css)
                     {
-                        *css = "{ /* ERROR: Unbalanced CSS */ }".to_owned();
+                        *css = merman_model::config::UNBALANCED_CSS_SENTINEL.to_owned();
                     }
                     let in_presentation =
                         in_presentation || crate::config::is_presentation_field(key);

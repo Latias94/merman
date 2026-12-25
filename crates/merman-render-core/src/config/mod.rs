@@ -1,6 +1,7 @@
 //! Borrowed render configuration lookups, independent of CSS parsing.
 
 use merman_model::config::CompatibilityPolicy;
+pub use merman_model::config::UNBALANCED_CSS_SENTINEL;
 use serde_json::Value;
 
 #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
@@ -41,6 +42,58 @@ impl ConfigLookup for merman_model::presentation::PresentationConfig {
 }
 
 pub const DEFAULT_DIAGRAM_LOOK: &str = "classic";
+
+/// Unified work-metered `themeCSS` admission shared by all NativeCompact / DrawList entries.
+///
+/// Charges emit work proportional to the `themeCSS` byte length (`1 + css.len().div_ceil(32)`)
+/// with periodic cancellation checkpoints for large strings, ignores blank strings and
+/// [`UNBALANCED_CSS_SENTINEL`], rejects untrusted authored CSS with
+/// [`Error::UntrustedThemeCss`](crate::Error::UntrustedThemeCss), and rejects trusted authored CSS
+/// with [`Error::UnsupportedSvgOutputProfile`](crate::Error::UnsupportedSvgOutputProfile) so
+/// `Auto` output profile selection falls back cleanly to Parity SVG.
+#[cfg(all(feature = "resources", feature = "svg-profile"))]
+pub fn admit_compact_theme_css(
+    config: &(impl ConfigLookup + ?Sized),
+    trusted_theme_css: bool,
+    meter: &crate::resources::OperationWorkMeter,
+    reason: &'static str,
+) -> crate::Result<()> {
+    let Some(raw) = config.get("themeCSS") else {
+        return Ok(());
+    };
+    if raw.is_null() {
+        return Ok(());
+    }
+    let reject = || {
+        if trusted_theme_css {
+            crate::Error::UnsupportedSvgOutputProfile {
+                profile: crate::svg_output::SvgOutputProfile::NativeCompact,
+                reason,
+            }
+        } else {
+            crate::Error::UntrustedThemeCss
+        }
+    };
+    let Some(css) = raw.as_str() else {
+        meter.charge_emit_work(1)?;
+        return Err(reject());
+    };
+    const CHECKPOINT_CHUNK: usize = 64 * 1024;
+    if css.len() > CHECKPOINT_CHUNK {
+        for chunk in css.as_bytes().chunks(CHECKPOINT_CHUNK) {
+            meter.checkpoint(merman_model::OperationPhase::Emit)?;
+            meter.charge_emit_work(chunk.len().div_ceil(32))?;
+        }
+        meter.charge_emit_work(1)?;
+    } else {
+        meter.charge_emit_work(1 + css.len().div_ceil(32))?;
+    }
+    let trimmed = css.trim();
+    if !trimmed.is_empty() && trimmed != UNBALANCED_CSS_SENTINEL {
+        return Err(reject());
+    }
+    Ok(())
+}
 
 pub fn value_at<'a>(cfg: &'a (impl ConfigLookup + ?Sized), path: &[&str]) -> Option<&'a Value> {
     let (first, rest) = path.split_first()?;

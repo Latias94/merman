@@ -35,6 +35,7 @@ pub fn with_block_compact_scene<T>(
     labels: &BlockPreparedLabels,
     config: &PresentationConfig,
     options: &BlockSvgContext<'_>,
+    trusted_theme_css: bool,
     visit: impl FnOnce(&PaintScene<'_>) -> Result<T>,
 ) -> Result<T> {
     let meter = options.work_meter;
@@ -46,12 +47,12 @@ pub fn with_block_compact_scene<T>(
     if css.is_hand_drawn() || edge_style == Some(EdgeStyle::Sketch) {
         return Err(super::missing_rough_svg());
     }
-    if let Some(authored) = config.get_str("themeCSS") {
-        meter.charge_emit_work(authored.len().div_ceil(32))?;
-        if !matches!(authored.trim(), "" | "{ /* ERROR: Unbalanced CSS */ }") {
-            return Err(unsupported("block authored CSS"));
-        }
-    }
+    merman_render_core::config::admit_compact_theme_css(
+        config,
+        trusted_theme_css,
+        meter,
+        "block authored CSS",
+    )?;
     if !matches!(css.look.as_str(), "classic" | "default" | "") {
         return Err(unsupported("block look"));
     }

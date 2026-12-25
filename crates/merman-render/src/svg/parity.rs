@@ -1056,13 +1056,13 @@ fn apply_theme_css(
     effective_config: &(impl crate::config::ConfigLookup + ?Sized),
     session: &RenderSession,
 ) -> Result<(String, bool)> {
-    const UNBALANCED_CSS_ERROR: &str = "{ /* ERROR: Unbalanced CSS */ }";
-
     let Some(theme_css) = effective_config
         .get("themeCSS")
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
-        .filter(|css| !css.is_empty() && *css != UNBALANCED_CSS_ERROR)
+        .filter(|css| {
+            !css.is_empty() && *css != merman_render_core::config::UNBALANCED_CSS_SENTINEL
+        })
     else {
         return Ok((svg, false));
     };

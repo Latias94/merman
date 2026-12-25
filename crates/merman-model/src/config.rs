@@ -27,6 +27,11 @@ use std::fmt;
 use std::iter::Peekable;
 use std::sync::{Arc, OnceLock};
 
+/// Sentinel written by Mermaid's config sanitizer when `themeCSS` has unbalanced braces.
+///
+/// Renderers treat this sentinel identically to absent/blank `themeCSS` rather than authored CSS.
+pub const UNBALANCED_CSS_SENTINEL: &str = "{ /* ERROR: Unbalanced CSS */ }";
+
 /// Converts an inline configuration scalar using Mermaid's accepted value types.
 #[doc(hidden)]
 pub fn inline_config_scalar_to_string(value: &Value) -> Option<String> {

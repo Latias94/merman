@@ -170,7 +170,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-kanban")]
         crate::family::BuiltinFamilyArtifact::Kanban(pair) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("merman");
             merman_render_structured::kanban::with_kanban_compact_scene(
                 pair.layout(),
@@ -185,7 +185,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-packet")]
         crate::family::BuiltinFamilyArtifact::Packet(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("merman");
             merman_render_structured::packet::with_packet_compact_scene(
                 artifact.pair().layout(),
@@ -201,7 +201,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-quadrant-chart")]
         crate::family::BuiltinFamilyArtifact::QuadrantChart(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("merman");
             merman_render_charts::quadrantchart::with_quadrantchart_compact_scene(
                 artifact.pair().layout(),
@@ -218,7 +218,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         #[cfg(feature = "diagram-xychart")]
         crate::family::BuiltinFamilyArtifact::XyChart(artifact) => {
             use merman_render_charts::xychart::{XyChartSvgContext, with_xychart_compact_scene};
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("xychart");
             let context = XyChartSvgContext {
                 diagram_id: id,
@@ -243,7 +243,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
             use merman_render_charts::pie::{
                 PieNativeSvgContext, with_pie_compact_scene_with_native_context,
             };
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("merman");
             let session = execution.family.session();
             let native_context = PieNativeSvgContext {
@@ -269,7 +269,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-radar")]
         crate::family::BuiltinFamilyArtifact::Radar(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("radar");
             merman_render_charts::radar::with_radar_compact_scene(
                 artifact.pair().layout(),
@@ -285,7 +285,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-railroad")]
         crate::family::BuiltinFamilyArtifact::Railroad(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("railroad");
             let prepared =
                 artifact
@@ -303,7 +303,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-tree-view")]
         crate::family::BuiltinFamilyArtifact::TreeView(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("treeView");
             let require_portable = execution.family.session().portability_requirement()
                 == crate::theme::ThemePortabilityRequirement::RequirePortable;
@@ -322,7 +322,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-treemap")]
         crate::family::BuiltinFamilyArtifact::Treemap(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("treemap");
             let computed_length = execution
                 .text_measurer_for(crate::environment::TextMeasurementPhase::ComputedLength);
@@ -340,7 +340,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         #[cfg(feature = "diagram-gantt")]
         crate::family::BuiltinFamilyArtifact::Gantt(artifact) => {
             use merman_render_structured::gantt::{GanttSvgContext, with_gantt_compact_scene};
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, false)?;
             let id = execution.diagram_id_or("merman");
             let context = GanttSvgContext {
                 diagram_id: id,
@@ -357,13 +357,14 @@ pub(crate) fn with_native_compact_family_scene<T>(
                 &metadata.effective_config,
                 &context,
                 canvas,
+                execution.family.session().allows_trusted_theme_css(),
                 execution.text_measurer(),
                 |scene| visit(scene, Default::default(), id),
             )
         }
         #[cfg(feature = "diagram-timeline")]
         crate::family::BuiltinFamilyArtifact::Timeline(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, false)?;
             let id = execution.diagram_id_or("merman");
             merman_render_structured::timeline::with_timeline_compact_scene(
                 artifact.pair().layout(),
@@ -373,6 +374,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
                 execution.text_measurer(),
                 &execution.root_viewport(execution.family_id(), id),
                 canvas,
+                execution.family.session().allows_trusted_theme_css(),
                 execution.work_meter(),
                 |scene| visit(scene, Default::default(), id),
             )
@@ -380,7 +382,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         #[cfg(feature = "diagram-git-graph")]
         crate::family::BuiltinFamilyArtifact::GitGraph(artifact) => {
             use merman_render_graph::gitgraph::{GitGraphSvgContext, with_gitgraph_compact_scene};
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, false)?;
             let id = execution.diagram_id_or("merman");
             let context = GitGraphSvgContext {
                 diagram_id: id,
@@ -396,12 +398,13 @@ pub(crate) fn with_native_compact_family_scene<T>(
                 execution.text_measurer(),
                 &context,
                 canvas,
+                execution.family.session().allows_trusted_theme_css(),
                 |scene| visit(scene, Default::default(), id),
             )
         }
         #[cfg(feature = "diagram-journey")]
         crate::family::BuiltinFamilyArtifact::Journey(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, false)?;
             let id = execution.diagram_id_or("merman");
             merman_render_structured::journey::with_journey_compact_scene(
                 artifact.pair().layout(),
@@ -412,13 +415,14 @@ pub(crate) fn with_native_compact_family_scene<T>(
                 execution.text_measurer(),
                 &execution.root_viewport(execution.family_id(), id),
                 canvas,
+                execution.family.session().allows_trusted_theme_css(),
                 execution.work_meter(),
                 |scene| visit(scene, Default::default(), id),
             )
         }
         #[cfg(feature = "diagram-c4")]
         crate::family::BuiltinFamilyArtifact::C4(artifact) => {
-            let _canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let _canvas = compact_structured_canvas(&execution, &metadata.effective_config, false)?;
             crate::svg::parity::c4::with_native_compact_c4_scene(
                 artifact,
                 &metadata.effective_config,
@@ -491,7 +495,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-json")]
         crate::family::BuiltinFamilyArtifact::Json(pair) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, false)?;
             let id = execution.diagram_id_or("json");
             merman_render_structured::json::with_json_compact_scene(
                 pair.layout(),
@@ -507,7 +511,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-info")]
         crate::family::BuiltinFamilyArtifact::Info(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("merman");
             merman_render_structured::info::with_info_compact_scene(
                 artifact.pair().layout(),
@@ -521,7 +525,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-cynefin")]
         crate::family::BuiltinFamilyArtifact::Cynefin(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("cynefin");
             merman_render_structured::cynefin::with_cynefin_compact_scene(
                 artifact.pair().layout(),
@@ -538,7 +542,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-event-modeling")]
         crate::family::BuiltinFamilyArtifact::EventModeling(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("eventmodeling");
             merman_render_structured::eventmodeling::with_eventmodeling_compact_scene(
                 artifact.pair().layout(),
@@ -553,7 +557,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-ishikawa")]
         crate::family::BuiltinFamilyArtifact::Ishikawa(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("ishikawa");
             merman_render_structured::ishikawa::with_ishikawa_compact_scene(
                 artifact.pair().layout(),
@@ -568,7 +572,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-sankey")]
         crate::family::BuiltinFamilyArtifact::Sankey(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("sankey");
             merman_render_charts::sankey::with_sankey_compact_scene(
                 artifact.pair().layout(),
@@ -582,7 +586,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-wardley")]
         crate::family::BuiltinFamilyArtifact::Wardley(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("wardley");
             merman_render_charts::wardley::with_wardley_compact_scene(
                 artifact.pair().layout(),
@@ -597,7 +601,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-venn")]
         crate::family::BuiltinFamilyArtifact::Venn(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("venn");
             merman_render_charts::venn::with_venn_compact_scene(
                 artifact.pair().layout(),
@@ -613,7 +617,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
         }
         #[cfg(feature = "diagram-zenuml")]
         crate::family::BuiltinFamilyArtifact::Zenuml(artifact) => {
-            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config, true)?;
             let id = execution.diagram_id_or("zenuml");
             merman_render_sequence::zenuml::with_zenuml_compact_scene(
                 artifact.pair().layout(),
@@ -664,10 +668,11 @@ pub(crate) fn with_native_compact_family_scene<T>(
 fn compact_structured_canvas(
     execution: &SvgExecution<'_>,
     config: &merman_model::presentation::PresentationConfig,
+    check_theme_css: bool,
 ) -> Result<Option<merman_render_core::paint_scene::SceneColor>> {
     use merman_model::OperationPhase;
     use merman_render_core::{
-        config::mermaid_config_diagram_look,
+        config::{admit_compact_theme_css, mermaid_config_diagram_look},
         paint_scene::{SceneColor, positioned::unsupported},
     };
     use merman_theme_contract::v2::{Paint, Texture};
@@ -689,15 +694,13 @@ fn compact_structured_canvas(
     if mermaid_config_diagram_look(config).as_str() != "classic" {
         return Err(unsupported("family SVG look"));
     }
-    if let Some(css) = config.get_str("themeCSS") {
-        meter.charge_emit_work(css.len())?;
-        if !matches!(css.trim(), "" | "{ /* ERROR: Unbalanced CSS */ }") {
-            return Err(if session.allows_trusted_theme_css() {
-                unsupported("authored theme CSS")
-            } else {
-                crate::Error::UntrustedThemeCss
-            });
-        }
+    if check_theme_css {
+        admit_compact_theme_css(
+            config,
+            session.allows_trusted_theme_css(),
+            meter,
+            "authored theme CSS",
+        )?;
     }
     let background = session.canvas_background().map(Paint::Solid);
     let paint = background.as_ref().or_else(|| {
@@ -855,6 +858,7 @@ pub fn with_lean_family_scene<T>(
                 fit_width,
                 options.viewbox_padding,
                 session.canvas_background(),
+                session.allows_trusted_theme_css(),
                 |scene, layers, id| visit(scene, layers, id, &session),
             )
         }
@@ -885,6 +889,7 @@ pub fn with_lean_family_scene<T>(
                 diagram_id,
                 meter,
                 session.canvas_background(),
+                session.allows_trusted_theme_css(),
                 |scene, layers, id| visit(scene, layers, id, &session),
             )
         }

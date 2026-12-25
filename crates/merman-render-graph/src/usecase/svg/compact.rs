@@ -2,7 +2,6 @@ use super::super::actor::{self, ActorPlacement};
 use super::*;
 use merman_model::{OperationPhase, presentation::PresentationConfig};
 use merman_render_core::{
-    config::ResolvedRootConfig,
     entities::decode_svg_text_content_entities,
     paint_scene::{positioned::*, *},
     text::{
@@ -190,17 +189,12 @@ pub fn with_native_compact_scene<T>(
     let meter = context.work_meter;
     meter.checkpoint(OperationPhase::Emit)?;
     let binding = &prepared.measured.css;
-    let root = ResolvedRootConfig::from_presentation(config);
-    if let Some(css) = config.get_str("themeCSS") {
-        meter.charge_emit_work(css.len())?;
-    }
-    if root.has_non_blank_theme_css() {
-        return Err(if trusted_theme_css {
-            unsupported("usecase-authored-css")
-        } else {
-            Error::UntrustedThemeCss
-        });
-    }
+    merman_render_core::config::admit_compact_theme_css(
+        config,
+        trusted_theme_css,
+        meter,
+        "usecase-authored-css",
+    )?;
     if binding.look == "handDrawn" || binding.edge_look == "handDrawn" || binding.sketches_edges() {
         crate::require_rough_svg("usecase", true)?;
         return Err(unsupported("usecase-hand-drawn"));

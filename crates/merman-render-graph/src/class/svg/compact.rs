@@ -66,16 +66,12 @@ pub fn with_native_compact_scene<T>(
     {
         return Err(unsupported("class-look"));
     }
-    if let Some(css) = config.get_str("themeCSS") {
-        meter.charge_emit_work(css.len())?;
-        if !matches!(css.trim(), "" | "{ /* ERROR: Unbalanced CSS */ }") {
-            return Err(if options.trusted_theme_css {
-                unsupported("class-authored-css")
-            } else {
-                Error::UntrustedThemeCss
-            });
-        }
-    }
+    merman_render_core::config::admit_compact_theme_css(
+        config,
+        options.trusted_theme_css,
+        meter,
+        "class-authored-css",
+    )?;
     let override_paint = options.canvas_background.map(Paint::Solid);
     let paint = override_paint
         .as_ref()

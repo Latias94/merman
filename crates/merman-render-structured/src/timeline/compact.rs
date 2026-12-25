@@ -39,6 +39,7 @@ pub fn with_timeline_compact_scene<T>(
     measurer: &dyn TextMeasurer,
     context: &RootViewportContext<'_>,
     canvas: Option<SceneColor>,
+    trusted_theme_css: bool,
     meter: &OperationWorkMeter,
     visit: impl FnOnce(&PaintScene<'_>) -> Result<T>,
 ) -> Result<T> {
@@ -46,7 +47,7 @@ pub fn with_timeline_compact_scene<T>(
     if layout.direction != TimelineDirection::LeftToRight || model.direction != layout.direction {
         return Err(unsupported("timeline direction"));
     }
-    check_presentation(config, meter)?;
+    check_presentation(config, trusted_theme_css, meter)?;
     if style.layout_settings().is_neo || style.gradient_stops().is_some() {
         return Err(unsupported("timeline look"));
     }

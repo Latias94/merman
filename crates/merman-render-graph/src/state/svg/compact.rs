@@ -48,17 +48,12 @@ pub fn with_native_compact_scene<T>(
         crate::require_rough_svg("stateDiagram", true)?;
         return Err(unsupported("state-hand-drawn"));
     }
-    if config
-        .get("themeCSS")
-        .and_then(serde_json::Value::as_str)
-        .is_some_and(|css| !css.trim().is_empty())
-    {
-        return Err(if trusted_theme_css {
-            unsupported("state-authored-css")
-        } else {
-            Error::UntrustedThemeCss
-        });
-    }
+    merman_render_core::config::admit_compact_theme_css(
+        config,
+        trusted_theme_css,
+        options.work_meter,
+        "state-authored-css",
+    )?;
     let canvas = match (canvas_override, options.native_theme) {
         (Some(color), _) => Some(color),
         (None, Some(theme)) => match &theme.roles.canvas {
