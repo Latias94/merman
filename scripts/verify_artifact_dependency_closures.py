@@ -201,7 +201,7 @@ def _sdk_claim(kind: str, variant: str) -> ClosureClaim:
     profile_id = f"sdk-{kind}-{variant}"
     root = "merman-ffi" if kind == "native" else "merman-wasi"
     elk = ("merman-elk-layered", "merman-layout-elk")
-    math = ("ratex-layout", "ratex-parser", "ratex-svg", "ratex-types")
+    math = ("ratex-katex-fonts", "ratex-layout", "ratex-parser", "ratex-types")
     required = [root, "merman-bindings-core", "merman", "merman-core", "merman-core-flow", "merman-core-graph",
                 "merman-core-sequence", "merman-core-structured", "merman-render",
                 *FAMILY_RENDER_PACKAGES, "merman-export", "manatee", "fontdb"]

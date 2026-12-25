@@ -1410,13 +1410,6 @@
         {
           "type": "cargo",
           "path": "Cargo.lock",
-          "package": "ratex-font-loader",
-          "version": "0.1.16",
-          "checksum": "81c91c7c9f70754d505f1073e79531ebc3cdc7d9b77e2e8709b59cd7ba9b8995"
-        },
-        {
-          "type": "cargo",
-          "path": "Cargo.lock",
           "package": "ratex-katex-fonts",
           "version": "0.1.16",
           "checksum": "575eb89e2ab455fe9618b5f06d1838dff40064642d8ec454fedf14852d2ed0a3"
@@ -1445,23 +1438,9 @@
         {
           "type": "cargo",
           "path": "Cargo.lock",
-          "package": "ratex-svg",
-          "version": "0.1.16",
-          "checksum": "e4b27a22f977b0a1bd63d0e24f5b2d94d45baad4ae4e5534a1cd03835cb84561"
-        },
-        {
-          "type": "cargo",
-          "path": "Cargo.lock",
           "package": "ratex-types",
           "version": "0.1.16",
           "checksum": "74b856c4a2c1d4b9669a10f03b207f97e16a53119bf607501732b97b5c87007f"
-        },
-        {
-          "type": "cargo",
-          "path": "Cargo.lock",
-          "package": "ratex-unicode-font",
-          "version": "0.1.16",
-          "checksum": "3b6ff8cf7f5e091b741bad835485932287f47edbdff21bed6b1b6f575ac1bd72"
         }
       ],
       "notice": "Optional math rendering links the RaTeX 0.1.16 crate family; its separately licensed embedded fonts are recorded as their own component."

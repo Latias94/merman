@@ -11,6 +11,8 @@ mod evidence;
 mod fallback;
 #[cfg(feature = "math")]
 mod glyph_svg;
+#[cfg(feature = "math")]
+mod katex_svg;
 #[cfg(feature = "svg-validation")]
 mod legacy_fallback;
 mod prepared;

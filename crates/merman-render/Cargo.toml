@@ -143,6 +143,7 @@ math = [
     "merman-render-core/prepared-math-svg",
     "merman-render-sequence?/math",
 ]
+math-mhchem = ["math", "merman-render-core/math-mhchem"]
 
 [dependencies]
 merman-model = { workspace = true, features = ["presentation-data"] }

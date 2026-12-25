@@ -39,9 +39,10 @@ layout-swimlane = ["config", "resources", "dep:indexmap"]
 markdown-labels = ["html", "xhtml-labels", "dep:pulldown-cmark"]
 math = [
     "math-labels", "dep:kurbo", "dep:quick-xml", "dep:roxmltree",
-    "dep:ratex-font", "dep:ratex-layout", "dep:ratex-parser", "dep:ratex-svg", "dep:ratex-types",
-    "ratex-svg/embed-fonts",
+    "dep:ratex-font", "dep:ratex-katex-fonts", "dep:ratex-layout", "dep:ratex-parser",
+    "dep:ratex-types", "dep:ttf-parser",
 ]
+math-mhchem = ["math", "ratex-parser/mhchem", "ratex-layout/mhchem"]
 math-labels = ["math-services", "html", "text-layout"]
 math-services = ["lean-text-layout", "dep:sha2"]
 native-typography = ["css-style"]
@@ -109,10 +110,11 @@ merman-theme-contract = { workspace = true, optional = true }
 pulldown-cmark = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
 ratex-font = { workspace = true, optional = true }
+ratex-katex-fonts = { workspace = true, optional = true }
 ratex-layout = { workspace = true, optional = true }
 ratex-parser = { workspace = true, optional = true }
-ratex-svg = { workspace = true, optional = true }
 ratex-types = { workspace = true, optional = true }
+ttf-parser = { workspace = true, optional = true }
 roxmltree = { workspace = true, optional = true }
 roughr = { workspace = true, optional = true }
 ryu-js = { workspace = true, optional = true }

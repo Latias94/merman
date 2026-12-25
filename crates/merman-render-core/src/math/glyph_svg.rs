@@ -160,14 +160,7 @@ pub(super) fn render(
     foreground_override: Option<ratex_types::Color>,
     vector_source: Option<&mut Option<String>>,
 ) -> Option<RenderedFormula> {
-    let options = ratex_svg::SvgOptions {
-        font_size: 1.0,
-        padding: 0.0,
-        stroke_width: 0.04,
-        embed_glyphs: true,
-        font_dir: String::new(),
-    };
-    let raw = ratex_svg::render_to_svg(display_list, &options);
+    let raw = super::katex_svg::render_display_list_to_svg(display_list);
     let svg = own_primitive_paint(&raw, inherit_foreground, foreground_override)?;
     if let Some(vector_source) = vector_source {
         *vector_source = Some(raw);
@@ -223,8 +216,8 @@ pub(super) fn render(
         height: display_list.height,
         depth: display_list.depth,
     };
-    let candidate_svg =
-        (!candidates.items.is_empty()).then(|| ratex_svg::render_to_svg(&candidates, &options));
+    let candidate_svg = (!candidates.items.is_empty())
+        .then(|| super::katex_svg::render_display_list_to_svg(&candidates));
     fit_resolved_ink(
         &svg,
         candidate_svg.as_deref(),

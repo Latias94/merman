@@ -529,7 +529,7 @@ class VerificationCaseTests(unittest.TestCase):
                 if not profile_id.endswith("full"):
                     forbidden.extend(["merman-layout-elk", "merman-elk-layered"])
                 if profile_id.endswith("standard"):
-                    forbidden.extend(["ratex-layout", "ratex-parser", "ratex-svg", "ratex-types"])
+                    forbidden.extend(["ratex-katex-fonts", "ratex-layout", "ratex-parser", "ratex-types"])
                 if "-wasi-" in profile_id:
                     forbidden.extend(["fontique", "fontconfig-parser", "reqwest", "tokio", "async-std"])
                 for package in forbidden:
