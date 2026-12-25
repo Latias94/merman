@@ -1,4 +1,6 @@
 #[cfg(feature = "layout-shoal-flat")]
+pub(crate) mod contour;
+#[cfg(feature = "layout-shoal-flat")]
 mod shoal;
 
 #[cfg(feature = "layout-shoal-flat")]

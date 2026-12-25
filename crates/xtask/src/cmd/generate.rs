@@ -720,10 +720,23 @@ fn cleanup_upstream_svg_temp(temp_path: &Path) -> Result<(), String> {
     }
 }
 
-fn upstream_svg_failure_with_cleanup(temp_path: &Path, message: String) -> String {
-    match cleanup_upstream_svg_temp(temp_path) {
-        Ok(()) => message,
-        Err(cleanup) => format!("{message}; {cleanup}"),
+#[derive(Debug)]
+struct UpstreamSvgRenderFailure {
+    message: String,
+    cleanup_errors: Vec<String>,
+}
+
+fn upstream_svg_failure_with_cleanup(
+    temp_path: &Path,
+    message: String,
+) -> UpstreamSvgRenderFailure {
+    let mut cleanup_errors = Vec::new();
+    if let Err(cleanup) = cleanup_upstream_svg_temp(temp_path) {
+        cleanup_errors.push(cleanup);
+    }
+    UpstreamSvgRenderFailure {
+        message,
+        cleanup_errors,
     }
 }
 
@@ -824,6 +837,17 @@ fn with_batch_cleanup_errors(mut message: String, cleanup_errors: Vec<String>) -
         message.push_str(&cleanup_errors.join("; "));
     }
     message
+}
+
+fn batch_cleanup_error(message: String, cleanup_errors: Vec<String>) -> XtaskError {
+    if cleanup_errors.is_empty() {
+        XtaskError::UpstreamSvgFailed(message)
+    } else {
+        XtaskError::CleanupFailed {
+            message,
+            cleanup: cleanup_errors.join("; "),
+        }
+    }
 }
 
 fn promote_upstream_svg_batch<F>(
@@ -1525,10 +1549,10 @@ fn gen_upstream_svgs_impl(
                 drop(family_lock);
                 let snapshot_cleanup = fixture_snapshots.cleanup();
                 if let Err(message) = promotion {
-                    return Err(XtaskError::UpstreamSvgFailed(match snapshot_cleanup {
-                        Ok(()) => message,
-                        Err(cleanup) => format!("{message}; {cleanup}"),
-                    }));
+                    return Err(match snapshot_cleanup {
+                        Ok(()) => XtaskError::UpstreamSvgFailed(message),
+                        Err(cleanup) => XtaskError::CleanupFailed { message, cleanup },
+                    });
                 }
                 if let Err(cleanup) = snapshot_cleanup {
                     eprintln!("warning: {cleanup}");
@@ -1674,45 +1698,56 @@ fn gen_upstream_svgs_impl(
             match mermaid_config.cleanup() {
                 Ok(()) => rendered,
                 Err(cleanup) => match rendered {
-                    Ok(_) => Err(upstream_svg_failure_with_cleanup(&temp_out_path, cleanup)),
-                    Err(error) => Err(format!("{error}; {cleanup}")),
+                    Ok(_) => {
+                        let mut failure =
+                            upstream_svg_failure_with_cleanup(&temp_out_path, cleanup.clone());
+                        failure.cleanup_errors.push(cleanup);
+                        Err(failure)
+                    }
+                    Err(mut error) => {
+                        error.cleanup_errors.push(cleanup);
+                        Err(error)
+                    }
                 },
             }
         });
 
         let mut pending = Vec::with_capacity(render_results.len());
         let mut failures = Vec::new();
+        let mut cleanup_errors = Vec::new();
         for result in render_results {
             match result {
                 Ok(rendered) => pending.push(rendered),
-                Err(failure) => failures.push(failure),
+                Err(failure) => {
+                    failures.push(failure.message);
+                    cleanup_errors.extend(failure.cleanup_errors);
+                }
             }
         }
         if !failures.is_empty() {
-            failures.extend(cleanup_pending_upstream_svg_temps(&pending));
-            let message = failures.join("\n");
-            let _ = fs::write(&failures_path, &message);
-            return Err(XtaskError::UpstreamSvgFailed(message));
+            cleanup_errors.extend(cleanup_pending_upstream_svg_temps(&pending));
+            let error = batch_cleanup_error(failures.join("\n"), cleanup_errors);
+            let _ = fs::write(&failures_path, error.to_string());
+            return Err(error);
         }
 
         let family_lock =
             match use_or_acquire_upstream_svg_family_lock(&out_dir, external_family_lock) {
                 Ok(lock) => lock,
                 Err(err) => {
-                    let message = with_batch_cleanup_errors(
+                    let error = batch_cleanup_error(
                         err.to_string(),
                         cleanup_pending_upstream_svg_temps(&pending),
                     );
-                    let _ = fs::write(&failures_path, &message);
-                    return Err(XtaskError::UpstreamSvgFailed(message));
+                    let _ = fs::write(&failures_path, error.to_string());
+                    return Err(error);
                 }
             };
         if let Err(err) = ensure_fresh_upstream_svg_output_is_empty(&out_dir, fresh_output) {
-            let message = with_batch_cleanup_errors(
+            return Err(batch_cleanup_error(
                 err.to_string(),
                 cleanup_pending_upstream_svg_temps(&pending),
-            );
-            return Err(XtaskError::UpstreamSvgFailed(message));
+            ));
         }
         let final_scope =
             match crate::cmd::preflight_upstream_svg_provenance_write_under_family_lock(
@@ -1723,31 +1758,31 @@ fn gen_upstream_svgs_impl(
             ) {
                 Ok(scope) => scope,
                 Err(err) => {
-                    let message = with_batch_cleanup_errors(
+                    let error = batch_cleanup_error(
                         err.to_string(),
                         cleanup_pending_upstream_svg_temps(&pending),
                     );
-                    let _ = fs::write(&failures_path, &message);
-                    return Err(XtaskError::UpstreamSvgFailed(message));
+                    let _ = fs::write(&failures_path, error.to_string());
+                    return Err(error);
                 }
             };
         if final_scope != crate::cmd::UpstreamSvgProvenanceWriteScope::Requested {
-            let message = with_batch_cleanup_errors(
+            let error = batch_cleanup_error(
                 format!(
                     "upstream SVG provenance changed while rendering {diagram}; rerun generation"
                 ),
                 cleanup_pending_upstream_svg_temps(&pending),
             );
-            let _ = fs::write(&failures_path, &message);
-            return Err(XtaskError::UpstreamSvgFailed(message));
+            let _ = fs::write(&failures_path, error.to_string());
+            return Err(error);
         }
         if let Err(err) = fixture_snapshots.validate_live_selection_and_hashes() {
-            let message = with_batch_cleanup_errors(
+            let error = batch_cleanup_error(
                 err.to_string(),
                 cleanup_pending_upstream_svg_temps(&pending),
             );
-            let _ = fs::write(&failures_path, &message);
-            return Err(XtaskError::UpstreamSvgFailed(message));
+            let _ = fs::write(&failures_path, error.to_string());
+            return Err(error);
         }
         let deletion_svg_paths = match crate::cmd::collect_upstream_svg_generation_deletions(
             &out_dir,
@@ -1757,23 +1792,23 @@ fn gen_upstream_svgs_impl(
         ) {
             Ok(paths) => paths,
             Err(err) => {
-                let message = with_batch_cleanup_errors(
+                let error = batch_cleanup_error(
                     err.to_string(),
                     cleanup_pending_upstream_svg_temps(&pending),
                 );
-                let _ = fs::write(&failures_path, &message);
-                return Err(XtaskError::UpstreamSvgFailed(message));
+                let _ = fs::write(&failures_path, error.to_string());
+                return Err(error);
             }
         };
         let verified_environment = match render_probe.verified_render_environment() {
             Ok(environment) => environment,
             Err(err) => {
-                let message = with_batch_cleanup_errors(
+                let error = batch_cleanup_error(
                     err.to_string(),
                     cleanup_pending_upstream_svg_temps(&pending),
                 );
-                let _ = fs::write(&failures_path, &message);
-                return Err(XtaskError::UpstreamSvgFailed(message));
+                let _ = fs::write(&failures_path, error.to_string());
+                return Err(error);
             }
         };
 
@@ -1808,12 +1843,12 @@ fn gen_upstream_svgs_impl(
                 Ok(())
             }
             Err(message) => {
-                let message = match snapshot_cleanup {
-                    Ok(()) => message,
-                    Err(cleanup) => format!("{message}; {cleanup}"),
+                let error = match snapshot_cleanup {
+                    Ok(()) => XtaskError::UpstreamSvgFailed(message),
+                    Err(cleanup) => XtaskError::CleanupFailed { message, cleanup },
                 };
-                let _ = fs::write(&failures_path, &message);
-                Err(XtaskError::UpstreamSvgFailed(message))
+                let _ = fs::write(&failures_path, error.to_string());
+                Err(error)
             }
         }
     }

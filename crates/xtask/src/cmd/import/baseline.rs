@@ -181,8 +181,10 @@ pub(crate) fn validate_exact_import_candidate_filter(
 
 // The generator currently erases stage information into UpstreamSvgFailed. Keep this whitelist
 // narrow so family preconditions and infrastructure failures cannot become deferred fixtures.
+// Temporary-file cleanup failures arrive as typed `XtaskError::CleanupFailed` variants and are
+// rejected directly by `candidate_upstream_svg_failure`.
 fn is_candidate_upstream_svg_failure(message: &str, fixture_path: &Path) -> bool {
-    if message.contains('\n') || message.contains("; failed to clean temporary upstream SVG ") {
+    if message.contains('\n') {
         return false;
     }
 
@@ -552,10 +554,19 @@ mod tests {
             "upstream SVG renderer failed for fixtures/flowchart/candidate.mmd: process timed out",
             path,
         ));
-        assert!(!is_candidate_upstream_svg_failure(
-            "upstream SVG renderer failed for fixtures/flowchart/candidate.mmd (exit=1); failed to clean temporary upstream SVG staging.svg: access denied",
-            path,
-        ));
+        assert!(
+            candidate_upstream_svg_failure(
+                XtaskError::CleanupFailed {
+                    message:
+                        "upstream SVG renderer failed for fixtures/flowchart/candidate.mmd (exit=1)"
+                            .to_string(),
+                    cleanup: "failed to clean temporary upstream SVG staging.svg: access denied"
+                        .to_string(),
+                },
+                path,
+            )
+            .is_err()
+        );
         assert!(!is_candidate_upstream_svg_failure(
             "upstream SVG renderer failed for fixtures/flowchart/candidate.mmd (exit=-1)",
             path,

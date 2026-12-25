@@ -1280,10 +1280,9 @@ where
     let mmd_files = crate::cmd::list_mmd_fixtures_in_dir(&fixtures_dir, run.filter, true);
     if mmd_files.is_empty() {
         return Err(CompareRunFailure::without_evidence(
-            XtaskError::SvgCompareFailed(format!(
-                "no .mmd fixtures matched under {}",
-                fixtures_dir.display()
-            )),
+            XtaskError::UnmatchedFixtureFilter {
+                fixtures_dir: fixtures_dir.display().to_string(),
+            },
         ));
     }
     let mut evidence = CompareEvidence {
@@ -1697,10 +1696,9 @@ where
     let mmd_files = crate::cmd::list_mmd_fixtures_in_dir(&fixtures_dir, run.filter, true);
     if mmd_files.is_empty() {
         return Err(CompareRunFailure::without_evidence(
-            XtaskError::SvgCompareFailed(format!(
-                "no .mmd fixtures matched under {}",
-                fixtures_dir.display()
-            )),
+            XtaskError::UnmatchedFixtureFilter {
+                fixtures_dir: fixtures_dir.display().to_string(),
+            },
         ));
     }
     let mut evidence = CompareEvidence {

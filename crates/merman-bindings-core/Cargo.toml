@@ -11,6 +11,7 @@ documentation = "https://docs.rs/merman-bindings-core"
 readme = "README.md"
 keywords = ["mermaid", "diagrams", "bindings", "svg", "headless"]
 categories = ["api-bindings", "visualization"]
+exclude = ["benches/**"]
 autotests = false
 
 [package.metadata.merman]

@@ -608,7 +608,10 @@ fn map_export_error(error: ExportError) -> RenderError {
 // Keep the request enum by-value: callers construct a single target request directly and the
 // feature-gated variants already own their complete render policy. Boxing only the ASCII leaf
 // would make the public constructors inconsistent without reducing the actual render payload.
-#[allow(clippy::large_enum_variant)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Public request enum keeps target variants by value for consistent caller ergonomics."
+)]
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum RenderTarget {

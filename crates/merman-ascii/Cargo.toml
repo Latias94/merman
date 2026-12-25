@@ -11,6 +11,7 @@ documentation = "https://docs.rs/merman-ascii"
 readme = "README.md"
 keywords = ["mermaid", "diagrams", "ascii", "unicode", "headless"]
 categories = ["visualization", "command-line-utilities"]
+exclude = ["tests/**"]
 autotests = false
 
 [package.metadata.merman]

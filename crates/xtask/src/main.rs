@@ -90,10 +90,15 @@ enum XtaskError {
     DebugSvgFailed(String),
     #[error("upstream svg generation failed:\n{0}")]
     UpstreamSvgFailed(String),
+    #[error("upstream svg generation failed:\n{message}; {cleanup}")]
+    CleanupFailed { message: String, cleanup: String },
     #[error("parser differential failed:\n{0}")]
     ParserDifferential(String),
     #[error("svg compare failed:\n{0}")]
     SvgCompareFailed(String),
+    #[cfg(feature = "render-parity")]
+    #[error("no .mmd fixtures matched under {fixtures_dir}")]
+    UnmatchedFixtureFilter { fixtures_dir: String },
 }
 
 macro_rules! render_parity_command {
