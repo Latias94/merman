@@ -13,7 +13,7 @@ plugins {
 
 val mermanMavenGroup = providers.gradleProperty("mermanMavenGroup").orElse("io.merman")
 group = mermanMavenGroup.get()
-version = "0.13.1"
+version = "0.14.0"
 
 android {
     namespace = "io.merman"

@@ -26,9 +26,9 @@ uses ABI `1`, Typst plugin uses ABI `4`, Web uses transport API `12`, Node uses 
 and CLI uses contract `9`. Build wrappers and runtime artifacts from the same revision.
 [Theme v2 guide](../rendering/custom-diagram-themes.md)
 
-Independently versioned Cargo prerequisites include `roughr-merman 0.12.8`,
-`tree-sitter-mermaid 0.3.6`, `merman-usvg 0.50.4`, `merman-resvg 0.50.1`,
-`merman-krilla 0.8.3`, and `fonttide 0.3.3` for `merman-export 0.12.5`.
+Independently versioned Cargo prerequisites include `roughr-merman 0.13.1`,
+`tree-sitter-mermaid 0.3.7`, `merman-usvg 0.51.0`, `merman-resvg 0.51.0`,
+`merman-krilla 0.9.0`, `merman-krilla-svg 0.9.0`, and `fonttide 0.5.0` for `merman-export 0.14.0`.
 The Typst wrapper `@preview/merman` follows its own release track. See the
 [dependency policy](../DEPENDENCY_POLICY.md) and [Publish Order](PUBLISH_ORDER.md).
 
@@ -200,9 +200,9 @@ The repository-owned delivery routes are:
    before it is enabled.
 11. Independent Cargo, scoped npm, and GitHub publication for `tree-sitter-mermaid` through
     `release-tree-sitter-mermaid.yml` after both registry identities are bootstrapped.
-12. Typst Universe preparation for `@preview/merman:0.7.0`. Its current source builds against
-    current `main` (Mermaid `12.4.1`, Shoal, and Theme v2). Typst wrapper releases are independent
-    of crates.io and workspace tags.
+12. Typst Universe preparation for `@preview/merman` (Shoal-only WASM < 15 MiB with all 35 diagram
+    families and 21 Theme v2 presets). Typst wrapper releases are independent of crates.io and
+    workspace tags.
     [Typst package guide](../../distribution/typst/merman/README.md)
 
 The source-crate route and native-artifact routes must be audited separately. Publishing
@@ -366,7 +366,7 @@ differ:
 | --- | --- | --- |
 | Android, Python, Flutter | analysis, ASCII, DrawList, SVG, math, Shoal, Dagre, ELK, Cytoscape | Complete SVG products. Published maintenance packages retain their own capabilities. |
 | Apple on main | analysis, ASCII, DrawList, SVG, math, Shoal, Dagre, ELK, Cytoscape | Complete local SwiftPM package and thin remote delivery handoff. Published v0.9.x remains math-free. |
-| Typst | analysis, SVG, Dagre, Cytoscape, Shoal | Exposes `theme-catalog`, `export-theme-preset`, and `resolve-theme` through the seven-function Typst ABI. |
+| Typst | analysis, SVG, Shoal | Exposes `theme-catalog`, `export-theme-preset`, and `resolve-theme` through the seven-function Typst ABI while staying comfortably below the 15 MiB Typst Universe limit. |
 | Node alpha package group | DrawList, SVG, math, Dagre, ELK, Cytoscape, Shoal | Matches the complete deterministic static-SVG interface; codecs and ambient services remain out of the prebuilt download. |
 | Browser packages | package-specific | `web-full` and `web-render` include DrawList, math, and Shoal; dedicated packages own analysis, editor, and ASCII workflows. |
 | C ABI source reference | complete | Exercises every ABI/output path (`draw-list`, `outlined-svg`, codecs, and native adapters) for custom embedders without defining a default binary download. |

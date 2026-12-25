@@ -1,14 +1,13 @@
 # Unreleased contract version audit
 
-The baseline is published [v0.12.5](../../CHANGELOG.md#0125---2026-12-16) (2026-12-16).
-The 0.12 patch releases preserve the wire contracts introduced in 0.12.0. Deploy generated
-wrappers and native or WASM artifacts from the same revision.
+The baseline is published [v0.13.1](../../CHANGELOG.md#0131---2026-12-19) (2026-12-19).
+Deploy generated wrappers and native or WASM artifacts from the same revision.
 
-## Published v0.12.5 baseline
+## Published v0.13.1 baseline
 
 | Surface | Version |
 | --- | --- |
-| Mermaid reference / parser | `12.4.1` / `@mermaid-js/parser@2.0.1` |
+| Mermaid reference / oracle | Dual-track: `12.4.1` SVG Parity baseline + `13.0.0` GA input semantics |
 | Theme v2 documents and catalog | Schema `2` |
 | Binding Options JSON | Schema `4` |
 | CLI discovery and commands | Contract `9` |
@@ -17,7 +16,7 @@ wrappers and native or WASM artifacts from the same revision.
 | UniFFI (Python / Swift) | API `8` |
 | Android JNI | Transport `2` |
 | WASI | ABI `1` |
-| Typst plugin | ABI `4` (wrapper `0.7.0` follows its own release track) |
+| Typst plugin | ABI `4` (wrapper follows its own release track) |
 | Analysis facts / diagnostics | Schema `3` / schema `1` |
 | ASCII output / DrawList | Schema `4` / schema `1` |
 
@@ -26,35 +25,16 @@ The [reference bundle](../../tools/upstreams/MERMAID_REFERENCE_BUNDLE.json) sele
 `12.2.0` for upstream verification. See [publish order](PUBLISH_ORDER.md) for independent
 channels, including Typst.
 
-## Unreleased v0.13.0 changes
+## v0.14.0 changes
 
-[ADR-0107](../adr/0107-mermaid-13-alignment-and-shoal-default.md) governs the `0.13.0` alignment
-changes. See the [0.12.x to 0.13.0 upgrade guide](V012X_TO_V0130_UPGRADE_GUIDE.md) and
-[Mermaid 13.0 migration guide](../migrations/mermaid-13-0.md) for consumer actions.
+See the [0.13.x to 0.14.0 upgrade guide](V013X_TO_V0140_UPGRADE_GUIDE.md) for consumer actions.
+All existing wire, schema, and ABI version numbers from `0.13.1` remain unchanged:
 
-All existing wire, schema, and ABI version numbers from `0.12.5` remain unchanged:
-
-| Surface | Published `0.12.5` | Unreleased `0.13.0` | Summary of additive / behavioral change |
+| Surface | Published `0.13.1` | `0.14.0` | Summary of additive / behavioral change |
 | --- | --- | --- | --- |
-| Mermaid reference / oracle | `12.4.1` / parser `2.0.1` | Dual-track: `12.4.1` baseline + `13.0.0` GA oracle | `CompatibilityPolicy::Mermaid13` default (`Mermaid12` opt-in in Rust, Options JSON, and `merman-cli`). |
-| Theme v2 documents and catalog | Schema `2` | Schema `2` | Additive: `MAX_FAMILIES_PER_OVERRIDE` bumped `34 -> 35`, adding `"json"` to `theme_family_id`. |
-| Binding Options JSON | Schema `4` | Schema `4` | Additive 4-state `layout.prefer_shoal` (default uses artifact availability; `layout.backend` takes precedence) and top-level `compatibility` (`"mermaid-13"` / `"mermaid-12"`). |
-| CLI discovery and commands | Contract `9` | Contract `9` | Additive `--layout` and `--compat` flags on `render` and `batch`; release builds prefer Shoal by default. |
-| Web / Node.js transports | API `12` / API `3` | API `12` / API `3` | Adds `prefer_shoal` typing and `json` catalog entries; deploy wrappers with matching revision artifacts. |
-| Native C / Flutter / UniFFI / Android JNI / WASI / Typst | `4` / `8` / `2` / `1` / `4` | Unchanged | 19 native/WASI/Rust SVG profiles add full `layout-shoal` while keeping legacy layouts per tier (`sdk-{native,wasi}-{standard,math}` remain EPL-2.0-free). |
-| ASCII output / DrawList | Schema `4` / schema `1` | Schema `4` / schema `1` | Additive coverage: `35/35` DrawList/Compact families, `35/35` ASCII families. |
-
-## Theme v2 follow-up
-
-The [0.11.0 to 0.12.0 upgrade guide](V0110_TO_V0120_UPGRADE_GUIDE.md) covers the shipped
-Theme v2, binding, CLI and Rust `ExportError` migrations. See the
-[Theme v2 guide](../rendering/custom-diagram-themes.md) and
-[Binding Options JSON](../bindings/OPTIONS_JSON.md#diagram-theme) for authoring and selection.
-
-## Source appearance and render-evidence follow-up
-
-This `0.10.0-alpha.2` migration (analysis facts schema `3` with required per-diagram `appearance`
-evidence, `theme_execution_evidence.version: 2`, and Web transport API `9`) shipped in stable
-`0.10.0`. See the [0.9.3 to 0.10.0 upgrade guide](V093_TO_V0100_UPGRADE_GUIDE.md) and the
-[archived v0.10.0 contract audit](https://github.com/Latias94/merman/blob/v0.10.0/docs/release/UNRELEASED_CONTRACT_VERSIONS.md#source-appearance-and-render-evidence-follow-up)
-for the historical transition record.
+| DrawList wire format | DrawList JSON v1 (`draw-list-json`) | DrawList JSON v1 + DrawListBin v1 (`draw-list-bin`) | Additive binary `MDLB` wire format exposed across Rust, CLI (`--format draw-list-bin`), C ABI, UniFFI, Android JNI, Flutter, Node, Web, and WASI. |
+| Binding Options JSON & SDK helpers | Schema `4` | Schema `4` | Additive typed `MermanCompatibility` and `MermanSvgOptions` builders across Swift, Kotlin, Dart, and Python; `compatibility` wired through analysis, LSP, CLI, VS Code, and Typst. |
+| UniFFI (Python / Swift) | API `8` (UniFFI `0.32`) | API `8` (UniFFI `0.33`) | Regenerated Swift/Python bindings using UniFFI `0.33.0`; deploy wrappers and native artifacts from the same `0.14.0` build. |
+| Rust `merman-export` | `merman-usvg 0.50.4`, `fonttide 0.4.0` | `merman-usvg 0.51.0`, `fonttide 0.5.0` | `NativeFontContext::apply_to_usvg_options` returns `Box<dyn usvg::FontResolver>` for lifetime-free `usvg 0.51` `Resolvers`; adds `NativeFontContext::trim_caches(aggressive)` and CSS Fonts 4 UI family aliases. |
+| Independent rendering prerequisites | `fonttide 0.4.0`, `roughr-merman 0.13.0`, `merman-usvg 0.50.4`, `merman-resvg 0.50.1`, `merman-krilla 0.8.5`, `merman-krilla-svg 0.8.2` | `fonttide 0.5.0`, `roughr-merman 0.13.1`, `merman-usvg 0.51.0`, `merman-resvg 0.51.0`, `merman-krilla 0.9.0`, `merman-krilla-svg 0.9.0` | Eliminates `ttf-parser` (`RUSTSEC-2026-0192`) workspace-wide and removes `BSD-2-Clause` `iir_blur.rs` from `merman-resvg`. `tree-sitter-mermaid` remains `0.3.7`. |
+| Prepared XML fragments | `roxmltree 0.21.1` quirks | `roxmltree 0.21.3` strict XML 1.0 | Rejects surrogate/out-of-range numeric character references (such as `&#xD800;`) and reserved `xml` processing instruction targets. |

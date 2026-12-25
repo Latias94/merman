@@ -36,22 +36,22 @@ In encoder-enabled builds, `render` infers SVG from `.svg` filenames. Use `--inp
 
 ## Install
 
-For the upcoming 0.13.0 features in this guide, install from the repository root.
+Install from crates.io with Cargo (see the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for verified release availability):
 
 ```sh
-cargo install --path crates/merman-cli --locked
-```
-
-The latest published release is 0.12.5. Install it from crates.io with Cargo.
-
-```sh
-cargo install merman-cli --version 0.12.5 --locked
+cargo install merman-cli --version 0.14.0 --locked
 ```
 
 Install the matching prebuilt archive with cargo-binstall:
 
 ```sh
-cargo binstall merman-cli@0.12.5
+cargo binstall merman-cli@0.14.0
+```
+
+To build directly from a source checkout:
+
+```sh
+cargo install --path crates/merman-cli --locked
 ```
 
 Merman's cargo-binstall metadata uses the repository's cargo-dist archive, disables third-party QuickInstall artifacts, and retains `cargo install` as a fallback when an official archive is unavailable. Check `merman-cli --version` before relying on the API or output schema in this guide.

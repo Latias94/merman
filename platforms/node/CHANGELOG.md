@@ -2,15 +2,20 @@
 
 All notable changes to the `@mermanjs/node` package group will be documented in this file.
 
-## [Unreleased]
+## [0.14.0] - 2026-12-26
 
 ### Added
 
-- Both Node packages return DrawListBin v1 buffers through `drawListBinary()` and `drawListBinarySync()`. Use `openDrawList()` to stream commands or materialize the JSON v1 object.
+- Emit [DrawListBin v1](../../docs/rendering/DRAW_LIST.md#drawlistbin-v1-mdlb) buffers across `@mermanjs/node`, `@mermanjs/node-wasm`, and `MermanPreparedSource` via `drawListBinary()` / `drawListBinarySync()`, and decode zero-copy streams or JSON v1 objects with `openDrawList()`. ([#617](https://github.com/Latias94/merman/pull/617), [#622](https://github.com/Latias94/merman/pull/622), [#632](https://github.com/Latias94/merman/pull/632))
 
 ### Changed
 
-- Native addon builds use the dedicated `node-release` Cargo profile with `strip = "symbols"` to reduce symbol overhead in Unix `.node` files. The addon retains all features, the JavaScript API, runtime performance, and panic unwinding for `MERMAN_PANIC`.
+- Build native `.node` addons with the `node-release` profile (`opt-level = "s"`, fat LTO, Unix `strip = "symbols"`, retaining `O3` hot kernels and `MERMAN_PANIC` unwinding) alongside compact HTML entity tables and decoupled KaTeX outliners to shrink native and WASM package sizes. ([#619](https://github.com/Latias94/merman/pull/619), [#631](https://github.com/Latias94/merman/pull/631))
+- Polish Shoal routing, curves, packing, and family visuals vs. Pele 1.13, accelerate large-diagram parsing, layout, SVG emission, and direct `MDLB` encoding, and eliminate `ttf-parser` (`RUSTSEC-2026-0192`) completely across all bundled packages (Options JSON v4 and Node transport API 3 carry forward). ([#618](https://github.com/Latias94/merman/pull/618), [#629](https://github.com/Latias94/merman/pull/629), [#633](https://github.com/Latias94/merman/pull/633), [#635](https://github.com/Latias94/merman/pull/635), [#636](https://github.com/Latias94/merman/pull/636), [#637](https://github.com/Latias94/merman/pull/637))
+
+### Fixed
+
+- Fix Shoal orthogonal/elbow/basis curve routing (all 12 Mermaid curve styles in Shoal and `step*` in Compact SVG), State pseudostate rendering, and XML 1.0 surrogate/PI validation. Fixes [#604](https://github.com/Latias94/merman/issues/604). ([#628](https://github.com/Latias94/merman/pull/628), [#636](https://github.com/Latias94/merman/pull/636))
 
 ## [0.13.1] - 2026-12-19
 
