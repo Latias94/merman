@@ -16,12 +16,11 @@ use std::fmt;
 use std::str::Utf8Error;
 use std::sync::Arc;
 
-/// Binary projection is available only to dedicated data-only entry points.
+/// Binary projection is available to dedicated data-only entry points and `draw-list-bin`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RenderOutputMode {
     Data,
     WithMetadata,
-    #[cfg(feature = "draw-list")]
     DrawListBinary,
 }
 
@@ -148,7 +147,10 @@ impl BindingOperationKind {
         admit: impl FnOnce() -> Result<AdmittedArtifactOperation, BindingError>,
         prepare_options: impl FnOnce() -> Result<T, BindingError>,
     ) -> Result<(AdmittedArtifactOperation, T), BindingError> {
-        if self.key() == OperationKey::DrawListJson {
+        if matches!(
+            self.key(),
+            OperationKey::DrawListJson | OperationKey::DrawListBin
+        ) {
             let admitted = admit()?;
             return Ok((admitted, prepare_options()?));
         }
@@ -171,7 +173,9 @@ impl BindingOperationKind {
             OperationKey::SvgPlanJson => BindingResourceScope::SvgPlan,
             OperationKey::Ascii => BindingResourceScope::Ascii,
             OperationKey::LayoutJson => BindingResourceScope::Layout,
-            OperationKey::DrawListJson => BindingResourceScope::DrawList,
+            OperationKey::DrawListJson | OperationKey::DrawListBin => {
+                BindingResourceScope::DrawList
+            }
             OperationKey::EdgeGeometryJson => BindingResourceScope::EdgeGeometry,
             OperationKey::Svg => BindingResourceScope::Svg,
             OperationKey::Png => BindingResourceScope::Png,
@@ -1471,6 +1475,13 @@ impl BindingEngine {
             OperationKey::DrawListJson => render
                 .draw_list(request.source, control.clone(), mode)
                 .map(BindingOperationOutput::plain),
+            OperationKey::DrawListBin => render
+                .draw_list(
+                    request.source,
+                    control.clone(),
+                    RenderOutputMode::DrawListBinary,
+                )
+                .map(BindingOperationOutput::plain),
             OperationKey::EdgeGeometryJson => render
                 .edge_geometry_json(request.source, control.clone())
                 .map(BindingOperationOutput::plain),
@@ -1736,6 +1747,9 @@ impl BindingEngine {
                 .map(BindingOperationOutput::plain),
             OperationKey::DrawListJson => self
                 .draw_list_data(source, control.clone(), mode)
+                .map(BindingOperationOutput::plain),
+            OperationKey::DrawListBin => self
+                .draw_list_data(source, control.clone(), RenderOutputMode::DrawListBinary)
                 .map(BindingOperationOutput::plain),
             OperationKey::EdgeGeometryJson => self
                 .edge_geometry_json_data(source, control.clone())

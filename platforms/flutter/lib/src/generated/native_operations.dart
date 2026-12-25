@@ -119,6 +119,12 @@ final class MermanOperation {
     native.MERMAN_NATIVE_OPERATION_MATURITY_DRAW_LIST_JSON,
     false,
   );
+  static const drawListBin = MermanOperation._(
+    native.MERMAN_NATIVE_OPERATION_DRAW_LIST_BIN,
+    native.MERMAN_NATIVE_OPERATION_ID_DRAW_LIST_BIN,
+    native.MERMAN_NATIVE_OPERATION_MATURITY_DRAW_LIST_BIN,
+    false,
+  );
 
   static const List<MermanOperation> knownValues = <MermanOperation>[
     svg,
@@ -138,6 +144,7 @@ final class MermanOperation {
     resolveTheme,
     exportThemePreset,
     drawListJson,
+    drawListBin,
   ];
 
   factory MermanOperation.fromNativeCode(int nativeCode) {

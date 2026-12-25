@@ -86,6 +86,7 @@ internal object MermanBindingOperationId {
     internal const val ASCII: String = "ascii"
     internal const val DOCUMENT_ANALYSIS_FACTS_JSON: String = "document-analysis-facts-json"
     internal const val DOCUMENT_ANALYSIS_JSON: String = "document-analysis-json"
+    internal const val DRAW_LIST_BIN: String = "draw-list-bin"
     internal const val DRAW_LIST_JSON: String = "draw-list-json"
     internal const val EDGE_GEOMETRY_JSON: String = "edge-geometry-json"
     internal const val EXPORT_THEME_PRESET: String = "export-theme-preset"
@@ -203,6 +204,7 @@ internal val MERMAN_BINDING_OPERATION_EXPECTATIONS: List<MermanBindingOperationE
     MermanBindingOperationExpectation("ascii", "stable", "ascii", "text/plain; charset=utf-8", 1, false, "ascii", setOf()),
     MermanBindingOperationExpectation("document-analysis-facts-json", "stable", null, "application/json", 1, true, "analysis", setOf()),
     MermanBindingOperationExpectation("document-analysis-json", "stable", null, "application/json", 1, true, "analysis", setOf()),
+    MermanBindingOperationExpectation("draw-list-bin", "stable", null, "application/vnd.merman.draw-list+bin", 1, false, "draw-list", setOf("svg")),
     MermanBindingOperationExpectation("draw-list-json", "stable", "draw-list-json", "application/json", 1, false, "draw-list", setOf("svg")),
     MermanBindingOperationExpectation("edge-geometry-json", "stable", null, "application/json", 1, false, "svg", setOf()),
     MermanBindingOperationExpectation("export-theme-preset", "stable", null, "application/json", 1, false, "svg", setOf()),
@@ -221,7 +223,7 @@ internal val MERMAN_ANDROID_ARTIFACT_EXPECTATION = MermanBindingArtifactExpectat
     capabilityIds = listOf("analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "parity-svg", "rough-svg", "svg"),
     outputIds = listOf("ascii", "draw-list-json", "svg"),
     systemAdapterIds = listOf(),
-    operationIds = listOf("analysis-facts-json", "analysis-json", "ascii", "document-analysis-facts-json", "document-analysis-json", "draw-list-json", "edge-geometry-json", "export-theme-preset", "layout-json", "resolve-theme", "semantic-json", "svg", "svg-plan-json", "validation-json"),
+    operationIds = listOf("analysis-facts-json", "analysis-json", "ascii", "document-analysis-facts-json", "document-analysis-json", "draw-list-bin", "draw-list-json", "edge-geometry-json", "export-theme-preset", "layout-json", "resolve-theme", "semantic-json", "svg", "svg-plan-json", "validation-json"),
     metadataIds = listOf("ascii-capabilities", "diagram-family-capabilities", "lint-rule-catalog", "supported-diagrams", "supported-themes", "theme-catalog"),
     textMeasurementProviderIds = listOf("deterministic", "host-callback"),
 )

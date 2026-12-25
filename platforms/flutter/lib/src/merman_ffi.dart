@@ -2565,6 +2565,14 @@ class Merman {
     optionsJson: optionsJson,
   ).utf8Text;
 
+  Uint8List drawListBinary(String source, {String? optionsJson}) =>
+      drawListBinaryResult(source, optionsJson: optionsJson).bytes;
+
+  MermanOperationResult drawListBinaryResult(
+    String source, {
+    String? optionsJson,
+  }) => execute(MermanOperation.drawListBin, source, optionsJson: optionsJson);
+
   Map<String, Object?> analyzeJson(String source, {String? optionsJson}) =>
       _json(MermanOperation.analysisJson, source, optionsJson: optionsJson);
 
@@ -2874,6 +2882,14 @@ class MermanEngine implements ffi.Finalizable {
     source,
     optionsJson: optionsJson,
   ).utf8Text;
+
+  Uint8List drawListBinary(String source, {String? optionsJson}) =>
+      drawListBinaryResult(source, optionsJson: optionsJson).bytes;
+
+  MermanOperationResult drawListBinaryResult(
+    String source, {
+    String? optionsJson,
+  }) => execute(MermanOperation.drawListBin, source, optionsJson: optionsJson);
 
   Map<String, Object?> analyzeJson(String source, {String? optionsJson}) =>
       _json(MermanOperation.analysisJson, source, optionsJson: optionsJson);

@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define MERMAN_CAPABILITY_DESCRIPTOR_SCHEMA_VERSION 1
-#define MERMAN_CAPABILITY_DESCRIPTOR_DIGEST "sha256:1adeedc1fe979f2b31914679ea4987efb72e21d5ce46124a0ac2b2a42699326c"
+#define MERMAN_CAPABILITY_DESCRIPTOR_DIGEST "sha256:126f53fa5cc45b80d8b18f5ca3f2a2161cf94cb6ba3a84c82172f046c592fbde"
 
 #define MERMAN_TARGET_NATIVE "native"
 #define MERMAN_TARGET_TYPST "typst"
@@ -56,6 +56,7 @@
 #define MERMAN_BINDING_OPERATION_ASCII "ascii"
 #define MERMAN_BINDING_OPERATION_DOCUMENT_ANALYSIS_FACTS_JSON "document-analysis-facts-json"
 #define MERMAN_BINDING_OPERATION_DOCUMENT_ANALYSIS_JSON "document-analysis-json"
+#define MERMAN_BINDING_OPERATION_DRAW_LIST_BIN "draw-list-bin"
 #define MERMAN_BINDING_OPERATION_DRAW_LIST_JSON "draw-list-json"
 #define MERMAN_BINDING_OPERATION_EDGE_GEOMETRY_JSON "edge-geometry-json"
 #define MERMAN_BINDING_OPERATION_EXPORT_THEME_PRESET "export-theme-preset"
@@ -393,6 +394,14 @@ static const char *const MERMAN_BINDING_OPERATION_DOCUMENT_ANALYSIS_JSON_TARGETS
     "web",
 };
 
+static const char *const MERMAN_BINDING_OPERATION_DRAW_LIST_BIN_TARGETS[] = {
+    "native",
+};
+
+static const char *const MERMAN_BINDING_OPERATION_DRAW_LIST_BIN_COMPILED_PREREQUISITES[] = {
+    "svg",
+};
+
 static const char *const MERMAN_BINDING_OPERATION_DRAW_LIST_JSON_TARGETS[] = {
     "native",
     "web",
@@ -475,6 +484,7 @@ static const MermanBindingOperationDescriptor MERMAN_BINDING_OPERATIONS[] = {
     { "ascii", "stable", "ascii", "Render Mermaid input as terminal text.", "mermaid-source", "text/plain; charset=utf-8", 0, MERMAN_BINDING_OPERATION_ASCII_TARGETS, 2, "ascii", NULL, 0 },
     { "document-analysis-facts-json", "stable", "analysis", "Analyze a URI-backed Mermaid document and return semantic facts JSON.", "mermaid-source", "application/json", 1, MERMAN_BINDING_OPERATION_DOCUMENT_ANALYSIS_FACTS_JSON_TARGETS, 2, NULL, NULL, 0 },
     { "document-analysis-json", "stable", "analysis", "Analyze a URI-backed Mermaid document and return diagnostics JSON.", "mermaid-source", "application/json", 1, MERMAN_BINDING_OPERATION_DOCUMENT_ANALYSIS_JSON_TARGETS, 2, NULL, NULL, 0 },
+    { "draw-list-bin", "stable", "draw-list", "Render Mermaid input into a versioned native draw list as DrawListBin v1 (MDLB) bytes.", "mermaid-source", "application/vnd.merman.draw-list+bin", 0, MERMAN_BINDING_OPERATION_DRAW_LIST_BIN_TARGETS, 1, NULL, MERMAN_BINDING_OPERATION_DRAW_LIST_BIN_COMPILED_PREREQUISITES, 1 },
     { "draw-list-json", "stable", "draw-list", "Render Mermaid input into a versioned native draw list as JSON.", "mermaid-source", "application/json", 0, MERMAN_BINDING_OPERATION_DRAW_LIST_JSON_TARGETS, 2, "draw-list-json", MERMAN_BINDING_OPERATION_DRAW_LIST_JSON_COMPILED_PREREQUISITES, 1 },
     { "edge-geometry-json", "stable", "svg", "Compute Mermaid edge paint geometry as JSON without serializing SVG.", "mermaid-source", "application/json", 0, MERMAN_BINDING_OPERATION_EDGE_GEOMETRY_JSON_TARGETS, 2, NULL, NULL, 0 },
     { "export-theme-preset", "stable", "svg", "Export a built-in native preset as an editable v2 theme document.", "theme-preset-id", "application/json", 0, MERMAN_BINDING_OPERATION_EXPORT_THEME_PRESET_TARGETS, 3, NULL, NULL, 0 },
@@ -488,7 +498,7 @@ static const MermanBindingOperationDescriptor MERMAN_BINDING_OPERATIONS[] = {
     { "svg-plan-json", "stable", "svg", "Plan the capabilities required to render Mermaid input as SVG.", "mermaid-source", "application/json", 0, MERMAN_BINDING_OPERATION_SVG_PLAN_JSON_TARGETS, 2, NULL, NULL, 0 },
     { "validation-json", "stable", "analysis", "Validate Mermaid input and return validation JSON.", "mermaid-source", "application/json", 0, MERMAN_BINDING_OPERATION_VALIDATION_JSON_TARGETS, 2, NULL, NULL, 0 },
 };
-#define MERMAN_BINDING_OPERATION_COUNT 17u
+#define MERMAN_BINDING_OPERATION_COUNT 18u
 
 
 #endif /* MERMAN_CAPABILITY_SURFACE_H */

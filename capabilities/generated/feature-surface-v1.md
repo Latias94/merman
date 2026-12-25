@@ -2,7 +2,7 @@
 
 # Capability Surface v1
 
-Semantic digest: `sha256:1adeedc1fe979f2b31914679ea4987efb72e21d5ce46124a0ac2b2a42699326c`
+Semantic digest: `sha256:126f53fa5cc45b80d8b18f5ca3f2a2161cf94cb6ba3a84c82172f046c592fbde`
 
 ## Public Leaves
 
@@ -59,6 +59,7 @@ Semantic digest: `sha256:1adeedc1fe979f2b31914679ea4987efb72e21d5ce46124a0ac2b2a
 | `ascii` | `stable` | `ascii` | `ascii` | none | `mermaid-source` | `text/plain; charset=utf-8` | no | `native`, `web` |
 | `document-analysis-facts-json` | `stable` | `analysis` | none | none | `mermaid-source` | `application/json` | yes | `native`, `web` |
 | `document-analysis-json` | `stable` | `analysis` | none | none | `mermaid-source` | `application/json` | yes | `native`, `web` |
+| `draw-list-bin` | `stable` | `draw-list` | none | `svg` | `mermaid-source` | `application/vnd.merman.draw-list+bin` | no | `native` |
 | `draw-list-json` | `stable` | `draw-list` | `draw-list-json` | `svg` | `mermaid-source` | `application/json` | no | `native`, `web` |
 | `edge-geometry-json` | `stable` | `svg` | none | none | `mermaid-source` | `application/json` | no | `native`, `web` |
 | `export-theme-preset` | `stable` | `svg` | none | none | `theme-preset-id` | `application/json` | no | `native`, `web`, `typst` |

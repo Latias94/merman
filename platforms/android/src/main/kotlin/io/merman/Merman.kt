@@ -146,6 +146,16 @@ object Merman {
 
     @JvmStatic
     @JvmOverloads
+    fun drawListBinary(source: String, optionsJson: String? = null): ByteArray =
+        drawListBinaryResult(source, optionsJson).data
+
+    @JvmStatic
+    @JvmOverloads
+    fun drawListBinaryResult(source: String, optionsJson: String? = null): MermanOperationResult =
+        execute(MermanBindingOperationId.DRAW_LIST_BIN, source, optionsJson)
+
+    @JvmStatic
+    @JvmOverloads
     fun analyzeJson(source: String, optionsJson: String? = null): String =
         executeText(MermanBindingOperationId.ANALYSIS_JSON, source, optionsJson)
 

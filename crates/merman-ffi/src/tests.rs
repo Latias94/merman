@@ -2965,6 +2965,46 @@ fn draw_list_operation_code_dispatches_and_releases_results() {
     unsafe { api.result_free.unwrap()(&mut result) };
     assert_eq!(result.allocation_token, 0);
     assert!(result.data.data.is_null());
+
+    assert_eq!(MERMAN_NATIVE_OPERATION_DRAW_LIST_BIN, 21);
+    let bin_request = native_request_with_options(21, source, options);
+    let bin_status = unsafe { api.execute_collect.unwrap()(engine, &bin_request, &mut result) };
+    assert_ne!(result.allocation_token, 0);
+    #[cfg(feature = "draw-list")]
+    {
+        assert_eq!(
+            bin_status,
+            MERMAN_NATIVE_STATUS_OK,
+            "{}",
+            result_json(&result)
+        );
+        assert_eq!(result.operation, 21);
+        assert_eq!(result_json(&result)["operation_id"], "draw-list-bin");
+        let media = unsafe {
+            std::str::from_utf8(std::slice::from_raw_parts(
+                result.media_type.data,
+                result.media_type.len,
+            ))
+            .unwrap()
+        };
+        assert_eq!(media, MERMAN_NATIVE_OPERATION_MEDIA_TYPE_DRAW_LIST_BIN);
+        let bytes = unsafe { std::slice::from_raw_parts(result.data.data, result.data.len) };
+        assert!(bytes.starts_with(b"MDLB"));
+        let decoded = merman::DrawList::from_binary(bytes).unwrap();
+        assert_eq!(decoded.family(), "flowchart");
+        assert!(decoded.markers().is_empty());
+    }
+    #[cfg(not(feature = "draw-list"))]
+    {
+        assert_eq!(bin_status, MERMAN_NATIVE_STATUS_UNSUPPORTED_OPERATION);
+        assert_eq!(result.data.len, 0);
+        let error = result_json(&result);
+        assert_eq!(error["kind"], MERMAN_NATIVE_ERROR_KIND_MISSING_CAPABILITY);
+        assert_eq!(error["capability_id"], "draw-list");
+    }
+    unsafe { api.result_free.unwrap()(&mut result) };
+    assert_eq!(result.allocation_token, 0);
+    assert!(result.data.data.is_null());
     assert_eq!(
         unsafe { api.engine_try_close.unwrap()(engine) },
         MERMAN_NATIVE_STATUS_OK

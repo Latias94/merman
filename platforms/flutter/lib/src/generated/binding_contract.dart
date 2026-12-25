@@ -798,6 +798,18 @@ const List<MermanBindingOperationExpectation>
     compiledPrerequisiteIds: <String>{},
   ),
   MermanBindingOperationExpectation(
+    operationId: "draw-list-bin",
+    maturity: "stable",
+    outputId: null,
+    mediaType: "application/vnd.merman.draw-list+bin",
+    metadataSchemaVersion: 1,
+    requiresUri: false,
+    availabilityCapabilityId: "draw-list",
+    compiledPrerequisiteIds: <String>{
+      "svg",
+    },
+  ),
+  MermanBindingOperationExpectation(
     operationId: "draw-list-json",
     maturity: "stable",
     outputId: "draw-list-json",

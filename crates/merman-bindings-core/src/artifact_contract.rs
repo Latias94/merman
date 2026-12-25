@@ -80,6 +80,8 @@ macro_rules! native_sdk_artifact_contract {
             $crate::OperationKey::DocumentAnalysisJson,
             #[cfg(feature = "draw-list")]
             $crate::OperationKey::DrawListJson,
+            #[cfg(feature = "draw-list")]
+            $crate::OperationKey::DrawListBin,
             #[cfg(any(feature = "svg", feature = "svg-slim"))]
             $crate::OperationKey::ExportThemePreset,
             #[cfg(any(feature = "svg", feature = "svg-slim"))]

@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 pub const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION: u32 = 1;
-pub const CAPABILITY_DESCRIPTOR_DIGEST: &str = "sha256:1adeedc1fe979f2b31914679ea4987efb72e21d5ce46124a0ac2b2a42699326c";
+pub const CAPABILITY_DESCRIPTOR_DIGEST: &str = "sha256:126f53fa5cc45b80d8b18f5ca3f2a2161cf94cb6ba3a84c82172f046c592fbde";
 
 pub const TARGET_IDS: &[&str] = &[
     "native",
@@ -58,6 +58,7 @@ pub const BINDING_OPERATION_IDS: &[&str] = &[
     "ascii",
     "document-analysis-facts-json",
     "document-analysis-json",
+    "draw-list-bin",
     "draw-list-json",
     "edge-geometry-json",
     "export-theme-preset",
@@ -348,6 +349,7 @@ pub enum OperationKey {
     Ascii,
     DocumentAnalysisFactsJson,
     DocumentAnalysisJson,
+    DrawListBin,
     DrawListJson,
     EdgeGeometryJson,
     ExportThemePreset,
@@ -369,6 +371,7 @@ impl OperationKey {
         Self::Ascii,
         Self::DocumentAnalysisFactsJson,
         Self::DocumentAnalysisJson,
+        Self::DrawListBin,
         Self::DrawListJson,
         Self::EdgeGeometryJson,
         Self::ExportThemePreset,
@@ -390,6 +393,7 @@ impl OperationKey {
             "ascii" => Some(Self::Ascii),
             "document-analysis-facts-json" => Some(Self::DocumentAnalysisFactsJson),
             "document-analysis-json" => Some(Self::DocumentAnalysisJson),
+            "draw-list-bin" => Some(Self::DrawListBin),
             "draw-list-json" => Some(Self::DrawListJson),
             "edge-geometry-json" => Some(Self::EdgeGeometryJson),
             "export-theme-preset" => Some(Self::ExportThemePreset),
@@ -417,18 +421,19 @@ impl OperationKey {
             Self::Ascii => &OPERATION_SPECS[2],
             Self::DocumentAnalysisFactsJson => &OPERATION_SPECS[3],
             Self::DocumentAnalysisJson => &OPERATION_SPECS[4],
-            Self::DrawListJson => &OPERATION_SPECS[5],
-            Self::EdgeGeometryJson => &OPERATION_SPECS[6],
-            Self::ExportThemePreset => &OPERATION_SPECS[7],
-            Self::Jpeg => &OPERATION_SPECS[8],
-            Self::LayoutJson => &OPERATION_SPECS[9],
-            Self::Pdf => &OPERATION_SPECS[10],
-            Self::Png => &OPERATION_SPECS[11],
-            Self::ResolveTheme => &OPERATION_SPECS[12],
-            Self::SemanticJson => &OPERATION_SPECS[13],
-            Self::Svg => &OPERATION_SPECS[14],
-            Self::SvgPlanJson => &OPERATION_SPECS[15],
-            Self::ValidationJson => &OPERATION_SPECS[16],
+            Self::DrawListBin => &OPERATION_SPECS[5],
+            Self::DrawListJson => &OPERATION_SPECS[6],
+            Self::EdgeGeometryJson => &OPERATION_SPECS[7],
+            Self::ExportThemePreset => &OPERATION_SPECS[8],
+            Self::Jpeg => &OPERATION_SPECS[9],
+            Self::LayoutJson => &OPERATION_SPECS[10],
+            Self::Pdf => &OPERATION_SPECS[11],
+            Self::Png => &OPERATION_SPECS[12],
+            Self::ResolveTheme => &OPERATION_SPECS[13],
+            Self::SemanticJson => &OPERATION_SPECS[14],
+            Self::Svg => &OPERATION_SPECS[15],
+            Self::SvgPlanJson => &OPERATION_SPECS[16],
+            Self::ValidationJson => &OPERATION_SPECS[17],
         }
     }
 }
@@ -514,6 +519,19 @@ pub const OPERATION_SPECS: &[OperationSpec] = &[
         media_type: "application/json",
         requires_uri: true,
         targets: &[TargetKey::Native, TargetKey::Web, ],
+    },
+    OperationSpec {
+        key: OperationKey::DrawListBin,
+        id: "draw-list-bin",
+        maturity: "stable",
+        capability: Some(CapabilityKey::DrawList),
+        output: None,
+        compiled_prerequisites: &[CapabilityKey::Svg, ],
+        description: "Render Mermaid input into a versioned native draw list as DrawListBin v1 (MDLB) bytes.",
+        input_kind: "mermaid-source",
+        media_type: "application/vnd.merman.draw-list+bin",
+        requires_uri: false,
+        targets: &[TargetKey::Native, ],
     },
     OperationSpec {
         key: OperationKey::DrawListJson,

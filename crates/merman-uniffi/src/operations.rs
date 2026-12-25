@@ -23,6 +23,7 @@ macro_rules! export_operations {
                 render_png => Png,
                 render_jpeg => Jpeg,
                 render_pdf => Pdf,
+                draw_list_binary => DrawListBin,
             }
             result {
                 render_png_result => Png,

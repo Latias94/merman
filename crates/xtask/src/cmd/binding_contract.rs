@@ -53,6 +53,7 @@ const DEFAULT_NATIVE_PREBUILT_OPERATIONS: &[OperationKey] = &[
     OperationKey::Ascii,
     OperationKey::DocumentAnalysisFactsJson,
     OperationKey::DocumentAnalysisJson,
+    OperationKey::DrawListBin,
     OperationKey::DrawListJson,
     OperationKey::ExportThemePreset,
     OperationKey::EdgeGeometryJson,

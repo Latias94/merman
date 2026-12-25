@@ -104,6 +104,11 @@ impl CachedRenderEngine {
                 .layout_json(input, control)
                 .map(crate::operation::BindingOperationOutput::plain),
             #[cfg(feature = "draw-list")]
+            crate::OperationKey::DrawListBin => self
+                .plan
+                .draw_list_binary(input, control)
+                .map(crate::operation::BindingOperationOutput::plain),
+            #[cfg(feature = "draw-list")]
             crate::OperationKey::DrawListJson if mode == RenderOutputMode::DrawListBinary => self
                 .plan
                 .draw_list_binary(input, control)
@@ -164,11 +169,13 @@ impl CachedRenderEngine {
 
         #[cfg(not(feature = "draw-list"))]
         {
-            let _ = (source, control, mode);
-            Err(crate::common::feature_required_error(
-                "draw_list_json",
-                "draw-list",
-            ))
+            let _ = (source, control);
+            let name = if mode == RenderOutputMode::DrawListBinary {
+                "draw_list_binary"
+            } else {
+                "draw_list_json"
+            };
+            Err(crate::common::feature_required_error(name, "draw-list"))
         }
     }
 

@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 export const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION = 1 as const;
-export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:1adeedc1fe979f2b31914679ea4987efb72e21d5ce46124a0ac2b2a42699326c" as const;
+export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:126f53fa5cc45b80d8b18f5ca3f2a2161cf94cb6ba3a84c82172f046c592fbde" as const;
 
 export const TARGETS = [
   {
@@ -483,6 +483,22 @@ export const BINDING_OPERATIONS = [
     "compiled_prerequisites": [
       "svg"
     ],
+    "description": "Render Mermaid input into a versioned native draw list as DrawListBin v1 (MDLB) bytes.",
+    "id": "draw-list-bin",
+    "input_kind": "mermaid-source",
+    "maturity": "stable",
+    "media_type": "application/vnd.merman.draw-list+bin",
+    "output": null,
+    "requires_uri": false,
+    "targets": [
+      "native"
+    ]
+  },
+  {
+    "capability": "draw-list",
+    "compiled_prerequisites": [
+      "svg"
+    ],
     "description": "Render Mermaid input into a versioned native draw list as JSON.",
     "id": "draw-list-json",
     "input_kind": "mermaid-source",
@@ -728,6 +744,7 @@ export const BINDING_OPERATION_IDS = [
   "ascii",
   "document-analysis-facts-json",
   "document-analysis-json",
+  "draw-list-bin",
   "draw-list-json",
   "edge-geometry-json",
   "export-theme-preset",

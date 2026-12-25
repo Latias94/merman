@@ -49,6 +49,22 @@ class MermanOperationControlApiTest {
                 String::class.java,
                 owner.getMethod("drawListJson", String::class.java, String::class.java).returnType,
             )
+            assertEquals(
+                ByteArray::class.java,
+                owner.getMethod("drawListBinary", String::class.java).returnType,
+            )
+            assertEquals(
+                ByteArray::class.java,
+                owner.getMethod("drawListBinary", String::class.java, String::class.java).returnType,
+            )
+            assertEquals(
+                MermanOperationResult::class.java,
+                owner.getMethod("drawListBinaryResult", String::class.java).returnType,
+            )
+            assertEquals(
+                MermanOperationResult::class.java,
+                owner.getMethod("drawListBinaryResult", String::class.java, String::class.java).returnType,
+            )
         }
     }
 

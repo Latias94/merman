@@ -1476,6 +1476,29 @@ mod tests {
         let text = std::str::from_utf8(result.data()).unwrap();
         assert!(text.contains(r#""schemaVersion":1"#));
         assert!(text.contains(r#""markers":[]"#));
+
+        let bin_request = binding_operation_request(
+            "draw-list-bin",
+            include_str!("../../../fixtures/bindings/draw-list-flowchart.mmd"),
+            r#"{"draw_list":{"expand_markers":true}}"#,
+            None,
+            Some(OperationControl::new()),
+        );
+        let bin_result = engine.execute(bin_request).unwrap();
+        assert_eq!(bin_result.operation().operation_id(), "draw-list-bin");
+        assert_eq!(
+            bin_result.media_type(),
+            "application/vnd.merman.draw-list+bin"
+        );
+        assert!(bin_result.data().starts_with(b"MDLB"));
+        let expected = engine
+            .draw_list_binary_with_options(
+                include_bytes!("../../../fixtures/bindings/draw-list-flowchart.mmd"),
+                br#"{"draw_list":{"expand_markers":true}}"#,
+                OperationControl::new(),
+            )
+            .unwrap();
+        assert_eq!(bin_result.data(), expected.as_slice());
     }
 
     #[cfg(not(feature = "draw-list"))]
@@ -1484,10 +1507,12 @@ mod tests {
         let artifact = android_artifact_contract();
         assert!(!artifact.runtime_capabilities().has_capability("draw-list"));
         let engine = artifact.create_engine(b"").unwrap();
-        let request =
-            binding_operation_request("draw-list-json", "flowchart LR\nA --> B", "", None, None);
-        let error = engine.execute(request).unwrap_err();
-        assert_eq!(error.status(), BindingStatus::UnsupportedOperation);
-        assert_eq!(error.capability_id(), Some("draw-list"));
+        for operation_id in ["draw-list-json", "draw-list-bin"] {
+            let request =
+                binding_operation_request(operation_id, "flowchart LR\nA --> B", "", None, None);
+            let error = engine.execute(request).unwrap_err();
+            assert_eq!(error.status(), BindingStatus::UnsupportedOperation);
+            assert_eq!(error.capability_id(), Some("draw-list"));
+        }
     }
 }
