@@ -5,7 +5,9 @@ use crate::{DirectPaintScene, ExportTreeSource};
 use merman_model::OperationControl;
 use merman_render::svg::ResvgCompatibleSvg;
 
-use crate::conversion::{directional_filter_transforms_supported, plan_embedded_images};
+use crate::conversion::{
+    directional_filter_transforms_supported, plan_embedded_images_with_presence,
+};
 use crate::operation::{
     RECURSIVE_SVG_BACKEND_STACK_BYTES, check_encoded_output_bytes, export_checkpoint,
     run_recursive_svg_backend,
@@ -322,11 +324,12 @@ impl PreparedRaster {
         run_recursive_svg_backend(&control, move |control| {
             export_checkpoint(control)?;
             let matte = self.matte;
+            let opaque_matte = matte.is_some_and(ExportRgbaColor::is_opaque);
             let report = self.report_for_output(RasterOutputKind::Png);
             let limit = self.encoded_output_limit;
             let pixmap = self.into_pixmap(matte, control)?;
             export_checkpoint(control)?;
-            let bytes = encode_pixmap_png(pixmap).map_err(|error| {
+            let bytes = encode_pixmap_png(pixmap, opaque_matte).map_err(|error| {
                 ExportError::PngEncode(crate::operation::sanitized_backend_cause(error))
             });
             export_checkpoint(control)?;
@@ -454,15 +457,30 @@ impl PreparedRaster {
 #[cfg(feature = "png")]
 fn encode_pixmap_png(
     pixmap: tiny_skia::Pixmap,
+    opaque_matte: bool,
 ) -> std::result::Result<Vec<u8>, png::EncodingError> {
     let (width, height) = (pixmap.width(), pixmap.height());
-    let rgba = pixmap.take_demultiplied();
     let mut bytes = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut bytes, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
-        encoder.write_header()?.write_image_data(&rgba)?;
+        let mut writer = encoder.write_header()?;
+        // When composited over an opaque matte, every premultiplied pixel has alpha == 255,
+        // making the raw premultiplied RGBA buffer byte-identical to demultiplied RGBA.
+        if opaque_matte
+            && pixmap
+                .data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|pixel| pixel[3] == 255)
+        {
+            writer.write_image_data(pixmap.data())?;
+        } else {
+            let rgba = pixmap.take_demultiplied();
+            writer.write_image_data(&rgba)?;
+        }
     }
     Ok(bytes)
 }
@@ -566,6 +584,7 @@ fn prepare_raster_on_backend_stack(
     let ParsedExportSvg {
         tree,
         conversion_plan,
+        has_raster_images,
         font_plan,
         #[cfg(feature = "native-fonts")]
         font_context,
@@ -577,10 +596,19 @@ fn prepare_raster_on_backend_stack(
         control,
     )?;
     let (geometry, translate_min_to_origin) = raster_geometry_for_svg(&root_metadata, &tree);
-    let directional_filter_transform_residual =
-        !directional_filter_transforms_supported(tree.root(), control)?;
-    let embedded_image_plan =
-        plan_embedded_images(&tree, options.embedded_image_limit, data_plan, control)?;
+    let directional_filter_transform_residual = if conversion_plan.filtered_groups == 0 {
+        export_checkpoint(control)?;
+        false
+    } else {
+        !directional_filter_transforms_supported(tree.root(), control)?
+    };
+    let embedded_image_plan = plan_embedded_images_with_presence(
+        &tree,
+        options.embedded_image_limit,
+        data_plan,
+        has_raster_images || conversion_plan.nested_svg_images > 0,
+        control,
+    )?;
     let plan = raster_plan_for_geometry(geometry, options, control)?;
     export_checkpoint(control)?;
 
@@ -726,4 +754,22 @@ pub fn svg_raster_plan_controlled(
 
 fn tiny_skia_color(color: ExportRgbaColor) -> tiny_skia::Color {
     tiny_skia::Color::from_rgba8(color.red(), color.green(), color.blue(), color.alpha())
+}
+
+#[cfg(all(test, feature = "png"))]
+#[test]
+fn opaque_matte_png_fast_path_is_byte_identical_to_demultiplied_encode() {
+    let mut pixmap = tiny_skia::Pixmap::new(4, 3).unwrap();
+    pixmap.fill(tiny_skia::Color::from_rgba8(240, 245, 250, 255));
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color_rgba8(30, 60, 120, 128);
+    pixmap.fill_rect(
+        tiny_skia::Rect::from_xywh(1.0, 1.0, 2.0, 1.0).unwrap(),
+        &paint,
+        tiny_skia::Transform::identity(),
+        None,
+    );
+    let fast = encode_pixmap_png(pixmap.clone(), true).unwrap();
+    let reference = encode_pixmap_png(pixmap, false).unwrap();
+    assert_eq!(fast, reference);
 }

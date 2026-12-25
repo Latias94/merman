@@ -7,7 +7,7 @@ use crate::{DirectPaintScene, ExportTreeSource};
 use merman_model::OperationControl;
 use merman_render::svg::ResvgCompatibleSvg;
 
-use crate::conversion::{plan_embedded_images, validate_embedded_image_limit};
+use crate::conversion::{plan_embedded_images_with_presence, validate_embedded_image_limit};
 use crate::operation::{
     MAX_ENCODED_OUTPUT_BYTES_RESOURCE_LIMIT_ID, check_encoded_output_len, export_checkpoint,
     run_recursive_svg_backend,
@@ -295,6 +295,7 @@ fn prepare_with_fonts(
         let ParsedExportSvg {
             tree,
             conversion_plan,
+            has_raster_images,
             font_plan,
             #[cfg(feature = "native-fonts")]
             font_context,
@@ -305,10 +306,11 @@ fn prepare_with_fonts(
             options.conversion_limits,
             backend_control,
         )?;
-        let embedded_images = plan_embedded_images(
+        let embedded_images = plan_embedded_images_with_presence(
             &tree,
             options.embedded_image_limit,
             data_plan,
+            has_raster_images || conversion_plan.nested_svg_images > 0,
             backend_control,
         )?;
         let (title, desc) = labels();

@@ -89,6 +89,19 @@ pub fn unsupported_html_label_style(
     })
 }
 
+fn plain_label_cannot_emit_html_style(label: &str, label_type: &str) -> bool {
+    let bytes = label.as_bytes();
+    if bytes.contains(&b'<') || bytes.contains(&b'&') {
+        return false;
+    }
+    if label_type == "markdown"
+        && (bytes.contains(&b'#') || label.contains('\u{fb02}') || label.contains('\u{00b6}'))
+    {
+        return false;
+    }
+    true
+}
+
 fn unsupported_html_label_style_with_meter(
     label: &str,
     label_type: &str,
@@ -98,6 +111,30 @@ fn unsupported_html_label_style_with_meter(
 ) -> Result<Option<String>, OperationWorkError> {
     use cssparser::{Delimiter, Parser};
     use quick_xml::{Reader, events::Event};
+
+    // Fast path: without `<` or `&` (and without Mermaid `#`/placeholder entities in markdown
+    // mode), `flowchart_label_html_source` can only emit `<p>`, `<strong>`, `<em>`, `<br />`,
+    // and `<i class="fa ..."></i>`, none of which carry inline `style` attributes. Only bypass
+    // sanitization when a conservative upper bound on the XHTML output fits within `MaxSvgBytes`
+    // and the operation is not cancelled, preserving exact budget/cancellation errors near limits.
+    if plain_label_cannot_emit_html_style(label, label_type)
+        && let Some(max) = meter.svg_byte_budget().capacity_hint_limit()
+        && label.len().saturating_mul(6).saturating_add(16) <= max
+    {
+        charge_admission(meter, 1 + label.len().div_ceil(64))?;
+        meter.checkpoint(OperationPhase::Semantic)?;
+        let approx_html_len = if label
+            .as_bytes()
+            .iter()
+            .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0c))
+        {
+            0
+        } else {
+            label.len().saturating_add("<p></p>".len())
+        };
+        charge_admission(meter, approx_html_len.div_ceil(64).saturating_add(1))?;
+        return Ok(None);
+    }
 
     let html = flowchart_label_xhtml_for_typography_admission(label, label_type, config, meter)?;
     charge_admission(meter, html.len().div_ceil(64))?;
@@ -166,6 +203,50 @@ fn unsupported_html_label_style_with_meter(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+#[test]
+fn plain_label_fast_path_preserves_inline_style_and_markdown_entity_detection() {
+    let config = PresentationConfig::default();
+    let control = OperationControl::new();
+    for (label, label_type) in [
+        ("Node 1: API Gateway (v2)", "text"),
+        ("Line 1\\nLine 2", "text"),
+        ("fa:fa-user Admin", "text"),
+        ("**Bold** and _italic_ label", "markdown"),
+        ("   ", "text"),
+    ] {
+        assert_eq!(
+            unsupported_html_label_style(label, label_type, &config, &[], &control).unwrap(),
+            None,
+            "plain label {label:?} ({label_type}) must admit without inline style"
+        );
+    }
+    assert_eq!(
+        unsupported_html_label_style(
+            r#"<span style="font-size:24px">Big</span>"#,
+            "text",
+            &config,
+            &[],
+            &control,
+        )
+        .unwrap()
+        .as_deref(),
+        Some("font-size"),
+    );
+    assert_eq!(
+        unsupported_html_label_style(
+            r##"#60;span style="font-size:24px"#62;Big#60;/span#62;"##,
+            "markdown",
+            &config,
+            &[],
+            &control,
+        )
+        .unwrap()
+        .as_deref(),
+        Some("font-size"),
+    );
 }
 
 #[cfg(test)]

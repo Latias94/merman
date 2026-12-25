@@ -82,6 +82,11 @@ impl Installations {
         let data: Binary = face.data().shared_bytes();
         let info = if let Some(installed) = find_installed(initial, &data, face.face_index()) {
             installed.clone()
+        } else if let Some(info) = direct_face_info(face) {
+            control
+                .check(fonttide::Stage::Load)
+                .map_err(fonttide::Error::from)?;
+            info
         } else {
             let mut collection = Database::new();
             collection.load_font_source(Source::Binary(data));
@@ -144,10 +149,22 @@ pub(super) fn install_initial(
     control: &dyn Checkpoint,
 ) -> Result<(), NativeFontError> {
     for group in faces.chunk_by(|left, right| left.content_digest() == right.content_digest()) {
-        let mut collection = Database::new();
-        collection.load_font_source(Source::Binary(group[0].data().shared_bytes()));
+        let mut fallback_collection: Option<Database> = None;
         for face in group {
-            let id = database.push_face_info(parse_installation(&collection, face, control)?);
+            let info = if let Some(info) = direct_face_info(face) {
+                control
+                    .check(fonttide::Stage::Load)
+                    .map_err(fonttide::Error::from)?;
+                info
+            } else {
+                let collection = fallback_collection.get_or_insert_with(|| {
+                    let mut db = Database::new();
+                    db.load_font_source(Source::Binary(group[0].data().shared_bytes()));
+                    db
+                });
+                parse_installation(collection, face, control)?
+            };
+            let id = database.push_face_info(info);
             selection.admit_resolved(id, face);
         }
     }
@@ -162,9 +179,6 @@ fn parse_installation(
     control
         .check(fonttide::Stage::Load)
         .map_err(fonttide::Error::from)?;
-    if let Some(info) = format_one_installation(face) {
-        return Ok(info);
-    }
     collection
         .faces()
         .find(|info| info.index == face.face_index())
@@ -179,19 +193,16 @@ fn parse_installation(
         })
 }
 
-fn format_one_installation(face: &ResolvedFace) -> Option<FaceInfo> {
+fn direct_face_info(face: &ResolvedFace) -> Option<FaceInfo> {
     use usvg::fontdb::{Language, Weight};
 
-    let raw = read_fonts::FontRef::from_index(face.bytes(), face.face_index()).ok()?;
-    let names = raw
-        .table_data(read_fonts::types::Tag::new(b"name"))?
-        .as_bytes();
-    if !names.starts_with(&[0, 1]) {
+    // fonttide has already decoded OpenType family names (including name-table format 1),
+    // PostScript name, weight, stretch, style, and monospace flags for this physical face.
+    let metadata = face.metadata();
+    if metadata.families.is_empty() {
         return None;
     }
-    // fontdb's name parser cannot read format 1. The catalog has already decoded
-    // the primary names from this physical member and ranked its en-US name first.
-    let metadata = face.metadata();
+    let post_script_name = metadata.post_script_name.clone()?;
     let families = metadata
         .families
         .iter()
@@ -209,7 +220,7 @@ fn format_one_installation(face: &ResolvedFace) -> Option<FaceInfo> {
         source: Source::Binary(face.data().shared_bytes()),
         index: face.face_index(),
         families,
-        post_script_name: metadata.post_script_name.clone()?,
+        post_script_name,
         style: fontdb_style(metadata.style),
         weight: Weight(metadata.weight.0),
         stretch: fontdb_stretch(metadata.stretch),

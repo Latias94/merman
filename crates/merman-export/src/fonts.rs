@@ -18,9 +18,10 @@ use merman_render::text::{
     TextStyle, WrapMode, split_html_br_lines, try_measure_wrapped_text_with_line_metrics,
 };
 use sha2::{Digest, Sha256};
-use std::borrow::Cow;
+use std::borrow::{Borrow, Cow};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
+use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock, RwLock};
 #[cfg(any(
@@ -381,9 +382,230 @@ struct FontContextInner {
 }
 
 #[derive(Default)]
+pub(super) struct FxHasher {
+    hash: u64,
+}
+
+impl FxHasher {
+    const K: u64 = 0x517cc1b727220a95;
+
+    #[inline]
+    fn add_to_hash(&mut self, value: u64) {
+        self.hash = (self.hash.rotate_left(5) ^ value).wrapping_mul(Self::K);
+    }
+}
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, mut bytes: &[u8]) {
+        while bytes.len() >= 8 {
+            let chunk = u64::from_ne_bytes([
+                bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+            ]);
+            self.add_to_hash(chunk);
+            bytes = &bytes[8..];
+        }
+        if bytes.len() >= 4 {
+            let chunk = u32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            self.add_to_hash(u64::from(chunk));
+            bytes = &bytes[4..];
+        }
+        if bytes.len() >= 2 {
+            let chunk = u16::from_ne_bytes([bytes[0], bytes[1]]);
+            self.add_to_hash(u64::from(chunk));
+            bytes = &bytes[2..];
+        }
+        if let Some(&byte) = bytes.first() {
+            self.add_to_hash(u64::from(byte));
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.add_to_hash(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u16(&mut self, i: u16) {
+        self.add_to_hash(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add_to_hash(u64::from(i));
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add_to_hash(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add_to_hash(i as u64);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.hash
+    }
+}
+
+pub(super) type FxBuildHasher = BuildHasherDefault<FxHasher>;
+
+struct ShapeCacheKey {
+    text: Box<str>,
+    preserve: bool,
+    tspan_preserve: bool,
+    baseline: Option<TextMeasurementOperation>,
+    font_family: Option<Box<str>>,
+    font_size_bits: u64,
+    font_weight: Option<Box<str>>,
+    font_style: Option<Box<str>>,
+    language: Option<Box<str>>,
+}
+
+#[derive(Clone, Copy)]
+struct ShapeCacheKeyRef<'a> {
+    text: &'a str,
+    preserve: bool,
+    tspan_preserve: bool,
+    baseline: Option<TextMeasurementOperation>,
+    font_family: Option<&'a str>,
+    font_size_bits: u64,
+    font_weight: Option<&'a str>,
+    font_style: Option<&'a str>,
+    language: Option<&'a str>,
+}
+
+impl ShapeCacheKeyRef<'_> {
+    fn to_owned_key(self) -> ShapeCacheKey {
+        ShapeCacheKey {
+            text: self.text.into(),
+            preserve: self.preserve,
+            tspan_preserve: self.tspan_preserve,
+            baseline: self.baseline,
+            font_family: self.font_family.map(Into::into),
+            font_size_bits: self.font_size_bits,
+            font_weight: self.font_weight.map(Into::into),
+            font_style: self.font_style.map(Into::into),
+            language: self.language.map(Into::into),
+        }
+    }
+
+    fn retained_bytes(self) -> usize {
+        std::mem::size_of::<ShapeCacheKey>()
+            .saturating_add(self.text.len())
+            .saturating_add(self.font_family.map_or(0, str::len))
+            .saturating_add(self.font_weight.map_or(0, str::len))
+            .saturating_add(self.font_style.map_or(0, str::len))
+            .saturating_add(self.language.map_or(0, str::len))
+    }
+}
+
+trait ShapeCacheKeyView {
+    fn as_key_ref(&self) -> ShapeCacheKeyRef<'_>;
+}
+
+impl ShapeCacheKeyView for ShapeCacheKey {
+    #[inline]
+    fn as_key_ref(&self) -> ShapeCacheKeyRef<'_> {
+        ShapeCacheKeyRef {
+            text: &self.text,
+            preserve: self.preserve,
+            tspan_preserve: self.tspan_preserve,
+            baseline: self.baseline,
+            font_family: self.font_family.as_deref(),
+            font_size_bits: self.font_size_bits,
+            font_weight: self.font_weight.as_deref(),
+            font_style: self.font_style.as_deref(),
+            language: self.language.as_deref(),
+        }
+    }
+}
+
+impl ShapeCacheKeyView for ShapeCacheKeyRef<'_> {
+    #[inline]
+    fn as_key_ref(&self) -> ShapeCacheKeyRef<'_> {
+        *self
+    }
+}
+
+impl PartialEq for ShapeCacheKeyRef<'_> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.font_size_bits == other.font_size_bits
+            && self.preserve == other.preserve
+            && self.tspan_preserve == other.tspan_preserve
+            && self.baseline == other.baseline
+            && self.text == other.text
+            && self.font_family == other.font_family
+            && self.font_weight == other.font_weight
+            && self.font_style == other.font_style
+            && self.language == other.language
+    }
+}
+
+impl Eq for ShapeCacheKeyRef<'_> {}
+
+impl Hash for ShapeCacheKeyRef<'_> {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.font_size_bits.hash(state);
+        self.preserve.hash(state);
+        self.tspan_preserve.hash(state);
+        self.baseline.hash(state);
+        self.text.hash(state);
+        self.font_family.hash(state);
+        self.font_weight.hash(state);
+        self.font_style.hash(state);
+        self.language.hash(state);
+    }
+}
+
+impl PartialEq for ShapeCacheKey {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_key_ref() == other.as_key_ref()
+    }
+}
+
+impl Eq for ShapeCacheKey {}
+
+impl Hash for ShapeCacheKey {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_key_ref().hash(state);
+    }
+}
+
+impl PartialEq for dyn ShapeCacheKeyView + '_ {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_key_ref() == other.as_key_ref()
+    }
+}
+
+impl Eq for dyn ShapeCacheKeyView + '_ {}
+
+impl Hash for dyn ShapeCacheKeyView + '_ {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_key_ref().hash(state);
+    }
+}
+
+impl<'a> Borrow<dyn ShapeCacheKeyView + 'a> for ShapeCacheKey {
+    #[inline]
+    fn borrow(&self) -> &(dyn ShapeCacheKeyView + 'a) {
+        self
+    }
+}
+
+#[derive(Default)]
 struct MeasurementState {
     // None records proven missing glyph coverage for the same complete probe and font context.
-    cache: HashMap<String, Option<NativeMetrics>>,
+    cache: HashMap<ShapeCacheKey, Option<NativeMetrics>, FxBuildHasher>,
     cache_bytes: usize,
     measurements: usize,
     selected_faces: BTreeSet<String>,
@@ -1151,26 +1373,24 @@ impl NativeFontContext {
         {
             return Ok(NativeMetrics::default());
         }
-        let key = format!(
-            "{:?}",
-            (
-                text,
-                preserve,
-                tspan_preserve,
-                baseline,
-                &style.font_family,
-                style.font_size.to_bits(),
-                &style.font_weight,
-                &style.font_style,
-                &self.0.language,
-            )
-        );
+        let key_ref = ShapeCacheKeyRef {
+            text,
+            preserve,
+            tspan_preserve,
+            baseline,
+            font_family: style.font_family.as_deref(),
+            font_size_bits: style.font_size.to_bits(),
+            font_weight: style.font_weight.as_deref(),
+            font_style: style.font_style.as_deref(),
+            language: self.0.language.as_deref(),
+        };
+        let lookup: &dyn ShapeCacheKeyView = &key_ref;
         {
             let state = self.0.state.read().map_err(|_| {
                 NativeFontError::Measurement("measurement state is poisoned".to_owned())
             })?;
             self.checkpoint(control)?;
-            if let Some(&metrics) = state.cache.get(&key) {
+            if let Some(&metrics) = state.cache.get(lookup) {
                 return metrics.ok_or(NativeFontError::MissingGlyphCoverage);
             }
         }
@@ -1179,7 +1399,7 @@ impl NativeFontContext {
                 NativeFontError::Measurement("measurement state is poisoned".to_owned())
             })?;
             self.checkpoint(control)?;
-            if let Some(&metrics) = state.cache.get(&key) {
+            if let Some(&metrics) = state.cache.get(lookup) {
                 return metrics.ok_or(NativeFontError::MissingGlyphCoverage);
             }
             state.measurements = state.measurements.saturating_add(1);
@@ -1214,10 +1434,10 @@ impl NativeFontContext {
             })?;
             state.selected_faces.extend(selected_faces);
             if let Some(metrics) = cacheable
-                && !state.cache.contains_key(&key)
+                && !state.cache.contains_key(lookup)
             {
-                let bytes = key
-                    .len()
+                let bytes = key_ref
+                    .retained_bytes()
                     .saturating_add(std::mem::size_of::<Option<NativeMetrics>>());
                 if state.cache.len() < self.0.limits.max_cache_entries
                     && bytes
@@ -1228,7 +1448,7 @@ impl NativeFontContext {
                             .saturating_sub(state.cache_bytes)
                 {
                     state.cache_bytes += bytes;
-                    state.cache.insert(key, metrics);
+                    state.cache.insert(key_ref.to_owned_key(), metrics);
                 }
             }
         }

@@ -15,14 +15,31 @@ const KRILLA_MAX_FILTER_SIDE_PX: f64 = 5000.0;
 // Both GIF backends retain gif's 50,000,000-byte limit for one RGBA frame.
 const MAX_GIF_FRAME_PIXELS: u64 = 50_000_000 / 4;
 
+pub(super) struct PlannedSvgConversion {
+    pub(super) plan: SvgConversionPlan,
+    pub(super) has_raster_images: bool,
+}
+
 pub(super) fn plan_svg_conversion(
     tree: &usvg::Tree,
     limits: SvgConversionLimits,
     control: &OperationControl,
-) -> Result<SvgConversionPlan> {
+) -> Result<PlannedSvgConversion> {
     let mut plan = SvgConversionPlan::default();
-    plan_svg_conversion_group(tree.root(), 0, 0, limits, &mut plan, control)?;
-    Ok(plan)
+    let mut has_raster_images = false;
+    plan_svg_conversion_group(
+        tree.root(),
+        0,
+        0,
+        limits,
+        &mut plan,
+        &mut has_raster_images,
+        control,
+    )?;
+    Ok(PlannedSvgConversion {
+        plan,
+        has_raster_images,
+    })
 }
 
 fn plan_svg_conversion_group(
@@ -31,6 +48,7 @@ fn plan_svg_conversion_group(
     tree_depth: usize,
     limits: SvgConversionLimits,
     plan: &mut SvgConversionPlan,
+    has_raster_images: &mut bool,
     control: &OperationControl,
 ) -> Result<()> {
     let mut stack = vec![(root, parent_isolation_depth, tree_depth)];
@@ -141,21 +159,29 @@ fn plan_svg_conversion_group(
                 }
                 usvg::Node::Image(image) => {
                     charge_svg_conversion_tree_node(plan)?;
-                    if let usvg::ImageKind::SVG(nested) = image.kind() {
-                        plan.nested_svg_images = plan.nested_svg_images.saturating_add(1);
-                        check_svg_conversion_limit(
-                            "max_nested_svg_images",
-                            plan.nested_svg_images,
-                            limits.max_nested_svg_images,
-                        )?;
-                        charge_svg_conversion_subroot(
-                            nested.root(),
-                            isolation_depth.saturating_add(1),
-                            tree_depth.saturating_add(1),
-                            limits,
-                            plan,
-                            &mut stack,
-                        )?;
+                    match image.kind() {
+                        usvg::ImageKind::SVG(nested) => {
+                            plan.nested_svg_images = plan.nested_svg_images.saturating_add(1);
+                            check_svg_conversion_limit(
+                                "max_nested_svg_images",
+                                plan.nested_svg_images,
+                                limits.max_nested_svg_images,
+                            )?;
+                            charge_svg_conversion_subroot(
+                                nested.root(),
+                                isolation_depth.saturating_add(1),
+                                tree_depth.saturating_add(1),
+                                limits,
+                                plan,
+                                &mut stack,
+                            )?;
+                        }
+                        usvg::ImageKind::JPEG(_)
+                        | usvg::ImageKind::PNG(_)
+                        | usvg::ImageKind::GIF(_)
+                        | usvg::ImageKind::WEBP(_) => {
+                            *has_raster_images = true;
+                        }
                     }
                 }
                 usvg::Node::Text(text) => {
@@ -662,13 +688,15 @@ pub(super) fn plan_embedded_data_resource_bytes<'a>(
     Ok(plan)
 }
 
-pub(super) fn plan_embedded_images(
+pub(super) fn plan_embedded_images_with_presence(
     tree: &usvg::Tree,
     limit: EmbeddedImageLimit,
     data: EmbeddedDataPlan,
+    has_images_in_tree: bool,
     control: &OperationControl,
 ) -> Result<EmbeddedImagePlan> {
     validate_embedded_image_limit(limit)?;
+    export_checkpoint(control)?;
     let mut plan = EmbeddedImagePlan {
         data_resources: data.resources,
         raster_images: 0,
@@ -677,8 +705,20 @@ pub(super) fn plan_embedded_images(
         largest_raster_pixels: 0,
         total_pixels: 0,
     };
-    plan_embedded_images_in_group(tree.root(), limit, &mut plan, control)?;
+    if has_images_in_tree {
+        plan_embedded_images_in_group(tree.root(), limit, &mut plan, control)?;
+    }
     Ok(plan)
+}
+
+#[cfg(test)]
+pub(super) fn plan_embedded_images(
+    tree: &usvg::Tree,
+    limit: EmbeddedImageLimit,
+    data: EmbeddedDataPlan,
+    control: &OperationControl,
+) -> Result<EmbeddedImagePlan> {
+    plan_embedded_images_with_presence(tree, limit, data, true, control)
 }
 
 fn plan_embedded_images_in_group(

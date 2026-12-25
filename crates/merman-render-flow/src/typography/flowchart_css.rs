@@ -392,6 +392,25 @@ fn plain_html_label(
     if contains_delimited_math(label) {
         return Ok(false);
     }
+    if label_type != "markdown"
+        && !label.as_bytes().contains(&b'<')
+        && !label.as_bytes().contains(&b'&')
+        && !label.contains(":fa-")
+        && let Some(max) = meter.svg_byte_budget().capacity_hint_limit()
+        && label.len().saturating_mul(6).saturating_add(16) <= max
+    {
+        charge_admission(meter, 1 + label.len().div_ceil(64))?;
+        meter.checkpoint(OperationPhase::Semantic)?;
+        charge_admission(
+            meter,
+            label
+                .len()
+                .saturating_add("<p></p>".len())
+                .div_ceil(64)
+                .saturating_add(1),
+        )?;
+        return Ok(true);
+    }
     let xhtml = flowchart_label_xhtml_for_typography_admission(label, label_type, config, meter)?;
     charge_admission(meter, xhtml.len().div_ceil(64))?;
     let mut reader = Reader::from_str(&xhtml);

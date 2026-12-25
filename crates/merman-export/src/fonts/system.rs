@@ -1,6 +1,11 @@
 //! Merman's font family preferences over an indexed fonttide catalog.
 
-use fonttide::{Catalog, CatalogFace, FaceMetadata, FontClassification, FontStretch, FontStyle};
+use super::FxBuildHasher;
+use fonttide::{
+    Catalog, CatalogFace, ContentDigest, FaceMetadata, FontClassification, FontStretch, FontStyle,
+};
+use std::collections::HashMap;
+use unicase::UniCase;
 use usvg::fontdb::{Database, FaceInfo, Family};
 
 const GENERICS: [Family<'static>; 5] = [
@@ -13,6 +18,10 @@ const GENERICS: [Family<'static>; 5] = [
 
 pub(super) struct SystemSelection {
     generics: [String; GENERICS.len()],
+    catalog_fingerprint: ContentDigest,
+    exact_families: HashMap<String, Vec<usize>, FxBuildHasher>,
+    folded_canonical_family: HashMap<UniCase<String>, String, FxBuildHasher>,
+    implicit_generic_fallback: [Option<usize>; GENERICS.len()],
 }
 
 #[derive(Clone, Copy)]
@@ -74,19 +83,65 @@ impl Style {
     }
 }
 
+fn generic_fallback_rank(index: usize, metadata: &FaceMetadata) -> u8 {
+    match index {
+        0 if !metadata.monospaced && metadata.classification == FontClassification::Serif => 0,
+        1 if !metadata.monospaced && metadata.classification == FontClassification::Sans => 0,
+        0 | 1
+            if !metadata.monospaced
+                && metadata.classification == FontClassification::Unclassified =>
+        {
+            1
+        }
+        2 if metadata.monospaced || metadata.classification == FontClassification::Monospace => 0,
+        3 | 4 => 0,
+        _ => 2,
+    }
+}
+
 impl SystemSelection {
     pub(super) fn new(catalog: &Catalog, explicit: &Database) -> Self {
-        let initial = Self {
+        let mut exact_families: HashMap<String, Vec<usize>, FxBuildHasher> = HashMap::default();
+        let mut folded_canonical_family: HashMap<UniCase<String>, String, FxBuildHasher> =
+            HashMap::default();
+        let mut best_generic: [Option<(u8, usize)>; GENERICS.len()] = [None; GENERICS.len()];
+
+        for (position, face) in catalog.faces().enumerate() {
+            let metadata = face.metadata();
+            for family in &metadata.families {
+                let positions = exact_families.entry(family.name.clone()).or_default();
+                if positions.last().copied() != Some(position) {
+                    positions.push(position);
+                }
+                folded_canonical_family
+                    .entry(UniCase::new(family.name.clone()))
+                    .or_insert_with(|| family.name.clone());
+            }
+            if metadata.classification.allows_implicit_text() {
+                for (index, slot) in best_generic.iter_mut().enumerate() {
+                    let rank = generic_fallback_rank(index, metadata);
+                    if slot.is_none_or(|(best_rank, _)| rank < best_rank) {
+                        *slot = Some((rank, position));
+                    }
+                }
+            }
+        }
+
+        let mut selection = Self {
             generics: GENERICS.map(|family| explicit.family_name(&family).to_owned()),
+            catalog_fingerprint: catalog.fingerprint(),
+            exact_families,
+            folded_canonical_family,
+            implicit_generic_fallback: best_generic.map(|slot| slot.map(|(_, pos)| pos)),
         };
-        let generics = std::array::from_fn(|index| {
-            initial
+        selection.generics = std::array::from_fn(|index| {
+            selection
                 .generic(catalog, index, Style::default())
                 .and_then(|face| face.metadata().family())
                 .unwrap_or("__merman_no_implicit_text_font__")
                 .to_owned()
         });
-        Self { generics }
+        selection
     }
 
     pub(super) fn default_family(&self, catalog: &Catalog) -> Option<String> {
@@ -109,7 +164,7 @@ impl SystemSelection {
         font.families()
             .iter()
             .find_map(|family| match family {
-                usvg::FontFamily::Named(name) => Self::named(catalog, name, style),
+                usvg::FontFamily::Named(name) => self.named(catalog, name, style),
                 usvg::FontFamily::Serif => self.generic(catalog, 0, style),
                 usvg::FontFamily::SansSerif => self.generic(catalog, 1, style),
                 usvg::FontFamily::Monospace => self.generic(catalog, 2, style),
@@ -120,20 +175,39 @@ impl SystemSelection {
             .or_else(|| self.generic(catalog, 0, style).map(|face| (face, true)))
     }
 
-    fn named<'a>(catalog: &'a Catalog, name: &str, style: Style) -> Option<CatalogFace<'a>> {
+    fn named<'a>(&self, catalog: &'a Catalog, name: &str, style: Style) -> Option<CatalogFace<'a>> {
         if name.is_empty() {
             return None;
         }
-        Self::family(catalog, name, style).or_else(|| {
-            let canonical = catalog
-                .faces()
-                .flat_map(|face| &face.metadata().families)
-                .find(|family| unicase::eq(family.name.as_str(), name))?;
-            Self::family(catalog, &canonical.name, style)
-        })
+        if let Some(face) = self.family(catalog, name, style) {
+            return Some(face);
+        }
+        if catalog.fingerprint() == self.catalog_fingerprint {
+            let canonical = self
+                .folded_canonical_family
+                .get(&UniCase::new(name.to_owned()))?;
+            return self.family(catalog, canonical, style);
+        }
+        let canonical = catalog
+            .faces()
+            .flat_map(|face| &face.metadata().families)
+            .find(|family| unicase::eq(family.name.as_str(), name))?;
+        self.family(catalog, &canonical.name, style)
     }
 
-    fn family<'a>(catalog: &'a Catalog, name: &str, style: Style) -> Option<CatalogFace<'a>> {
+    fn family<'a>(
+        &self,
+        catalog: &'a Catalog,
+        name: &str,
+        style: Style,
+    ) -> Option<CatalogFace<'a>> {
+        if catalog.fingerprint() == self.catalog_fingerprint {
+            let positions = self.exact_families.get(name)?;
+            return positions
+                .iter()
+                .filter_map(|&position| catalog.face(position))
+                .min_by_key(|face| style.rank(face.metadata()));
+        }
         catalog
             .faces()
             .filter(|face| {
@@ -153,40 +227,24 @@ impl SystemSelection {
     ) -> Option<CatalogFace<'a>> {
         let implicit =
             |face: &CatalogFace<'_>| face.metadata().classification.allows_implicit_text();
-        if let Some(face) = Self::family(catalog, &self.generics[index], style).filter(implicit) {
+        if let Some(face) = self
+            .family(catalog, &self.generics[index], style)
+            .filter(implicit)
+        {
             return Some(face);
         }
-        let face = catalog.faces().filter(implicit).min_by_key(|face| {
-            let metadata = face.metadata();
-            match index {
-                0 if !metadata.monospaced
-                    && metadata.classification == FontClassification::Serif =>
-                {
-                    0
-                }
-                1 if !metadata.monospaced
-                    && metadata.classification == FontClassification::Sans =>
-                {
-                    0
-                }
-                0 | 1
-                    if !metadata.monospaced
-                        && metadata.classification == FontClassification::Unclassified =>
-                {
-                    1
-                }
-                2 if metadata.monospaced
-                    || metadata.classification == FontClassification::Monospace =>
-                {
-                    0
-                }
-                3 | 4 => 0,
-                _ => 2,
-            }
-        })?;
+        let face = if catalog.fingerprint() == self.catalog_fingerprint {
+            let position = self.implicit_generic_fallback[index]?;
+            catalog.face(position)?
+        } else {
+            catalog
+                .faces()
+                .filter(implicit)
+                .min_by_key(|face| generic_fallback_rank(index, face.metadata()))?
+        };
         face.metadata()
             .family()
-            .and_then(|name| Self::family(catalog, name, style).filter(implicit))
+            .and_then(|name| self.family(catalog, name, style).filter(implicit))
             .or(Some(face))
     }
 }
