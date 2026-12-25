@@ -142,7 +142,8 @@ unicode\t''
 png\t''
 jpg\t''
 pdf\t''
-draw-list-json\t'Export native drawing commands as JSON. Requires a Compact-compatible scene'"
+draw-list-json\t'Export native drawing commands as JSON. Requires a Compact-compatible scene'
+draw-list-bin\t'Export native drawing commands as DrawListBin v1 (MDLB) bytes. Requires a Compact-compatible scene'"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l layout -d 'Set an explicit site layout for every diagram, including every chart in batch. Unsupported families fail under Mermaid 13. tidy-tree is Mindmap-only' -r -f -a "dagre\t''
 elk\t''
 shoal\t''
@@ -272,7 +273,9 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -s j -l job
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -s f -l format -d 'Output format. Defaults to SVG' -r -f -a "svg\t''
 png\t''
 jpg\t''
-pdf\t''"
+pdf\t''
+draw-list-json\t''
+draw-list-bin\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l layout -d 'Set an explicit site layout for every diagram, including every chart in batch. Unsupported families fail under Mermaid 13. tidy-tree is Mindmap-only' -r -f -a "dagre\t''
 elk\t''
 shoal\t''
@@ -340,6 +343,7 @@ trusted-native\t'Local CLI and controlled native batch rendering'
 unbounded-for-trusted-input\t'Explicitly disable policy budgets while retaining hard backend capabilities'"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l resource-limit -d 'Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l operation-timeout-ms -d 'Cancel the complete command operation after this many milliseconds' -r
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l draw-list-expand-markers -d 'Bake endpoint markers and edge overlays into DrawList paths'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l prefer-shoal -d 'Prefer Shoal where supported, including with --compat mermaid12. Explicit layouts win'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l no-prefer-shoal -d 'Use family defaults unless --layout or the diagram selects a layout'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l explain-layout -d 'Explain the layout backend, its source and SVG profile on stderr for each diagram'

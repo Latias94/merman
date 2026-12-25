@@ -327,6 +327,7 @@ set edit:completion:arg-completer[merman-cli] = {|@words|
             cand --resource-profile 'Resource policy for input, semantic models, output, and CLI acquisition'
             cand --resource-limit 'Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated'
             cand --operation-timeout-ms 'Cancel the complete command operation after this many milliseconds'
+            cand --draw-list-expand-markers 'Bake endpoint markers and edge overlays into DrawList paths'
             cand --prefer-shoal 'Prefer Shoal where supported, including with --compat mermaid12. Explicit layouts win'
             cand --no-prefer-shoal 'Use family defaults unless --layout or the diagram selects a layout'
             cand --explain-layout 'Explain the layout backend, its source and SVG profile on stderr for each diagram'
