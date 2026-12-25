@@ -284,11 +284,17 @@ impl NativeExportFontObserver {
     }
 
     #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-    pub(crate) fn admit(&self, id: usvg::fontdb::ID, source: NativeExportFontSource) {
-        if let Ok(mut faces) = self.admitted_faces.lock() {
-            // A system catalog can point at an already-explicit face. Its caller ownership wins.
-            faces.entry(id).or_insert(source);
-        }
+    pub(crate) fn admit(
+        &self,
+        id: usvg::fontdb::ID,
+        source: NativeExportFontSource,
+    ) -> Result<(), NativeFontError> {
+        let mut faces = self.admitted_faces.lock().map_err(|_| {
+            NativeFontError::Measurement("font admission observer state is poisoned".to_owned())
+        })?;
+        // A system catalog can point at an already-explicit face. Its caller ownership wins.
+        faces.entry(id).or_insert(source);
+        Ok(())
     }
 
     #[cfg(any(
@@ -300,8 +306,13 @@ impl NativeExportFontObserver {
     ))]
     pub(crate) fn admitted_faces(
         &self,
-    ) -> Option<std::sync::MutexGuard<'_, BTreeMap<usvg::fontdb::ID, NativeExportFontSource>>> {
-        self.admitted_faces.lock().ok()
+    ) -> Result<
+        std::sync::MutexGuard<'_, BTreeMap<usvg::fontdb::ID, NativeExportFontSource>>,
+        NativeFontError,
+    > {
+        self.admitted_faces.lock().map_err(|_| {
+            NativeFontError::Measurement("font admission observer state is poisoned".to_owned())
+        })
     }
 
     pub(crate) fn mark_family_fallback(&self) {

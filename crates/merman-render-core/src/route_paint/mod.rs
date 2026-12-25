@@ -4,6 +4,7 @@ mod clearance;
 mod operation;
 mod pen;
 mod section;
+mod spline;
 mod step;
 #[cfg(test)]
 mod tests;
@@ -24,9 +25,22 @@ use std::convert::Infallible;
 /// Straight shaft beyond the marker setback, in layout units (v13 `shared/svg/route.ts`).
 pub use crate::route_types::MIN_MARKER_LEAD as LEAD;
 
+/// D3 cubic spline curve family supported natively by canonical route painting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplineCurve {
+    Cardinal,
+    MonotoneX,
+    MonotoneY,
+    BumpX,
+    BumpY,
+    CatmullRom,
+    Natural,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum RouteStyle {
     Curved,
+    Spline(SplineCurve),
     Rounded(f64),
     Step,
     StepBefore,
@@ -61,8 +75,36 @@ impl RouteStyle {
             "stepBefore" => Self::StepBefore,
             "stepAfter" => Self::StepAfter,
             "linear" => Self::Linear,
+            "cardinal" => Self::Spline(SplineCurve::Cardinal),
+            "monotoneX" => Self::Spline(SplineCurve::MonotoneX),
+            "monotoneY" => Self::Spline(SplineCurve::MonotoneY),
+            "bumpX" => Self::Spline(SplineCurve::BumpX),
+            "bumpY" => Self::Spline(SplineCurve::BumpY),
+            "catmullRom" => Self::Spline(SplineCurve::CatmullRom),
+            "natural" => Self::Spline(SplineCurve::Natural),
             _ => Self::Curved,
         }
+    }
+
+    /// Returns `true` when `name` is one of the 12 standard Mermaid curve interpolators
+    /// or Merman's `rounded` corner style, all painted natively by [`RoutePaintRequest`].
+    pub fn is_known_interpolate(name: &str) -> bool {
+        matches!(
+            name,
+            "basis"
+                | "linear"
+                | "rounded"
+                | "step"
+                | "stepBefore"
+                | "stepAfter"
+                | "cardinal"
+                | "monotoneX"
+                | "monotoneY"
+                | "bumpX"
+                | "bumpY"
+                | "catmullRom"
+                | "natural"
+        )
     }
 
     #[cfg(feature = "layout-shoal")]
@@ -70,7 +112,7 @@ impl RouteStyle {
         use merman_layout_shoal::RoutingStyle;
 
         match self {
-            Self::Curved => RoutingStyle::Curved,
+            Self::Curved | Self::Spline(_) => RoutingStyle::Curved,
             Self::Rounded(_) | Self::Step | Self::StepBefore | Self::StepAfter => {
                 RoutingStyle::Orthogonal
             }
@@ -156,6 +198,7 @@ impl std::fmt::Display for RoutePaintError {
 pub struct RoutePaintScratch {
     knots: Vec<RoutePoint>,
     body: Vec<RoutePoint>,
+    spline_points: Vec<Point>,
     measure_length: bool,
     measured_length: Option<f64>,
     record_segments: bool,

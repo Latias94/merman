@@ -425,8 +425,17 @@ fn prepare_state_family<'parsed>(
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
+    let model = if execution.layout_backend() == GraphLayoutBackend::Shoal
+        && model.has_deferred_shoal_pseudostates()
+    {
+        let mut upgraded = model.clone();
+        upgraded.apply_shoal_pseudostates();
+        std::borrow::Cow::Owned(upgraded)
+    } else {
+        std::borrow::Cow::Borrowed(model)
+    };
     let (layout, routes, label_sidecar, style) =
-        crate::state::prepare_state_diagram(model, &meta.effective_config, execution)?;
+        crate::state::prepare_state_diagram(model.as_ref(), &meta.effective_config, execution)?;
     Ok(BuiltinFamilyArtifact::State(Box::new(
         StateFamilyArtifact {
             pair: FamilyPair::new(model, layout),

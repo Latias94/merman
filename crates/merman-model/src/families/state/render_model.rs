@@ -87,6 +87,26 @@ impl StateDiagramRenderModel {
         }
         result
     }
+
+    /// Returns `true` if any transition placeholder node carries a deferred
+    /// `choice`/`fork`/`join` pseudostate awaiting post-parse Shoal promotion.
+    pub fn has_deferred_shoal_pseudostates(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| node.shape == "rect" && node.deferred_pseudostate.is_some())
+    }
+
+    /// Promotes deferred `choice`/`fork`/`join` pseudostate declarations onto transition
+    /// placeholders when Shoal layout is selected after parsing.
+    pub fn apply_shoal_pseudostates(&mut self) {
+        for node in &mut self.nodes {
+            if node.shape == "rect"
+                && let Some(pseudostate) = node.deferred_pseudostate.take()
+            {
+                node.shape = pseudostate;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -129,6 +149,10 @@ pub struct StateDiagramRenderNode {
     #[serde(default)]
     pub ry: Option<f64>,
     pub shape: String,
+    /// Deferred `choice`/`fork`/`join` shape from a declaration that followed a transition
+    /// placeholder when parsed under a non-Shoal layout; promoted if Shoal is projected post-parse.
+    #[serde(skip)]
+    pub deferred_pseudostate: Option<String>,
     #[serde(default)]
     pub position: Option<String>,
     /// Palette slot assigned to composite state containers by Mermaid's depth-first data fetcher.

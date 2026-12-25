@@ -261,6 +261,38 @@ pub(crate) fn read_bounded_file(
     Ok(())
 }
 
+/// Returns `true` when `metadata` (obtained via [`fs::symlink_metadata`]) refers to a
+/// symbolic link or, on Windows, any NTFS reparse point (including unprivileged directory
+/// junctions and mount points, where `FileType::is_symlink()` returns `false`).
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub fn is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_type().is_symlink()
+            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+/// Returns `true` when `entry` refers to a symbolic link or, on Windows, any NTFS reparse
+/// point (including unprivileged directory junctions and mount points).
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub fn is_dir_entry_link(entry: &fs::DirEntry) -> std::io::Result<bool> {
+    #[cfg(windows)]
+    {
+        Ok(is_link(&entry.metadata()?))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(entry.file_type()?.is_symlink())
+    }
+}
+
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub(crate) fn verify_font_file(
     path: &Path,
@@ -273,10 +305,9 @@ pub(crate) fn verify_font_file(
         if ancestor.as_os_str().is_empty() {
             continue;
         }
-        if fs::symlink_metadata(ancestor)
-            .map_err(|error| io_error(ancestor, error))?
-            .is_symlink()
-        {
+        let ancestor_meta =
+            fs::symlink_metadata(ancestor).map_err(|error| io_error(ancestor, error))?;
+        if is_link(&ancestor_meta) {
             return Err(source_error(path, "font source or ancestor is a symlink"));
         }
     }
@@ -359,7 +390,7 @@ impl DirectoryWalk<'_> {
             }
             Err(error) => return Err(io_error(path, error)),
         };
-        if metadata.is_symlink() || !metadata.is_dir() {
+        if is_link(&metadata) || !metadata.is_dir() {
             return Err(source_error(path, "expected a regular directory"));
         }
         let read_dir = match fs::read_dir(path) {
@@ -389,6 +420,11 @@ impl DirectoryWalk<'_> {
         for (_, entry) in entries {
             self.control.check(self.stage)?;
             let child = entry.path();
+            if is_dir_entry_link(&entry).map_err(|error| io_error(&child, error))? {
+                other_entries = other_entries.saturating_add(1);
+                other_paths.push(child);
+                continue;
+            }
             let kind = entry.file_type().map_err(|error| io_error(&child, error))?;
             if kind.is_dir() {
                 subdirs.push(child);

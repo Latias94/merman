@@ -80,6 +80,7 @@ fn contains_malformed_xml_entity_reference(s: &str) -> bool {
     false
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn rendered_svgs_do_not_contain_mermaid_entity_placeholders() {
     // Mermaid preprocesses input with `encodeEntities(...)`, which introduces placeholder sequences
@@ -114,6 +115,7 @@ fn rendered_svgs_do_not_contain_mermaid_entity_placeholders() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn rendered_svgs_do_not_contain_malformed_xml_entity_references() {
     let fixtures = vec![

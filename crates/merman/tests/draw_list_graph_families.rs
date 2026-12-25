@@ -704,3 +704,85 @@ fn er_lr_swimlane_title_uses_group_transform() {
                 .is_some_and(|transform| transform.columns[0][1].abs() > 0.99)
     }));
 }
+
+#[test]
+fn graph_families_compact_theme_css_shares_sentinel_untrusted_and_work_metering() {
+    use merman::SvgEnvironment;
+    use merman::svg::{RenderResourcePolicy, ResourceLimitId};
+
+    let sentinel_renderer = Renderer::builder()
+        .with_site_config(merman::MermaidConfig::from_value(serde_json::json!({
+            "themeCSS": merman_model::config::UNBALANCED_CSS_SENTINEL,
+        })))
+        .build()
+        .expect("sentinel site config");
+    let authored_renderer = Renderer::builder()
+        .with_site_config(merman::MermaidConfig::from_value(serde_json::json!({
+            "themeCSS": ".node { fill: #f00; }",
+        })))
+        .build()
+        .expect("authored themeCSS site config");
+    let huge_blank_renderer = Renderer::builder()
+        .with_site_config(merman::MermaidConfig::from_value(serde_json::json!({
+            "themeCSS": " ".repeat(32_768),
+        })))
+        .build()
+        .expect("huge blank themeCSS site config");
+
+    for &(family, body, _) in FAMILIES {
+        let diagram = source(BACKENDS[0], "classic", body);
+        let untrusted_compact = compact()
+            .with_environment(SvgEnvironment::deterministic().with_trusted_theme_css(false));
+
+        let sentinel_svg = sentinel_renderer
+            .render_svg_with(&diagram, untrusted_compact.clone(), OperationControl::new())
+            .unwrap_or_else(|error| {
+                panic!(
+                    "{family} Compact must accept UNBALANCED_CSS_SENTINEL even untrusted: {error}"
+                )
+            });
+        assert_eq!(
+            sentinel_svg.output_profile(),
+            SvgOutputProfile::NativeCompact
+        );
+
+        let untrusted_err = authored_renderer
+            .render_svg_with(&diagram, untrusted_compact, OperationControl::new())
+            .expect_err("Compact must reject untrusted authored themeCSS");
+        assert!(
+            matches!(
+                untrusted_err,
+                RenderError::Svg(merman_render::Error::UntrustedThemeCss)
+            ),
+            "{family} expected UntrustedThemeCss, got {untrusted_err:?}"
+        );
+
+        let baseline = Renderer::new()
+            .render_svg_with(&diagram, compact(), OperationControl::new())
+            .unwrap_or_else(|error| panic!("{family} baseline compact render failed: {error}"));
+        let baseline_work = baseline.evidence().layout_work_units();
+
+        let blank_svg = huge_blank_renderer
+            .render_svg_with(&diagram, compact(), OperationControl::new())
+            .unwrap_or_else(|error| panic!("{family} blank themeCSS render failed: {error}"));
+        let expected_charge = 1 + 32_768usize.div_ceil(32);
+        assert_eq!(
+            blank_svg.evidence().layout_work_units(),
+            baseline_work + expected_charge,
+            "{family} Compact must charge admit_compact_theme_css exactly once (1 + len.div_ceil(32))"
+        );
+
+        let tight_policy = RenderResourcePolicy::default()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, baseline_work + 512)
+            .unwrap();
+        let tight_req = compact()
+            .with_environment(SvgEnvironment::deterministic().with_resource_policy(tight_policy));
+        let metered_err = huge_blank_renderer
+            .render_svg_with(&diagram, tight_req, OperationControl::new())
+            .expect_err("32 KiB blank themeCSS must trip MaxLayoutWorkUnits");
+        assert!(
+            matches!(metered_err, RenderError::ResourceLimitExceeded(_)),
+            "{family} expected ResourceLimitExceeded for 32 KiB blank themeCSS, got {metered_err:?}"
+        );
+    }
+}

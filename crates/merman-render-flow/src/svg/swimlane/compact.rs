@@ -6,7 +6,7 @@ use merman_model::{
     families::flowchart::{FlowEdgeStroke, FlowEdgeVisibility},
 };
 use merman_render_core::{
-    Error, Result, SwimlaneDirection,
+    Result, SwimlaneDirection,
     entities::decode_mermaid_entities_for_render_text,
     math::{NativeMathFallbackPolicy, contains_delimited_math},
     mermaid_style::parse_svg_number_or_px,
@@ -98,16 +98,12 @@ fn admit(
     if request.prepared_theme.compatibility.look.as_str() != "classic" {
         return Err(unsupported("swimlane look"));
     }
-    if let Some(css) = request.effective_config.get_str("themeCSS") {
-        meter.charge_emit_work(css.len().div_ceil(32))?;
-        if !matches!(css.trim(), "" | "{ /* ERROR: Unbalanced CSS */ }") {
-            return Err(if trusted_theme_css {
-                unsupported("swimlane authored CSS")
-            } else {
-                Error::UntrustedThemeCss
-            });
-        }
-    }
+    merman_render_core::config::admit_compact_theme_css(
+        request.effective_config,
+        trusted_theme_css,
+        meter,
+        "swimlane authored CSS",
+    )?;
     if !request.model.class_defs.is_empty()
         || request
             .model

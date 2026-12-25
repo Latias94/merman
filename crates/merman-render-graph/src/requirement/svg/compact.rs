@@ -189,7 +189,6 @@ use crate::requirement::{
 use kurbo::{BezPath, Shape};
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
-    config::ResolvedRootConfig,
     entities::decode_svg_text_content_entities,
     paint_scene::{positioned::*, *},
     text::{
@@ -214,17 +213,12 @@ pub fn with_native_compact_scene<T>(
 ) -> Result<T> {
     let meter = context.work_meter;
     meter.checkpoint(OperationPhase::Emit)?;
-    let root = ResolvedRootConfig::from_presentation(config);
-    if let Some(css) = config.get_str("themeCSS") {
-        meter.charge_emit_work(css.len())?;
-    }
-    if root.has_non_blank_theme_css() {
-        return Err(if trusted_theme_css {
-            unsupported("requirement-authored-css")
-        } else {
-            Error::UntrustedThemeCss
-        });
-    }
+    merman_render_core::config::admit_compact_theme_css(
+        config,
+        trusted_theme_css,
+        meter,
+        "requirement-authored-css",
+    )?;
     let binding = paint_theme.css();
     let config_view = super::super::RequirementConfigView::new(config);
     let settings = config_view.render_settings_with_binding(binding);

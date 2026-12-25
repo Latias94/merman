@@ -64,16 +64,6 @@ pub(crate) fn with_native_compact_block_scene<T>(
         return Err(unsupported("block-canvas-texture"));
     }
     let config = &metadata.effective_config;
-    if let Some(css) = config.get_str("themeCSS") {
-        options
-            .work_meter()
-            .charge_emit_work(css.len().div_ceil(32))?;
-        if !matches!(css.trim(), "" | "{ /* ERROR: Unbalanced CSS */ }")
-            && !session.allows_trusted_theme_css()
-        {
-            return Err(crate::Error::UntrustedThemeCss);
-        }
-    }
     let edge_routes = artifact.edge_routes();
     block::with_block_compact_scene(
         artifact.pair().layout(),
@@ -91,6 +81,7 @@ pub(crate) fn with_native_compact_block_scene<T>(
             canvas_background: canvas,
             shoal: edge_routes.is_shoal(),
         },
+        session.allows_trusted_theme_css(),
         |scene| visit(scene, Default::default(), diagram_id),
     )
 }

@@ -23,6 +23,7 @@ fn render(source: &str) -> String {
     .to_owned()
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_stylesheet_matches_mermaid12_neo_reference() {
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
@@ -65,6 +66,7 @@ fn flowchart_stylesheet_matches_mermaid12_neo_reference() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_html_edge_labels_inherit_resolved_theme_font_size() {
     for (configuration, expected_height) in [
@@ -96,6 +98,7 @@ fn flowchart_html_edge_labels_inherit_resolved_theme_font_size() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_root_css_preserves_legacy_fractional_string_parsing() {
     let svg = render(

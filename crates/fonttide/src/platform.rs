@@ -573,9 +573,7 @@ impl PlatformCatalog {
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             generation: Arc::default(),
             #[cfg(target_vendor = "apple")]
-            inventory_stamp: Arc::new(Mutex::new(
-                self.inventory_stamp.lock().ok().and_then(|stamp| *stamp),
-            )),
+            inventory_stamp: Arc::new(Mutex::new(self.clone_inventory_stamp())),
             #[cfg(target_vendor = "apple")]
             localized_aliases: Arc::new(self.localized_aliases.for_operation()),
             #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
@@ -585,6 +583,11 @@ impl PlatformCatalog {
             hant_region: self.hant_region.clone(),
             display_density: self.display_density,
         }
+    }
+
+    #[cfg(target_vendor = "apple")]
+    fn clone_inventory_stamp(&self) -> Option<u64> {
+        recover_inventory_stamp(&self.inventory_stamp)
     }
 
     /// Checks the host's native font service for installed/uninstalled font changes and returns
@@ -872,9 +875,7 @@ impl PlatformCatalog {
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             generation: Arc::default(),
             #[cfg(target_vendor = "apple")]
-            inventory_stamp: Arc::new(Mutex::new(
-                self.inventory_stamp.lock().ok().and_then(|stamp| *stamp),
-            )),
+            inventory_stamp: Arc::new(Mutex::new(self.clone_inventory_stamp())),
             #[cfg(target_vendor = "apple")]
             localized_aliases: Arc::default(),
             #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
@@ -1322,6 +1323,19 @@ impl<'a> ExplicitFaces<'a> {
 ))]
 fn poisoned() -> Error {
     Error::State("native font catalog state is poisoned")
+}
+
+#[cfg(any(target_vendor = "apple", test))]
+fn recover_inventory_stamp(lock: &Mutex<Option<u64>>) -> Option<u64> {
+    match lock.lock() {
+        Ok(stamp) => *stamp,
+        Err(poisoned) => {
+            let mut stamp = poisoned.into_inner();
+            *stamp = None;
+            lock.clear_poison();
+            None
+        }
+    }
 }
 
 #[cfg(any(
@@ -2844,4 +2858,19 @@ fn candidate_cache_accounting_includes_cached_value_and_platform_face_struct() {
         size_of::<CachedCandidates>() > 0,
         "CachedCandidates overhead must be non-zero"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn recover_inventory_stamp_clears_poison_and_invalidates_stale_stamp() {
+    let lock = Mutex::new(Some(0x1234_5678));
+    assert_eq!(recover_inventory_stamp(&lock), Some(0x1234_5678));
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = lock.lock().unwrap();
+        panic!("poison inventory stamp");
+    }));
+    assert!(lock.is_poisoned());
+    assert_eq!(recover_inventory_stamp(&lock), None);
+    assert!(!lock.is_poisoned());
+    assert_eq!(*lock.lock().unwrap(), None);
 }

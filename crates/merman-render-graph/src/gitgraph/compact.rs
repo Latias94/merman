@@ -6,7 +6,7 @@ use merman_model::{
 };
 use merman_render_core::{
     Result,
-    config::{ConfigLookup, config_diagram_look, value_at},
+    config::{ConfigLookup, config_diagram_look},
     entities::decode_mermaid_entities_for_render_text,
     mermaid_style::{parse_css_absolute_length_px, strip_css_important},
     number_format::canonicalize_number,
@@ -51,6 +51,7 @@ pub fn with_gitgraph_compact_scene<T>(
     measurer: &dyn TextMeasurer,
     context: &GitGraphSvgContext<'_>,
     canvas: Option<SceneColor>,
+    trusted_theme_css: bool,
     visit: impl FnOnce(&PaintScene<'_>) -> Result<T>,
 ) -> Result<T> {
     let work = context.work_meter;
@@ -59,13 +60,12 @@ pub fn with_gitgraph_compact_scene<T>(
         crate::require_rough_svg("gitGraph", true)?;
         return Err(unsupported("GitGraph hand-drawn look"));
     }
-    if let Some(css) = value_at(effective_config, &["themeCSS"]).and_then(serde_json::Value::as_str)
-    {
-        work.charge_emit_work(css.len())?;
-        if !matches!(css.trim(), "" | "{ /* ERROR: Unbalanced CSS */ }") {
-            return Err(unsupported("GitGraph authored theme CSS"));
-        }
-    }
+    merman_render_core::config::admit_compact_theme_css(
+        effective_config,
+        trusted_theme_css,
+        work,
+        "GitGraph authored theme CSS",
+    )?;
     if typography.native().is_some_and(|theme| {
         theme.data.ink.is_empty() || theme.data.fill.is_empty() || theme.data.fill_ink.is_empty()
     }) {

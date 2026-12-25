@@ -387,6 +387,7 @@ erDiagram
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_native_neo_table_keeps_the_guide_stroke() {
     use merman_render::theme::NativeTheme;
@@ -458,6 +459,7 @@ fn er_inline_style_property<'a>(style: &'a str, property: &str) -> Option<&'a st
         })
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_family_svg_accepts_exact_max_svg_bytes_and_rejects_one_byte_less() {
     let source = "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n";
@@ -581,6 +583,7 @@ fn er_relationship_label_background_size(svg: &str, label_text: &str) -> (f64, f
     )
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_svg_renders_entities_and_relationships() {
     let path = workspace_root()
@@ -633,6 +636,7 @@ fn er_svg_renders_entities_and_relationships() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_svg_recursive_relationship_is_one_logical_edge_and_one_label() {
     let path = workspace_root()
@@ -654,6 +658,7 @@ fn er_svg_recursive_relationship_is_one_logical_edge_and_one_label() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_svg_uses_configured_look_in_dom_attributes() {
     let text = r#"%%{init: {"look": "neo"}}%%
@@ -677,6 +682,7 @@ erDiagram
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_svg_neo_markers_use_neo_geometry_units_and_theme_values() {
     let text = r##"%%{init: {"look": "neo", "themeVariables": {"mainBkg": "#fedcba", "strokeWidth": 3.5}}}%%
@@ -734,6 +740,7 @@ erDiagram
     assert_eq!(circle.attribute("stroke-width"), Some("3.5"));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_svg_classic_markers_keep_classic_geometry_and_styling() {
     let text = r##"%%{init: {"look": "classic", "themeVariables": {"mainBkg": "#fedcba", "strokeWidth": 3.5}}}%%
@@ -781,6 +788,7 @@ erDiagram
     assert_eq!(circle.attribute("stroke-width"), None);
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_svg_renders_diagram_title_and_viewbox_includes_it() {
     let text = r#"---
@@ -797,6 +805,7 @@ erDiagram
     assert!(svg.contains("viewBox="));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_svg_title_expands_negative_viewbox_without_rebasing_graph_content() {
     let untitled = r#"erDiagram
@@ -819,6 +828,7 @@ erDiagram
     assert!(root_view_box(&titled_svg)[1] < 0.0);
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_svg_forest_theme_renders_root_gradient() {
     let text = r#"---
@@ -843,6 +853,7 @@ erDiagram
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_svg_relationship_labels_follow_root_htmllabels_not_flowchart_htmllabels() {
     let text = r#"%%{init: {"htmlLabels": true, "flowchart": {"htmlLabels": false}}}%%
@@ -861,6 +872,7 @@ erDiagram
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_svg_relationship_labels_follow_flowchart_htmllabels_when_root_unset() {
     let text = r#"%%{init: {"flowchart": {"htmlLabels": false}}}%%
@@ -880,6 +892,7 @@ erDiagram
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_svg_flowchart_htmllabels_only_changes_relationship_labels() {
     let path = workspace_root()
@@ -951,6 +964,7 @@ fn er_svg_flowchart_htmllabels_only_changes_relationship_labels() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_svg_html_labels_false_uses_svg_text_for_entity_and_attribute_labels() {
     let text = r#"%%{init: {"htmlLabels": false, "er": {"diagramPadding": 20}}}%%
@@ -1070,6 +1084,7 @@ CUSTOMER ||--|| ORDER : owns
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_entity_source_depth_and_authored_breaks_reach_public_svg_consumers() {
     use merman_model::presentation::RenderSemanticModel;
@@ -1209,6 +1224,7 @@ fn er_entity_source_depth_and_authored_breaks_reach_public_svg_consumers() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_generic_html_entity_depth_follows_text_content_restoration() {
     for (generic, escaped, expected) in [
@@ -1252,6 +1268,7 @@ fn er_generic_html_entity_depth_follows_text_content_restoration() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_generic_html_literal_height_uses_selected_line_measurement() {
     use merman_render::environment::{
@@ -1376,6 +1393,7 @@ erDiagram
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_svg_emits_empty_and_whitespace_relationship_label_wrappers() {
     let body = r#"erDiagram
@@ -1413,6 +1431,7 @@ AUTHOR }|..|{ GENRE : "  "
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_svg_row_fills_follow_optional_theme_colors() {
     let row_re = Regex::new(r#"<g[^>]*class="row-rect-(?:odd|even)"[^>]*>(.*?)</g>"#).unwrap();
@@ -1443,6 +1462,7 @@ fn er_svg_row_fills_follow_optional_theme_colors() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_redux_explicit_styles_override_palette_on_every_table_path() {
     for theme in ["redux", "redux-dark", "redux-color", "redux-dark-color"] {
@@ -1499,6 +1519,7 @@ erDiagram
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn er_shoal_entity_titles_and_rows_contrast_with_the_authored_fill() {
@@ -1593,6 +1614,7 @@ erDiagram
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn er_shoal_hand_drawn_tables_apply_redux_palette_by_paint_role() {
@@ -1688,6 +1710,7 @@ erDiagram
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_non_redux_preserves_row_colors_and_styles_both_divider_paths() {
     let source = r#"---
@@ -1788,6 +1811,7 @@ B ||--|| D : crosses_roots
     assert!(svg.contains("crosses_siblings") && svg.contains("crosses_roots"));
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_svg_label_mode_covers_containers_entities_and_attribute_cells() {
     let body = r#"erDiagram
@@ -2094,6 +2118,7 @@ fn er_elk_neo_hops_update_solid_and_dashed_masks_from_final_path_length() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_svg_nested_relationships_and_empty_groups_keep_dom_order() {
     let source = concat!(
@@ -2150,6 +2175,7 @@ fn er_svg_nested_relationships_and_empty_groups_keep_dom_order() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_svg_source_color_is_lowered_for_entity_and_attribute_text() {
     for source_style in [
@@ -2187,6 +2213,7 @@ fn er_svg_source_color_is_lowered_for_entity_and_attribute_text() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn er_hand_drawn_group_style_preserves_hex_colors_without_entity_decoding() {
     let source = "---\nconfig:\n  look: handDrawn\n---\nerDiagram\n\
@@ -2203,6 +2230,7 @@ fn er_hand_drawn_group_style_preserves_hex_colors_without_entity_decoding() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_classic_redux_divider_keeps_theme_border_on_authored_dark_fill() {
     let source = "---\nconfig:\n  theme: redux\n  layout: dagre\n---\nerDiagram\n\

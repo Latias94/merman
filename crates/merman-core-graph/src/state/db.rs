@@ -700,6 +700,8 @@ struct NodeScratch {
     is_group: bool,
     #[cfg(feature = "presentation")]
     color_index: Option<usize>,
+    #[cfg(feature = "presentation")]
+    deferred_pseudostate: Option<String>,
 }
 
 fn apply_state_descriptions(
@@ -731,6 +733,10 @@ fn apply_state_descriptions(
 
     let base_label = sanitize_text(item_id, config);
     for description in descriptions {
+        #[cfg(feature = "presentation")]
+        {
+            entry.deferred_pseudostate = None;
+        }
         match &mut entry.label {
             Value::Array(labels) => {
                 entry.shape = SHAPE_STATE_WITH_DESC.to_string();
@@ -1232,16 +1238,26 @@ fn build_state_graph(
                 is_group: false,
                 #[cfg(feature = "presentation")]
                 color_index: None,
+                #[cfg(feature = "presentation")]
+                deferred_pseudostate: None,
             }
         });
 
         // Mermaid retains the shape of a transition placeholder on a later typed declaration.
-        // Shoal applies pseudostate declarations to these placeholders.
+        // Shoal applies pseudostate declarations to these placeholders. When parsing before
+        // post-parse Shoal projection, retain the first declared pseudostate so post-parse
+        // projection promotes it identically without altering Dagre/ELK parity.
         if entry.shape == SHAPE_STATE
             && matches!(parsed_item.ty.as_str(), "choice" | "fork" | "join")
-            && config.get_str("layout") == Some("shoal")
         {
-            entry.shape.clone_from(&parsed_item.ty);
+            if config.get_str("layout") == Some("shoal") {
+                entry.shape.clone_from(&parsed_item.ty);
+            } else {
+                #[cfg(feature = "presentation")]
+                if entry.deferred_pseudostate.is_none() {
+                    entry.deferred_pseudostate = Some(parsed_item.ty.clone());
+                }
+            }
         }
 
         apply_state_descriptions(
@@ -1270,6 +1286,10 @@ fn build_state_graph(
             } else {
                 SHAPE_GROUP.to_string()
             };
+            #[cfg(feature = "presentation")]
+            {
+                entry.deferred_pseudostate = None;
+            }
             let mut css = entry.css_classes.clone();
             css.push(' ');
             css.push_str(CSS_DIAGRAM_CLUSTER);
@@ -1346,6 +1366,7 @@ fn build_state_graph(
                 color_index: entry.color_index,
                 wrapping_width,
                 min_width: (!entry.is_group).then_some(min_width).flatten(),
+                deferred_pseudostate: entry.deferred_pseudostate.clone(),
             }),
         };
 
@@ -1400,6 +1421,7 @@ fn build_state_graph(
                     color_index: None,
                     wrapping_width,
                     min_width: None,
+                    deferred_pseudostate: None,
                 }),
             };
 
@@ -1445,6 +1467,7 @@ fn build_state_graph(
                     color_index: None,
                     wrapping_width,
                     min_width,
+                    deferred_pseudostate: None,
                 }),
             };
 

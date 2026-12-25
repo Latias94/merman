@@ -32,6 +32,7 @@ fn render_er_in_session(source: &str, session: RenderSession) -> String {
         .to_owned()
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_classic_zero_markers_respect_the_canvas() {
     use merman_render::theme::Color;
@@ -220,6 +221,7 @@ fn er_shoal_reveals_the_host_behind_zero_markers_without_a_known_canvas() {
     }
 }
 
+#[cfg(all(feature = "layout-dagre", feature = "rough-svg"))]
 #[test]
 fn er_neo_cardinality_markers_use_theme_and_source_geometry() {
     for look in ["neo", "classic", "handDrawn"] {
@@ -323,6 +325,7 @@ fn er_elk_uses_rounded_paths_default_fill_and_neo_masks() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_neo_stylesheet_matches_mermaid12_reference() {
     let name = "upstream_cypress_erdiagram_spec_should_render_an_er_diagram_with_multiple_relationships_between_003";
@@ -346,6 +349,7 @@ fn er_neo_stylesheet_matches_mermaid12_reference() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_palette_styles_cover_stamped_slots_and_wrap_backgrounds() {
     let svg = render_er_source(

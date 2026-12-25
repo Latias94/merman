@@ -21,6 +21,7 @@ const BLOCK: &str = r#"block
   C --> D
 "#;
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn t05_painted_reciprocal_shafts_and_classic_captions_stay_clear() {
     let source = concat!(
@@ -217,6 +218,7 @@ fn block_node<'a, 'input>(document: &'a Document<'input>, id: &str) -> Node<'a, 
         .expect("Block node")
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn shoal_block_nested_edge_escapes_past_the_diamond_and_foreign_caption() {
     let source = include_str!(
@@ -388,6 +390,7 @@ fn assert_cutout(shaft: Node<'_, '_>, path: &BezPath, label: Rect) -> BezPath {
     contour
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn shoal_block_cuts_transparent_captions_on_the_owning_shaft() {
     let opaque = Color::rgb(250, 249, 248);
@@ -441,6 +444,7 @@ fn shoal_block_cuts_transparent_captions_on_the_owning_shaft() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn shoal_block_s61_separates_shapes_routes_and_transparent_captions() {
     use merman_layout_shoal::Side;

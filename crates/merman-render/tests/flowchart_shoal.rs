@@ -1982,6 +1982,7 @@ fn shoal_keeps_the_shaft_aligned_through_the_arrowhead() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
 #[test]
 fn hand_drawn_shoal_preserves_both_shafts_and_their_interior_strokes() {
@@ -2075,6 +2076,7 @@ fn hand_drawn_shoal_preserves_both_shafts_and_their_interior_strokes() {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
 #[test]
 fn hand_drawn_shoal_paints_every_audit_shape_and_cylinder_variant() {
@@ -2717,6 +2719,7 @@ fn flowchart_shoal_nested_title_clears_entering_edge_in_both_label_modes() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
 #[test]
 fn compound_step_routes_preserve_title_clearance_and_svg_references_across_themes() {
@@ -2869,6 +2872,7 @@ fn shoal_mixed_direction_ingress_and_return_keep_distinct_painted_shafts() {
     });
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(all(feature = "diagram-agentflow", feature = "layout-shoal"))]
 #[test]
 fn agentflow_shoal_hand_drawn_stays_within_svg_budget() {
@@ -3481,6 +3485,7 @@ architecture-beta\n\
     );
 }
 
+#[cfg(all(feature = "layout-dagre", feature = "rough-svg"))]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_flowchart_calibrated_widths_and_hand_drawn_cylinders_and_class_alignment() {
@@ -3585,6 +3590,7 @@ classDiagram\n\
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
 #[test]
 fn shoal_hand_drawn_loop_shafts_fit_the_zero_padding_viewport() {
@@ -3647,6 +3653,7 @@ fn assert_path_inside_viewport(
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_hand_drawn_container_shells_fit_the_zero_padding_viewport() {

@@ -20,6 +20,7 @@ fn render(source: &str, config: serde_json::Value) -> String {
         .to_string()
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn state_choice_stroke_width_uses_node_override_or_source_default() {
     for (style, expected) in [("", "1.3"), ("style Decide stroke-width:5px", "5")] {

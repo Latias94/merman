@@ -20,6 +20,7 @@ fn render_state(config: &str, source: &str) -> String {
         .to_owned()
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_container_palette_preserves_preorder_regions_and_author_opt_out() {
     let svg = render_state(
@@ -99,6 +100,7 @@ state Later {
     assert!(!css.contains(".inner path[fill='none']"));
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn state_palette_theme_gate_and_empty_background_keep_body_colors() {
     for theme in ["redux-dark-color", "default"] {

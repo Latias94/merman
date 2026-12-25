@@ -114,16 +114,12 @@ pub fn with_native_compact_scene<T>(
         "mindmap",
         merman_render_core::config::config_diagram_look(config).is_hand_drawn(),
     )?;
-    if let Some(css) = config.get_str("themeCSS") {
-        meter.charge_emit_work(css.len())?;
-        if !matches!(css.trim(), "" | "{ /* ERROR: Unbalanced CSS */ }") {
-            return Err(if trusted_theme_css {
-                unsupported("mindmap-authored-css")
-            } else {
-                Error::UntrustedThemeCss
-            });
-        }
-    }
+    merman_render_core::config::admit_compact_theme_css(
+        config,
+        trusted_theme_css,
+        meter,
+        "mindmap-authored-css",
+    )?;
     let routing_supported = match prepared.routing {
         MindmapEdgeRouting::TidyTree => true,
         #[cfg(feature = "layout-shoal")]

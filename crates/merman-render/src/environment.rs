@@ -341,7 +341,6 @@ impl RenderEnvironment {
                 .map_or_else(Weak::new, Arc::downgrade),
             font_catalog: self.font_catalog.clone(),
             font_source_policy: self.font_source_policy.clone(),
-            #[cfg(feature = "svg-runtime")]
             trusted_theme_css: self.trusted_theme_css,
             portability_requirement: self.theme_portability,
             native_theme: None,
@@ -381,21 +380,9 @@ pub struct RenderSession {
     shoal_scratch: Weak<ShoalScratchPool>,
     font_catalog: FontCatalog,
     font_source_policy: FontSourcePolicy,
-    #[cfg(feature = "svg-runtime")]
-    #[cfg_attr(
-        not(any(
-            feature = "parity-svg",
-            all(
-                feature = "native-compact",
-                any(
-                    feature = "layout-dagre",
-                    feature = "layout-elk",
-                    feature = "layout-shoal-flat",
-                    feature = "diagram-swimlane"
-                )
-            )
-        )),
-        allow(dead_code)
+    #[allow(
+        dead_code,
+        reason = "Read by parity SVG and compact/lean flowchart/sequence emitters."
     )]
     trusted_theme_css: bool,
     portability_requirement: ThemePortabilityRequirement,
@@ -656,21 +643,9 @@ impl RenderSession {
         self.portability_requirement
     }
 
-    #[cfg(feature = "svg-runtime")]
-    #[cfg_attr(
-        not(any(
-            feature = "parity-svg",
-            all(
-                feature = "native-compact",
-                any(
-                    feature = "layout-dagre",
-                    feature = "layout-elk",
-                    feature = "layout-shoal-flat",
-                    feature = "diagram-swimlane"
-                )
-            )
-        )),
-        allow(dead_code)
+    #[allow(
+        dead_code,
+        reason = "Read by parity SVG and compact/lean flowchart/sequence emitters."
     )]
     pub(crate) const fn allows_trusted_theme_css(&self) -> bool {
         self.trusted_theme_css

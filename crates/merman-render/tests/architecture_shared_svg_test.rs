@@ -315,6 +315,7 @@ fn shoal_architecture_joins_group_ports_to_their_junctions_without_moving_arrows
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn shoal_architecture_sketch_keeps_the_outer_marker_runway_with_a_junction_wire() {
     use base64::Engine as _;

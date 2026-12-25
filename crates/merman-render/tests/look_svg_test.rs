@@ -49,6 +49,7 @@ struct LookDomCase {
     expected_fragments: &'static [&'static str],
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn configured_look_reaches_declared_dom_consumers() {
     let cases = vec![
@@ -205,6 +206,7 @@ mindmap
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn unsupported_look_values_cannot_escape_into_css_selectors() {
     let svg = render_svg(

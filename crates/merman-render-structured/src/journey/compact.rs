@@ -43,11 +43,12 @@ pub fn with_journey_compact_scene<T>(
     measurer: &dyn TextMeasurer,
     context: &RootViewportContext<'_>,
     canvas: Option<SceneColor>,
+    trusted_theme_css: bool,
     meter: &OperationWorkMeter,
     visit: impl FnOnce(&PaintScene<'_>) -> Result<T>,
 ) -> Result<T> {
     meter.checkpoint(OperationPhase::Emit)?;
-    check_presentation(config, meter)?;
+    check_presentation(config, trusted_theme_css, meter)?;
 
     check_coordinates([layout.width])?;
     if let Some(bounds) = &layout.bounds {

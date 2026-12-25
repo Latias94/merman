@@ -44,7 +44,7 @@ impl<E> RouteOutput<'_, E> {
         // curves. Later sections and unusually long coordinates can grow it as they are emitted.
         const MAX_INITIAL_BYTES: usize = 384;
         let bytes_per_point = match style {
-            RouteStyle::Curved | RouteStyle::Rounded(_) => 48,
+            RouteStyle::Curved | RouteStyle::Spline(_) | RouteStyle::Rounded(_) => 48,
             _ => 24,
         };
         let capacity = points

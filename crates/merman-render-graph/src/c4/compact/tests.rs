@@ -127,6 +127,7 @@ impl Fixture {
             self.config.as_value(),
             self.title,
             &self.context(work),
+            true,
             visit,
         )
     }
@@ -1047,6 +1048,7 @@ fn shoal_outputs(
         fixture.config.as_value(),
         fixture.title,
         &context,
+        true,
         |scene| {
             let list = DrawList::from_paint_scene("c4", scene, Default::default(), &work)?;
             let svg = write_svg(scene, id(), &work)?;
@@ -1380,6 +1382,7 @@ fn shoal_unsupported_and_malformed_inputs_fail_before_visit() {
                 fixture.config.as_value(),
                 fixture.title,
                 context,
+                true,
                 |_| panic!("unsupported Shoal scene visited"),
             );
             assert!(
@@ -1505,6 +1508,7 @@ fn shoal_unsupported_and_malformed_inputs_fail_before_visit() {
         transparent.config.as_value(),
         None,
         &ctx,
+        true,
         |_| Ok(()),
     )
     .unwrap();
@@ -1528,7 +1532,7 @@ fn work_limits_and_cancellation_during_measurement_precede_visit() {
         .context(&work)
         .with_legacy_boundary_measurer(&measurer);
     assert!(matches!(with_c4_compact_scene::<()>(
-        &fixture.artifact, &fixture.model, fixture.config.as_value(), None, &context, |_| panic!("cancelled scene was visited"),
+        &fixture.artifact, &fixture.model, fixture.config.as_value(), None, &context, true, |_| panic!("cancelled scene was visited"),
     ), Err(Error::Cancelled(error)) if error.phase == OperationPhase::Emit));
     assert!(
         matches!(fixture.project::<()>(&work, |_| panic!("pre-cancelled scene was visited")), Err(Error::Cancelled(error)) if error.phase == OperationPhase::Emit)

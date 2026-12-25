@@ -267,6 +267,7 @@ flowchart LR
   A -->|edge label words| B["delta epsilon"]
 "#;
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn empty_subgraph_bbox_measurement_respects_backend_and_collapsed_group_semantics() {
     let source = r#"---
@@ -392,6 +393,7 @@ end
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn host_and_fallback_callback_traces_survive_flowchart_prepare_and_render() {
     for outcome in [
@@ -484,6 +486,7 @@ fn elk_html_cluster_measurements_follow_writer_order_on_each_render() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn host_trace_survives_self_loop_and_swimlane_family_paths() {
     let cases = [
@@ -576,6 +579,7 @@ A["math $$x$$ label words"] --> B
     assert_eq!(second_trace, first_trace, "complete SVG math-like trace");
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn label_weights_reach_layout_and_writer_measurements() {
     let theme = ThemeCompiler::new()
@@ -675,6 +679,7 @@ fn label_weights_reach_layout_and_writer_measurements() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn node_shaped_subgraph_weights_match_their_measured_label_boxes() {
     use merman_render::environment::TextMeasurementProfile;
@@ -794,6 +799,7 @@ fn node_shaped_subgraph_weights_match_their_measured_label_boxes() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn node_minimum_width_matches_html_and_svg_labels_for_each_layout_backend() {
     let backends = [
@@ -869,6 +875,7 @@ fn node_minimum_width_matches_html_and_svg_labels_for_each_layout_backend() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn overridden_shape_label_transforms_honor_svg_bbox_y_without_shifting_html() {
     struct BboxYOffset(f64);
@@ -943,6 +950,7 @@ fn overridden_shape_label_transforms_honor_svg_bbox_y_without_shifting_html() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn neo_brace_html_labels_are_centered_on_the_measured_box() {
     let source = "---\nconfig:\n  look: neo\n  htmlLabels: true\n---\n\

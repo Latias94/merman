@@ -892,7 +892,7 @@ fn replace_output_directory<R: ArtifactRuntime>(
     let destination = spec.output_directory();
     let artifact_root = spec.artifact_root();
     let had_original = match fs::symlink_metadata(&destination) {
-        Ok(metadata) if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() => true,
+        Ok(metadata) if metadata.file_type().is_dir() && !merman_fs_tx::is_link(&metadata) => true,
         Ok(_) => {
             return Err(artifact_error(format!(
                 "artifact destination is not a regular directory: {}",
@@ -974,7 +974,7 @@ fn prepare_artifact_root(spec: &TypstArtifactSpec) -> Result<PathBuf, XtaskError
     let metadata = fs::symlink_metadata(&artifact_root).map_err(|source| {
         artifact_io_error("inspect Typst artifact root", &artifact_root, source)
     })?;
-    if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+    if !metadata.file_type().is_dir() || merman_fs_tx::is_link(&metadata) {
         return Err(artifact_error(format!(
             "Typst artifact root must be a regular directory: {}",
             artifact_root.display()
@@ -1371,7 +1371,7 @@ fn collect_optional_file(
 ) -> Result<(), XtaskError> {
     let path = workspace_root.join(relative);
     match fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.file_type().is_file() && !metadata.file_type().is_symlink() => {
+        Ok(metadata) if metadata.file_type().is_file() && !merman_fs_tx::is_link(&metadata) => {
             output.push(path);
             Ok(())
         }
@@ -1407,7 +1407,7 @@ fn collect_optional_absolute_directory(
     output: &mut Vec<PathBuf>,
 ) -> Result<(), XtaskError> {
     match fs::symlink_metadata(directory) {
-        Ok(metadata) if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() => {
+        Ok(metadata) if metadata.file_type().is_dir() && !merman_fs_tx::is_link(&metadata) => {
             collect_directory_files(directory, exclude_non_production, output)
         }
         Ok(_) => Err(artifact_error(format!(
@@ -1443,15 +1443,17 @@ fn collect_directory_files(
                 path.display()
             ))
         })?;
-        let file_type = entry
-            .file_type()
+        let is_link = merman_fs_tx::is_dir_entry_link(&entry)
             .map_err(|source| artifact_io_error("inspect artifact input", &path, source))?;
-        if file_type.is_symlink() {
+        if is_link {
             return Err(artifact_error(format!(
                 "artifact input tree must not contain symbolic links: {}",
                 path.display()
             )));
         }
+        let file_type = entry
+            .file_type()
+            .map_err(|source| artifact_io_error("inspect artifact input", &path, source))?;
         if file_type.is_dir() {
             if exclude_non_production && is_non_production_directory(&name) {
                 continue;
@@ -1657,7 +1659,7 @@ fn validate_output_directory(path: &Path) -> Result<(), XtaskError> {
 fn validate_regular_file(path: &Path, kind: &str) -> Result<(), XtaskError> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|source| artifact_io_error(&format!("inspect {kind}"), path, source))?;
-    if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+    if !metadata.file_type().is_file() || merman_fs_tx::is_link(&metadata) {
         return Err(artifact_error(format!(
             "{kind} must be a regular file: {}",
             path.display()
@@ -1669,7 +1671,7 @@ fn validate_regular_file(path: &Path, kind: &str) -> Result<(), XtaskError> {
 fn validate_regular_directory(path: &Path, kind: &str) -> Result<(), XtaskError> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|source| artifact_io_error(&format!("inspect {kind}"), path, source))?;
-    if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+    if !metadata.file_type().is_dir() || merman_fs_tx::is_link(&metadata) {
         return Err(artifact_error(format!(
             "{kind} must be a regular directory: {}",
             path.display()
@@ -1687,10 +1689,13 @@ fn directory_entries(directory: &Path) -> Result<BTreeSet<String>, XtaskError> {
             artifact_io_error("read artifact directory entry", directory, source)
         })?;
         let path = entry.path();
+        let is_link = merman_fs_tx::is_dir_entry_link(&entry).map_err(|source| {
+            artifact_io_error("inspect artifact directory entry", &path, source)
+        })?;
         let file_type = entry.file_type().map_err(|source| {
             artifact_io_error("inspect artifact directory entry", &path, source)
         })?;
-        if !file_type.is_file() || file_type.is_symlink() {
+        if !file_type.is_file() || is_link {
             return Err(artifact_error(format!(
                 "artifact directory contains a non-regular file: {}",
                 path.display()

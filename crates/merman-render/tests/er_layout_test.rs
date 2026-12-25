@@ -454,6 +454,7 @@ fn er_shoal_reserves_the_physical_axis_of_a_nested_direction() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn er_shoal_keeps_rough_crowsfeet_clear_and_ordered_on_assigned_faces() {
@@ -698,6 +699,7 @@ fn er_cyclic_compound_model() -> ErDiagramModel {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_direct_model_parent_admission_preserves_operation_terminals() {
     use merman_render::environment::{
@@ -783,6 +785,7 @@ fn er_direct_model_parent_admission_preserves_operation_terminals() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_numeric_zero_spacing_uses_defaults_but_string_zero_remains_explicit() {
     let source = "erDiagram\nA ||--|| B : ab\nA ||--|| C : ac\n";
@@ -804,6 +807,7 @@ fn er_numeric_zero_spacing_uses_defaults_but_string_zero_remains_explicit() {
     assert_ne!(positions(&string_zero), positions(&defaults));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_layout_produces_positions_and_routes() {
     let path = workspace_root()
@@ -835,6 +839,7 @@ fn er_layout_produces_positions_and_routes() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_layout_emits_markers_and_dashes_from_rel_spec() {
     let path = workspace_root()
@@ -863,6 +868,7 @@ fn er_layout_emits_markers_and_dashes_from_rel_spec() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn er_layout_materializes_compound_subgraphs() {
     let text = concat!(

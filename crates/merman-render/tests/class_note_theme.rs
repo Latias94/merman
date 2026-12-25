@@ -159,6 +159,7 @@ fn assert_note_surface(svg: &str, fill: &str, stroke: &str) {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn classic_note_keeps_authored_inline_html_color() {
     let source = format!(
@@ -176,6 +177,7 @@ fn classic_note_keeps_authored_inline_html_color() {
     }));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn classic_notes_keep_their_paints_and_markup_in_both_label_modes() {
     for html in [false, true] {
@@ -226,6 +228,7 @@ fn shoal_neo_note_uses_the_dotted_connector_style() {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn hand_drawn_class_and_note_have_backings_and_a_single_group_opacity() {
     for layout in [
@@ -280,6 +283,7 @@ fn hand_drawn_class_and_note_have_backings_and_a_single_group_opacity() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn backed_hand_drawn_clear_fills_keep_the_backing_and_emit_no_hatch() {
     let mut config = config(false);
@@ -320,6 +324,7 @@ fn backed_hand_drawn_clear_fills_keep_the_backing_and_emit_no_hatch() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn class_hatches_keep_authored_namespace_and_html_ids() {
     let mut config = config(true);

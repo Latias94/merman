@@ -257,6 +257,7 @@ fn mindmap_only_paints_unregistered_icon_backings_in_mermaid_parity() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn mindmap_mermaid_12_3_neo_default_has_a_square_bottom() {
     // MM-001: defaultMindmapNode.ts selects this topology before browser measurement.
@@ -298,6 +299,7 @@ fn mindmap_mermaid_12_3_neo_default_has_a_square_bottom() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn mindmap_mermaid_12_3_fractional_padding_reaches_circle_geometry() {
     // MM-002: compare each render with its own label diagonal, independent of font metrics.
@@ -349,6 +351,7 @@ fn mindmap_mermaid_12_3_fractional_padding_reaches_circle_geometry() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn mindmap_mermaid_12_3_bare_percent_text_survives_both_label_modes() {
     // MM-003: NODE_ID consumes the complete bare line, including its internal percent pair.
@@ -372,6 +375,7 @@ fn mindmap_mermaid_12_3_bare_percent_text_survives_both_label_modes() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn mindmap_mermaid_12_3_mixed_closer_renders_a_cloud_with_safe_label_content() {
     // MM-004: the generic closing token selects CLOUD for an opening '(' and ending ']'.
@@ -409,6 +413,7 @@ fn mindmap_mermaid_12_3_mixed_closer_renders_a_cloud_with_safe_label_content() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn mindmap_mermaid_12_3_shape_resets_share_flowchart_wrapping_in_layout_and_svg() {
     // MM-006: mindmapRenderer.ts clears rect/rounded/hexagon widths, so labelHelper uses
@@ -482,6 +487,7 @@ fn mindmap_mermaid_12_3_shape_resets_share_flowchart_wrapping_in_layout_and_svg(
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn mindmap_mermaid_12_3_default_node_retains_fractional_wrapping_width() {
     // The saved controls retain fractional visible width in both runtimes; MM-006 must
@@ -532,6 +538,7 @@ fn mindmap_mermaid_12_3_default_node_retains_fractional_wrapping_width() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn mindmap_mermaid_12_3_authored_section_classes_keep_literal_dom_and_source_paint() {
     // mindmapDb.ts appends authored classes verbatim; styles.ts emits only sections -1..10.
@@ -583,6 +590,7 @@ fn mindmap_mermaid_12_3_authored_section_classes_keep_literal_dom_and_source_pai
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn mindmap_mermaid_12_3_generated_branch_and_depth_sections_still_cycle() {
     for color_by in ["branch", "depth"] {
@@ -626,6 +634,7 @@ fn mindmap_mermaid_12_3_generated_branch_and_depth_sections_still_cycle() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn mindmap_mermaid_12_3_icon_state_controls_real_label_backgrounds() {
     for html_labels in [false, true] {

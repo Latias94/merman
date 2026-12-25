@@ -40,6 +40,7 @@ fn prepare(source: &str, session: RenderSession) -> FamilyFixture {
     (parsed, LayoutOptions::headless_svg_defaults(), session)
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn deterministic_sessions_reject_requested_svg_timing_for_supported_entry_shapes() {
     for &source in supported_sources() {

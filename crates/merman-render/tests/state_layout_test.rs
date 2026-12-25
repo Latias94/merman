@@ -78,6 +78,7 @@ fn rect_contains(outer: (f64, f64, f64, f64), inner: (f64, f64, f64, f64), eps: 
         && imax_y <= omax_y + eps
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_state_keeps_choice_departures_distinct_beside_a_return() {

@@ -308,6 +308,7 @@ fn assert_zero_size_label(document: &Document<'_>, rendered: &Rendered, html_lab
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn ordinary_relationship_width_is_shared_by_layout_and_paint_for_both_providers() {
     for &provider in PROVIDERS {
@@ -348,6 +349,7 @@ fn ordinary_relationship_width_is_shared_by_layout_and_paint_for_both_providers(
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn short_labels_and_authored_breaks_keep_their_natural_width() {
     for &provider in PROVIDERS {
@@ -392,6 +394,7 @@ fn short_labels_and_authored_breaks_keep_their_natural_width() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn markdown_auto_wrap_false_preserves_html_nbsp_but_still_wraps_svg() {
     for &provider in PROVIDERS {
@@ -423,6 +426,7 @@ fn markdown_auto_wrap_false_preserves_html_nbsp_but_still_wraps_svg() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn html_long_words_overflow_while_svg_splits_without_losing_content() {
     let source = "abcdefghij".repeat(12);
@@ -447,6 +451,7 @@ fn html_long_words_overflow_while_svg_splits_without_losing_content() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn wrapped_markdown_keeps_styled_word_terminals() {
     for &provider in PROVIDERS {
@@ -504,6 +509,7 @@ fn wrapped_markdown_keeps_styled_word_terminals() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn blank_roles_reserve_svg_padding_while_html_stays_zero_size() {
     for &provider in PROVIDERS {
@@ -544,6 +550,7 @@ fn blank_roles_reserve_svg_padding_while_html_stays_zero_size() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn empty_roles_follow_the_selected_provider_without_visible_text_geometry() {
     for &provider in PROVIDERS {

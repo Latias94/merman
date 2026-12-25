@@ -110,6 +110,7 @@ gradient - satisfies -> drop-shadow
     assert!(!edge.attribute("style").unwrap().contains(";;;"));
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn requirement_shoal_paints_sketch_edges_and_native_arrowheads() {
@@ -196,6 +197,7 @@ fn render_requirement(layout: &str, look: &str) -> String {
         .to_owned()
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_neo_markers_and_divider_use_source_paint_rules() {
     for look in ["neo", "classic"] {

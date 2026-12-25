@@ -33,6 +33,7 @@ fn ishikawa_theme_source(look: &str) -> String {
     )
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn native_theme_v2_ishikawa_separates_head_and_bones_in_both_looks() {
     let theme = ThemeCompiler::new()
@@ -371,6 +372,7 @@ ishikawa-beta
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn ishikawa_hand_drawn_generation_consumes_the_operation_work_budget() {
     let policy = RenderResourcePolicy::unbounded_for_trusted_input()
@@ -426,6 +428,7 @@ fn ishikawa_hand_drawn_generation_consumes_the_operation_work_budget() {
     assert_eq!(details.phase, ResourceLimitPhase::LayoutModel);
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn ishikawa_hand_drawn_renders_rough_primitives_in_mermaid_dom_order() {
     let render = |seed| {
@@ -703,6 +706,7 @@ impl HostTextMeasurer for IshikawaFontProbe {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn ishikawa_final_fonts_size_labels_boxes_spine_and_canvas_in_both_looks() {
     for look in ["classic", "handDrawn"] {
@@ -793,6 +797,7 @@ fn ishikawa_final_fonts_size_labels_boxes_spine_and_canvas_in_both_looks() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn ishikawa_ignored_or_inherited_sizes_do_not_reuse_the_bone_spacing_size() {
     for size in [

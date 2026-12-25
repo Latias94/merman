@@ -261,17 +261,55 @@ fn native_flowchart_title_uses_theme_ink_and_title_typography() {
 #[test]
 #[cfg(feature = "parity-svg")]
 fn native_flowchart_preserves_local_style_and_paints_container_edge_labels() {
+    use merman::svg::SvgOutputProfile;
     use merman::theme::{Appearance, BuiltinPreset, Color, ThemeMode, ThemeSelection};
     use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
 
     let source = "flowchart LR\nsubgraph Outer\nA[Draft] -->|review| B{Approved}\nend\nstyle B fill:#AA1122\nB --> C((Done))";
+    let base_request = SvgRequest::default()
+        .with_background(Color::TRANSPARENT)
+        .with_native_theme(ThemeSelection::preset(BuiltinPreset::Blueprint, None));
+
+    let RenderOutput::Svg(Some(compact)) = Renderer::new()
+        .render(RenderRequest::svg(
+            source,
+            OperationControl::new(),
+            base_request.clone(),
+        ))
+        .unwrap()
+    else {
+        panic!("expected SVG output");
+    };
+    let compact_doc = roxmltree::Document::parse(compact.svg()).unwrap();
+    assert!(
+        compact_doc.descendants().any(|node| {
+            node.has_tag_name("rect")
+                && node
+                    .attribute("fill")
+                    .is_some_and(|fill| fill.eq_ignore_ascii_case("#103B61"))
+        }),
+        "compact SVG should paint container edge label backplate: {}",
+        compact.svg()
+    );
+    assert!(compact.svg().to_ascii_uppercase().contains("#AA1122"));
+    assert!(
+        !compact
+            .svg()
+            .to_ascii_uppercase()
+            .contains("FILL=\"#0E3558\"")
+    );
+    assert_eq!(compact.theme_outcome().mode, ThemeMode::MermanNative);
+    assert_eq!(compact.theme_outcome().appearance, Some(Appearance::Dark));
+    assert_eq!(
+        compact.theme_outcome().preset_id,
+        Some(BuiltinPreset::Blueprint)
+    );
+
     let RenderOutput::Svg(Some(output)) = Renderer::new()
         .render(RenderRequest::svg(
             source,
             OperationControl::new(),
-            SvgRequest::default()
-                .with_background(Color::TRANSPARENT)
-                .with_native_theme(ThemeSelection::preset(BuiltinPreset::Blueprint, None)),
+            base_request.with_output_profile(SvgOutputProfile::MermaidV12Parity),
         ))
         .unwrap()
     else {

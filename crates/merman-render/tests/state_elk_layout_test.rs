@@ -39,6 +39,7 @@ fn render_presentation(parsed: &PresentationDiagram) -> (Value, String) {
     (layout, svg)
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_unregistered_layout_uses_dagre_and_lean_build_has_same_fallback() {
     let source = "stateDiagram-v2\nA --> B: move\nB --> B: wait\n";
@@ -869,17 +870,28 @@ fn state_elk_fork_join_resolves_nearest_enclosing_direction() {
             assert_eq!(node["height"], expected.1, "{source}");
         }
         // The actual fill polygon must use the same dimensions as the ELK node.
-        let polygon = format!(
-            "M{} {} L{} {} L{} {} L{} {}",
-            -expected.0 / 2.0,
-            -expected.1 / 2.0,
-            expected.0 / 2.0,
-            -expected.1 / 2.0,
-            expected.0 / 2.0,
-            expected.1 / 2.0,
-            -expected.0 / 2.0,
-            expected.1 / 2.0
-        );
+        let polygon = if cfg!(feature = "rough-svg") {
+            format!(
+                "M{} {} L{} {} L{} {} L{} {}",
+                -expected.0 / 2.0,
+                -expected.1 / 2.0,
+                expected.0 / 2.0,
+                -expected.1 / 2.0,
+                expected.0 / 2.0,
+                expected.1 / 2.0,
+                -expected.0 / 2.0,
+                expected.1 / 2.0
+            )
+        } else {
+            format!(
+                "M{} {}H{}V{}H{}Z",
+                -expected.0 / 2.0,
+                -expected.1 / 2.0,
+                expected.0 / 2.0,
+                expected.1 / 2.0,
+                -expected.0 / 2.0,
+            )
+        };
         assert!(
             svg.contains(&polygon),
             "fork/join painted orientation: {source}\n{svg}"

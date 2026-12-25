@@ -127,6 +127,7 @@ fn shoal_state_resolves_transition_shaft_and_arrow_against_their_own_surfaces() 
     assert_ne!(markers[0], markers[2]);
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_state_native_open_markers_meet_the_contour_in_both_looks() {
@@ -387,6 +388,7 @@ fn native_state_open_marker_trims_prepared_neo_routes() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_digit_prefixed_classes_are_css_identifiers() {
     let svg = render_state_svg_from_text(
@@ -484,6 +486,7 @@ fn state_native_dagre_resolves_ink_on_authored_composites_and_leaves() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_state_centers_plain_leaf_text_in_classic_and_hand_drawn_looks() {
@@ -518,6 +521,7 @@ fn shoal_state_centers_plain_leaf_text_in_classic_and_hand_drawn_looks() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_hand_drawn_state_keeps_cjk_shapes_rough_and_compact() {
@@ -926,6 +930,7 @@ fn render_state_svg_from_text(text: &str) -> String {
     render_state_svg_from_text_with_engine(classic_engine(), text)
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_composite_token_ids_preserve_groups_and_nested_starts() {
     for html_labels in [false, true] {
@@ -987,6 +992,7 @@ fn state_svg_composite_token_ids_preserve_groups_and_nested_starts() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_plain_alias_discards_later_colon_segments() {
     for html_labels in [false, true] {
@@ -1030,6 +1036,7 @@ fn state_svg_plain_alias_discards_later_colon_segments() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_invalid_later_source_width_preserves_the_emitted_class_winner() {
     let svg = render_state_svg_from_text(
@@ -1118,6 +1125,7 @@ fn try_render_state_svg_with_resource_policy(
     Ok(rendered.svg().to_owned())
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_family_svg_accepts_exact_max_svg_bytes_and_rejects_one_byte_less() {
     let source = "stateDiagram-v2\n[*] --> Ready\nReady --> Done: advance\nDone --> [*]\n";
@@ -1156,6 +1164,7 @@ fn state_family_svg_accepts_exact_max_svg_bytes_and_rejects_one_byte_less() {
     }));
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn native_state_svg_mixed_emphasis_retains_node_and_edge_runs() {
     for (label, expected_rows) in [
@@ -1287,6 +1296,7 @@ fn state_emphasis_environment() -> RenderEnvironment {
     ))
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn native_state_markdown_rows_keep_fixed_stride_with_face_dependent_bboxes() {
     struct FaceBboxMeasurer;
@@ -1434,6 +1444,7 @@ fn native_state_markdown_rows_keep_fixed_stride_with_face_dependent_bboxes() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn native_state_svg_code_spans_use_the_svg_projection_even_when_empty() {
     for label in ["ASCII ``omitted``", "``omitted``"] {
@@ -1461,6 +1472,7 @@ fn native_state_svg_code_spans_use_the_svg_projection_even_when_empty() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn native_state_node_styled_start_anchor_uses_run_ink_union() {
     for (label, expected_rows, ink_left, ink_right) in [
@@ -1540,6 +1552,7 @@ fn native_state_node_styled_start_anchor_uses_run_ink_union() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn native_state_transition_styled_bbox_preserves_symmetric_padding() {
     let (layout, svg) = render_state_layout_and_svg_from_text_in_environment(
@@ -1571,6 +1584,7 @@ fn native_state_transition_styled_bbox_preserves_symmetric_padding() {
     assert_eq!(label_x, -43.0, "{svg}");
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn native_state_transition_asymmetric_bbox_shares_text_background_and_layout_width() {
     #[derive(Default)]
@@ -1712,6 +1726,7 @@ fn native_state_transition_asymmetric_bbox_shares_text_background_and_layout_wid
     assert_eq!(text_x + 20.0, width - 2.0, "{svg}");
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn native_state_transition_auto_wrap_shares_tspans_background_and_layout_bounds() {
     const EDGE_WRAP_WIDTH_PX: f64 = 200.0;
@@ -1943,6 +1958,7 @@ note right of Idle : seeded note"#;
     )
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn state_svg_invalid_default_look_falls_back_to_the_family_neo_default() {
     let source = "stateDiagram-v2\n[*] --> Ready\nReady --> [*]\n";
@@ -1961,6 +1977,7 @@ fn state_svg_invalid_default_look_falls_back_to_the_family_neo_default() {
     assert!(!svg.contains(r#"data-look="default""#));
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_default_min_node_width_reaches_leaf_foreign_object() {
     let svg = render_state_svg_from_text("stateDiagram-v2\nA\n");
@@ -1979,6 +1996,7 @@ fn state_svg_default_min_node_width_reaches_leaf_foreign_object() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_explicit_zero_min_node_width_keeps_natural_leaf_width() {
     let svg = render_state_svg_from_text(
@@ -1999,6 +2017,7 @@ fn state_svg_explicit_zero_min_node_width_keeps_natural_leaf_width() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_cross_composite_default_min_width_reaches_all_leaf_labels() {
     let source =
@@ -2019,6 +2038,7 @@ fn state_svg_cross_composite_default_min_width_reaches_all_leaf_labels() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn state_svg_uses_label_presence_and_source_owned_end_state_paints() {
     for look in ["classic", "neo"] {
@@ -2110,6 +2130,7 @@ fn state_svg_uses_label_presence_and_source_owned_end_state_paints() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_neo_rough_base_attributes_do_not_override_the_theme_stylesheet() {
     for gradient in [false, true] {
@@ -2173,6 +2194,7 @@ note right of Idle : terminal note
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_classic_look_honors_theme_css_options() {
     let engine = classic_engine().with_site_config(
@@ -2253,6 +2275,7 @@ Active --> [*]: done"#,
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_neo_look_emits_neo_marker_and_cluster_theme_resources() {
     let engine = classic_engine().with_site_config(
@@ -2311,6 +2334,7 @@ state Active {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn state_svg_hand_drawn_seed_controls_visible_rough_paths() {
     let seed_7 = render_state_svg_with_hand_drawn_seed(7);
@@ -2337,6 +2361,7 @@ fn state_svg_hand_drawn_seed_controls_visible_rough_paths() {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn state_hand_drawn_terminals_follow_shape_specific_mermaid_fallbacks() {
     let engine = classic_engine().with_site_config(
@@ -2469,6 +2494,7 @@ state Parallel {
     assert_eq!(divider_stroke.attribute("stroke-dasharray"), Some("5"));
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_root_html_labels_override_deprecated_flowchart_label_dom() {
     let root_false = render_state_svg_from_text(
@@ -2501,6 +2527,7 @@ A --> B: owns
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_root_html_labels_false_uses_svg_text_for_cluster_titles() {
     let svg = render_state_svg_from_text(
@@ -2522,6 +2549,7 @@ state Parent {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_composite_paint_uses_large_and_multiline_title_measurements() {
     for layout in ["dagre", "elk"] {
@@ -2649,6 +2677,7 @@ fn state_composite_paint_uses_large_and_multiline_title_measurements() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_root_html_labels_false_uses_svg_text_for_notes() {
     let svg = render_state_svg_from_text(
@@ -2672,6 +2701,7 @@ note right of A : Note text
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_serializes_sanitized_note_images_as_valid_xhtml() {
     let svg = render_state_svg_from_text(
@@ -2697,6 +2727,7 @@ end note
     assert!(image.attribute("onerror").is_none());
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_root_html_labels_false_uses_svg_text_for_rect_with_title() {
     let svg = render_state_svg_from_text(
@@ -2720,6 +2751,7 @@ Display : Running
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn state_svg_root_html_labels_false_uses_svg_text_for_empty_edge_labels() {
     for backend in ["elk", "dagre"] {
@@ -2767,6 +2799,7 @@ fn state_svg_root_html_labels_false_uses_svg_text_for_empty_edge_labels() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_root_html_labels_false_uses_svg_text_for_self_loop_edge_labels() {
     let svg = render_state_svg_from_text(
@@ -2794,6 +2827,7 @@ A --> A: again
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_leaf_self_loop_keeps_dagre_label_anchor_without_an_explicit_path_update() {
     let svg = render_state_svg_from_text(
@@ -2816,6 +2850,7 @@ A --> A: again
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_composite_self_loop_preserves_the_layout_label_offset_after_cluster_clipping() {
     let source = r#"%%{init: {"layout": "dagre"}}%%
@@ -2866,6 +2901,7 @@ Active --> Active: LOG
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_direct_composite_self_loop_keeps_unclipped_dagre_endpoints() {
     let svg = render_state_svg_from_text(
@@ -2892,6 +2928,7 @@ Active --> [*] : stop
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_security_level_controls_unsafe_click_href_rendering() {
     let strict = render_state_svg_from_text(
@@ -2948,6 +2985,7 @@ click S1 href "javascript:alert(1)"
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_normalizes_truthy_whitespace_tooltips_after_dompurify() {
     let svg = render_state_svg_from_text(
@@ -2961,6 +2999,7 @@ click S1 "https://example.test" "   "
     assert!(!svg.contains(r#"title="   ""#), "{svg}");
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_treats_explicit_and_omitted_empty_tooltips_like_mermaid() {
     let svg = render_state_svg_from_text(
@@ -2991,6 +3030,7 @@ click S2 href "https://example.test/two"
     assert!(!omitted_tag.contains(" title="), "{omitted_tag}");
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_strict_repeated_unsafe_clicks_preserve_nested_wrappers() {
     let svg = render_state_svg_from_text(
@@ -3030,6 +3070,7 @@ click S1 "data:text/html,unsafe" "Data"
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_loose_repeated_clicks_preserve_each_href_and_target() {
     let svg = render_state_svg_from_text_with_engine(
@@ -3073,6 +3114,7 @@ click S1 "https://example.test/last" "Last"
     assert_eq!(inner.attribute("target"), Some("_blank"));
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_empty_later_tooltip_does_not_clear_existing_node_title() {
     let svg = render_state_svg_from_text(
@@ -3101,6 +3143,7 @@ click S1 "https://example.test/last" ""
     assert_eq!(node.attribute("title"), Some("First"));
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_honors_theme_options_on_visible_rough_paths() {
     let engine = classic_engine().with_site_config(
@@ -3213,6 +3256,7 @@ note right of Idle : themed note"#,
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_plain_rect_radius_uses_effective_theme_for_both_label_modes() {
     // Pinned roundedRect -> drawRect keeps State's preset radius 10 for numeric
@@ -3263,6 +3307,7 @@ fn state_svg_plain_rect_radius_uses_effective_theme_for_both_label_modes() {
     }
 }
 
+#[cfg(all(feature = "layout-dagre", feature = "rough-svg"))]
 #[test]
 fn state_svg_small_terminal_shadow_uses_effective_theme_and_look() {
     // stateStart/stateEnd choose the small filter using nodeShadow, independently
@@ -3314,6 +3359,7 @@ fn state_svg_small_terminal_shadow_uses_effective_theme_and_look() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_min_width_updates_html_box_without_changing_wrapping() {
     for (min_width, label, wrapping_width, display, white_space, width) in [
@@ -3399,6 +3445,7 @@ fn state_svg_min_width_updates_html_box_without_changing_wrapping() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_svg_preserves_db_accessibility_text() {
     for (title, description, expected_title, expected_description) in [

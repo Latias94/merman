@@ -12,12 +12,15 @@ use merman_render::text::{DeterministicTextMeasurer, TextMeasurer, TextStyle};
 use merman_render::{LayoutOptions, family};
 use serde_json::json;
 
-const LAYOUTS: &[&str] = if cfg!(feature = "layout-elk") {
-    &["dagre", "elk"]
-} else {
-    &["dagre"]
-};
+#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
+const LAYOUTS: &[&str] = &[
+    #[cfg(feature = "layout-dagre")]
+    "dagre",
+    #[cfg(feature = "layout-elk")]
+    "elk",
+];
 
+#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 fn render(
     layout: &str,
     look: &str,
@@ -36,6 +39,11 @@ fn render(
     )
 }
 
+#[cfg(any(
+    feature = "layout-dagre",
+    feature = "layout-elk",
+    feature = "rough-svg"
+))]
 fn render_source(input: &str, config: PresentationConfig) -> (FlowchartLayout, String, TextStyle) {
     let parsed = MermaidEngine::new()
         .with_site_config(
@@ -91,10 +99,16 @@ fn render_source(input: &str, config: PresentationConfig) -> (FlowchartLayout, S
     (layout, svg.svg().to_owned(), text_style)
 }
 
+#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 fn node<'a>(layout: &'a FlowchartLayout, id: &str) -> &'a LayoutNode {
     layout.nodes.iter().find(|node| node.id == id).unwrap()
 }
 
+#[cfg(any(
+    feature = "layout-dagre",
+    feature = "layout-elk",
+    feature = "rough-svg"
+))]
 fn source_node<'a>(document: &'a roxmltree::Document<'_>, id: &str) -> roxmltree::Node<'a, 'a> {
     let mut matches = document.descendants().filter(|group| {
         group.has_tag_name("g")
@@ -128,7 +142,7 @@ fn source_node<'a>(document: &'a roxmltree::Document<'_>, id: &str) -> roxmltree
     node
 }
 
-#[cfg(feature = "layout-elk")]
+#[cfg(all(feature = "layout-elk", feature = "rough-svg"))]
 fn upstream_source_node<'a>(
     document: &'a roxmltree::Document<'_>,
     id: &str,
@@ -150,6 +164,7 @@ fn upstream_source_node<'a>(
     node
 }
 
+#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 fn label_dimensions(document: &roxmltree::Document<'_>, id: &str, style: &TextStyle) -> (f64, f64) {
     let group = source_node(document, id);
     if let Some(label) = group
@@ -188,6 +203,7 @@ fn label_dimensions(document: &roxmltree::Document<'_>, id: &str, style: &TextSt
     )
 }
 
+#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 fn radius(document: &roxmltree::Document<'_>, id: &str, class: Option<&str>) -> f64 {
     source_node(document, id)
         .descendants()
@@ -206,10 +222,12 @@ fn radius(document: &roxmltree::Document<'_>, id: &str, class: Option<&str>) -> 
         .unwrap()
 }
 
+#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 fn assert_close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-6, "{actual} != {expected}");
 }
 
+#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 #[test]
 fn circles_ignore_diagram_minimum_in_layout_and_svg_for_dagre_and_elk() {
     for algorithm in LAYOUTS {
@@ -252,6 +270,7 @@ fn circles_ignore_diagram_minimum_in_layout_and_svg_for_dagre_and_elk() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 fn shape<'a>(document: &'a roxmltree::Document<'_>, id: &str) -> roxmltree::Node<'a, 'a> {
     source_node(document, id)
         .children()
@@ -259,6 +278,7 @@ fn shape<'a>(document: &'a roxmltree::Document<'_>, id: &str) -> roxmltree::Node
         .expect("shape precedes label")
 }
 
+#[cfg(feature = "rough-svg")]
 fn assert_rough_ring(ring: roxmltree::Node<'_, '_>, stroke_width: f64) {
     assert!(ring.has_tag_name("g"));
     let paths: Vec<_> = ring
@@ -284,7 +304,7 @@ fn assert_rough_ring(ring: roxmltree::Node<'_, '_>, stroke_width: f64) {
     );
 }
 
-#[cfg(feature = "layout-elk")]
+#[cfg(all(feature = "layout-elk", feature = "rough-svg"))]
 #[test]
 fn hand_drawn_circle_fixture_preserves_pinned_rough_groups_and_ring_order() {
     // This browser artifact is deliberately family-local: text wrapping, Rough control points,
@@ -352,6 +372,10 @@ fn hand_drawn_circle_fixture_preserves_pinned_rough_groups_and_ring_order() {
     }
 }
 
+#[cfg(all(
+    feature = "rough-svg",
+    any(feature = "layout-dagre", feature = "layout-elk")
+))]
 #[test]
 fn hand_drawn_circles_keep_the_source_construction_dimensions() {
     for algorithm in LAYOUTS {
@@ -372,6 +396,7 @@ fn hand_drawn_circles_keep_the_source_construction_dimensions() {
     }
 }
 
+#[cfg(all(feature = "rough-svg", feature = "layout-dagre"))]
 #[test]
 fn hand_drawn_circle_hachure_enforces_actual_work_boundaries() {
     use merman_model::{OperationControl, OperationLedgerError, OperationPhase};
@@ -516,6 +541,7 @@ fn hand_drawn_circle_hachure_enforces_actual_work_boundaries() {
     }
 }
 
+#[cfg(all(feature = "rough-svg", feature = "layout-dagre"))]
 #[test]
 fn hand_drawn_circles_with_no_stroke_omit_outline_without_changing_fill_seed_order() {
     let config = common::presentation_config(json!({

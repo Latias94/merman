@@ -105,6 +105,24 @@ await webApi.initMerman({
     editorSearchDocumentSymbols(source, query, uri, optionsJson) {
       return [{ name: query, source, uri, optionsJson }];
     },
+    editorCompletions(_source, line, character) {
+      return { isIncomplete: false, items: [{ label: `${line}:${character}` }] };
+    },
+    editorHover() {
+      return null;
+    },
+    editorDefinition() {
+      return null;
+    },
+    editorReferences() {
+      return [];
+    },
+    editorPrepareRename() {
+      return null;
+    },
+    editorRename() {
+      return null;
+    },
   }),
 });
 
@@ -1312,4 +1330,48 @@ test("Web transport API rejects published API-5 presentation-catalog modules", a
   );
   assert.equal(runtime.isMermanInitialized(), false);
   assert.throws(() => runtime.getMerman(), /not initialized/);
+});
+
+test("editor API rejects non-finite, negative, fractional, and out-of-range version and position numbers", () => {
+  const badVersions = [Number.NaN, -1, 0, 0.5, Number.POSITIVE_INFINITY, 2 ** 31, 2 ** 32];
+  const badCoords = [Number.NaN, -1, 0.5, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 2 ** 32];
+  const isInvalidArg = (error) => {
+    assert.ok(error instanceof webApi.MermanBindingError);
+    assert.equal(error.code_name, "MERMAN_INVALID_ARGUMENT");
+    assert.equal(error.code, 1);
+    return true;
+  };
+
+  for (const version of badVersions) {
+    assert.throws(() => webApi.createEditorSession("flowchart TD\nA-->B", version), isInvalidArg);
+  }
+
+  const session = webApi.createEditorSession("flowchart TD\nA-->B", 1);
+  try {
+    for (const version of badVersions) {
+      assert.throws(() => session.update("flowchart TD\nA-->C", version), isInvalidArg);
+    }
+    for (const bad of badCoords) {
+      const positions = [
+        { line: bad, character: 0 },
+        { line: 0, character: bad },
+      ];
+      for (const pos of positions) {
+        assert.throws(() => session.completions(pos), isInvalidArg);
+        assert.throws(() => session.hover(pos), isInvalidArg);
+        assert.throws(() => session.definition(pos), isInvalidArg);
+        assert.throws(() => session.references(pos), isInvalidArg);
+        assert.throws(() => session.prepareRename(pos), isInvalidArg);
+        assert.throws(() => session.rename(pos, "Next"), isInvalidArg);
+        assert.throws(() => webApi.editorCompletions("flowchart TD\nA-->B", pos), isInvalidArg);
+        assert.throws(() => webApi.editorHover("flowchart TD\nA-->B", pos), isInvalidArg);
+        assert.throws(() => webApi.editorDefinition("flowchart TD\nA-->B", pos), isInvalidArg);
+        assert.throws(() => webApi.editorReferences("flowchart TD\nA-->B", pos), isInvalidArg);
+        assert.throws(() => webApi.editorPrepareRename("flowchart TD\nA-->B", pos), isInvalidArg);
+        assert.throws(() => webApi.editorRename("flowchart TD\nA-->B", pos, "Next"), isInvalidArg);
+      }
+    }
+  } finally {
+    session.dispose();
+  }
 });

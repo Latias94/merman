@@ -582,6 +582,7 @@ block-beta
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_block_honors_native_styles_on_routed_edges() {
@@ -811,6 +812,7 @@ fn native_block_uses_filled_point_glyphs_and_keeps_named_decorations() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn native_block_viewport_keeps_rough_and_depth_path_ink() {
     use kurbo::{BezPath, Rect, Shape, Vec2};
@@ -1250,6 +1252,7 @@ fn shoal_block_routes_diagonal_edge_in_zero_padding_grid() {
     assert!(block_crossing_shaft(&document).has_attribute("marker-end"));
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_block_classic_hand_drawn_shaft_stays_in_its_corridor() {
@@ -2604,6 +2607,7 @@ fn block_svg_edge_background_uses_operation_text_bounds() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn block_root_viewbox_contains_rough_stroke_bounds() {
     let svg = render_block_svg_from_text(
@@ -2649,6 +2653,7 @@ fn block_root_viewbox_contains_rough_stroke_bounds() {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn block_stadium_renders_rough_outer_path_and_clips_edge() {
     let svg = render_block_svg_from_text(
@@ -3533,6 +3538,7 @@ fn block_zero_edge_label_class_keeps_its_background() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_block_hand_drawn_dark_composite_adapts_edge_and_cross_marker() {

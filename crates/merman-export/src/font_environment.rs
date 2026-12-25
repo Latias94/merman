@@ -232,17 +232,16 @@ impl FinalTreeFontEvidence {
         #[cfg(not(all(feature = "system-fonts", not(target_family = "wasm"))))]
         let system_faces = BTreeSet::new();
         let mut caller_faces = BTreeSet::new();
-        if let Some(faces) = observer.admitted_faces() {
-            for (&id, source) in faces.iter() {
-                export_checkpoint(control)?;
-                match source {
-                    #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-                    crate::fonts::NativeExportFontSource::System => {
-                        system_faces.insert(id);
-                    }
-                    crate::fonts::NativeExportFontSource::Caller => {
-                        caller_faces.insert(id);
-                    }
+        let faces = observer.admitted_faces()?;
+        for (&id, source) in faces.iter() {
+            export_checkpoint(control)?;
+            match source {
+                #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+                crate::fonts::NativeExportFontSource::System => {
+                    system_faces.insert(id);
+                }
+                crate::fonts::NativeExportFontSource::Caller => {
+                    caller_faces.insert(id);
                 }
             }
         }

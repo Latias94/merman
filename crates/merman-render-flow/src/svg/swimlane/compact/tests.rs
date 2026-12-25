@@ -9,7 +9,7 @@ use merman_model::{
     runtime::RuntimePolicy,
 };
 use merman_render_core::{
-    LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint,
+    Error, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint,
     resources::RenderResourcePolicy, root_svg::RootViewportContext,
     svg_output::timing::RenderTiming, text::DeterministicTextMeasurer,
 };

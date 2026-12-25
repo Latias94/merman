@@ -95,7 +95,8 @@ diagram-venn = ["svg-runtime", "merman-model/diagram-venn", "dep:merman-render-c
 diagram-wardley = ["svg-runtime", "merman-model/diagram-wardley", "dep:merman-render-charts", "merman-render-charts/diagram-wardley"]
 diagram-xychart = ["svg-runtime", "merman-model/diagram-xychart", "dep:merman-render-charts", "merman-render-charts/diagram-xychart"]
 diagram-zenuml = ["svg-runtime", "merman-model/diagram-zenuml", "merman-render-core/resources-zenuml", "dep:merman-render-sequence", "merman-render-sequence/diagram-zenuml"]
-# The published renderer's default surface includes the parity SVG pipeline.
+# Default builds enable the core SVG runtime; enable `parity-svg`, `rough-svg`,
+# `native-compact`, diagram families, and layout backends explicitly as needed.
 default = ["svg-runtime"]
 svg-runtime = [
     "merman-model/compat-json", "merman-model/html-entities",

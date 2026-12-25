@@ -1316,3 +1316,97 @@ mindmap
         "locked LR below 640px must stay wider/flatter than turned unlocked layout: locked=({locked_w}, {locked_h}) unlocked=({unlocked_w}, {unlocked_h})"
     );
 }
+
+#[test]
+fn default_shoal_renders_state_choice_fork_join_declared_after_transition() {
+    let source = "\
+stateDiagram-v2
+[*] --> Triage
+state Triage <<choice>>
+Triage --> Split
+state Split <<fork>>
+Split --> Left
+Split --> Right
+Left --> Merge
+Right --> Merge
+state Merge <<join>>
+Merge --> [*]
+";
+    let explicit_shoal = format!("---\nconfig:\n  layout: shoal\n---\n{source}");
+    let default_renderer = Renderer::new();
+    let default_svg = default_renderer.render_svg(source).unwrap();
+    let explicit_svg = default_renderer.render_svg(&explicit_shoal).unwrap();
+    assert_eq!(
+        default_svg.svg(),
+        explicit_svg.svg(),
+        "default post-parse Shoal projection must match explicit layout: shoal for choice/fork/join"
+    );
+    // In Compact SVG, pseudostates render their diamond/bar geometry with no Triage/Split/Merge text labels.
+    for id in ["Triage", "Split", "Merge"] {
+        assert!(
+            !default_svg.svg().contains(&format!(">{id}<")),
+            "default Shoal must render {id} as a pseudostate, not a labelled rect: {}",
+            default_svg.svg()
+        );
+    }
+
+    // Legacy non-Shoal layouts must retain transition placeholders untouched when Shoal is disabled.
+    #[cfg(feature = "layout-elk")]
+    {
+        let legacy_renderer = Renderer::builder()
+            .with_prefer_shoal_layout(false)
+            .build()
+            .unwrap();
+        let legacy_svg = legacy_renderer.render_svg(source).unwrap();
+        for id in ["Triage", "Split", "Merge"] {
+            assert!(
+                legacy_svg.svg().contains(&format!(">{id}<")),
+                "legacy ELK layout should retain transition placeholder state {id}"
+            );
+        }
+    }
+    #[cfg(feature = "layout-dagre")]
+    {
+        let dagre_source = format!("---\nconfig:\n  layout: dagre\n---\n{source}");
+        let dagre_svg = default_renderer.render_svg(&dagre_source).unwrap();
+        for id in ["Triage", "Split", "Merge"] {
+            assert!(
+                dagre_svg.svg().contains(&format!(">{id}<")),
+                "legacy Dagre layout should retain transition placeholder state {id}"
+            );
+        }
+    }
+
+    // Also verify composite nested states and retained PreparedSource reuse across Shoal vs ELK.
+    let nested = "\
+stateDiagram-v2
+state Root {
+  [*] --> Triage
+  state Triage <<choice>>
+  Triage --> Split
+  state Split <<fork>>
+  Split --> Done
+  Done --> Merge
+  state Merge <<join>>
+  Merge --> [*]
+}
+";
+    let explicit_nested = format!("---\nconfig:\n  layout: shoal\n---\n{nested}");
+    let prepared = default_renderer
+        .prepare_source(PrepareSourceRequest::new(nested, OperationControl::new()))
+        .unwrap()
+        .unwrap();
+    let rendered_from_prepared = default_renderer
+        .render_prepared_svg_data(
+            &prepared,
+            default_renderer.default_svg_request(),
+            OperationControl::new(),
+        )
+        .unwrap();
+    let rendered_explicit_nested = default_renderer.render_svg(&explicit_nested).unwrap();
+    assert_eq!(
+        rendered_from_prepared.as_str(),
+        rendered_explicit_nested.svg(),
+        "retained PreparedSource projected to default Shoal must match explicit layout: shoal"
+    );
+}

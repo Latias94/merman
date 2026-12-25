@@ -1808,15 +1808,18 @@ fn a_captioned_step_between_borders_uses_one_clear_crossbar() {
         clearance: Some(guard(&unblocked)),
         budget: &mut DetourBudget::new(UNMETERED, false),
     };
+    let mut route = Vec::new();
+    let mut body = Vec::new();
+    let mut spline_points = Vec::new();
+    let mut batches = Vec::new();
+    let mut buffers = section::SectionBuffers {
+        route: &mut route,
+        body: &mut body,
+        spline_points: &mut spline_points,
+        batches: &mut batches,
+    };
     painter
-        .draw_section(
-            &points,
-            (None, None),
-            &mut Vec::new(),
-            &mut Vec::new(),
-            &mut Vec::new(),
-            None,
-        )
+        .draw_section(&points, (None, None), &mut buffers, None)
         .unwrap();
     painter.pen.finish().unwrap();
     assert_eq!(svg, "M0,0L0,42L36,42L36,90");
@@ -3061,5 +3064,145 @@ fn arrowed_500_node_stars_bound_paint_work_and_emit_deterministic_paths() {
             LEAVES as usize - 1
         );
         assert_eq!(draw(capped), (paths, units), "{name}");
+    }
+}
+
+#[test]
+fn all_twelve_mermaid_curves_and_rounded_emit_distinct_valid_paths() {
+    let points = [
+        v(100.0, 40.0),
+        RoutePoint {
+            kind: KnotKind::GapBoundary,
+            ..v(100.0, 56.0)
+        },
+        RoutePoint {
+            kind: KnotKind::GapBoundary,
+            ..v(260.0, 144.0)
+        },
+        v(260.0, 160.0),
+    ];
+    let markers = (
+        Marker::default(),
+        Marker {
+            trim: 4.0,
+            depth: 8.0,
+            width: 8.0,
+        },
+    );
+    let curve_names = [
+        "basis",
+        "linear",
+        "rounded",
+        "step",
+        "stepBefore",
+        "stepAfter",
+        "cardinal",
+        "monotoneX",
+        "monotoneY",
+        "bumpX",
+        "bumpY",
+        "catmullRom",
+        "natural",
+    ];
+    let mut seen = std::collections::BTreeMap::<String, &str>::new();
+    let mut scratch = RoutePaintScratch::default();
+    for name in curve_names {
+        assert!(RouteStyle::is_known_interpolate(name), "{name}");
+        let style = RouteStyle::from_interpolate(name, 8.0);
+        let request = RoutePaintRequest {
+            points: &points,
+            sides: (Side::Bottom, Side::Top),
+            style,
+            markers,
+            curve_terminals: CurveTerminals::Smooth,
+            stitches: &[],
+            clearance: None,
+        };
+        scratch.measure_length();
+        scratch.record_segments();
+        let painted = request
+            .paint_svg(&mut scratch, Solved, UNMETERED)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        assert!(
+            painted.bounds.min_x.is_finite()
+                && painted.bounds.max_x.is_finite()
+                && painted.bounds.min_y.is_finite()
+                && painted.bounds.max_y.is_finite(),
+            "{name} bounds must be finite"
+        );
+        assert!(
+            !scratch.segments().is_empty(),
+            "{name} must record path segments"
+        );
+        let mut commands = Vec::new();
+        let cmd_bounds = request
+            .paint_commands(
+                &mut scratch,
+                Solved,
+                &mut commands,
+                |cmd, out| {
+                    out.push(cmd);
+                    Ok::<_, std::convert::Infallible>(())
+                },
+                UNMETERED,
+            )
+            .unwrap_or_else(|error| panic!("{name} commands: {error:?}"));
+        assert_eq!(cmd_bounds, painted.bounds, "{name} command/svg bounds");
+        assert!(commands.len() >= 2, "{name} commands");
+        if matches!(style, RouteStyle::Spline(_)) {
+            assert!(
+                painted.d.contains('C'),
+                "{name} spline should emit cubic segments: {}",
+                painted.d
+            );
+        }
+        if let Some(prev) = seen.insert(painted.d.clone(), name) {
+            panic!(
+                "curve `{name}` collapsed to identical path as `{prev}`: {}",
+                painted.d
+            );
+        }
+    }
+    assert_eq!(seen.len(), curve_names.len());
+}
+
+#[test]
+fn spline_curves_respect_obstacle_clearance_and_recover_in_solved_mode() {
+    let points = [v(0.0, 0.0), v(0.0, 20.0), v(120.0, 80.0), v(120.0, 100.0)];
+    let obstacle = Rect::new(40.0, 30.0, 80.0, 70.0);
+    let clearance = Clearance::new(vec![(obstacle, ObstacleOwner::Node(99))]).unwrap();
+    let guard = clearance.for_edge(0, (Endpoint::Node(1), Endpoint::Node(2)), Vec2::ZERO, 1.0);
+    let mut scratch = RoutePaintScratch::default();
+    for name in [
+        "cardinal",
+        "monotoneX",
+        "monotoneY",
+        "bumpX",
+        "bumpY",
+        "catmullRom",
+        "natural",
+    ] {
+        let request = RoutePaintRequest {
+            points: &points,
+            sides: (Side::Bottom, Side::Top),
+            style: RouteStyle::from_interpolate(name, 8.0),
+            markers: Default::default(),
+            curve_terminals: CurveTerminals::Smooth,
+            stitches: &[],
+            clearance: Some(guard),
+        };
+        let strict = request.paint_svg(&mut scratch, Strict, UNMETERED);
+        assert_eq!(
+            strict.unwrap_err(),
+            RoutePaintError::NoClearDetour,
+            "{name} must detect blocking obstacle in strict mode"
+        );
+        let recovered = request
+            .paint_svg(&mut scratch, Solved, UNMETERED)
+            .unwrap_or_else(|error| panic!("{name} solved recovery failed: {error}"));
+        assert!(
+            recovered.bounds.min_x.is_finite() && recovered.bounds.max_x.is_finite(),
+            "{name} recovered bounds must be finite"
+        );
     }
 }

@@ -310,6 +310,11 @@ fn flowchart_browser_measured_terminals_preserve_upstream_geometry() {
             .unwrap()
             .unwrap()
             .into_presentation();
+        if !cfg!(feature = "rough-svg")
+            && parsed.metadata().effective_config.get_str("look") == Some("handDrawn")
+        {
+            continue;
+        }
         let render_context = parsed
             .render_context()
             .flowchart_render_context()

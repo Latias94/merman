@@ -654,6 +654,7 @@ fn er_swimlane_svg_paints_source_lane_shells_rounded_edges_and_prepared_label_no
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn er_swimlane_title_html_labels_follow_flowchart_and_hand_drawn_lanes_keep_both_shells() {
     for (look, title_html) in [("classic", true), ("handDrawn", false)] {
@@ -716,6 +717,7 @@ fn er_swimlane_title_html_labels_follow_flowchart_and_hand_drawn_lanes_keep_both
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn hand_drawn_er_swimlane_bodies_only_paint_authored_fills() {
     const SOURCE: &str = concat!(

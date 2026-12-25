@@ -443,6 +443,7 @@ class Active darkBox\n";
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_state_authored_surfaces_pick_default_ink_in_both_label_modes() {
@@ -590,6 +591,7 @@ class Active authored\n";
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_state_composite_header_clips_without_reapplying_authored_opacity() {

@@ -241,7 +241,7 @@ impl UsecaseCssBinding {
         use merman_theme_contract::v2::EdgeLabelBackground;
 
         let roles = &theme.roles;
-        if !config.explicit_config_owns_path("flowchart.curve") {
+        if !merman_render_core::config::flowchart_curve_is_explicit(config) {
             self.native_edge_style = Some(theme.form.edge_style);
         }
         self.marker_style = theme.form.marker_style;
@@ -364,5 +364,55 @@ mod tests {
             assert_eq!(binding.look, node_look);
             assert_eq!(binding.edge_look, edge_look);
         }
+    }
+
+    #[test]
+    fn apply_native_preserves_mermaid_13_top_level_curve_overlay() {
+        use merman_model::presentation::{FrozenPresentationConfigParts, PresentationConfig};
+        use merman_model::resources::{InputResourcePolicy, ResourceProfile};
+        use merman_model::{MermaidConfig, OperationControl};
+        use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
+        use std::collections::BTreeSet;
+        use std::sync::Arc;
+
+        let resolved = ThemeCompiler::new()
+            .compile_preset(BuiltinPreset::Blueprint, None)
+            .expect("blueprint preset");
+        let theme = resolved.family("usecase");
+        let make_config = |value: Value, paths: BTreeSet<Arc<str>>| {
+            PresentationConfig::try_from_frozen_parts_controlled(
+                FrozenPresentationConfigParts::new(MermaidConfig::from_value(value))
+                    .with_explicit_config_paths(Arc::new(paths)),
+                &InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput),
+                &OperationControl::new(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+
+        let unowned = make_config(
+            json!({ "flowchart": { "curve": "basis" } }),
+            BTreeSet::new(),
+        );
+        let mut binding_unowned = UsecaseCssBinding::new(&unowned);
+        binding_unowned.apply_native(&unowned, theme, None);
+        assert!(
+            binding_unowned.native_edge_style.is_some(),
+            "unowned curve should accept native theme edge style"
+        );
+
+        let top_level = make_config(
+            json!({
+                "curve": "step",
+                "flowchart": { "curve": "step" },
+            }),
+            BTreeSet::from([Arc::<str>::from("curve")]),
+        );
+        let mut binding_top = UsecaseCssBinding::new(&top_level);
+        binding_top.apply_native(&top_level, theme, None);
+        assert_eq!(
+            binding_top.native_edge_style, None,
+            "Mermaid 13 top-level `curve` must prevent native theme from overriding edge curve"
+        );
     }
 }

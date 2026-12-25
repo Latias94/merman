@@ -1200,7 +1200,7 @@ mod tests {
     fn c4_stress_routes_keep_parallel_tracks_and_unrelated_nodes_clear() {
         // These pairs exercise an internal border bypass, a sketched border bypass,
         // and two densely spaced sketched routes around an unequal boundary.
-        let cases = [
+        let cases: &[(&str, &str, [usize; 2])] = &[
             (
                 "S42",
                 include_str!(concat!(
@@ -1209,6 +1209,7 @@ mod tests {
                 )),
                 [4, 8],
             ),
+            #[cfg(feature = "rough-svg")]
             (
                 "S57",
                 include_str!(concat!(
@@ -1217,6 +1218,7 @@ mod tests {
                 )),
                 [4, 8],
             ),
+            #[cfg(feature = "rough-svg")]
             (
                 "S74",
                 include_str!(concat!(
@@ -1229,7 +1231,7 @@ mod tests {
         let theme = crate::theme::ThemeCompiler::new()
             .compile_preset(crate::theme::BuiltinPreset::Studio, None)
             .unwrap();
-        for (case, source, [first, second]) in cases {
+        for &(case, source, [first, second]) in cases {
             let parsed = MermaidEngine::new()
                 .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
                 .unwrap()
@@ -1330,7 +1332,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "parity-svg")]
+    #[cfg(all(feature = "parity-svg", feature = "rough-svg"))]
     fn c4_classic_hand_drawn_and_native_sketch_keep_shafts_in_their_corridors() {
         let source = r#"---
 config:

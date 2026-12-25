@@ -234,6 +234,7 @@ fn shoal_authored_edge_hues_and_markers_survive_contrast_adjustment() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "diagram-flowchart")]
 #[test]
 fn shoal_hand_drawn_edges_adapt_over_dark_cluster_and_hatches_have_a_backing() {

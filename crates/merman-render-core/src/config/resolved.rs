@@ -510,7 +510,10 @@ impl ResolvedRootConfig {
             .and_then(Value::as_str)
             .filter(|css| !css.is_empty());
         let has_theme_css = theme_css_raw.is_some();
-        let has_non_blank_theme_css = theme_css_raw.is_some_and(|css| !css.trim().is_empty());
+        let has_non_blank_theme_css = theme_css_raw.is_some_and(|css| {
+            let trimmed = css.trim();
+            !trimmed.is_empty() && trimmed != super::UNBALANCED_CSS_SENTINEL
+        });
         let theme_background = value_at(cfg, &["themeVariables", "background"])
             .and_then(Value::as_str)
             .map(Box::<str>::from);
@@ -928,6 +931,77 @@ mod tests {
         let blank_css = ResolvedRootConfig::from_config(&json!({"themeCSS": "   \n\t "}));
         assert!(blank_css.has_theme_css());
         assert!(!blank_css.has_non_blank_theme_css());
+
+        let sentinel_css = ResolvedRootConfig::from_config(&json!({
+            "themeCSS": crate::config::UNBALANCED_CSS_SENTINEL
+        }));
+        assert!(sentinel_css.has_theme_css());
+        assert!(!sentinel_css.has_non_blank_theme_css());
+    }
+
+    #[cfg(all(feature = "resources", feature = "svg-profile"))]
+    #[test]
+    fn admit_compact_theme_css_charges_work_and_enforces_uniform_sentinel_contract() {
+        use crate::Error;
+        use crate::config::{UNBALANCED_CSS_SENTINEL, admit_compact_theme_css};
+        use crate::resources::{OperationWorkMeter, RenderResourcePolicy, ResourceLimitId};
+        use crate::svg_output::SvgOutputProfile;
+
+        let blank_meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+        let big_blank = " ".repeat(4096);
+        admit_compact_theme_css(
+            &json!({ "themeCSS": big_blank }),
+            false,
+            &blank_meter,
+            "authored-css",
+        )
+        .expect("blank themeCSS must be admitted");
+        assert_eq!(blank_meter.used(), 1 + 4096usize.div_ceil(32));
+
+        let sentinel_meter = OperationWorkMeter::new(RenderResourcePolicy::default());
+        admit_compact_theme_css(
+            &json!({ "themeCSS": format!("  {UNBALANCED_CSS_SENTINEL}  ") }),
+            false,
+            &sentinel_meter,
+            "authored-css",
+        )
+        .expect("unbalanced CSS sentinel must be admitted uniformly");
+        assert!(sentinel_meter.used() > 0);
+
+        let untrusted = admit_compact_theme_css(
+            &json!({ "themeCSS": ".node { fill: red; }" }),
+            false,
+            &OperationWorkMeter::new(RenderResourcePolicy::default()),
+            "authored-css",
+        );
+        assert!(matches!(untrusted, Err(Error::UntrustedThemeCss)));
+
+        let trusted = admit_compact_theme_css(
+            &json!({ "themeCSS": ".node { fill: red; }" }),
+            true,
+            &OperationWorkMeter::new(RenderResourcePolicy::default()),
+            "family-authored-css",
+        );
+        assert!(matches!(
+            trusted,
+            Err(Error::UnsupportedSvgOutputProfile {
+                profile: SvgOutputProfile::NativeCompact,
+                reason: "family-authored-css",
+            })
+        ));
+
+        let tight = OperationWorkMeter::new(
+            RenderResourcePolicy::default()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 4)
+                .unwrap(),
+        );
+        let limited = admit_compact_theme_css(
+            &json!({ "themeCSS": " ".repeat(1024) }),
+            false,
+            &tight,
+            "authored-css",
+        );
+        assert!(matches!(limited, Err(Error::ResourceLimitExceeded(_))));
     }
 
     #[test]

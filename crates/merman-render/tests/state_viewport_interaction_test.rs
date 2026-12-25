@@ -60,6 +60,7 @@ fn state_node<'a, 'input>(document: &'a Document<'input>, state_id: &str) -> Nod
         .unwrap_or_else(|| panic!("missing State node {state_id}"))
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_viewport_policy_preserves_graph_for_html_svg_and_both_providers() {
     let body = "stateDiagram-v2\naccTitle: State access\naccDescr: State metadata\nA --> B: next\n";
@@ -135,6 +136,7 @@ fn state_viewport_policy_preserves_graph_for_html_svg_and_both_providers() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn native_state_viewport_uses_emitted_shadow_and_clears_it_with_the_title() {
     use kurbo::{BezPath, Shape, Vec2};
@@ -196,6 +198,7 @@ fn native_state_viewport_uses_emitted_shadow_and_clears_it_with_the_title() {
     }
 }
 
+#[cfg(all(feature = "layout-dagre", feature = "rough-svg"))]
 #[test]
 fn state_leaf_clicks_wrap_each_shape_once_without_changing_the_graph() {
     let body = concat!(
@@ -272,6 +275,7 @@ fn state_leaf_clicks_wrap_each_shape_once_without_changing_the_graph() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn state_special_leaf_links_preserve_security_escaping_and_declaration_order() {
     let targets = ["Gate", "Split", "Merge", "Plain"];

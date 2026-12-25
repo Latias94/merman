@@ -38,6 +38,7 @@ fn text(node: roxmltree::Node<'_, '_>) -> String {
         .collect()
 }
 
+#[cfg(feature = "layout-dagre")]
 #[cfg(feature = "diagram-class")]
 #[test]
 fn class_note_html_terminal_is_xml_and_preserves_entity_depth_and_breaks() {
@@ -104,6 +105,7 @@ fn mindmap_html_terminal_restores_entities_before_serialization() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[cfg(feature = "diagram-flowchart")]
 #[test]
 fn flowchart_plain_svg_terminal_literal_break_has_one_row_height() {
@@ -134,6 +136,7 @@ fn flowchart_plain_svg_terminal_literal_break_has_one_row_height() {
     assert!(heights[2] > heights[1]);
 }
 
+#[cfg(feature = "layout-dagre")]
 #[cfg(feature = "diagram-flowchart")]
 #[test]
 fn flowchart_svg_terminal_literal_break_has_one_row_and_one_row_height() {
@@ -186,6 +189,7 @@ fn check_literal_rows(family: &str, body: &str) {
     assert!((heights[1] - padding - 19.0).abs() < 1e-9);
 }
 
+#[cfg(feature = "layout-dagre")]
 #[cfg(feature = "diagram-class")]
 #[test]
 fn class_svg_note_terminal_unions_styled_ink_at_retained_row_baselines() {

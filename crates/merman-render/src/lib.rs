@@ -1623,21 +1623,35 @@ id1(Start)-->id2(Stop)
                     .begin_session()
                     .unwrap();
                 let result = crate::family::prepare(&parsed, &LayoutOptions::default(), session);
-                if layout == "cose-bilkent" && cfg!(feature = "layout-cytoscape") {
-                    assert!(
-                        matches!(result, Err(Error::InvalidModel { message }) if message.contains("Root node is required")),
-                        "{body}"
-                    );
+                if layout == "cose-bilkent" {
+                    if cfg!(feature = "layout-cytoscape") {
+                        assert!(
+                            matches!(result, Err(Error::InvalidModel { message }) if message.contains("Root node is required")),
+                            "{body}"
+                        );
+                    } else {
+                        assert!(
+                            matches!(
+                                result,
+                                Err(Error::MissingCapability {
+                                    capability: RenderCapability::LayoutCytoscape,
+                                    ..
+                                })
+                            ),
+                            "{body}: {layout}"
+                        );
+                    }
                 } else if cfg!(feature = "layout-dagre") {
                     result.unwrap_or_else(|error| panic!("{body}: {layout}: {error}"));
                 } else {
-                    let expected = if layout == "cose-bilkent" {
-                        RenderCapability::LayoutCytoscape
-                    } else {
-                        RenderCapability::LayoutDagre
-                    };
                     assert!(
-                        matches!(result, Err(Error::MissingCapability { capability, .. }) if capability == expected),
+                        matches!(
+                            result,
+                            Err(Error::MissingCapability {
+                                capability: RenderCapability::LayoutDagre,
+                                ..
+                            })
+                        ),
                         "{body}: {layout}"
                     );
                 }

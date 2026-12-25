@@ -606,7 +606,7 @@ block
 }
 
 #[test]
-#[cfg(feature = "parity-svg")]
+#[cfg(all(feature = "parity-svg", feature = "rough-svg"))]
 fn enabled_block_grid_keeps_sketch_fanout_clear_of_peer_labels() {
     let source = r#"---
 config:

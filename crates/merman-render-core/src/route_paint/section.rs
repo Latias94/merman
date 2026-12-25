@@ -1,6 +1,7 @@
 use super::clearance::{self, BATCH_LEGS, EdgeClearance, MAX_CANDIDATE_BOXES, MAX_SECTION_BOXES};
 use super::operation::DetourBudget;
 use super::pen::{Pen, RouteOutput, circular_arc, svg_cubic, svg_point, svg_quarter};
+use super::spline::{SplineSegment, emit_spline};
 #[cfg(feature = "layout-shoal")]
 use super::step::centered_crossbar;
 use super::step::{
@@ -10,7 +11,7 @@ use super::step::{
 };
 use super::{
     CurveTerminals, RouteCommandError, RoutePaintError, RoutePaintMode, RoutePaintRequest,
-    RoutePaintScratch, RoutePaintWork, RouteStyle,
+    RoutePaintScratch, RoutePaintWork, RouteStyle, SplineCurve,
 };
 use crate::Bounds;
 use crate::route_types::{KnotKind, RoutePoint};
@@ -173,8 +174,13 @@ impl<'a> RoutePaintRequest<'a> {
             clearance,
             budget,
         };
-        let (knots, body) = (&mut scratch.knots, &mut scratch.body);
-        if let Some(batch) = scratch.candidates.first_mut() {
+        let mut buffers = SectionBuffers {
+            route: &mut scratch.knots,
+            body: &mut scratch.body,
+            spline_points: &mut scratch.spline_points,
+            batches: &mut scratch.candidates,
+        };
+        if let Some(batch) = buffers.batches.first_mut() {
             batch.regions.count = 0;
         }
         let mut begin = 0;
@@ -191,9 +197,7 @@ impl<'a> RoutePaintRequest<'a> {
                     (begin == 0).then_some(&start),
                     (finish == last).then_some(&end),
                 ),
-                knots,
-                body,
-                &mut scratch.candidates,
+                &mut buffers,
                 (style == RouteStyle::Curved && finish < last).then(|| FollowingSections {
                     points,
                     stitches: &stitches[index + 1..],
@@ -339,6 +343,13 @@ fn line_bounds(from: Point, to: Point) -> Rect {
     Rect::from_points(svg_point(from), svg_point(to))
 }
 
+pub(super) struct SectionBuffers<'a> {
+    pub(super) route: &'a mut Vec<RoutePoint>,
+    pub(super) body: &'a mut Vec<RoutePoint>,
+    pub(super) spline_points: &'a mut Vec<Point>,
+    pub(super) batches: &'a mut Vec<SectionCandidates>,
+}
+
 pub(super) struct SectionPainter<'output, 'scratch, 'work, E> {
     pub(super) pen: Pen<'output, 'work, E>,
     pub(super) style: RouteStyle,
@@ -351,11 +362,15 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         &mut self,
         points: &[RoutePoint],
         terminals: Terminals<'_>,
-        route: &mut Vec<RoutePoint>,
-        body: &mut Vec<RoutePoint>,
-        batches: &mut Vec<SectionCandidates>,
+        buffers: &mut SectionBuffers<'_>,
         following: Option<FollowingSections<'_>>,
     ) -> Result<(), RouteCommandError<E>> {
+        let SectionBuffers {
+            route,
+            body,
+            spline_points,
+            batches,
+        } = buffers;
         let work = self.budget.work;
         let style = self.style;
         let clearance = self.clearance;
@@ -457,6 +472,9 @@ impl<E> SectionPainter<'_, '_, '_, E> {
             std::mem::swap(route, body);
         }
         let end = terminals.1.map(Terminal::shaft_end);
+        if let RouteStyle::Spline(spline) = style {
+            return self.draw_spline(spline, body, end, spline_points);
+        }
         if let Some(guard) = clearance
             && (style.stepped() || style == RouteStyle::Linear)
         {
@@ -479,6 +497,74 @@ impl<E> SectionPainter<'_, '_, '_, E> {
             self.pen.line(end)?;
         }
         Ok(())
+    }
+
+    fn draw_spline(
+        &mut self,
+        spline: SplineCurve,
+        body: &[RoutePoint],
+        end: Option<Point>,
+        spline_points: &mut Vec<Point>,
+    ) -> Result<(), RouteCommandError<E>> {
+        let work = self.budget.work;
+        spline_points.clear();
+        let needed = body.len().saturating_add(2);
+        RoutePaintWork::try_reserve_route(spline_points, needed)?;
+        let push_distinct = |out: &mut Vec<Point>, point: Point| {
+            if out
+                .last()
+                .is_none_or(|&prev| (point - prev).hypot() > ALIGN_EPS)
+            {
+                out.push(point);
+            }
+        };
+        push_distinct(spline_points, self.pen.at);
+        for &knot in body {
+            push_distinct(spline_points, position(knot));
+        }
+        if let Some(end) = end {
+            push_distinct(spline_points, end);
+        }
+        self.pen.start_path(spline_points.len(), self.style)?;
+        if spline_points.len() < 2 {
+            if let Some(end) = end {
+                self.fixed_line(end)?;
+            }
+            return Ok(());
+        }
+        let clearance = self.clearance;
+        emit_spline(spline, spline_points, work, |segment| match segment {
+            SplineSegment::Line(to) => {
+                if !to.is_finite() {
+                    return Err(RoutePaintError::InvalidGeometry.into());
+                }
+                if let Some(guard) = clearance
+                    && guard.blocks_line(self.pen.at, to)?
+                {
+                    return Err(RoutePaintError::NoClearDetour.into());
+                }
+                self.pen.line(to)
+            }
+            SplineSegment::Cubic { c1, c2, end } => {
+                if !c1.is_finite() || !c2.is_finite() || !end.is_finite() {
+                    return Err(RoutePaintError::InvalidGeometry.into());
+                }
+                if is_collinear_axis_cubic(self.pen.at, c1, c2, end) {
+                    if let Some(guard) = clearance
+                        && guard.blocks_line(self.pen.at, end)?
+                    {
+                        return Err(RoutePaintError::NoClearDetour.into());
+                    }
+                    return self.pen.line(end);
+                }
+                if let Some(guard) = clearance
+                    && guard.blocks_cubic(CubicBez::new(self.pen.at, c1, c2, end))?
+                {
+                    return Err(RoutePaintError::NoClearDetour.into());
+                }
+                self.pen.cubic(c1, c2, end)
+            }
+        })
     }
 
     fn blocked_line(&self, to: Point) -> Result<bool, RoutePaintError> {
@@ -936,4 +1022,23 @@ fn smoothing_scale(
     } else {
         Ok(Some(1.0))
     }
+}
+
+fn is_collinear_axis_cubic(start: Point, c1: Point, c2: Point, end: Point) -> bool {
+    let within = |value: f64, a: f64, b: f64| {
+        let lo = a.min(b) - ALIGN_EPS;
+        let hi = a.max(b) + ALIGN_EPS;
+        value >= lo && value <= hi
+    };
+    let vertical = (c1.x - start.x).abs() <= ALIGN_EPS
+        && (c2.x - start.x).abs() <= ALIGN_EPS
+        && (end.x - start.x).abs() <= ALIGN_EPS
+        && within(c1.y, start.y, end.y)
+        && within(c2.y, start.y, end.y);
+    let horizontal = (c1.y - start.y).abs() <= ALIGN_EPS
+        && (c2.y - start.y).abs() <= ALIGN_EPS
+        && (end.y - start.y).abs() <= ALIGN_EPS
+        && within(c1.x, start.x, end.x)
+        && within(c2.x, start.x, end.x);
+    vertical || horizontal
 }

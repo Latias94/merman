@@ -2296,9 +2296,16 @@ fn compact_flowchart_shoal_keeps_output_limits_and_rejects_unsupported_curves() 
         assert_eq!(error.id, id);
     }
 
-    let step = SHOAL_CONFIG.replace("curve: linear", "curve: step");
+    for curve in ["step", "stepBefore", "stepAfter"] {
+        let stepped = SHOAL_CONFIG.replace("curve: linear", &format!("curve: {curve}"));
+        let svg = render_with_config(&stepped, body, compact_request())
+            .unwrap_or_else(|error| panic!("Shoal Compact must admit curve={curve}: {error}"));
+        assert!(svg.contains("<path "), "expected path for {curve}");
+    }
+
+    let unknown = SHOAL_CONFIG.replace("curve: linear", "curve: notARealCurve");
     assert_compact_unsupported(
-        render_with_config(&step, body, compact_request()),
+        render_with_config(&unknown, body, compact_request()),
         "flowchart-requires-classic-shoal-svg-labels-and-supported-curve",
     );
 }
@@ -2346,4 +2353,180 @@ config:
         .expect("dark theme compact edge label plate");
     assert!(dark_plate.has_tag_name("rect"));
     assert_eq!(dark_plate.attribute("fill-opacity"), None);
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn issue_604_all_twelve_mermaid_curves_are_distinct_under_default_shoal_and_compact() {
+    use std::collections::BTreeMap;
+
+    const MERMAID_CURVES: &[&str] = &[
+        "basis",
+        "linear",
+        "step",
+        "stepBefore",
+        "stepAfter",
+        "cardinal",
+        "monotoneX",
+        "monotoneY",
+        "bumpX",
+        "bumpY",
+        "catmullRom",
+        "natural",
+    ];
+    let renderer = Renderer::new();
+    let extract_edge_paths = |svg: &str| -> Vec<String> {
+        let doc = roxmltree::Document::parse(svg).expect("valid SVG");
+        doc.descendants()
+            .filter(|node| {
+                node.has_tag_name("path")
+                    && node
+                        .parent_element()
+                        .is_some_and(|parent| parent.attribute("data-scene-role") == Some("edge"))
+            })
+            .filter_map(|node| node.attribute("d").map(str::to_owned))
+            .collect()
+    };
+
+    const DIAMOND: &str =
+        "flowchart TD\nA[Start] --> B[Left]\nA --> C[Right]\nB --> D[Done]\nC --> D";
+
+    // 1. `flowchart.curve` and 2. Mermaid 13 top-level `curve` under default Auto Shoal.
+    for channel in ["flowchart.curve", "top-level curve"] {
+        let mut seen = BTreeMap::<Vec<String>, &str>::new();
+        for &curve in MERMAID_CURVES {
+            let source = if channel == "flowchart.curve" {
+                format!("---\nconfig:\n  flowchart:\n    curve: {curve}\n---\n{DIAMOND}")
+            } else {
+                format!("---\nconfig:\n  curve: {curve}\n---\n{DIAMOND}")
+            };
+            let output = renderer
+                .render_svg(&source)
+                .unwrap_or_else(|error| panic!("{channel}={curve}: {error}"));
+            assert_eq!(
+                output.output_profile(),
+                SvgOutputProfile::NativeCompact,
+                "{channel}={curve} should stay on NativeCompact in Auto mode"
+            );
+            let paths = extract_edge_paths(output.svg());
+            assert_eq!(paths.len(), 4, "{channel}={curve} edge count");
+            if let Some(prev) = seen.insert(paths.clone(), curve) {
+                panic!(
+                    "{channel}: `{curve}` collapsed to identical edge paths as `{prev}`: {paths:?}"
+                );
+            }
+        }
+        assert_eq!(seen.len(), MERMAID_CURVES.len(), "{channel}");
+    }
+
+    // 3. `linkStyle default interpolate <curve>` and per-edge `linkStyle 0 interpolate <curve>`.
+    for (channel, build) in [
+        (
+            "linkStyle default interpolate",
+            (|curve: &str| format!("{DIAMOND}\nlinkStyle default interpolate {curve}"))
+                as fn(&str) -> String,
+        ),
+        (
+            "linkStyle 0 interpolate",
+            (|curve: &str| format!("{DIAMOND}\nlinkStyle 0 interpolate {curve}"))
+                as fn(&str) -> String,
+        ),
+    ] {
+        let mut seen = BTreeMap::<Vec<String>, &str>::new();
+        for &curve in MERMAID_CURVES {
+            let source = build(curve);
+            let output = renderer
+                .render_svg(&source)
+                .unwrap_or_else(|error| panic!("{channel}={curve}: {error}"));
+            assert_eq!(
+                output.output_profile(),
+                SvgOutputProfile::NativeCompact,
+                "{channel}={curve} should stay on NativeCompact"
+            );
+            let paths = extract_edge_paths(output.svg());
+            assert_eq!(paths.len(), 4, "{channel}={curve} must emit 4 edge paths");
+            if let Some(prev) = seen.insert(paths.clone(), curve) {
+                panic!(
+                    "{channel}: `{curve}` collapsed to identical edge paths as `{prev}`: {paths:?}"
+                );
+            }
+        }
+        assert_eq!(seen.len(), MERMAID_CURVES.len(), "{channel}");
+    }
+
+    // 4. Per-edge `e1@{ curve: <curve> }` (user-defined edge ID routes through Parity SVG).
+    #[cfg(feature = "parity-svg")]
+    {
+        let mut seen = BTreeMap::<String, &str>::new();
+        for &curve in MERMAID_CURVES {
+            let source = format!(
+                "flowchart TD\nA[Start] e1@--> B[Left]\nA --> C[Right]\nB --> D[Done]\nC --> D\ne1@{{ curve: {curve} }}"
+            );
+            let output = renderer
+                .render_svg(&source)
+                .unwrap_or_else(|error| panic!("edge attribute curve={curve}: {error}"));
+            let doc = roxmltree::Document::parse(output.svg()).expect("valid SVG");
+            let edge_d = doc
+                .descendants()
+                .find(|node| node.has_tag_name("path") && node.attribute("data-id") == Some("e1"))
+                .and_then(|node| node.attribute("d"))
+                .unwrap_or_else(|| panic!("missing e1 path for {curve}"))
+                .to_owned();
+            if let Some(prev) = seen.insert(edge_d.clone(), curve) {
+                panic!(
+                    "edge attribute curve: `{curve}` collapsed to identical e1 path as `{prev}`: {edge_d}"
+                );
+            }
+        }
+        assert_eq!(seen.len(), MERMAID_CURVES.len());
+    }
+
+    // Explicit NativeCompact and Auto for `step`, `stepBefore`, `stepAfter`.
+    let compact_renderer = Renderer::fast();
+    let mut step_paths = BTreeMap::new();
+    for curve in ["step", "stepBefore", "stepAfter"] {
+        let source = format!("---\nconfig:\n  flowchart:\n    curve: {curve}\n---\n{DIAMOND}");
+        let auto_out = renderer.render_svg(&source).unwrap();
+        let compact_out = compact_renderer.render_svg(&source).unwrap();
+        assert_eq!(auto_out.output_profile(), SvgOutputProfile::NativeCompact);
+        assert_eq!(
+            compact_out.output_profile(),
+            SvgOutputProfile::NativeCompact
+        );
+        assert_eq!(auto_out.svg(), compact_out.svg(), "{curve} Auto == Compact");
+        let paths = extract_edge_paths(compact_out.svg());
+        assert!(
+            paths.iter().all(|d| !d.contains('C')),
+            "{curve} must emit crisp orthogonal segments without cubics: {paths:?}"
+        );
+        if let Some(prev) = step_paths.insert(paths, curve) {
+            panic!("step curve `{curve}` collapsed to `{prev}`");
+        }
+    }
+    assert_eq!(step_paths.len(), 3);
+}
+
+#[cfg(all(feature = "layout-shoal", feature = "diagram-usecase"))]
+#[test]
+fn issue_604_usecase_native_theme_respects_mermaid_13_top_level_curve() {
+    let themed_renderer = Renderer::builder()
+        .with_theme_preset(BuiltinPreset::Monograph, None)
+        .build()
+        .unwrap();
+    let base = "usecase-beta\nactor User\nA[Browse Catalog]\nB[Checkout]\nUser --> A\nUser --> B";
+    let with_linear = format!("---\nconfig:\n  curve: linear\n---\n{base}");
+    let with_basis = format!("---\nconfig:\n  curve: basis\n---\n{base}");
+    let default_svg = themed_renderer.render_svg(base).unwrap();
+    let linear_svg = themed_renderer.render_svg(&with_linear).unwrap();
+    let basis_svg = themed_renderer.render_svg(&with_basis).unwrap();
+    assert_ne!(
+        linear_svg.svg(),
+        basis_svg.svg(),
+        "Mermaid 13 top-level `curve` must change Usecase edge routing under a native theme"
+    );
+    assert_ne!(
+        default_svg.svg(),
+        basis_svg.svg(),
+        "top-level `curve: basis` must not be clobbered by Monograph Usecase orthogonal edge style"
+    );
 }

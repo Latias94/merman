@@ -62,15 +62,12 @@ pub fn with_native_compact_scene<T>(
         crate::require_rough_svg("er", true)?;
         return Err(unsupported("er-hand-drawn"));
     }
-    if merman_render_core::config::ResolvedRootConfig::from_presentation(request.config)
-        .has_non_blank_theme_css()
-    {
-        return Err(if request.trusted_theme_css {
-            unsupported("er-authored-css")
-        } else {
-            Error::UntrustedThemeCss
-        });
-    }
+    merman_render_core::config::admit_compact_theme_css(
+        request.config,
+        request.trusted_theme_css,
+        meter,
+        "er-authored-css",
+    )?;
     if binding.gradient.is_some()
         || request.native_theme.is_some_and(|theme| {
             matches!(theme.roles.canvas, Paint::LinearGradient(_))

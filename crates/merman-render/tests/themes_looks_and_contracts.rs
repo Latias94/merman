@@ -45,6 +45,7 @@ mod parser_parity_render_test;
 #[path = "retired_svg_metadata_test.rs"]
 mod retired_svg_metadata_test;
 
+#[cfg(feature = "layout-dagre")]
 #[path = "rough_rect_theme_color_test.rs"]
 mod rough_rect_theme_color_test;
 

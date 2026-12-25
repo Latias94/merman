@@ -195,15 +195,18 @@ fn collect_runtime_source_snapshot(
             continue;
         }
         let relative_path = portable_relative_path(relative)?;
-        let file_type = entry.file_type().map_err(|source| {
+        let is_link = merman_fs_tx::is_dir_entry_link(&entry).map_err(|source| {
             package_transaction_io("inspect package source entry", &path, source)
         })?;
-        if file_type.is_symlink() {
+        if is_link {
             return Err(package_transaction_error(format!(
                 "Typst package source must not contain symbolic links: {}",
                 path.display()
             )));
         }
+        let file_type = entry.file_type().map_err(|source| {
+            package_transaction_io("inspect package source entry", &path, source)
+        })?;
         if file_type.is_dir() {
             collect_runtime_source_snapshot(package_source, &path, reserved, output)?;
         } else if file_type.is_file() {
@@ -988,15 +991,18 @@ fn collect_staged_package_shape(
                 path.display()
             ))
         })?)?;
-        let file_type = entry.file_type().map_err(|error| {
+        let is_link = merman_fs_tx::is_dir_entry_link(&entry).map_err(|error| {
             package_transaction_io("inspect staged package entry", &path, error)
         })?;
-        if file_type.is_symlink() {
+        if is_link {
             return Err(package_transaction_error(format!(
                 "staged package must not contain symbolic links: {}",
                 path.display()
             )));
         }
+        let file_type = entry.file_type().map_err(|error| {
+            package_transaction_io("inspect staged package entry", &path, error)
+        })?;
         if file_type.is_dir() {
             directories.insert(relative);
             collect_staged_package_shape(root, &path, files, directories)?;
@@ -1151,7 +1157,7 @@ where
         ))
     })?;
     let had_original = match fs::symlink_metadata(package_dir) {
-        Ok(metadata) if metadata.file_type().is_dir() && !metadata.file_type().is_symlink() => true,
+        Ok(metadata) if metadata.file_type().is_dir() && !merman_fs_tx::is_link(&metadata) => true,
         Ok(_) => {
             return Err(package_transaction_error(format!(
                 "package destination is not a regular directory: {}",
@@ -1225,7 +1231,7 @@ where
 fn validate_package_directory(path: &Path, kind: &str) -> Result<(), XtaskError> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|source| package_transaction_io(&format!("inspect {kind}"), path, source))?;
-    if !metadata.file_type().is_dir() || metadata.file_type().is_symlink() {
+    if !metadata.file_type().is_dir() || merman_fs_tx::is_link(&metadata) {
         return Err(package_transaction_error(format!(
             "{kind} must be a regular directory: {}",
             path.display()
@@ -1237,7 +1243,7 @@ fn validate_package_directory(path: &Path, kind: &str) -> Result<(), XtaskError>
 fn validate_package_file(path: &Path, kind: &str) -> Result<(), XtaskError> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|source| package_transaction_io(&format!("inspect {kind}"), path, source))?;
-    if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+    if !metadata.file_type().is_file() || merman_fs_tx::is_link(&metadata) {
         return Err(package_transaction_error(format!(
             "{kind} must be a regular file: {}",
             path.display()
@@ -1315,18 +1321,23 @@ fn copy_dir_recursive(source: &Path, destination: &Path) -> Result<(), XtaskErro
     for entry in entries {
         let source_path = entry.path();
         let destination_path = destination.join(entry.file_name());
+        let is_link =
+            merman_fs_tx::is_dir_entry_link(&entry).map_err(|source_err| XtaskError::ReadFile {
+                path: source_path.display().to_string(),
+                source: source_err,
+            })?;
+        if is_link {
+            return Err(package_transaction_error(format!(
+                "Typst package source must not contain symbolic links: {}",
+                source_path.display()
+            )));
+        }
         let file_type = entry
             .file_type()
             .map_err(|source_err| XtaskError::ReadFile {
                 path: source_path.display().to_string(),
                 source: source_err,
             })?;
-        if file_type.is_symlink() {
-            return Err(package_transaction_error(format!(
-                "Typst package source must not contain symbolic links: {}",
-                source_path.display()
-            )));
-        }
         if file_type.is_dir() {
             copy_dir_recursive(&source_path, &destination_path)?;
         } else if file_type.is_file() {

@@ -216,6 +216,7 @@ mod tests {
             rx: None,
             ry: None,
             shape: "rect".to_string(),
+            deferred_pseudostate: None,
             position: None,
             color_index: None,
             wrapping_width: None,

@@ -321,6 +321,12 @@ impl PresentationDiagram {
                 self.metadata.effective_config.get_str("layout"),
             );
         }
+        #[cfg(feature = "diagram-state")]
+        if self.metadata.effective_config.get_str("layout") == Some("shoal")
+            && let PresentationModel::Full(RenderSemanticModel::State(state)) = &mut self.model
+        {
+            state.apply_shoal_pseudostates();
+        }
         self
     }
     /// Counts semantic model data only, excluding presentation-owned context.

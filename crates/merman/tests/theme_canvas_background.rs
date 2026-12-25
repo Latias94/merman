@@ -1,6 +1,7 @@
 #![cfg(feature = "parity-svg")]
 #![cfg(all(feature = "svg", feature = "diagram-flowchart"))]
 
+use merman::svg::SvgOutputProfile;
 use merman::theme::{BuiltinPreset, Color, ThemeCompiler, ThemeSelection};
 use merman::{OperationControl, RenderRequest, Renderer, SvgRequest};
 
@@ -39,22 +40,68 @@ fn editable_preset_reproduces_the_canvas_and_honors_background_overrides() {
         let document = roxmltree::Document::parse(&svg).unwrap();
         let canvas = document
             .descendants()
-            .find(|node| node.attribute("class") == Some("merman-theme-canvas"))
-            .expect("native canvas group");
-        assert_eq!(
-            canvas
-                .first_element_child()
-                .filter(|node| node.has_tag_name("rect"))
-                .and_then(|node| node.attribute("fill")),
-            fill
-        );
-        assert_eq!(
-            canvas
-                .descendants()
-                .any(|node| node.has_tag_name("pattern")),
-            fill.is_some()
-        );
+            .find(|node| node.attribute("class") == Some("merman-theme-canvas"));
+        if let Some(expected_fill) = fill {
+            let canvas = canvas.expect("native canvas group");
+            assert_eq!(
+                canvas
+                    .first_element_child()
+                    .filter(|node| node.has_tag_name("rect"))
+                    .and_then(|node| node.attribute("fill")),
+                Some(expected_fill)
+            );
+            assert!(
+                canvas
+                    .descendants()
+                    .any(|node| node.has_tag_name("pattern"))
+            );
+        } else {
+            // Transparent overrides suppress textures, allowing Blueprint's stepAfter edges to
+            // stay on NativeCompact without emitting an empty canvas wrapper group.
+            assert!(
+                !document
+                    .descendants()
+                    .any(|node| node.has_tag_name("pattern"))
+            );
+            assert!(
+                !document
+                    .descendants()
+                    .any(|node| node.has_tag_name("rect")
+                        && node.attribute("fill") == Some("#0E3558"))
+            );
+            if let Some(canvas) = canvas {
+                assert!(
+                    canvas
+                        .first_element_child()
+                        .filter(|node| node.has_tag_name("rect"))
+                        .is_none()
+                );
+            }
+        }
     }
+
+    // Explicit MermaidV12Parity still emits the empty merman-theme-canvas wrapper when transparent.
+    let parity_transparent = render(
+        request
+            .with_output_profile(SvgOutputProfile::MermaidV12Parity)
+            .with_background(Color::TRANSPARENT),
+    );
+    let parity_doc = roxmltree::Document::parse(&parity_transparent).unwrap();
+    let parity_canvas = parity_doc
+        .descendants()
+        .find(|node| node.attribute("class") == Some("merman-theme-canvas"))
+        .expect("parity transparent canvas group");
+    assert!(
+        parity_canvas
+            .first_element_child()
+            .filter(|node| node.has_tag_name("rect"))
+            .is_none()
+    );
+    assert!(
+        !parity_canvas
+            .descendants()
+            .any(|node| node.has_tag_name("pattern"))
+    );
 }
 
 #[test]

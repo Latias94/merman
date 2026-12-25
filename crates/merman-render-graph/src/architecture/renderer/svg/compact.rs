@@ -12,7 +12,7 @@ use merman_model::{
     presentation::PresentationConfig,
 };
 use merman_render_core::{
-    Error, Result,
+    Result,
     config::ResolvedRootConfig,
     entities::decode_svg_text_content_entities,
     paint_scene::{positioned::*, *},
@@ -30,6 +30,7 @@ mod tests {
     use super::*;
     use crate::architecture::ArchitectureDiagramLayout;
     use merman_model::{family::DiagramFamilyId, runtime::RuntimePolicy};
+    use merman_render_core::Error;
     use merman_render_core::{
         Bounds, LayoutEdge, LayoutLabel, resources::RenderResourcePolicy,
         root_svg::RootViewportContext, rough_svg::RoughRandomness, route_paint::PaintedRoute,
@@ -187,16 +188,12 @@ pub fn with_native_compact_scene<T>(
     let meter = context.work_meter;
     meter.checkpoint(OperationPhase::Emit)?;
     let root_config = ResolvedRootConfig::from_presentation(config);
-    if let Some(css) = config.get_str("themeCSS") {
-        meter.charge_emit_work(css.len())?;
-    }
-    if root_config.has_non_blank_theme_css() {
-        return Err(if trusted_theme_css {
-            unsupported("architecture-authored-css")
-        } else {
-            Error::UntrustedThemeCss
-        });
-    }
+    merman_render_core::config::admit_compact_theme_css(
+        config,
+        trusted_theme_css,
+        meter,
+        "architecture-authored-css",
+    )?;
     let shoal = context
         .shoal
         .as_ref()

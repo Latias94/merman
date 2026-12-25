@@ -591,7 +591,7 @@ pub fn create_projected_directory(
             path: anchor_path.to_path_buf(),
             source,
         })?;
-    if anchor_metadata.file_type().is_symlink() || !anchor_metadata.is_dir() {
+    if crate::is_link(&anchor_metadata) || !anchor_metadata.is_dir() {
         return Err(ProjectedDirectoryError::IdentityChanged {
             path: anchor_path.to_path_buf(),
         });
@@ -636,7 +636,7 @@ pub fn create_projected_directory(
                 source,
             }
         })?;
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        if crate::is_link(&metadata) || !metadata.is_dir() {
             return Err(ProjectedDirectoryError::Io {
                 path: current_path,
                 source: io::Error::other(

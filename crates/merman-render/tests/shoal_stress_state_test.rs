@@ -78,6 +78,7 @@ Root --> [*]
     assert_eq!(diagonal_sides, 4);
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn shoal_state_hand_drawn_terminals_and_pseudostates_share_closed_ink() {
     let source = include_str!(

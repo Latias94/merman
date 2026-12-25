@@ -512,6 +512,7 @@ union A,A,B["Repeated"]:3
     assert_eq!(svg.matches(">Repeated</tspan></text>").count(), 1);
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn venn_hand_drawn_generation_consumes_the_operation_work_budget() {
     let policy = RenderResourcePolicy::unbounded_for_trusted_input()
@@ -535,6 +536,7 @@ fn venn_hand_drawn_generation_consumes_the_operation_work_budget() {
     assert_eq!(details.phase, ResourceLimitPhase::LayoutModel);
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn venn_hand_drawn_replaces_styled_areas_with_seeded_rough_paths() {
     let input = r##"---
@@ -625,6 +627,7 @@ style A,B fill:#ffe66d,color:#003333
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn venn_hand_drawn_keeps_unstyled_intersection_path_transparent() {
     let input = r##"---

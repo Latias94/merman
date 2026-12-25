@@ -81,6 +81,7 @@ pub fn with_compact_scene<T>(
     fit_width: Option<f64>,
     viewbox_padding: f64,
     canvas: Option<Color>,
+    trusted_theme_css: bool,
     visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgId<'_>) -> Result<T>,
 ) -> Result<T> {
     let cfg = &metadata.effective_config;
@@ -99,12 +100,12 @@ pub fn with_compact_scene<T>(
             "flowchart-requires-classic-linear-plain-labels",
         ));
     }
-    if cfg
-        .get_str("themeCSS")
-        .is_some_and(|css| !css.trim().is_empty())
-    {
-        return Err(unsupported("flowchart-authored-css"));
-    }
+    merman_render_core::config::admit_compact_theme_css(
+        cfg,
+        trusted_theme_css,
+        meter,
+        "flowchart-authored-css",
+    )?;
     if model.nodes.is_empty() || !model.subgraphs.is_empty() || metadata.title.is_some() {
         return Err(unsupported("flowchart-requires-flat-nonempty-graph"));
     }
@@ -380,4 +381,159 @@ fn measure_label(
         return Err(unsupported("flowchart-rich-label"));
     }
     measure.label(source, Some(wrap_width))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_model::{
+        MermaidConfig, OperationControl,
+        families::flowchart::FlowchartModel as LegacyFlowchartModel,
+        presentation::PresentationConfig, resources::InputResourcePolicy,
+    };
+    use merman_render_core::{
+        config::UNBALANCED_CSS_SENTINEL,
+        resources::{RenderResourcePolicy, ResourceLimitId},
+        text::DeterministicTextMeasurer,
+    };
+    use serde_json::json;
+
+    fn metadata_with_theme_css(theme_css: &str) -> PresentationMetadata {
+        let effective_config = PresentationConfig::from_config_controlled(
+            MermaidConfig::from_value(json!({
+                "htmlLabels": false,
+                "flowchart": { "htmlLabels": false },
+                "themeCSS": theme_css,
+            })),
+            &InputResourcePolicy::default(),
+            &OperationControl::new(),
+        )
+        .unwrap()
+        .unwrap();
+        PresentationMetadata {
+            diagram_type: "flowchart-v2".to_owned(),
+            title: None,
+            config: MermaidConfig::empty_object(),
+            effective_config,
+        }
+    }
+
+    #[test]
+    fn lean_flowchart_theme_css_admission_meters_work_and_enforces_uniform_sentinel() {
+        let legacy: LegacyFlowchartModel = serde_json::from_value(json!({
+            "keyword": "flowchart",
+            "nodes": [],
+            "edges": [],
+        }))
+        .unwrap();
+        let context = FlowchartRenderContext::from_model(&legacy);
+        let model = FlowchartModel::from(legacy);
+        let measurer = DeterministicTextMeasurer::default();
+        let id = SvgId::new("lean-flow").unwrap();
+
+        let big_blank = " ".repeat(4096);
+        let blank_meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::default()));
+        let blank_err = with_compact_scene(
+            &model,
+            &context,
+            &metadata_with_theme_css(&big_blank),
+            &measurer,
+            id,
+            &blank_meter,
+            None,
+            8.0,
+            None,
+            false,
+            |_, _, _| -> Result<()> { panic!("empty model should not visit scene") },
+        )
+        .expect_err("empty model rejects after themeCSS admission");
+        assert!(matches!(
+            blank_err,
+            Error::UnsupportedSvgOutputProfile {
+                profile: SvgOutputProfile::NativeCompact,
+                reason: "flowchart-requires-flat-nonempty-graph",
+            }
+        ));
+        assert_eq!(blank_meter.used(), 1 + 4096usize.div_ceil(32));
+
+        let tight_meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::default()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 16)
+                .unwrap(),
+        ));
+        let budget_err = with_compact_scene(
+            &model,
+            &context,
+            &metadata_with_theme_css(&big_blank),
+            &measurer,
+            id,
+            &tight_meter,
+            None,
+            8.0,
+            None,
+            false,
+            |_, _, _| -> Result<()> { panic!("tight work budget must fail before scene") },
+        );
+        assert!(matches!(budget_err, Err(Error::ResourceLimitExceeded(_))));
+
+        let sentinel_meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::default()));
+        let sentinel_err = with_compact_scene(
+            &model,
+            &context,
+            &metadata_with_theme_css(UNBALANCED_CSS_SENTINEL),
+            &measurer,
+            id,
+            &sentinel_meter,
+            None,
+            8.0,
+            None,
+            false,
+            |_, _, _| -> Result<()> { panic!("empty model should not visit scene") },
+        )
+        .expect_err("sentinel must be admitted uniformly before model validation");
+        assert!(matches!(
+            sentinel_err,
+            Error::UnsupportedSvgOutputProfile {
+                profile: SvgOutputProfile::NativeCompact,
+                reason: "flowchart-requires-flat-nonempty-graph",
+            }
+        ));
+        assert!(sentinel_meter.used() > 0);
+
+        let untrusted_err = with_compact_scene(
+            &model,
+            &context,
+            &metadata_with_theme_css(".node { fill: red; }"),
+            &measurer,
+            id,
+            &Arc::new(OperationWorkMeter::new(RenderResourcePolicy::default())),
+            None,
+            8.0,
+            None,
+            false,
+            |_, _, _| -> Result<()> { panic!("untrusted CSS must fail") },
+        );
+        assert!(matches!(untrusted_err, Err(Error::UntrustedThemeCss)));
+
+        let trusted_err = with_compact_scene(
+            &model,
+            &context,
+            &metadata_with_theme_css(".node { fill: red; }"),
+            &measurer,
+            id,
+            &Arc::new(OperationWorkMeter::new(RenderResourcePolicy::default())),
+            None,
+            8.0,
+            None,
+            true,
+            |_, _, _| -> Result<()> { panic!("trusted authored CSS must request fallback") },
+        );
+        assert!(matches!(
+            trusted_err,
+            Err(Error::UnsupportedSvgOutputProfile {
+                profile: SvgOutputProfile::NativeCompact,
+                reason: "flowchart-authored-css",
+            })
+        ));
+    }
 }

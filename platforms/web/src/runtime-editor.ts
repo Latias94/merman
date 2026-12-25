@@ -1,4 +1,4 @@
-import { callWasm } from "./binding-error.js";
+import { callWasm, MermanBindingError } from "./binding-error.js";
 import {
   encodeOptions,
   getMerman,
@@ -28,6 +28,56 @@ import type {
   WasmEditorSessionBinding,
 } from "./public-types.js";
 
+const MAX_I32 = 2_147_483_647;
+const MAX_U32 = 4_294_967_295;
+
+function invalidEditorArgument(message: string): MermanBindingError {
+  return new MermanBindingError({
+    version: 1,
+    ok: false,
+    code: 1,
+    code_name: "MERMAN_INVALID_ARGUMENT",
+    kind: "generic",
+    capability_id: null,
+    message,
+  });
+}
+
+function assertEditorVersion(version: number): number {
+  if (
+    typeof version !== "number" ||
+    !Number.isSafeInteger(version) ||
+    version <= 0 ||
+    version > MAX_I32
+  ) {
+    throw invalidEditorArgument(
+      "editor document version must be a positive 32-bit integer"
+    );
+  }
+  return version;
+}
+
+function assertEditorPosition(position: EditorPosition): { line: number; character: number } {
+  if (position === null || typeof position !== "object") {
+    throw invalidEditorArgument("editor position must be an object with line and character");
+  }
+  const { line, character } = position;
+  if (typeof line !== "number" || !Number.isSafeInteger(line) || line < 0 || line > MAX_U32) {
+    throw invalidEditorArgument("editor position line must be a non-negative 32-bit integer");
+  }
+  if (
+    typeof character !== "number" ||
+    !Number.isSafeInteger(character) ||
+    character < 0 ||
+    character > MAX_U32
+  ) {
+    throw invalidEditorArgument(
+      "editor position character must be a non-negative 32-bit integer"
+    );
+  }
+  return { line, character };
+}
+
 export function createEditorSession(
   source: string,
   version: number,
@@ -39,7 +89,8 @@ export function createEditorSession(
     "createEditorSession",
     getMerman().EditorSession
   );
-  const native = callWasm(() => new EditorSession(source, version, uri, encodeOptions(options)));
+  const validVersion = assertEditorVersion(version);
+  const native = callWasm(() => new EditorSession(source, validVersion, uri, encodeOptions(options)));
   return new BrowserEditorSessionImpl(native, runtimeState);
 }
 
@@ -63,7 +114,7 @@ class BrowserEditorSessionImpl implements BrowserEditorSession {
   }
 
   update(source: string, version: number): void {
-    this.withNative((native) => native.update(source, version));
+    this.withNative((native) => native.update(source, assertEditorVersion(version)));
   }
 
   diagnostics(): EditorDiagnosticsResult {
@@ -81,13 +132,17 @@ class BrowserEditorSessionImpl implements BrowserEditorSession {
   }
 
   completions(position: EditorPosition): EditorCompletionList {
-    return this.withNative((native) =>
-      native.completions(position.line, position.character)
-    );
+    return this.withNative((native) => {
+      const { line, character } = assertEditorPosition(position);
+      return native.completions(line, character);
+    });
   }
 
   hover(position: EditorPosition): EditorHover | null {
-    return this.withNative((native) => native.hover(position.line, position.character));
+    return this.withNative((native) => {
+      const { line, character } = assertEditorPosition(position);
+      return native.hover(line, character);
+    });
   }
 
   documentSymbols(): EditorDocumentSymbol[] {
@@ -99,33 +154,37 @@ class BrowserEditorSessionImpl implements BrowserEditorSession {
   }
 
   definition(position: EditorPosition): EditorLocation | null {
-    return this.withNative((native) =>
-      native.definition(position.line, position.character)
-    );
+    return this.withNative((native) => {
+      const { line, character } = assertEditorPosition(position);
+      return native.definition(line, character);
+    });
   }
 
   references(
     position: EditorPosition,
     includeDeclaration = true
   ): EditorLocation[] {
-    return this.withNative((native) =>
-      native.references(position.line, position.character, includeDeclaration)
-    );
+    return this.withNative((native) => {
+      const { line, character } = assertEditorPosition(position);
+      return native.references(line, character, includeDeclaration);
+    });
   }
 
   prepareRename(position: EditorPosition): EditorPrepareRename | null {
-    return this.withNative((native) =>
-      native.prepareRename(position.line, position.character)
-    );
+    return this.withNative((native) => {
+      const { line, character } = assertEditorPosition(position);
+      return native.prepareRename(line, character);
+    });
   }
 
   rename(
     position: EditorPosition,
     newName: string
   ): EditorWorkspaceEdit | null {
-    return this.withNative((native) =>
-      native.rename(position.line, position.character, newName)
-    );
+    return this.withNative((native) => {
+      const { line, character } = assertEditorPosition(position);
+      return native.rename(line, character, newName);
+    });
   }
 
   dispose(): void {
@@ -189,7 +248,8 @@ export function editorCompletions(
   options?: EditorBindingOptions | string
 ): EditorCompletionList {
   const completions = requireEditorLanguage("editorCompletions", getMerman().editorCompletions);
-  return callWasm(() => completions(source, position.line, position.character, uri, encodeOptions(options)));
+  const { line, character } = assertEditorPosition(position);
+  return callWasm(() => completions(source, line, character, uri, encodeOptions(options)));
 }
 
 export function editorHover(
@@ -199,7 +259,8 @@ export function editorHover(
   options?: EditorBindingOptions | string
 ): EditorHover | null {
   const hover = requireEditorLanguage("editorHover", getMerman().editorHover);
-  return callWasm(() => hover(source, position.line, position.character, uri, encodeOptions(options)));
+  const { line, character } = assertEditorPosition(position);
+  return callWasm(() => hover(source, line, character, uri, encodeOptions(options)));
 }
 
 export function editorDocumentSymbols(
@@ -234,7 +295,8 @@ export function editorDefinition(
   options?: EditorBindingOptions | string
 ): EditorLocation | null {
   const definition = requireEditorLanguage("editorDefinition", getMerman().editorDefinition);
-  return callWasm(() => definition(source, position.line, position.character, uri, encodeOptions(options)));
+  const { line, character } = assertEditorPosition(position);
+  return callWasm(() => definition(source, line, character, uri, encodeOptions(options)));
 }
 
 export function editorReferences(
@@ -245,7 +307,8 @@ export function editorReferences(
   options?: EditorBindingOptions | string
 ): EditorLocation[] {
   const refs = requireEditorLanguage("editorReferences", getMerman().editorReferences);
-  return callWasm(() => refs(source, position.line, position.character, includeDeclaration, uri, encodeOptions(options)));
+  const { line, character } = assertEditorPosition(position);
+  return callWasm(() => refs(source, line, character, includeDeclaration, uri, encodeOptions(options)));
 }
 
 export function editorPrepareRename(
@@ -255,7 +318,8 @@ export function editorPrepareRename(
   options?: EditorBindingOptions | string
 ): EditorPrepareRename | null {
   const prepare = requireEditorLanguage("editorPrepareRename", getMerman().editorPrepareRename);
-  return callWasm(() => prepare(source, position.line, position.character, uri, encodeOptions(options)));
+  const { line, character } = assertEditorPosition(position);
+  return callWasm(() => prepare(source, line, character, uri, encodeOptions(options)));
 }
 
 export function editorRename(
@@ -266,7 +330,8 @@ export function editorRename(
   options?: EditorBindingOptions | string
 ): EditorWorkspaceEdit | null {
   const rename = requireEditorLanguage("editorRename", getMerman().editorRename);
-  return callWasm(() => rename(source, position.line, position.character, newName, uri, encodeOptions(options)));
+  const { line, character } = assertEditorPosition(position);
+  return callWasm(() => rename(source, line, character, newName, uri, encodeOptions(options)));
 }
 
 export function editorCompletionTriggerCharacters(): string[] {

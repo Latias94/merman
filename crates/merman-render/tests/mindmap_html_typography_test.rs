@@ -57,6 +57,7 @@ fn label_box(svg: &str) -> (f64, f64) {
     )
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn mindmap_html_rem_matches_document_pixels_and_em_follows_the_parent() {
     for layout in LAYOUTS {
@@ -87,6 +88,7 @@ fn mindmap_html_rem_matches_document_pixels_and_em_follows_the_parent() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn mindmap_nested_html_fonts_keep_document_and_parent_contexts_separate() {
     for (relative, pixels) in [
@@ -106,6 +108,7 @@ fn mindmap_nested_html_fonts_keep_document_and_parent_contexts_separate() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn mindmap_plain_html_collapses_spaces_before_deciding_to_wrap() {
     let mut geometry: Option<Value> = None;

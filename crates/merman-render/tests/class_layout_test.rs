@@ -310,6 +310,7 @@ fn namespace_inheritance_stress_layout() -> ClassDiagramLayout {
     serde_json::from_value(geometry["layout"]["ClassDiagramV2"].clone()).unwrap()
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_class_sibling_inheritance_keeps_its_order_through_namespace_entry() {
@@ -374,6 +375,7 @@ fn shoal_class_sibling_inheritance_keeps_its_order_through_namespace_entry() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_class_self_loop_cardinalities_stay_outside_the_return_leg() {
@@ -521,6 +523,7 @@ classDiagram
     }));
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_class_multiplicity_stays_with_its_own_arrow_on_a_busy_face() {
@@ -791,6 +794,7 @@ note for Alpha "Generics & 4 parallel edges"
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_note_padding_expands_each_side_in_both_label_modes() {
     for layout in ["dagre", "elk"]
@@ -824,6 +828,7 @@ fn class_note_padding_expands_each_side_in_both_label_modes() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_viewport_ignores_flowchart_diagram_padding() {
     use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
@@ -967,6 +972,7 @@ fn class_namespaces_paint_ancestors_before_an_earlier_direct_child() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_direct_input_rejects_normalized_namespace_parent_cycles() {
     use serde_json::json;
@@ -994,6 +1000,7 @@ fn class_direct_input_rejects_normalized_namespace_parent_cycles() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_direct_input_rejects_class_payload_alias_parent_cycles() {
     use serde_json::json;
@@ -1032,6 +1039,7 @@ fn class_direct_input_rejects_class_payload_alias_parent_cycles() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_direct_input_preserves_whitespace_parents_and_repeated_labels() {
     use serde_json::json;
@@ -1091,6 +1099,7 @@ fn class_direct_input_preserves_whitespace_parents_and_repeated_labels() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_svg_relationship_wrap_replays_cancellation_from_a_host_probe() {
     use merman_model::OperationControl;
@@ -1256,6 +1265,7 @@ fn rect_contains(outer: (f64, f64, f64, f64), inner: (f64, f64, f64, f64), eps: 
         && imax_y <= omax_y + eps
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_layout_produces_positions_and_routes() {
     let environment = RenderEnvironment::deterministic();
@@ -1288,6 +1298,7 @@ fn class_layout_produces_positions_and_routes() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_namespaces_contain_member_classes() {
     let environment = RenderEnvironment::deterministic();
@@ -1329,6 +1340,7 @@ fn class_namespaces_contain_member_classes() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_layout_dense_namespaces_follow_declaration_order() {
     let layout = load_class_layout_fixture("stress_class_dense_namespaces_generics_001");
@@ -1341,6 +1353,7 @@ fn class_layout_dense_namespaces_follow_declaration_order() {
     assert_eq!(cluster_ids, vec!["Core", "API"]);
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_layout_dotted_namespace_builds_hierarchical_clusters() {
     let (layout, _parsed) = layout_class_text(
@@ -1392,6 +1405,7 @@ namespace Company.Project.Module {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_layout_nested_namespace_cross_edge_stays_in_parent_compound() {
     let layout = load_class_layout_fixture("upstream_pkgtests_classdiagram_spec_003");
@@ -1426,6 +1440,7 @@ fn class_layout_nested_namespace_cross_edge_stays_in_parent_compound() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_layout_lr_namespace_cross_edge_extracts_parent_compound() {
     let layout = load_class_layout_fixture("upstream_namespaces_and_generics");
@@ -1469,6 +1484,7 @@ fn class_layout_lr_namespace_cross_edge_extracts_parent_compound() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_layout_nested_namespace_copy_order_keeps_leaf_cluster_vertical() {
     let layout = load_class_layout_fixture("upstream_pkgtests_classdiagram_spec_006");
@@ -1503,6 +1519,7 @@ fn class_layout_nested_namespace_copy_order_keeps_leaf_cluster_vertical() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_layout_v3_namespace_node_order_matches_mermaid_copy_order() {
     let text = std::fs::read_to_string(
@@ -1548,6 +1565,7 @@ fn class_layout_v3_namespace_node_order_matches_mermaid_copy_order() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_layout_namespace_note_stays_inside_namespace_cluster() {
     let (layout, parsed) = layout_class_text(
@@ -1584,6 +1602,7 @@ namespace Company.Project {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_layout_notes_precede_lollipop_interfaces_in_pinned_source_order() {
     let text = std::fs::read_to_string(
@@ -1661,6 +1680,7 @@ fn class_html_interface_uses_intrinsic_image_policy() {
     assert_eq!((interface.width, interface.height), (80.0, 40.0));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_layout_note_edge_ids_use_declaration_index_and_precede_relations() {
     let (layout, parsed) = layout_class_text(
@@ -1693,6 +1713,7 @@ note for B "attached"
     assert_eq!(note_edge.to, "B");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_layout_deep_namespaces_fall_back_without_stack_growth() {
     let depth = 24;
@@ -1711,6 +1732,7 @@ fn class_layout_deep_namespaces_fall_back_without_stack_growth() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_layout_hierarchical_namespaces_false_keeps_flat_dotted_cluster() {
     let (layout, parsed) = layout_class_text(
@@ -1747,6 +1769,7 @@ namespace Company.Project.Module {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_terminal_labels_exist_for_cardinalities_fixture() {
     let environment = RenderEnvironment::deterministic();
@@ -1772,6 +1795,7 @@ fn point_inside(rect: (f64, f64, f64, f64), x: f64, y: f64, eps: f64) -> bool {
     x >= min_x - eps && x <= max_x + eps && y >= min_y - eps && y <= max_y + eps
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_terminal_labels_are_outside_endpoint_nodes_for_cardinalities_fixture() {
     let environment = RenderEnvironment::deterministic();
@@ -1826,6 +1850,7 @@ fn class_terminal_labels_are_outside_endpoint_nodes_for_cardinalities_fixture() 
     assert!(checked > 0, "expected to check at least one terminal label");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_title_widths_scale_with_measured_content() {
     let environment = RenderEnvironment::deterministic();
@@ -1885,6 +1910,7 @@ fn class_elk_lollipop_interfaces_remain_outside_nested_namespace_frames() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_cardinality_metrics_are_independent_of_class_member_font_size() {
     for layout in ["dagre", "elk"] {
@@ -1979,6 +2005,7 @@ fn class_elk_cardinalities_clear_namespace_frames_and_endpoint_boxes() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_dagre_terminal_fallback_uses_centered_end_coordinates() {
     let source =

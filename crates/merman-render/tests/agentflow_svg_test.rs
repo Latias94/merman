@@ -7,6 +7,7 @@ use merman_render::theme::NativeTheme;
 use merman_theme_contract::v2::ThemeCompiler;
 use serde_json::json;
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn agentflow_stable_and_beta_headers_render_identically() {
     let source = "agentflow LR; agentflow[Plan] --> B[Ship]";
@@ -19,6 +20,7 @@ fn agentflow_stable_and_beta_headers_render_identically() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn agentflow_eager_hierarchy_markers_match_upstream_definitions() {
     let fixtures = [
@@ -77,6 +79,7 @@ fn agentflow_eager_hierarchy_markers_match_upstream_definitions() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn agentflow_domain_model_projects_through_shared_svg_layout() {
     let input = r#"agentflow-beta LR
@@ -117,6 +120,7 @@ end
     assert!(rendered.svg().contains("tool"));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn agentflow_connectors_and_collapsed_flows_keep_visible_routes() {
     for backend in ["elk", "dagre"] {
@@ -193,6 +197,7 @@ fn agentflow_connectors_and_collapsed_flows_keep_visible_routes() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn agentflow_nested_collapse_keeps_pinned_dagre_segments_and_label_dom_order() {
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -336,6 +341,7 @@ fn agentflow_nested_collapse_keeps_pinned_dagre_segments_and_label_dom_order() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn agentflow_parallel_dagre_loops_replace_metadata_without_moving_the_first_slots() {
     let source = "agentflow-beta LR\nA[Task]\nB[Next]\nA first@-->|first loop| A\nA ordinary@--> B\nA second@--x|second loop| A\n";
@@ -441,6 +447,7 @@ fn agentflow_parallel_dagre_loops_replace_metadata_without_moving_the_first_slot
     assert!(!svg.contains("first loop"));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn agentflow_cyclic_container_references_preserve_visible_nodes() {
     for backend in ["elk", "dagre"] {
@@ -490,6 +497,7 @@ fn agentflow_cyclic_container_references_preserve_visible_nodes() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn agentflow_authored_styles_links_and_animation_reach_the_svg() {
     let input = r#"agentflow-beta LR
@@ -549,6 +557,7 @@ click a href "https://example.com" "Open task" _blank
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn agentflow_svg_uses_parser_assigned_dom_ordinals() {
     for (source, expected) in [
@@ -596,6 +605,7 @@ fn agentflow_svg_uses_parser_assigned_dom_ordinals() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn agentflow_hand_drawn_containers_keep_flow_group_paint() {
     for backend in ["elk", "dagre"] {
@@ -643,6 +653,7 @@ fn agentflow_hand_drawn_containers_keep_flow_group_paint() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_agentflow_collapsed_flow_paints_a_seeded_closed_outline() {
@@ -693,6 +704,7 @@ fn shoal_agentflow_collapsed_flow_paints_a_seeded_closed_outline() {
     assert_ne!(outline(&render(73)), outline(&render(109)));
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn agentflow_label_types_reach_html_and_svg_markdown_rendering() {
     let source = r#"agentflow-beta
@@ -756,6 +768,7 @@ C@{label: "`**literal**`", labelType: text}
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn agentflow_measurement_config_wins_over_flowchart_defaults_and_overrides() {
     for backend in ["elk", "dagre"] {
@@ -862,6 +875,7 @@ fn render_agentflow_config_probe(
     (layout, svg)
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn agentflow_viewport_and_spacing_ignore_unrelated_flowchart_settings() {
     for backend in ["dagre", "elk"] {
@@ -917,6 +931,7 @@ fn agentflow_viewport_and_spacing_ignore_unrelated_flowchart_settings() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn agentflow_dagre_spacing_obeys_family_values_and_root_precedence() {
     let source = "agentflow-beta\nA-->B\nA-->C";
@@ -959,6 +974,7 @@ fn agentflow_elk_spacing_ignores_root_family_and_flowchart_overrides() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn agentflow_title_uses_family_margin_and_matching_css_class() {
     for backend in ["dagre", "elk"] {
@@ -1071,6 +1087,7 @@ fn render_agentflow_with_theme(
     .to_owned()
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn agentflow_collapsed_label_reuses_its_prepared_owner_and_source_font() {
     let theme = agentflow_native_theme();
@@ -1117,6 +1134,7 @@ fn agentflow_collapsed_label_reuses_its_prepared_owner_and_source_font() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn agentflow_label_local_fonts_preserve_class_inline_and_edge_winners() {
     let theme = agentflow_native_theme();
@@ -1157,6 +1175,7 @@ linkStyle 0 font-family:LinkFont,font-size:37px
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn agentflow_xhtml_code_uses_the_native_code_stack_and_size() {
     let theme = agentflow_native_theme();
@@ -1193,6 +1212,7 @@ fn agentflow_xhtml_code_uses_the_native_code_stack_and_size() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn agentflow_native_palette_follows_kind_and_preserves_source_fill() {
     let theme = agentflow_native_theme();

@@ -366,7 +366,7 @@ fn validate_repo_file(root: &Path, relative: &str, path: &str) -> Result<PathBuf
         current.push(component);
         let metadata = fs::symlink_metadata(&current)
             .map_err(|error| format!("{path}: cannot inspect `{relative}`: {error}"))?;
-        if metadata.file_type().is_symlink() {
+        if merman_fs_tx::is_link(&metadata) {
             return Err(format!("{path}: `{relative}` must not traverse a symlink"));
         }
     }

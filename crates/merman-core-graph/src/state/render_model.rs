@@ -14,6 +14,7 @@ pub(super) struct StateNodePresentation {
     pub color_index: Option<usize>,
     pub wrapping_width: Option<f64>,
     pub min_width: Option<f64>,
+    pub deferred_pseudostate: Option<String>,
 }
 
 pub(super) fn into_render_model(
@@ -102,6 +103,7 @@ fn render_node_from_semantic(
         rx: presentation.rx,
         ry: presentation.ry,
         shape: node.shape,
+        deferred_pseudostate: presentation.deferred_pseudostate,
         position: node.position,
         color_index: presentation.color_index,
         wrapping_width: presentation.wrapping_width,

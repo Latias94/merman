@@ -370,15 +370,21 @@ fn collect_managed_artifacts(
             )
         })?;
         let path = entry.path();
+        let is_link = merman_fs_tx::is_dir_entry_link(&entry).map_err(|error| {
+            format!(
+                "read managed Cypress corpus file type {}: {error}",
+                path.display()
+            )
+        })?;
         let file_type = entry.file_type().map_err(|error| {
             format!(
                 "read managed Cypress corpus file type {}: {error}",
                 path.display()
             )
         })?;
-        if file_type.is_dir() {
+        if !is_link && file_type.is_dir() {
             collect_managed_artifacts(workspace_root, &path, artifacts)?;
-        } else if (file_type.is_file() || file_type.is_symlink())
+        } else if (file_type.is_file() || is_link)
             && path
                 .file_name()
                 .and_then(|name| name.to_str())

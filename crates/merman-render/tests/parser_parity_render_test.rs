@@ -35,6 +35,7 @@ fn prepare_and_render(source: &str) -> (Value, String) {
     (projection["semantic"].clone(), svg)
 }
 
+#[cfg(feature = "layout-dagre")]
 #[cfg(feature = "diagram-flowchart")]
 #[test]
 fn style_created_flowchart_vertices_keep_order_without_duplicating_subgraphs() {
@@ -115,6 +116,7 @@ fn style_created_flowchart_vertices_keep_order_without_duplicating_subgraphs() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[cfg(feature = "diagram-class")]
 #[test]
 fn class_aggregation_and_sanitized_member_modifiers_reach_svg() {
@@ -163,6 +165,7 @@ fn literal_gantt_end_fields_preserve_zero_duration_in_prepared_output() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[cfg(feature = "diagram-class")]
 #[test]
 fn class_method_boundaries_reach_prepared_fields_and_visible_svg_text() {
@@ -186,6 +189,7 @@ fn class_method_boundaries_reach_prepared_fields_and_visible_svg_text() {
     assert!(document.descendants().any(|node|node.is_text()&&node.text().is_some_and(|text|text.contains("run(arg)"))));
 }
 
+#[cfg(feature = "layout-elk")]
 #[cfg(feature = "diagram-flowchart")]
 #[test]
 fn comma_click_links_and_inline_edge_classes_reach_svg() {
@@ -273,6 +277,7 @@ fn sequence_continuation_identity_and_wrapped_menu_reach_svg() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[cfg(feature = "diagram-er")]
 #[test]
 fn er_empty_backticks_and_style_token_whitespace_reach_svg() {
@@ -295,6 +300,7 @@ fn er_empty_backticks_and_style_token_whitespace_reach_svg() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[cfg(feature = "diagram-state")]
 #[test]
 fn state_next_line_alias_block_and_complete_note_reach_prepared_output() {

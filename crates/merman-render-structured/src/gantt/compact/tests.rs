@@ -182,6 +182,7 @@ impl Schedule {
             &self.config,
             &self.context(meter),
             None,
+            true,
             &self.measurer,
             visit,
         )
@@ -603,6 +604,7 @@ fn emit_budget_and_mid_scene_cancellation_prevent_visitor_calls() {
         &schedule.config,
         &schedule.context(&cancelled),
         None,
+        true,
         &CancellingMeasurer(&control),
         |_| panic!("partial scene"),
     );

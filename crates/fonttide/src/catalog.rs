@@ -4323,7 +4323,9 @@ fn is_existing_skipped_entry(canon_root: Option<&Path>, rel: &[OsString]) -> boo
         path.push(part);
     }
     match fs::symlink_metadata(&path) {
-        Ok(meta) => meta.is_symlink() || (!meta.is_dir() && !crate::source::is_font_path(&path)),
+        Ok(meta) => {
+            crate::source::is_link(&meta) || (!meta.is_dir() && !crate::source::is_font_path(&path))
+        }
         Err(_) => false,
     }
 }
@@ -4340,7 +4342,7 @@ fn is_existing_real_dir(canon_root: Option<&Path>, rel: &[OsString]) -> bool {
     for part in rel {
         path.push(part);
     }
-    fs::symlink_metadata(&path).is_ok_and(|meta| !meta.is_symlink() && meta.is_dir())
+    fs::symlink_metadata(&path).is_ok_and(|meta| !crate::source::is_link(&meta) && meta.is_dir())
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
@@ -4355,7 +4357,7 @@ fn replaced_ancestor_file_keys(canon_root: Option<&Path>, rel: &[OsString]) -> V
             ancestor_path.push(part);
         }
         if fs::symlink_metadata(&ancestor_path)
-            .is_ok_and(|meta| !meta.is_symlink() && meta.is_dir())
+            .is_ok_and(|meta| !crate::source::is_link(&meta) && meta.is_dir())
         {
             ancestors.push(rel[..depth].to_vec());
         }
@@ -4375,7 +4377,7 @@ fn shallowest_vanished_ancestor(
             dir_path.push(part);
         }
         match fs::symlink_metadata(&dir_path) {
-            Ok(meta) if !meta.is_symlink() && meta.is_dir() => continue,
+            Ok(meta) if !crate::source::is_link(&meta) && meta.is_dir() => continue,
             Ok(_) => return Some(rel[..depth].to_vec()),
             Err(err)
                 if matches!(
@@ -4410,7 +4412,7 @@ fn prune_dir_prefix(
         dir_path.push(part);
     }
     let existing_non_dir = match fs::symlink_metadata(&dir_path) {
-        Ok(meta) if !meta.is_symlink() && meta.is_dir() => return 0,
+        Ok(meta) if !crate::source::is_link(&meta) && meta.is_dir() => return 0,
         Ok(meta) if meta.is_file() && crate::source::is_font_path(&dir_path) => {
             // Directory was replaced by a regular font file: reclaim the old directory entry
             // completely so Pass 2's `claim_directory_entry_for_file` accounts for the new
@@ -4558,7 +4560,7 @@ fn logical_rel_components_under_root(path: &Path, canon_root: &Path) -> Option<V
         }
         if matched_idx.is_some() && matches!(component, Component::Normal(_)) {
             match fs::symlink_metadata(&current) {
-                Ok(meta) if !meta.is_symlink() && meta.is_dir() => {}
+                Ok(meta) if !crate::source::is_link(&meta) && meta.is_dir() => {}
                 Ok(_) | Err(_) => {
                     // Once inside `canon_root`, stop updating the root boundary at any internal
                     // symlink, non-directory, or missing component so:
@@ -4676,7 +4678,9 @@ fn path_traverses_symlink_inside_root(path: &Path, canon_root: &Path) -> bool {
                 current.push(part);
             }
         }
-        if inside_root && fs::symlink_metadata(&current).is_ok_and(|meta| meta.is_symlink()) {
+        if inside_root
+            && fs::symlink_metadata(&current).is_ok_and(|meta| crate::source::is_link(&meta))
+        {
             return true;
         }
         if let Ok(canon) = fs::canonicalize(&current) {

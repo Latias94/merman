@@ -55,6 +55,7 @@ fn render_path(layout: &str, diagram: &str, edge_style: &str) -> (BezPath, Strin
     )
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn sketch_paths_curve_without_changing_marker_contacts_or_tangents() {
     let layouts = [

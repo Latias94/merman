@@ -88,11 +88,11 @@ impl WasmEditorSession {
     #[wasm_bindgen(constructor)]
     pub fn new(
         source: &str,
-        version: i32,
+        version: f64,
         uri: Option<String>,
         options_json: Option<String>,
     ) -> Result<WasmEditorSession, JsValue> {
-        validate_editor_session_version(version, None)?;
+        let version = checked_editor_session_version(version, None).map_err(binding_error_to_js)?;
         let uri = editor_uri(uri);
         let context =
             build_editor_document_context(source, &uri, version, options_json.as_deref())?;
@@ -109,8 +109,9 @@ impl WasmEditorSession {
         self.context.analyzed.snapshot().uri().as_str().to_string()
     }
 
-    pub fn update(&mut self, source: &str, version: i32) -> Result<(), JsValue> {
-        validate_editor_session_version(version, Some(self.version))?;
+    pub fn update(&mut self, source: &str, version: f64) -> Result<(), JsValue> {
+        let version = checked_editor_session_version(version, Some(self.version))
+            .map_err(binding_error_to_js)?;
         let uri = self.context.analyzed.snapshot().uri().as_str().to_string();
         let options_json = self.context.options_json.clone();
         self.context = build_editor_document_context(
@@ -137,12 +138,14 @@ impl WasmEditorSession {
         code_actions_for_context(&self.context)
     }
 
-    pub fn completions(&self, line: usize, character: usize) -> Result<JsValue, JsValue> {
-        completions_for_context(&self.context, line, character)
+    pub fn completions(&self, line: f64, character: f64) -> Result<JsValue, JsValue> {
+        let position = checked_editor_position(line, character).map_err(binding_error_to_js)?;
+        completions_for_context(&self.context, position)
     }
 
-    pub fn hover(&self, line: usize, character: usize) -> Result<JsValue, JsValue> {
-        hover_for_context(&self.context, line, character)
+    pub fn hover(&self, line: f64, character: f64) -> Result<JsValue, JsValue> {
+        let position = checked_editor_position(line, character).map_err(binding_error_to_js)?;
+        hover_for_context(&self.context, position)
     }
 
     #[wasm_bindgen(js_name = documentSymbols)]
@@ -155,31 +158,30 @@ impl WasmEditorSession {
         search_document_symbols_for_context(&self.context, query)
     }
 
-    pub fn definition(&self, line: usize, character: usize) -> Result<JsValue, JsValue> {
-        definition_for_context(&self.context, line, character)
+    pub fn definition(&self, line: f64, character: f64) -> Result<JsValue, JsValue> {
+        let position = checked_editor_position(line, character).map_err(binding_error_to_js)?;
+        definition_for_context(&self.context, position)
     }
 
     pub fn references(
         &self,
-        line: usize,
-        character: usize,
+        line: f64,
+        character: f64,
         include_declaration: bool,
     ) -> Result<JsValue, JsValue> {
-        references_for_context(&self.context, line, character, include_declaration)
+        let position = checked_editor_position(line, character).map_err(binding_error_to_js)?;
+        references_for_context(&self.context, position, include_declaration)
     }
 
     #[wasm_bindgen(js_name = prepareRename)]
-    pub fn prepare_rename(&self, line: usize, character: usize) -> Result<JsValue, JsValue> {
-        prepare_rename_for_context(&self.context, line, character)
+    pub fn prepare_rename(&self, line: f64, character: f64) -> Result<JsValue, JsValue> {
+        let position = checked_editor_position(line, character).map_err(binding_error_to_js)?;
+        prepare_rename_for_context(&self.context, position)
     }
 
-    pub fn rename(
-        &self,
-        line: usize,
-        character: usize,
-        new_name: &str,
-    ) -> Result<JsValue, JsValue> {
-        rename_for_context(&self.context, line, character, new_name)
+    pub fn rename(&self, line: f64, character: f64, new_name: &str) -> Result<JsValue, JsValue> {
+        let position = checked_editor_position(line, character).map_err(binding_error_to_js)?;
+        rename_for_context(&self.context, position, new_name)
     }
 }
 
@@ -439,46 +441,44 @@ fn code_actions_for_context(context: &EditorDocumentContext) -> Result<JsValue, 
 #[wasm_bindgen(js_name = editorCompletions)]
 pub fn editor_completions(
     source: &str,
-    line: usize,
-    character: usize,
+    line: f64,
+    character: f64,
     uri: Option<String>,
     options_json: Option<String>,
 ) -> Result<JsValue, JsValue> {
+    let position = checked_editor_position(line, character).map_err(binding_error_to_js)?;
     let context = editor_document_context(source, uri, options_json.as_deref())?;
-    completions_for_context(&context, line, character)
+    completions_for_context(&context, position)
 }
 
 fn completions_for_context(
     context: &EditorDocumentContext,
-    line: usize,
-    character: usize,
+    position: Position,
 ) -> Result<JsValue, JsValue> {
     js_value(&completion_for_snapshot(
         context.analyzed.snapshot(),
-        Position::new(line, character),
+        position,
     ))
 }
 
 #[wasm_bindgen(js_name = editorHover)]
 pub fn editor_hover(
     source: &str,
-    line: usize,
-    character: usize,
+    line: f64,
+    character: f64,
     uri: Option<String>,
     options_json: Option<String>,
 ) -> Result<JsValue, JsValue> {
+    let position = checked_editor_position(line, character).map_err(binding_error_to_js)?;
     let context = editor_document_context(source, uri, options_json.as_deref())?;
-    hover_for_context(&context, line, character)
+    hover_for_context(&context, position)
 }
 
 fn hover_for_context(
     context: &EditorDocumentContext,
-    line: usize,
-    character: usize,
+    position: Position,
 ) -> Result<JsValue, JsValue> {
-    js_value(
-        &hover(context.analyzed.snapshot(), Position::new(line, character)).map(WasmHover::from),
-    )
+    js_value(&hover(context.analyzed.snapshot(), position).map(WasmHover::from))
 }
 
 #[wasm_bindgen(js_name = editorDocumentSymbols)]
@@ -524,104 +524,90 @@ fn search_document_symbols_for_context(
 #[wasm_bindgen(js_name = editorDefinition)]
 pub fn editor_definition(
     source: &str,
-    line: usize,
-    character: usize,
+    line: f64,
+    character: f64,
     uri: Option<String>,
     options_json: Option<String>,
 ) -> Result<JsValue, JsValue> {
+    let position = checked_editor_position(line, character).map_err(binding_error_to_js)?;
     let context = editor_document_context(source, uri, options_json.as_deref())?;
-    definition_for_context(&context, line, character)
+    definition_for_context(&context, position)
 }
 
 fn definition_for_context(
     context: &EditorDocumentContext,
-    line: usize,
-    character: usize,
+    position: Position,
 ) -> Result<JsValue, JsValue> {
-    js_value(
-        &goto_definition(context.analyzed.snapshot(), Position::new(line, character))
-            .map(WasmLocation::from),
-    )
+    js_value(&goto_definition(context.analyzed.snapshot(), position).map(WasmLocation::from))
 }
 
 #[wasm_bindgen(js_name = editorReferences)]
 pub fn editor_references(
     source: &str,
-    line: usize,
-    character: usize,
+    line: f64,
+    character: f64,
     include_declaration: bool,
     uri: Option<String>,
     options_json: Option<String>,
 ) -> Result<JsValue, JsValue> {
+    let position = checked_editor_position(line, character).map_err(binding_error_to_js)?;
     let context = editor_document_context(source, uri, options_json.as_deref())?;
-    references_for_context(&context, line, character, include_declaration)
+    references_for_context(&context, position, include_declaration)
 }
 
 fn references_for_context(
     context: &EditorDocumentContext,
-    line: usize,
-    character: usize,
+    position: Position,
     include_declaration: bool,
 ) -> Result<JsValue, JsValue> {
-    let locations = references(
-        context.analyzed.snapshot(),
-        Position::new(line, character),
-        include_declaration,
-    )
-    .unwrap_or_default()
-    .into_iter()
-    .map(WasmLocation::from)
-    .collect::<Vec<_>>();
+    let locations = references(context.analyzed.snapshot(), position, include_declaration)
+        .unwrap_or_default()
+        .into_iter()
+        .map(WasmLocation::from)
+        .collect::<Vec<_>>();
     js_value(&locations)
 }
 
 #[wasm_bindgen(js_name = editorPrepareRename)]
 pub fn editor_prepare_rename(
     source: &str,
-    line: usize,
-    character: usize,
+    line: f64,
+    character: f64,
     uri: Option<String>,
     options_json: Option<String>,
 ) -> Result<JsValue, JsValue> {
+    let position = checked_editor_position(line, character).map_err(binding_error_to_js)?;
     let context = editor_document_context(source, uri, options_json.as_deref())?;
-    prepare_rename_for_context(&context, line, character)
+    prepare_rename_for_context(&context, position)
 }
 
 fn prepare_rename_for_context(
     context: &EditorDocumentContext,
-    line: usize,
-    character: usize,
+    position: Position,
 ) -> Result<JsValue, JsValue> {
-    js_value(
-        &prepare_rename(context.analyzed.snapshot(), Position::new(line, character))
-            .map(WasmPrepareRename::from),
-    )
+    js_value(&prepare_rename(context.analyzed.snapshot(), position).map(WasmPrepareRename::from))
 }
 
 #[wasm_bindgen(js_name = editorRename)]
 pub fn editor_rename(
     source: &str,
-    line: usize,
-    character: usize,
+    line: f64,
+    character: f64,
     new_name: &str,
     uri: Option<String>,
     options_json: Option<String>,
 ) -> Result<JsValue, JsValue> {
+    let position = checked_editor_position(line, character).map_err(binding_error_to_js)?;
     let context = editor_document_context(source, uri, options_json.as_deref())?;
-    rename_for_context(&context, line, character, new_name)
+    rename_for_context(&context, position, new_name)
 }
 
 fn rename_for_context(
     context: &EditorDocumentContext,
-    line: usize,
-    character: usize,
+    position: Position,
     new_name: &str,
 ) -> Result<JsValue, JsValue> {
-    match rename(
-        context.analyzed.snapshot(),
-        Position::new(line, character),
-        new_name,
-    ) {
+    match rename(context.analyzed.snapshot(), position, new_name) {
         Ok(edit) => js_value(&edit.map(WasmWorkspaceEdit::from)),
         Err(err) => Err(rename_error_to_js(err)),
     }
@@ -643,20 +629,67 @@ fn editor_uri(uri: Option<String>) -> String {
         .unwrap_or_else(|| "file:///merman/document.mmd".to_string())
 }
 
-fn validate_editor_session_version(version: i32, previous: Option<i32>) -> Result<(), JsValue> {
+fn checked_i32(value: f64, label: &str) -> Result<i32, BindingError> {
+    if !value.is_finite() || value.fract() != 0.0 {
+        return Err(BindingError::new(
+            BindingStatus::InvalidArgument,
+            format!("{label} must be a finite integer"),
+        ));
+    }
+    if value < f64::from(i32::MIN) || value > f64::from(i32::MAX) {
+        return Err(BindingError::new(
+            BindingStatus::InvalidArgument,
+            format!("{label} is out of 32-bit signed integer range"),
+        ));
+    }
+    Ok(value as i32)
+}
+
+fn checked_non_neg_u32(value: f64, label: &str) -> Result<usize, BindingError> {
+    if !value.is_finite() || value.fract() != 0.0 || value < 0.0 {
+        return Err(BindingError::new(
+            BindingStatus::InvalidArgument,
+            format!("{label} must be a non-negative integer"),
+        ));
+    }
+    if value > f64::from(u32::MAX) {
+        return Err(BindingError::new(
+            BindingStatus::InvalidArgument,
+            format!("{label} exceeds 32-bit unsigned integer range"),
+        ));
+    }
+    usize::try_from(value as u32).map_err(|_| {
+        BindingError::new(
+            BindingStatus::InvalidArgument,
+            format!("{label} exceeds addressable integer range"),
+        )
+    })
+}
+
+fn checked_editor_position(line: f64, character: f64) -> Result<Position, BindingError> {
+    let line = checked_non_neg_u32(line, "editor position line")?;
+    let character = checked_non_neg_u32(character, "editor position character")?;
+    Ok(Position::new(line, character))
+}
+
+fn checked_editor_session_version(
+    version: f64,
+    previous: Option<i32>,
+) -> Result<i32, BindingError> {
+    let version = checked_i32(version, "editor document version")?;
     if version <= 0 {
-        return Err(binding_error_to_js(BindingError::new(
+        return Err(BindingError::new(
             BindingStatus::InvalidArgument,
             "editor document version must be positive",
-        )));
+        ));
     }
     if previous.is_some_and(|previous| version <= previous) {
-        return Err(binding_error_to_js(BindingError::new(
+        return Err(BindingError::new(
             BindingStatus::InvalidArgument,
             "editor document version must increase",
-        )));
+        ));
     }
-    Ok(())
+    Ok(version)
 }
 
 fn document_kind_for_uri(uri: &str) -> DocumentKind {
@@ -1299,7 +1332,7 @@ mod tests {
         reset_editor_document_context_cache_for_tests();
         let uri = "file:///tmp/session.mmd";
         let mut session =
-            WasmEditorSession::new("flowchart TD\nA-->B\n", 1, Some(uri.to_string()), None)
+            WasmEditorSession::new("flowchart TD\nA-->B\n", 1.0, Some(uri.to_string()), None)
                 .expect("open editor session");
 
         assert_eq!(session.version(), 1);
@@ -1309,7 +1342,7 @@ mod tests {
         assert_eq!(editor_document_context_builds_for_tests(), 1);
 
         session
-            .update("flowchart TD\nA-->C\n", 2)
+            .update("flowchart TD\nA-->C\n", 2.0)
             .expect("change editor session");
         assert_eq!(session.version(), 2);
         assert_eq!(
@@ -1688,6 +1721,65 @@ mod tests {
         assert_eq!(
             details.cause,
             merman_bindings_core::BindingResourceLimitCause::Ceiling
+        );
+    }
+
+    #[test]
+    fn editor_abi_integer_guards_reject_nan_negative_fractional_infinity_and_overflow() {
+        for invalid in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -1.0,
+            0.0,
+            0.5,
+            1.5,
+            f64::from(i32::MAX) + 1.0,
+            4_294_967_296.0,
+        ] {
+            let err = checked_editor_session_version(invalid, None)
+                .expect_err(&format!("version {invalid} must be rejected"));
+            assert_eq!(err.status(), BindingStatus::InvalidArgument);
+        }
+        assert_eq!(checked_editor_session_version(1.0, None).unwrap(), 1);
+        assert_eq!(
+            checked_editor_session_version(f64::from(i32::MAX), Some(1)).unwrap(),
+            i32::MAX
+        );
+        assert_eq!(
+            checked_editor_session_version(2.0, Some(2))
+                .unwrap_err()
+                .status(),
+            BindingStatus::InvalidArgument
+        );
+
+        for invalid in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            -1.0,
+            -0.5,
+            0.5,
+            4_294_967_296.0,
+        ] {
+            let line_err = checked_editor_position(invalid, 0.0)
+                .expect_err(&format!("line {invalid} must be rejected"));
+            assert_eq!(line_err.status(), BindingStatus::InvalidArgument);
+            let char_err = checked_editor_position(0.0, invalid)
+                .expect_err(&format!("character {invalid} must be rejected"));
+            assert_eq!(char_err.status(), BindingStatus::InvalidArgument);
+        }
+        assert_eq!(
+            checked_editor_position(0.0, 0.0).unwrap(),
+            Position::new(0, 0)
+        );
+        assert_eq!(
+            checked_editor_position(-0.0, 42.0).unwrap(),
+            Position::new(0, 42)
+        );
+        assert_eq!(
+            checked_editor_position(f64::from(u32::MAX), 0.0).unwrap(),
+            Position::new(u32::MAX as usize, 0)
         );
     }
 }

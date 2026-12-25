@@ -1995,10 +1995,10 @@ fn sparse_sweep_and_dense_fallback_take_subquadratic_work_and_large_fans_share_t
             work.finish().unwrap();
             assert_eq!(
                 gap.tracks,
-                if style == RoutingStyle::Curved {
-                    0
-                } else if dense {
+                if dense {
                     count
+                } else if style == RoutingStyle::Curved {
+                    0
                 } else {
                     1
                 }
@@ -2705,6 +2705,54 @@ fn curved_shelves_survive_independent_clusters_beyond_the_gap_cap() {
             mixed.pieces[independent..]
                 .iter()
                 .all(|p| p.track.is_none())
+        );
+    }
+}
+
+#[test]
+fn curved_overflow_cluster_falls_back_to_greedy_tracks_and_inflates_gap() {
+    for cap in [8, Options::default().caps.max_weighed_gap_pieces] {
+        let mut options = Options {
+            routing: RoutingStyle::Curved,
+            ..Options::default()
+        };
+        options.caps.max_weighed_gap_pieces = cap;
+        let count = cap + 5;
+        let spans: Vec<(f64, f64)> = (0..count)
+            .map(|i| {
+                let left = i as f64 * 2.0;
+                (left, left + 160.0)
+            })
+            .collect();
+        let mut overflow = gap(&spans);
+        let mut meter = Meter {
+            limit: Some(spans.len() as u64 * 400),
+            ..Meter::default()
+        };
+        let mut work = Work::new(&mut meter);
+        overflow.grade(&options, &mut work).unwrap();
+        work.finish().unwrap();
+
+        assert!(
+            overflow
+                .pieces
+                .iter()
+                .all(|p| matches!(p.track, Some(Track::Row(_)))),
+            "every piece in an overflow curved cluster must be graded onto a greedy row (cap={cap})"
+        );
+        assert!(
+            overflow.tracks > 1,
+            "overlapping distinct spans must occupy multiple tracks (cap={cap}, tracks={})",
+            overflow.tracks
+        );
+        let (margin, pitch) = corridors::track_metrics(options.routing, options.spacing.edge);
+        let min_expected = 2.0 * margin + (overflow.tracks - 1) as f64 * pitch;
+        assert!(
+            overflow.height >= min_expected - 1e-6,
+            "gap height {} must accommodate {} greedy tracks (>= {})",
+            overflow.height,
+            overflow.tracks,
+            min_expected
         );
     }
 }
