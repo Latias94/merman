@@ -7,6 +7,7 @@ mod common;
 mod architecture_layout_test;
 
 #[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 #[path = "class_edge_label_cutout_test.rs"]
 mod class_edge_label_cutout_test;
 
@@ -64,6 +65,7 @@ mod layout_snapshots_test;
 mod mindmap_elk_layout_test;
 
 #[cfg(feature = "parity-svg")]
+#[cfg(feature = "layout-dagre")]
 #[path = "requirement_html_wrapping_test.rs"]
 mod requirement_html_wrapping_test;
 
@@ -80,6 +82,7 @@ mod requirement_shoal_fit_width_test;
 mod shoal_compound_s104_test;
 
 #[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 #[path = "shoal_diagram_titles.rs"]
 mod shoal_diagram_titles;
 
@@ -112,6 +115,7 @@ mod shoal_stress_invariants_test;
 mod shoal_stress_state_test;
 
 #[cfg(feature = "parity-svg")]
+#[cfg(feature = "rough-svg")]
 #[path = "shoal_theme_routing_test.rs"]
 mod shoal_theme_routing_test;
 

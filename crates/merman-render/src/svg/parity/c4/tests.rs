@@ -800,7 +800,11 @@ BiRel(c4-rel-0-label-cutout, gradient, "Reads widely distributed state", "TLS")
         "  layout: shoal",
         "  layout: shoal\n  look: handDrawn\n  handDrawnSeed: 12",
     );
-    for (source, sketch) in [(source, false), (hand_drawn.as_str(), true)] {
+    let mut cases = vec![(source, false)];
+    if cfg!(feature = "rough-svg") {
+        cases.push((hand_drawn.as_str(), true));
+    }
+    for (source, sketch) in cases {
         let (_, svg) = render(source, &options);
         verify(svg.svg(), sketch);
         let finalized = svg
@@ -927,7 +931,7 @@ BiRel(a, b, "Requests", "TLS")
 }
 
 #[test]
-#[cfg(feature = "parity-svg")]
+#[cfg(all(feature = "parity-svg", feature = "rough-svg"))]
 fn c4_shoal_hand_drawn_cylinders_dark_boundaries_and_multiline_wrap() {
     let source = r#"---
 config:

@@ -308,6 +308,7 @@ style Authored color:#704000
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_swimlane_text_respects_structural_shape_fill() {
@@ -619,6 +620,7 @@ style N3 fill:#FFFBEB,stroke:#D97706";
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_swimlane_rough_edge_label_stays_clear_of_foreign_ink() {

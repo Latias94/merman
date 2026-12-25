@@ -8,6 +8,7 @@ use merman_render::{LayoutOptions, family};
 use merman_theme_contract::v2::ThemeCompiler;
 use roxmltree::{Document, Node};
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn native_theme_v2_flowchart_markers_follow_direction_and_preserve_link_color() {
     let theme = ThemeCompiler::new()

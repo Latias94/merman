@@ -28,6 +28,7 @@ const LAYOUTS: &[&str] = if cfg!(feature = "layout-elk") {
 // The embedded PNG is 120 × 60 pixels.
 const WIDE_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAHgAAAA8CAIAAAAiz+n/AAAAn0lEQVR4nO3QMQ0AIADAMEAF8hCJQFSwqzWwZHOfO/hvBQ2M7hgdMTpidMToiNERoyNGR4yOGB0xOmJ0xOiI0RGjI0ZHjI4YHTE6YnTE6IjREaMjRkeMjhgdMTpidMToiNERoyNGR4yOGB0xOmJ0xOiI0RGjI0ZHjI4YHTE6YnTE6IjREaMjRkeMjhgdMTpidMToiNERoyNGR4yOGD0aD1QBAaT/CgOSAAAAAElFTkSuQmCC";
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn html_label_images_use_authored_height_or_intrinsic_aspect_ratio() {
     let config = "---\nconfig:\n  look: neo\n  htmlLabels: true\n  flowchart:\n    minNodeWidth: 0\n    wrappingWidth: 400\n---\nflowchart TB\n";
@@ -154,6 +155,7 @@ fn render_family<T: serde::de::DeserializeOwned>(
     (layout, svg.svg().to_owned())
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn nonfinite_asset_dimensions_fail_before_layout_for_each_shared_consumer() {
     for layout_mode in LAYOUTS {
@@ -199,6 +201,7 @@ fn nonfinite_asset_dimensions_fail_before_layout_for_each_shared_consumer() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn unused_or_replaced_nonfinite_asset_dimensions_do_not_block_ordinary_geometry() {
     for layout_mode in LAYOUTS {
@@ -214,6 +217,7 @@ fn unused_or_replaced_nonfinite_asset_dimensions_do_not_block_ordinary_geometry(
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn hidden_or_group_replaced_assets_do_not_validate_unused_dimensions() {
     for layout_mode in LAYOUTS {
@@ -288,6 +292,7 @@ fn assert_close(actual: f64, expected: f64, context: &str) {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn dagre_routes_external_edges_against_the_styled_recursive_subgraph_footprint() {
     for (connection, expected_route_y) in [("C --> G", 103.0), ("G --> C", 228.0)] {
@@ -339,6 +344,7 @@ fn dagre_routes_external_edges_against_the_styled_recursive_subgraph_footprint()
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn image_nodes_use_intrinsic_dimensions_for_layout_and_svg() {
     for backend in LAYOUTS {
@@ -376,6 +382,7 @@ fn image_nodes_use_intrinsic_dimensions_for_layout_and_svg() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn cluster_css_size_uses_the_frame_origin_and_painted_viewport() {
     let source = "---\nconfig:\n  look: neo\n  flowchart:\n    minNodeWidth: 0\n---\nflowchart TB\nsubgraph G[Group]\nA[Short] --> B[End]\nend\nC --> A\n";
@@ -426,6 +433,7 @@ fn view_box(svg: &str) -> Vec<f64> {
         .collect()
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn image_node_label_changes_the_box_and_respects_the_width_constraint() {
     for backend in LAYOUTS {
@@ -462,6 +470,7 @@ fn image_node_label_changes_the_box_and_respects_the_width_constraint() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn labeled_image_edges_clip_to_the_image_and_label_outline() {
     for backend in LAYOUTS {
@@ -503,6 +512,7 @@ fn labeled_image_edges_clip_to_the_image_and_label_outline() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn unresolved_image_sources_keep_the_declared_size_fallback() {
     const WEB_IMAGE: &str = "https://example.invalid/image.png?scale=1&size=2";
@@ -558,6 +568,7 @@ fn swimlane_image_nodes_use_the_same_intrinsic_dimensions() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn rectangle_css_size_controls_layout_paint_and_viewport() {
     let source = "---\nconfig:\n  look: neo\n  flowchart:\n    minNodeWidth: 0\n---\nflowchart TB\nA[Short] --> B[End]\n";
@@ -609,6 +620,7 @@ fn rectangle_css_size_controls_layout_paint_and_viewport() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn rectangle_css_size_includes_the_centered_label_when_the_shape_shrinks() {
     let source = "---\nconfig:\n  look: neo\n  flowchart:\n    minNodeWidth: 0\n---\nflowchart TB\nA[Short] --> B[End]\n";
@@ -638,6 +650,7 @@ fn rectangle_css_size_includes_the_centered_label_when_the_shape_shrinks() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn rounded_rectangle_css_width_keeps_the_natural_height_and_position() {
     let source = "---\nconfig:\n  look: classic\n  htmlLabels: false\n---\nflowchart LR\nA(Short) --> B(End)\n";
@@ -676,6 +689,7 @@ fn rounded_rectangle_css_width_keeps_the_natural_height_and_position() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn zero_area_rectangle_with_an_empty_label_routes_from_its_center() {
     let source = "---\nconfig:\n  htmlLabels: true\n  flowchart:\n    minNodeWidth: 0\n---\nflowchart TB\nA[\"<div style='width:0;height:0'></div>\"] --> B[End]\nstyle A width:0,height:0\n";
@@ -710,6 +724,7 @@ fn swimlane_rectangle_css_size_reaches_layout_and_paint() {
     assert_close(dimension(rect, "height"), 90.0, "Swimlane shape");
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn ordinary_html_labels_retain_measured_visual_boxes() {
     for layout_mode in LAYOUTS {
@@ -742,6 +757,7 @@ fn ordinary_html_labels_retain_measured_visual_boxes() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_html_typography_sizes_labels_before_layout_and_native_projection() {
     let source = "---\nconfig:\n  look: neo\n  htmlLabels: true\n  flowchart:\n    minNodeWidth: 0\n---\nflowchart TB\nA[\"Alpha Beta<br/>Gamma Delta\"] -->|Alpha Zeta| B[End]\n";
@@ -790,6 +806,7 @@ fn flowchart_html_typography_sizes_labels_before_layout_and_native_projection() 
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_html_word_spacing_and_transform_reach_layout_and_export() {
     let config = "---\nconfig:\n  look: neo\n  htmlLabels: true\n  flowchart:\n    minNodeWidth: 0\n---\nflowchart TB\n";
@@ -818,6 +835,7 @@ fn flowchart_html_word_spacing_and_transform_reach_layout_and_export() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_html_typography_affects_wrap_activation_and_block_line_boxes() {
     let config = "---\nconfig:\n  look: neo\n  htmlLabels: true\n  flowchart:\n    minNodeWidth: 0\n    wrappingWidth: 120\n---\nflowchart TB\n";
@@ -873,6 +891,7 @@ fn flowchart_html_typography_affects_wrap_activation_and_block_line_boxes() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn standalone_html_label_boxes_size_nodes_and_edge_endpoints() {
     let long_label = "one two three four five six seven eight nine ten eleven twelve";
@@ -987,6 +1006,7 @@ fn standalone_html_label_boxes_size_nodes_and_edge_endpoints() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn standalone_html_label_wrap_uses_the_measured_outer_width_and_preserves_spaces() {
     let spaces = " ".repeat(42);
@@ -1019,6 +1039,7 @@ fn standalone_html_label_wrap_uses_the_measured_outer_width_and_preserves_spaces
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn standalone_html_label_fallback_uses_the_inner_box_for_text() {
     let source = "flowchart TB\nA[\"<div style='width:80px;height:66px'>short</div>\"]\n";
@@ -1081,6 +1102,7 @@ fn asset_box_size(group: roxmltree::Node<'_, '_>) -> (f64, f64) {
     (extent(&xs), extent(&ys))
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn asset_labels_use_layout_metrics_and_authored_font_styles() {
     for layout_mode in LAYOUTS {
@@ -1133,6 +1155,7 @@ fn asset_labels_use_layout_metrics_and_authored_font_styles() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn asset_labels_wrap_at_the_measured_width() {
     for layout_mode in LAYOUTS {
@@ -1170,6 +1193,7 @@ fn asset_labels_wrap_at_the_measured_width() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn image_layout_and_paint_share_size_constraints() {
     for layout_mode in LAYOUTS {
@@ -1214,6 +1238,7 @@ fn image_layout_and_paint_share_size_constraints() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn hourglass_fixture_labels_ignore_bounds_cached_before_the_label_was_cleared() {
     for layout_mode in LAYOUTS {

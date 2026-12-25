@@ -127,6 +127,7 @@ impl TextMeasurer for SignedOriginMeasurer {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_svg_viewport_contains_multiline_stereotype_at_the_measured_bbox_origin() {
     for size in [32, 48] {
@@ -189,6 +190,7 @@ fn requirement_svg_viewport_contains_multiline_stereotype_at_the_measured_bbox_o
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_html_viewport_contains_foreign_objects_outside_the_node() {
     let (layout, svg) = render(true, 64, RenderEnvironment::deterministic());
@@ -223,6 +225,7 @@ fn requirement_html_viewport_contains_foreign_objects_outside_the_node() {
     close(viewport[1] + viewport[3], bottom + 8.0);
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_small_labels_keep_the_node_based_viewport() {
     for html in [false, true] {

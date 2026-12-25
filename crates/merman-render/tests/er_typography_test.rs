@@ -222,6 +222,7 @@ fn row_count(svg: &str, class: &str) -> usize {
         .count()
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_source_and_classdef_fonts_win_before_entity_and_attribute_measurement() {
     for layout in layouts() {
@@ -315,6 +316,7 @@ fn er_source_and_classdef_fonts_win_before_entity_and_attribute_measurement() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_authored_duplicate_font_weights_keep_the_last_declaration() {
     for layout in layouts() {
@@ -365,6 +367,7 @@ fn er_authored_duplicate_font_weights_keep_the_last_declaration() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_attribute_free_source_fonts_keep_the_draw_rect_minimum_as_a_floor() {
     for html in [false, true] {
@@ -414,6 +417,7 @@ fn er_attribute_free_source_fonts_keep_the_draw_rect_minimum_as_a_floor() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_svg_retains_branch_specific_constrained_rows() {
     let long = "M".repeat(40);
@@ -441,6 +445,7 @@ fn er_svg_retains_branch_specific_constrained_rows() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_svg_markdown_faces_override_parent_source_faces_in_retained_rows() {
     let (svg, calls) = render(
@@ -472,6 +477,7 @@ fn er_svg_markdown_faces_override_parent_source_faces_in_retained_rows() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_relative_source_sizes_follow_html_layers_and_svg_probe_order() {
     for html in [false, true] {
@@ -516,6 +522,7 @@ fn er_relative_source_sizes_follow_html_layers_and_svg_probe_order() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_html_inline_fonts_use_the_shared_terminal_font_consumer() {
     let (svg, calls) = render(
@@ -613,6 +620,7 @@ fn er_html_group_title_measurement_uses_each_painted_font_property() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_html_rem_uses_the_document_root_across_entities_relationships_and_groups() {
     for layout in layouts().chain(["swimlane"]) {
@@ -641,6 +649,7 @@ fn er_html_rem_uses_the_document_root_across_entities_relationships_and_groups()
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_html_source_rem_matches_pixels_without_compounding_across_label_layers() {
     for layout in layouts().chain(["swimlane"]) {
@@ -669,6 +678,7 @@ fn er_html_source_rem_matches_pixels_without_compounding_across_label_layers() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_generic_html_text_content_removes_the_span_and_its_relative_font_layer() {
     for source_label in ["A~T~B", "A&lt;T&gt;B"] {
@@ -706,6 +716,7 @@ fn er_generic_html_text_content_removes_the_span_and_its_relative_font_layer() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_unbreakable_html_keeps_the_initial_width_cap_after_min_content_expansion() {
     let word = "W".repeat(50);
@@ -754,6 +765,7 @@ fn er_unbreakable_html_keeps_the_initial_width_cap_after_min_content_expansion()
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_generic_svg_flattens_only_the_first_row_and_inherits_its_source_face() {
     for (source_label, root_size, expected_rows) in [
@@ -864,6 +876,7 @@ fn er_generic_svg_flattens_only_the_first_row_and_inherits_its_source_face() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_html_projection_consumes_table_and_draw_rect_width_budgets() {
     let phrase = "Customer Account Identifier";
@@ -934,6 +947,7 @@ fn er_html_projection_consumes_table_and_draw_rect_width_budgets() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_authored_generic_html_keeps_the_create_text_width_decision_after_span_removal() {
     let (svg, calls) = render_with_root_size_and_model(

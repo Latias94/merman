@@ -61,6 +61,7 @@ fn rect<'a, 'input>(document: &'a Document<'input>, id: &str) -> Node<'a, 'input
         .expect("the node still owns its direct shape child")
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn native_theme_v2_flowchart_elevation_keeps_foreground_styles_and_expands_the_viewport() {
     let source =
@@ -322,6 +323,7 @@ J --> K@{ shape: odd, label: "Odd" } --> L@{ shape: cross-circ } --> M@{ shape: 
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_paper_cut_elevation_follows_the_painted_shape_silhouettes() {
@@ -463,6 +465,7 @@ fn shoal_paper_cut_elevation_follows_the_painted_shape_silhouettes() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn native_theme_v2_uses_the_blueprint_border_for_neo_cylinders() {
     let theme = NativeTheme::new(
@@ -491,6 +494,7 @@ fn native_theme_v2_uses_the_blueprint_border_for_neo_cylinders() {
     assert!(style.contains("stroke-width:3px"));
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn neo_rectangle_defaults_keep_shape_specific_radius() {
     for (palette, default_radius) in [("default", "5"), ("neo", "3")] {
@@ -508,6 +512,7 @@ fn neo_rectangle_defaults_keep_shape_specific_radius() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn rectangle_source_radius_keeps_each_axis_and_declaration_precedence() {
     for look in ["classic", "neo"] {

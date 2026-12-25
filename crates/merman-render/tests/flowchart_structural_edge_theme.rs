@@ -7,6 +7,7 @@ use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use merman_render::{LayoutOptions, family};
 use serde_json::json;
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn structural_edge_rules_drop_external_paints_and_preserve_safe_declarations() {
     let source = "flowchart LR\nA --> B\n\

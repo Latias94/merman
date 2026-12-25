@@ -31,6 +31,7 @@ fn render_class_with_id(text: &str, diagram_id: &str) -> String {
     render_class_artifact(text, diagram_id).svg().to_owned()
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_namespace_html_breaks_and_literal_markdown_share_the_safe_label_path() {
     let layouts = if cfg!(feature = "layout-elk") {
@@ -95,6 +96,7 @@ fn class_namespace_html_breaks_and_literal_markdown_share_the_safe_label_path() 
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_namespace_html_measures_the_emitted_inline_font_size() {
     let layouts = if cfg!(feature = "layout-elk") {
@@ -151,6 +153,7 @@ fn class_namespace_html_measures_the_emitted_inline_font_size() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_namespace_html_keeps_safe_markup_without_executable_attributes() {
     let svg = render_class(
@@ -311,6 +314,7 @@ note for OrderAggregate "Invariant<br/>second line"
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_spaced_generics_and_bare_names_preserve_the_rendered_graph() {
     let layouts = if cfg!(feature = "layout-elk") {
@@ -327,6 +331,7 @@ fn class_spaced_generics_and_bare_names_preserve_the_rendered_graph() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_neo_dividers_and_marker_references_follow_look_and_gradient() {
     for (look, use_gradient, divider_class, margin) in [
@@ -581,6 +586,7 @@ fn class_elk_normalizes_breaks_before_markdown_block_parsing() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_html_label_metrics_inherit_the_theme_font_size() {
     for (font_size, expected_height) in [(14, 21.0), (22, 33.0)] {
@@ -628,6 +634,7 @@ fn class_elk_routes_relations_with_rounded_corners() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_namespace_relations_paint_above_frames_with_scoped_markers() {
     let layouts = if cfg!(feature = "layout-elk") {
@@ -714,6 +721,7 @@ fn class_namespace_relations_paint_above_frames_with_scoped_markers() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_nested_namespace_original_input_retains_visible_relation_layers() {
     let text = include_str!("../../../fixtures/class/upstream_namespaces_and_generics.mmd");
@@ -762,6 +770,7 @@ fn class_nested_namespace_original_input_retains_visible_relation_layers() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_margin_marker_stroke_widths_follow_shared_mermaid_definitions() {
     let svg = render_class("classDiagram\nA o-- B\nB *-- C\nC --> D\n");
@@ -789,6 +798,7 @@ fn class_margin_marker_stroke_widths_follow_shared_mermaid_definitions() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_list_links_reach_each_declared_svg_node() {
     let layouts = if cfg!(feature = "layout-elk") {
@@ -826,6 +836,7 @@ fn class_list_links_reach_each_declared_svg_node() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_quoted_namespace_whitespace_preserves_distinct_svg_clusters() {
     let layouts = if cfg!(feature = "layout-elk") {

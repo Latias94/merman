@@ -36,6 +36,7 @@ fn render(source: &str, theme: &str, look: &str) -> String {
         .to_owned()
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_container_palette_follows_preorder_across_collapsed_and_reordered_roots() {
     let outer =
@@ -107,6 +108,7 @@ fn flowchart_container_palette_follows_preorder_across_collapsed_and_reordered_r
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_palette_styles_cover_collapsed_rough_shapes_without_overriding_author_styles() {
     let source = "flowchart TB\nsubgraph Outer\nA[Worker]\nend\nOuter@{view: collapsed}\nclassDef own fill:#abcdef,stroke:#fedcba\nclass Outer own\n";
@@ -157,6 +159,7 @@ fn flowchart_palette_styles_cover_collapsed_rough_shapes_without_overriding_auth
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn dagre_rough_palette_keeps_the_upstream_cluster_shell_wrappers() {
     let source = include_str!(

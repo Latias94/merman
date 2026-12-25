@@ -101,6 +101,7 @@ fn assert_resvg_safe_clean(svg: &str, label: &str) {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[cfg(feature = "diagram-state")]
 #[test]
 fn state_dark_native_theme_omits_parity_red_edge_label_and_css_vars() {
@@ -131,6 +132,7 @@ fn state_dark_native_theme_omits_parity_red_edge_label_and_css_vars() {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "diagram-flowchart")]
 #[test]
 fn flowchart_dark_native_theme_binds_anchor_and_handdrawn_edges_and_lowers_palette() {
@@ -331,6 +333,7 @@ fn packet_dark_native_theme_binds_base_css_prefix_colors() {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "diagram-class")]
 #[test]
 fn class_dark_native_theme_handdrawn_edges_bind_connector_ink() {
@@ -359,6 +362,7 @@ fn class_dark_native_theme_handdrawn_edges_bind_connector_ink() {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "diagram-requirement")]
 #[test]
 fn requirement_dark_native_theme_handdrawn_passes_resvg_safe_without_hardcoded_black() {

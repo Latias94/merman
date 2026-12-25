@@ -66,6 +66,7 @@ fn render_requirement_with_config(
         .expect("render Requirement")
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_multiline_accessibility_reaches_svg_and_keeps_suffix_nodes() {
     for newline in ["\n", "\r\n"] {
@@ -97,6 +98,7 @@ fn requirement_multiline_accessibility_reaches_svg_and_keeps_suffix_nodes() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_root_width_uses_the_state_config_owner() {
     for (config, responsive) in [
@@ -156,6 +158,7 @@ fn requirement_source() -> &'static str {
 "#
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_rejects_oversized_host_dimensions_on_svg_remeasurement() {
     use merman_render::environment::{
@@ -272,6 +275,7 @@ fn requirement_svg_label_source() -> &'static str {
 "#
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_svg_labels_cover_nodes_relationships_and_self_loop_anchors() {
     let rendered = render_requirement_with_config(
@@ -395,6 +399,7 @@ fn requirement_svg_labels_cover_nodes_relationships_and_self_loop_anchors() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_default_labels_match_explicit_html_labels() {
     let default = render_requirement_with_config(
@@ -557,6 +562,7 @@ fn requirement_foreign_object_for_text<'a, 'input>(
         .unwrap_or_else(|| panic!("missing Requirement HTML label containing {text:?}"))
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_html_terminal_projection_preserves_repeated_break_rows() {
     for breaks in 1..=4 {
@@ -590,6 +596,7 @@ fn requirement_html_terminal_projection_preserves_repeated_break_rows() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_html_terminal_projection_measures_code_without_literal_markup() {
     let calls = Arc::new(Mutex::new(Vec::new()));
@@ -646,6 +653,7 @@ fn requirement_html_terminal_projection_measures_code_without_literal_markup() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_html_sized_icons_keep_their_advance_in_node_measurement() {
     let width = |text: &str| {
@@ -690,6 +698,7 @@ fn requirement_html_sized_icons_keep_their_advance_in_node_measurement() {
     assert_eq!(with_icon - ordinary, 36.0);
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_html_declared_font_height_requests_are_linear_in_each_render_phase() {
     for word_count in [64, 256] {
@@ -775,6 +784,7 @@ fn requirement_html_declared_font_height_requests_are_linear_in_each_render_phas
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_html_inline_sizes_use_terminal_parent_and_css_root_contexts() {
     for (size, terminal_size) in [("48px", 48.0), ("2em", 64.0), ("2rem", 32.0)] {
@@ -856,6 +866,7 @@ fn same_named_requirement_and_element_source() -> &'static str {
 "#
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_source_points_reach_terminal_measurement_and_keep_css_ownership() {
     for html_labels in [false, true] {
@@ -904,6 +915,7 @@ fn requirement_source_points_reach_terminal_measurement_and_keep_css_ownership()
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_source_font_faces_reach_measurement_and_override_name_defaults() {
     for html_labels in [false, true] {
@@ -1031,6 +1043,7 @@ fn requirement_source_font_faces_reach_measurement_and_override_name_defaults() 
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_svg_source_faces_override_markdown_but_html_keeps_child_faces() {
     for html_labels in [false, true] {
@@ -1166,6 +1179,7 @@ fn requirement_svg_source_faces_override_markdown_but_html_keeps_child_faces() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn same_named_requirement_and_element_keep_their_own_rows_and_styles() {
     let rendered = render_requirement_without_theme(same_named_requirement_and_element_source());
@@ -1213,6 +1227,7 @@ fn same_named_requirement_and_element_keep_their_own_rows_and_styles() {
     assert!(ids.contains("requirement-theme-shared"));
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_source_styles_reject_css_injection_tokens() {
     let source = r#"requirementDiagram
@@ -1246,6 +1261,7 @@ fn requirement_source_styles_reject_css_injection_tokens() {
     assert!(!emitted_styles.contains(";fill:red"));
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_svg_multiline_name_applies_role_to_the_first_row_only() {
     let rendered = render_requirement_without_theme(

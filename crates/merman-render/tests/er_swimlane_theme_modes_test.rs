@@ -45,6 +45,7 @@ fn er_swimlane_source_fonts_follow_each_groups_actual_html_mode() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_html_subgraph_preparation_charges_its_retained_projection() {
     use merman_render::resources::{RenderResourcePolicy, ResourceLimitId};

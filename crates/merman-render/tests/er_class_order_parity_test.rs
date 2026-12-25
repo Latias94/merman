@@ -163,6 +163,7 @@ fn assert_entity_and_subgraph_styles(
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_classes_follow_last_assignment_order_for_entities_and_subgraphs() {
     for provider in PROVIDERS {
@@ -198,6 +199,7 @@ fn er_classes_follow_last_assignment_order_for_entities_and_subgraphs() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_inline_source_styles_outrank_reapplied_classes_in_both_statement_orders() {
     let mutation = "class A red\nclass Group red\n";

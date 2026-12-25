@@ -2281,6 +2281,7 @@ Boundary(parent, "Parent") {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn c4_deployment_outline_is_solid_with_and_without_a_native_theme() {
     let source = r#"C4Deployment
@@ -2355,6 +2356,7 @@ Boundary(group, "Logical") {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn c4_shoal_external_cards_dash_only_their_outline() {
@@ -3507,6 +3509,7 @@ System(framed, "Framed", "Component description", $shape="component")
     assert!((translate_y + content_height / 2.0).abs() < 1e-6);
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn c4_hand_drawn_shapes_have_solid_fills_and_rough_outlines() {
     let source = r#"%%{init: {"look": "handDrawn"}}%%
@@ -3560,6 +3563,7 @@ System(queue, "Queue", "SQS", $shape="queue")
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn native_c4_viewport_contains_each_rough_shape_with_zero_diagram_margin() {
     use merman_render::theme::Appearance;
@@ -3640,6 +3644,7 @@ Boundary(zone, "Zone") {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn c4_hand_drawn_look_honors_configured_seed() {
     fn rough_stroke_paths(svg: &str) -> Vec<String> {
@@ -3952,6 +3957,7 @@ Rel(left, right, "Connects")
     assert!(endpoint.y >= shape.y - 1e-8 && endpoint.y <= shape.y + shape.height + 1e-8);
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn c4_hand_drawn_person_body_shares_the_classic_body_coordinate_domain() {
     let source = "%%{init: {\"look\": \"handDrawn\"}}%%\nC4Context\nPerson(person, \"Person\")\n";

@@ -262,12 +262,17 @@ fn shared_depth_filters_deduplicate_equal_size_blurred_shadows() {
         );
     }
 
-    #[cfg(feature = "diagram-architecture")]
+    #[cfg(all(
+        feature = "diagram-architecture",
+        any(feature = "layout-cytoscape", feature = "layout-shoal")
+    ))]
     {
-        let svg = render(
-            "architecture-beta\n  service a(server)[A]\n  service b(server)[B]\n  service c(server)[C]\n  a:R -- L:b\n  b:R -- L:c\n",
-            Some(&native),
-        );
+        let source = if cfg!(feature = "layout-cytoscape") {
+            "architecture-beta\n  service a(server)[A]\n  service b(server)[B]\n  service c(server)[C]\n  a:R -- L:b\n  b:R -- L:c\n"
+        } else {
+            "---\nconfig:\n  layout: shoal\n---\narchitecture-beta\n  service a(server)[A]\n  service b(server)[B]\n  service c(server)[C]\n  a:R -- L:b\n  b:R -- L:c\n"
+        };
+        let svg = render(source, Some(&native));
         let (filters, uses) = count_filters(&svg);
         assert!(uses >= 3, "expected service node shadows, got {uses}");
         assert_eq!(
@@ -290,9 +295,21 @@ fn shared_depth_filters_deduplicate_equal_size_blurred_shadows() {
         );
     }
 
-    #[cfg(feature = "diagram-state")]
+    #[cfg(all(
+        feature = "diagram-state",
+        any(
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal"
+        )
+    ))]
     {
-        let svg = render("stateDiagram-v2\n  A --> B\n  B --> C\n", Some(&native));
+        let source = if cfg!(any(feature = "layout-dagre", feature = "layout-elk")) {
+            "stateDiagram-v2\n  A --> B\n  B --> C\n"
+        } else {
+            "---\nconfig:\n  layout: shoal\n---\nstateDiagram-v2\n  A --> B\n  B --> C\n"
+        };
+        let svg = render(source, Some(&native));
         let (filters, uses) = count_filters(&svg);
         assert!(uses >= 3, "expected state node shadows, got {uses}");
         assert_eq!(

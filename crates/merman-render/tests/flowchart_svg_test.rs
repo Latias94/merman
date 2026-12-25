@@ -39,6 +39,7 @@ where
     ))
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_text_measurement_matches_compiled_terminal_declarations() {
     for (html, label, declarations) in [
@@ -403,6 +404,7 @@ fn try_render_flowchart_svg_with_resource_policy(
     )
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_families_accept_exact_max_svg_bytes_and_reject_one_byte_less() {
     for (family, source) in [
@@ -465,6 +467,7 @@ fn flowchart_families_accept_exact_max_svg_bytes_and_reject_one_byte_less() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn duplicate_subgraph_ids_render_one_cluster_with_the_first_title() {
     for source in [
@@ -503,6 +506,7 @@ fn duplicate_subgraph_ids_render_one_cluster_with_the_first_title() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_edge_trace_stays_in_explicit_caller_owned_memory() {
     let source = "flowchart TD\nA --> B\n";
@@ -538,6 +542,7 @@ fn flowchart_edge_trace_stays_in_explicit_caller_owned_memory() {
     assert!(collector.snapshot().is_empty());
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn failed_flowchart_render_does_not_publish_staged_edge_trace() {
     let source = "flowchart TD\nA --> B\n";
@@ -601,6 +606,7 @@ fn failed_flowchart_render_does_not_publish_staged_edge_trace() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn public_flowchart_artifact_replays_diagram_id_terminal_during_emit() {
     let mut source = String::from(
@@ -645,6 +651,7 @@ fn public_flowchart_artifact_replays_diagram_id_terminal_during_emit() {
     assert_eq!(details.limit, ResourceLimitId::MaxSvgBytes.as_str());
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_root_normalizes_diagram_id_before_scoping_accessibility_ids() {
     let source =
@@ -679,6 +686,7 @@ fn flowchart_root_normalizes_diagram_id_before_scoping_accessibility_ids() {
     assert!(!svg.contains(diagram_id));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_accessibility_ids_close_for_title_only_and_description_only() {
     let render = |source: &str| {
@@ -748,6 +756,7 @@ fn flowchart_accessibility_ids_close_for_title_only_and_description_only() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_shadow_css_references_the_emitted_document_filters() {
     let source = "flowchart TD\nA --> B\n";
@@ -795,6 +804,7 @@ fn flowchart_shadow_css_references_the_emitted_document_filters() {
     assert!(!svg.contains("url(#drop-shadow-small)"), "{svg}");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_edge_and_cluster_with_the_same_raw_id_use_distinct_document_ids() {
     let svg = render_flowchart_svg_from_text("flowchart TD\nsubgraph L_A_B_0\n  A --> B\nend\n");
@@ -957,6 +967,7 @@ class Lane huge
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_root_gradient_and_same_named_cluster_use_distinct_document_ids() {
     let svg = render_flowchart_svg_from_text_with_engine(
@@ -976,6 +987,7 @@ end
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_labels_serialize_unknown_html_entities_as_well_formed_xml() {
     let svg = render_flowchart_svg_from_text("flowchart TD\nA[\"&#x41;\"]\n");
@@ -985,6 +997,7 @@ fn flowchart_html_labels_serialize_unknown_html_entities_as_well_formed_xml() {
     assert!(!svg.contains("&amp;&x41;"), "{svg}");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_labels_trim_direct_nbsp_before_decoding_entities() {
     let nbsp = '\u{00A0}';
@@ -1088,6 +1101,7 @@ MarkdownLead["`&nbsp;M`"] -- "`M<br>&nbsp;`" --> MarkdownTail["`A<br>&nbsp;`"]
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_labels_preserve_entity_spelling_when_html_labels_are_disabled() {
     let nbsp = '\u{00A0}';
@@ -1200,6 +1214,7 @@ end
     assert_eq!(node_text("ShapeMarkdownOnly"), nbsp.to_string());
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_missing_icon_uses_mermaid_unknown_icon_at_requested_size() {
     let svg = render_flowchart_svg_from_text(
@@ -1210,6 +1225,7 @@ fn flowchart_missing_icon_uses_mermaid_unknown_icon_at_requested_size() {
     assert!(svg.contains(unknown_icon), "{svg}");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_icon_shapes_without_icon_assets_render_source_defined_frames() {
     let svg = render_flowchart_svg_from_text(
@@ -1235,6 +1251,7 @@ I@{ shape: icon, label: "Plain" }
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_icon_variants_render_their_source_defined_frames() {
     let svg = render_flowchart_svg_from_text(
@@ -1296,6 +1313,7 @@ style C fill:#ff99ff,stroke:#333333,stroke-width:4px
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_hand_drawn_icon_frame_uses_hachure_geometry() {
     let svg = render_flowchart_svg_from_text(
@@ -1324,6 +1342,7 @@ I@{ icon: "fa:bell", form: "rounded", label: "Icon" }
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_icon_and_image_labels_emit_the_typography_used_for_measurement() {
     let svg = render_flowchart_svg_from_text(
@@ -1386,6 +1405,7 @@ class I,C,S,M themed
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_renders_one_logical_self_loop_edge() {
     let svg = render_flowchart_svg_from_text("flowchart TB\nA -->|again| A\n");
@@ -1403,6 +1423,7 @@ fn flowchart_svg_renders_one_logical_self_loop_edge() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn duplicate_flowchart_edge_ids_keep_occurrence_bound_geometry_styles_labels_and_markers() {
     let svg = render_flowchart_svg_from_text(
@@ -1470,6 +1491,7 @@ linkStyle 1 stroke:#2563eb
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn duplicate_flowchart_edge_ids_on_the_same_graphlib_key_keep_the_last_semantic_owner() {
     let svg = render_flowchart_svg_from_text(
@@ -1507,6 +1529,7 @@ linkStyle 2 stroke:#16a34a
     assert!(!svg.contains("first owner"), "{svg}");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn duplicate_flowchart_self_loop_ids_merge_each_semantic_occurrence_independently() {
     let svg = render_flowchart_svg_from_text(
@@ -1677,6 +1700,7 @@ fn flowchart_svg_edge_data_points(
     serde_json::from_slice(&bytes).expect("data-points JSON")
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_svg_intersects_compact_self_loop_with_rendered_shape() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -1734,6 +1758,7 @@ fn flowchart_svg_intersects_compact_self_loop_with_rendered_shape() {
     assert!((points[0].y - expected_y).abs() <= 1e-3, "{points:?}");
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_svg_renders_regular_edges_before_compact_self_loops() {
     let svg = render_dagre_flowchart_svg_from_text(
@@ -1748,6 +1773,7 @@ fn flowchart_svg_renders_regular_edges_before_compact_self_loops() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_keeps_external_direction_cluster_in_parent_root() {
     let svg = render_flowchart_svg_from_text(
@@ -1776,6 +1802,7 @@ fn flowchart_svg_keeps_external_direction_cluster_in_parent_root() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_svg_keeps_edge_to_ancestor_cluster_in_parent_root() {
     let svg = render_dagre_flowchart_svg_from_text(
@@ -1794,6 +1821,7 @@ fn flowchart_svg_keeps_edge_to_ancestor_cluster_in_parent_root() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_svg_renders_recursive_cluster_self_loop_in_parent_root() {
     let svg = render_dagre_flowchart_svg_from_text(
@@ -2072,6 +2100,7 @@ impl TextMeasurer for WidthScaledTextMeasurer {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_security_level_controls_unsafe_click_href_rendering() {
     let strict = render_flowchart_svg_from_text(
@@ -2137,6 +2166,7 @@ fn flowchart_parse_for_render_model_handles_deep_subgraph_chain() {
     assert_eq!(parsed.metadata().diagram_type, "flowchart-v2");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_layout_handles_deep_subgraph_chain() {
     let session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2158,6 +2188,7 @@ fn flowchart_layout_handles_deep_subgraph_chain() {
     assert!(layout.clusters.iter().any(|cluster| cluster.id == "S0"));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_handles_deep_subgraph_chain() {
     // Keep the SVG fixture below the backend's f32 coordinate safety ceiling while retaining
@@ -2175,6 +2206,7 @@ fn flowchart_svg_handles_deep_subgraph_chain() {
     assert!(svg.contains(r#"data-id="S0" data-et="cluster""#));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_diagram_padding_zero_keeps_zero_user_padding() {
     let default = render_flowchart_svg_from_text(
@@ -2208,6 +2240,7 @@ A
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_zero_padding_contains_the_builtin_neo_rect_shadow() {
     let svg = render_flowchart_svg_from_text(
@@ -2414,6 +2447,7 @@ fn shoal_zero_padding_contains_neo_polygon_and_outer_path_shadows() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_zero_padding_contains_rough_outlines_and_cyberpunk_depth() {
@@ -2523,6 +2557,7 @@ A --> B
     assert!((one[3] - zero[3] - 2.0).abs() < 1e-9);
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_uses_configured_look_for_subgraph_clusters() {
     let svg = render_flowchart_svg_from_text(
@@ -2544,6 +2579,7 @@ end
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_v2_fontawesome_edge_label_width_uses_nominal_icon_boundary() {
     // Mermaid uses a clean 1.25em inline box for FontAwesome labels instead of
@@ -2588,6 +2624,7 @@ fn flowchart_v2_fontawesome_edge_label_width_uses_nominal_icon_boundary() {
     assert_eq!(lbl.height, 21.0);
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_wrapping_width_is_reflected_in_html_label_max_width_style() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2614,6 +2651,7 @@ fn flowchart_wrapping_width_is_reflected_in_html_label_max_width_style() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_node_labels_wrap_at_mermaid_default_width() {
     let svg = render_flowchart_svg_from_text(
@@ -2651,6 +2689,7 @@ fn flowchart_html_node_labels_wrap_at_mermaid_default_width() {
     assert!(div_style.contains("max-width: 120px") && div_style.contains("width: 120px"));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_labels_allow_browser_font_fallback_overflow() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2696,6 +2735,7 @@ fn flowchart_html_labels_allow_browser_font_fallback_overflow() {
     assert!(contracts[1].0 > contracts[0].0 && contracts[0].0 > contracts[2].0);
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_layout_uses_host_text_measurer_for_font_widths() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2747,6 +2787,7 @@ fn flowchart_layout_uses_host_text_measurer_for_font_widths() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_honors_mermaid_11_15_numeric_stroke_width_theme() {
     let svg = render_flowchart_svg_from_text_with_engine(
@@ -2779,6 +2820,7 @@ flowchart TB
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn native_connector_width_respects_source_edge_styles() {
     let theme = flowchart_native_theme(serde_json::json!({"form": {"connector_width": 3.25}}));
@@ -2842,6 +2884,7 @@ fn flowchart_default_edge_stroke_keeps_upstream_geometric_viewbox_height() {
     assert_eq!(actual[3], expected[3]);
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_and_swimlane_source_label_color_supersedes_native_text_color() {
     let theme = flowchart_native_theme(serde_json::json!({"roles": {"text.primary": "#922020"}}));
@@ -2884,6 +2927,7 @@ fn flowchart_and_swimlane_source_label_color_supersedes_native_text_color() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_link_style_stroke_width_overrides_theme_default_edge_width() {
     let svg = render_flowchart_svg_from_text_with_engine(
@@ -2921,6 +2965,7 @@ flowchart TB
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_hand_drawn_link_markers_follow_the_authored_stroke() {
@@ -3060,6 +3105,7 @@ fn shoal_stadium_ports_reserve_room_for_dense_opposing_fans() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_colored_marker_whitespace_follows_security_level() {
     fn marker_path_colors(svg: &str) -> (String, String) {
@@ -3126,6 +3172,7 @@ fn flowchart_colored_marker_whitespace_follows_security_level() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_colored_bidirectional_markers_define_every_referenced_variant() {
     let svg = render_flowchart_svg_from_text(
@@ -3186,6 +3233,7 @@ flowchart LR
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_neo_markers_use_margin_geometry_only_for_non_animated_edges() {
     let svg = render_flowchart_svg_from_text(
@@ -3295,6 +3343,7 @@ flowchart LR
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_colored_marker_id_collisions_follow_actual_root_emission_order() {
     let svg = render_flowchart_svg_from_text(
@@ -3339,6 +3388,7 @@ flowchart LR
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_honors_node_text_color_theme_variable() {
     let engine = MermaidEngine::new().with_site_config(
@@ -3375,6 +3425,7 @@ fn flowchart_svg_honors_node_text_color_theme_variable() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_dispatches_public_shape_aliases_without_rectangle_fallbacks() {
     let svg = render_flowchart_svg_from_text(
@@ -3414,6 +3465,7 @@ D@{ shape: cloud, label: "same" }
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_cylinder_label_offset_y_follows_security_level() {
     fn cylinder_label_offset(svg: &str, node_id: &str) -> Option<(String, String)> {
@@ -3491,6 +3543,7 @@ L@{ shape: lined-cylinder, label: "Lined cylinder" }
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_uses_extended_theme_derived_secondary_color_overrides() {
     let svg = render_flowchart_svg_from_text_with_engine(
@@ -3513,6 +3566,7 @@ flowchart TD
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_neo_source_animation_uses_the_parsed_final_css_winner() {
     let svg = render_flowchart_svg_from_text(
@@ -3571,6 +3625,7 @@ flowchart LR
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_neo_ignores_removed_private_presentation_keys() {
     let baseline_engine = MermaidEngine::new().with_site_config(
@@ -3643,6 +3698,7 @@ fn flowchart_private_compact_edge_corners_key_does_not_change_elk_routes() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_node_labels_use_root_html_labels_when_flowchart_html_labels_is_false() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -3674,6 +3730,7 @@ fn flowchart_node_labels_use_root_html_labels_when_flowchart_html_labels_is_fals
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_classic_hexagon_renders_polygon_container() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -3704,6 +3761,7 @@ fn flowchart_classic_hexagon_renders_polygon_container() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_stadium_path_uses_html_label_font_size_for_fractional_theme_size() {
     // Mermaid `stadium.ts` sizes its path from the `labelHelper(...)` bbox, i.e. the HTML label
@@ -3763,6 +3821,7 @@ fn flowchart_stadium_path_uses_html_label_font_size_for_fractional_theme_size() 
     }
 }
 
+#[cfg(all(feature = "layout-elk", feature = "rough-svg"))]
 #[test]
 fn flowchart_folder_shape_renders_aliases_and_clips_edges_to_the_tab_polygon() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -3848,6 +3907,7 @@ A@{ shape: folder, label: "src" }
     );
 }
 
+#[cfg(all(feature = "layout-elk", feature = "rough-svg"))]
 #[test]
 fn flowchart_mermaid_1172_object_shapes_render_their_native_chrome() {
     let text = r#"flowchart TB
@@ -3967,6 +4027,7 @@ C --> D@{ shape: browser, label: "browser" }
     }));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_object_shape_decorations_keep_theme_border_when_node_stroke_is_overridden() {
     let svg = render_flowchart_svg_from_text_with_engine(
@@ -4033,6 +4094,7 @@ style C stroke:#ff0000
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_hand_drawn_triangle_uses_rough_fill_and_is_deterministic() {
     let source = r#"%%{init: {"look": "handDrawn", "handDrawnSeed": 1}}%%
@@ -4120,6 +4182,7 @@ style A fill:#123456,stroke:#654321
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_hand_drawn_triangle_preserves_geometry_for_non_hex_colors() {
     let source = r#"%%{init: {"theme": "default", "look": "handDrawn", "handDrawnSeed": 1}}%%
@@ -4194,6 +4257,7 @@ style A fill:red,stroke:blue
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_hand_drawn_object_shapes_preserve_inline_style_and_geometry_for_non_hex_colors() {
     let styled = render_flowchart_svg_from_text(
@@ -4306,6 +4370,7 @@ style A fill:red,stroke:blue
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_hand_drawn_datastore_uses_rough_fill_and_double_border_lines() {
     let source = r#"%%{init: {"look": "handDrawn", "handDrawnSeed": 1}}%%
@@ -4362,6 +4427,7 @@ style A fill:#123456,stroke:#654321
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_hand_drawn_datastore_preserves_geometry_for_non_hex_colors() {
     let source = r#"%%{init: {"look": "handDrawn", "handDrawnSeed": 1}}%%
@@ -4436,6 +4502,7 @@ style A fill:red,stroke:blue
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_hand_drawn_extended_shapes_emit_deterministic_hachure_paths() {
     let source = r#"%%{init: {"look": "handDrawn", "handDrawnSeed": 7}}%%
@@ -4516,6 +4583,7 @@ style R fill:#123456,stroke:#654321
     }
 }
 
+#[cfg(all(feature = "layout-elk", feature = "rough-svg"))]
 #[test]
 fn flowchart_collapsed_subgraph_renders_as_one_leaf_and_redirects_boundary_edges() {
     let svg = render_flowchart_svg_from_text(
@@ -4617,6 +4685,7 @@ one@{ view: collapsed }
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_collapsed_nested_subgraphs_keep_only_the_outermost_node() {
     let svg = render_flowchart_svg_from_text(
@@ -4693,6 +4762,7 @@ one@{ view: collapsed }
     }));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_no_label_special_shapes_render_outer_path_group() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -4719,6 +4789,7 @@ fn flowchart_no_label_special_shapes_render_outer_path_group() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_hourglass_preserves_markdown_label_class_after_clearing_label() {
     for html_labels in [true, false] {
@@ -4768,6 +4839,7 @@ fn flowchart_hourglass_preserves_markdown_label_class_after_clearing_label() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_base_theme_renders_root_gradient() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -4811,6 +4883,7 @@ A --> B
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_note_shape_renders_note_label_class() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -4840,6 +4913,7 @@ A@{ shape: note, label: "Note" }
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_markdown_node_labels_wrap_when_html_labels_false() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -4870,6 +4944,7 @@ A["`**Alpha beta gamma delta epsilon zeta eta theta**`"]
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_plain_subgraph_titles_do_not_wrap_when_html_labels_false() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -5080,6 +5155,7 @@ fn flowchart_elk_markdown_group_titles_paint_at_the_final_frame_width() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn duplicate_subgraph_vertex_css_updates_the_canonical_cluster() {
     let svg = render_flowchart_svg_from_text(concat!(
@@ -5118,6 +5194,7 @@ fn duplicate_subgraph_vertex_css_updates_the_canonical_cluster() {
     assert!(shape_style.contains("#123456"), "{svg}");
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn duplicate_subgraphs_share_collapsed_metadata_before_and_after_redeclaration() {
     for backend in ["dagre", "elk"] {
@@ -5168,6 +5245,7 @@ fn duplicate_subgraphs_share_collapsed_metadata_before_and_after_redeclaration()
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_uses_parser_owned_same_id_group_css_in_statement_order() {
     let cases = [
@@ -5228,6 +5306,7 @@ fn flowchart_svg_uses_parser_owned_same_id_group_css_in_statement_order() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_edge_label_wraps_with_inherited_style_before_link_style_bbox() {
     fn source(extra: &str) -> String {
@@ -5332,6 +5411,7 @@ A -->|alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu| B
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_markdown_raw_html_overflow_keeps_host_profile_style_widths() {
     let measurer = DeterministicTextMeasurer::default().with_width_callback(|text, style| {
@@ -5409,6 +5489,7 @@ fn flowchart_markdown_raw_html_overflow_keeps_host_profile_style_widths() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_layout_and_wrapping_ignore_policy_removed_markdown_content() {
     let config = common::presentation_config(serde_json::json!({
@@ -5440,6 +5521,7 @@ fn flowchart_html_layout_and_wrapping_ignore_policy_removed_markdown_content() {
     assert!(!actual.contains("this forbidden content"));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_unclosed_bold_label_matches_explicit_closure() {
     let source = |label: &str| format!("flowchart TB\napi[\"{label}\"]\n");
@@ -5468,6 +5550,7 @@ fn flowchart_html_unclosed_bold_label_matches_explicit_closure() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_misnested_formatting_matches_browser_recovery() {
     let source = |label: &str| format!("flowchart TB\napi[\"{label}\"]\n");
@@ -5499,6 +5582,7 @@ fn flowchart_html_misnested_formatting_matches_browser_recovery() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_labels_treat_decoded_backslash_n_as_line_break() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -5529,6 +5613,7 @@ fn flowchart_html_labels_treat_decoded_backslash_n_as_line_break() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_image_after_many_tags_matches_case_variants() {
     let spans = "<span>α</span>".repeat(128);
@@ -5554,6 +5639,7 @@ fn flowchart_html_image_after_many_tags_matches_case_variants() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_single_image_label_uses_paragraph_wrapper() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -5583,6 +5669,7 @@ B[<img src='https://mermaid.js.org/mermaid-logo.svg'>]
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_single_image_edge_label_is_not_dropped_as_empty() {
     let text = r#"flowchart LR
@@ -5596,6 +5683,7 @@ A -->|"<img src='https://mermaid.js.org/mermaid-logo.svg'>"| B
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_plain_labels_split_literal_backslash_n() {
     let text = r#"%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false}}}%%
@@ -5612,6 +5700,7 @@ A["line1\nline2"]
     assert!(!svg.contains(r#"line1\nline2"#), "{svg}");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_plain_label_tokens_preserve_raw_tag_provenance() {
     let text = r#"%%{init: {"htmlLabels": false, "flowchart": {"htmlLabels": false, "wrappingWidth": 1000}}}%%
@@ -5656,6 +5745,7 @@ Angle["&lt;Less&lt;"]
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_break_only_edge_labels_preserve_create_text_rows() {
     let svg = render_flowchart_svg_from_text(
@@ -5699,6 +5789,7 @@ flowchart LR
     assert_flowchart_svg_edge_label_is_centered_and_contained(&svg, "L_A_B_0");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_edge_label_background_is_centered_and_contained() {
     let svg = render_flowchart_svg_from_text(
@@ -5716,6 +5807,7 @@ flowchart LR
     assert_flowchart_svg_edge_label_is_centered_and_contained(&svg, "L_A_B_0");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_image_shape_label_bbox_includes_mermaid_padding() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -5772,6 +5864,7 @@ A@{ img: "https://mermaid.js.org/favicon.svg", label: "My example image label", 
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_shape_data_multiline_markdown_trims_trailing_block_newline() {
     let session = RenderEnvironment::deterministic()
@@ -5806,6 +5899,7 @@ A@{
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_plain_multiline_labels_preserve_source_indentation() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -5832,6 +5926,7 @@ fn flowchart_html_plain_multiline_labels_preserve_source_indentation() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_plain_node_labels_can_span_indented_lines() {
     let svg = render_flowchart_svg_from_text(
@@ -5855,6 +5950,7 @@ fn flowchart_html_plain_node_labels_can_span_indented_lines() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_plain_text_labels_do_not_apply_markdown_weight() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -5893,6 +5989,7 @@ foo[**Bold Foo**]
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_plain_labels_treat_literal_backslash_n_as_line_breaks() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -5923,6 +6020,7 @@ fn flowchart_html_plain_labels_treat_literal_backslash_n_as_line_breaks() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_html_edge_labels_preserve_edge_order_with_empty_labels() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -5964,6 +6062,7 @@ fn flowchart_html_edge_labels_preserve_edge_order_with_empty_labels() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_edge_labels_use_non_markdown_paragraph_wrapper() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -5991,6 +6090,7 @@ fn flowchart_html_edge_labels_use_non_markdown_paragraph_wrapper() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_edge_label_svg_width_matches_layout_bbox() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -6049,6 +6149,7 @@ fn flowchart_html_edge_label_svg_width_matches_layout_bbox() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn dagre_flowchart_nested_root_viewbox_includes_empty_subgraph_node() {
     let render = |text: &str| {
@@ -6094,6 +6195,7 @@ fn dagre_flowchart_nested_root_viewbox_includes_empty_subgraph_node() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn dagre_flowchart_empty_subgraph_node_applies_inline_style() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -6133,6 +6235,7 @@ fn dagre_flowchart_empty_subgraph_node_applies_inline_style() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_node_style_preserves_source_css_while_using_canonical_winners() {
     let svg = render_flowchart_svg_from_text(
@@ -6171,6 +6274,7 @@ style A FILL:#ef4444,stroke:#111827,f\69ll:#22c55e,stroke:#334155
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_node_style_routes_label_keys_by_source_identity() {
     let svg = render_flowchart_svg_from_text(
@@ -6224,6 +6328,7 @@ style A COLOR:#ef4444,color:#22c55e,c\6flor:#2563eb
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_classdef_css_uses_cssom_property_cascade_with_safe_values() {
     let svg = render_flowchart_svg_from_text(
@@ -6253,6 +6358,7 @@ class A hot
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_classdef_text_styles_preserve_pre_cssom_source_classification() {
     let svg = render_flowchart_svg_from_text(
@@ -6284,6 +6390,7 @@ class A hot
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn dagre_flowchart_empty_subgraph_svg_uses_configured_wrapping_width() {
     fn render(wrapping_width: usize) -> String {
@@ -6619,6 +6726,7 @@ linkStyle 0 font-size:12px,font-style:italic
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn dagre_flowchart_crossed_circle_aliases_use_source_symmetric_root_bounds() {
     let _session = RenderEnvironment::deterministic().begin_session().unwrap();
@@ -6666,6 +6774,7 @@ fn dagre_flowchart_crossed_circle_aliases_use_source_symmetric_root_bounds() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_label_styles_follow_mermaid_label_style_whitelist() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -6722,6 +6831,7 @@ linkStyle 0 font-style:italic,text-decoration:underline,letter-spacing:1px,color
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_default_curve_renders_basis_edges_while_rounded_remains_available() {
     fn render_with_engine(engine: MermaidEngine, text: &str) -> String {
@@ -6783,6 +6893,7 @@ fn flowchart_default_curve_renders_basis_edges_while_rounded_remains_available()
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_datastore_shape_renders_top_and_bottom_border_rect() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -6953,6 +7064,7 @@ fn flowchart_docs_math_fixture_renders_supported_ratex_formulas() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_and_swimlane_cluster_titles_keep_assigned_class_tspan_color() {
     for swimlane in [false, true] {
@@ -6971,6 +7083,7 @@ fn flowchart_and_swimlane_cluster_titles_keep_assigned_class_tspan_color() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_rounded_rect_radius_uses_effective_theme_and_source_truthiness() {
     for (look, theme, radius, expected) in [
@@ -7033,6 +7146,7 @@ fn flowchart_rounded_rect_radius_uses_effective_theme_and_source_truthiness() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_handdrawn_rounded_rect_honors_radius_and_square_fallback() {
     let render_paths = |radius: serde_json::Value, source: &str| {
@@ -7134,6 +7248,7 @@ fn assert_flowchart_fork_join_geometry(backend: &str, source: &str, direction: &
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_fork_join_bars_are_perpendicular_to_flow_across_backends() {
     for backend in [
@@ -7171,6 +7286,7 @@ fn flowchart_elk_fork_join_use_the_nearest_enclosing_direction() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_image_labels_wrap_only_at_the_configured_width() {
     for backend in ["dagre", "elk"] {
@@ -7217,6 +7333,7 @@ A@{{ img: "https://mermaid.js.org/favicon.svg", label: "{label}", pos: "t", h: 6
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_stadium_preserves_measured_nontext_html_label_height() {
     for look in ["neo", "classic"] {
@@ -7408,6 +7525,7 @@ fn flowchart_elk_line_hops_rewrite_original_dashed_and_authored_masks() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_collapsed_hidden_edges_preserve_visible_self_loop_semantic_owner() {
     for trailing_edge in ["", "D --> E\n"] {
@@ -7436,6 +7554,7 @@ fn flowchart_collapsed_hidden_edges_preserve_visible_self_loop_semantic_owner() 
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_ancestor_descendant_routes_retain_real_segments_for_supported_curves() {
     for source in [
@@ -7473,6 +7592,7 @@ fn flowchart_ancestor_descendant_routes_retain_real_segments_for_supported_curve
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_important_html_color_inheritance_survives_sanitization() {
     for value in ["inherit", "currentColor", "unset"] {
@@ -7492,6 +7612,7 @@ fn flowchart_important_html_color_inheritance_survives_sanitization() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_hand_drawn_icon_circle_preserves_emit_resource_failures() {
     let source = "---\nconfig:\n  look: handDrawn\n  handDrawnSeed: 7\n---\nflowchart LR\nC@{ icon: \"missing:icon\", form: \"circle\" }\n";
@@ -7616,6 +7737,7 @@ fn flowchart_elk_collapsed_projection_uses_native_font_measurements() {
     assert!((height - node_height(&large)).abs() < 0.01);
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_author_text_ids_render_without_internal_font_privileges() {
     let svg = render_dagre_flowchart_svg_from_text(
@@ -7628,6 +7750,7 @@ fn flowchart_author_text_ids_render_without_internal_font_privileges() {
     assert_svg_ids_are_unique(&svg);
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svg_preserves_db_accessibility_text() {
     for (title, description, expected_title, expected_description) in [

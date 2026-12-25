@@ -20,6 +20,7 @@ fn flowchart_model(parsed: &PresentationDiagram) -> &FlowchartModel {
     model
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn generated_dagre_rectangular_graphs_preserve_topology_geometry_and_determinism() {
     use generated_graphs::{DIRECTIONS, SEEDS, Topology, generate};
@@ -228,6 +229,7 @@ fn layout_flowchart_with_engine(text: &str, engine: MermaidEngine) -> FlowchartL
     layout_flowchart_render_model(&parsed, &LayoutOptions::default(), &_session).expect("layout ok")
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_icon_variant_layout_uses_source_defined_frame_geometry() {
     let layout = layout_flowchart(
@@ -298,6 +300,7 @@ fn rects_overlap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64), eps: f64) -> 
     !(sep_x || sep_y)
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_leaf_padding_zero_matches_eight_and_positive_padding_changes_geometry() {
     for backend in ["dagre", "elk"] {
@@ -351,6 +354,7 @@ fn flowchart_leaf_padding_zero_matches_eight_and_positive_padding_changes_geomet
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_node_spacing_zero_falls_back_to_mermaid_default() {
     let default = layout_dagre_flowchart(
@@ -400,6 +404,7 @@ A --> C
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_collapsed_subgraph_layout_projects_hidden_members_and_boundary_edges() {
     let layout = layout_flowchart(
@@ -441,6 +446,7 @@ one@{ view: collapsed }
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_rank_spacing_zero_falls_back_to_mermaid_default() {
     let default = layout_dagre_flowchart(
@@ -487,6 +493,7 @@ A --> B
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_layout_produces_positions_and_routes() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -545,6 +552,7 @@ fn flowchart_layout_produces_positions_and_routes() {
     assert!(labeled >= 2, "expected at least two labeled edges");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_inherited_subgraph_dir_does_not_force_recursive_extraction() {
     let layout = layout_flowchart(
@@ -557,6 +565,7 @@ fn flowchart_inherited_subgraph_dir_does_not_force_recursive_extraction() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_layout_respects_lr_direction() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -585,6 +594,7 @@ fn flowchart_layout_respects_lr_direction() {
     assert!(approx_gt(cx, bx), "C should be right of B in LR direction");
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_layout_includes_clusters_with_title_placeholders() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -813,6 +823,7 @@ fn flowchart_layout_includes_clusters_with_title_placeholders() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_cluster_exposes_mermaid_diff_and_offset_y() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -874,6 +885,7 @@ fn flowchart_cluster_exposes_mermaid_diff_and_offset_y() {
     assert!((cluster.offset_y - expected_offset_y).abs() < 1e-6);
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_recursive_cluster_title_bbox_feeds_parent_layout() {
     let session = merman_render::environment::RenderEnvironment::deterministic()
@@ -933,6 +945,7 @@ fn flowchart_recursive_cluster_title_bbox_feeds_parent_layout() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_cluster_title_margins_increase_cluster_height() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -983,6 +996,7 @@ fn flowchart_cluster_title_margins_increase_cluster_height() {
     assert!((c.title_margin_bottom - 5.0).abs() < 1e-6);
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_edge_label_is_included_in_subgraph_bounds() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -1041,6 +1055,7 @@ fn flowchart_edge_label_is_included_in_subgraph_bounds() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_subgraph_dir_does_not_override_parent_layout_for_external_cluster() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -1080,6 +1095,7 @@ fn flowchart_subgraph_dir_does_not_override_parent_layout_for_external_cluster()
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_layout_merges_self_loop_segments_into_one_logical_edge() {
     let layout = layout_dagre_flowchart("flowchart TB\nA -->|again| A\n");
@@ -1097,6 +1113,7 @@ fn flowchart_layout_merges_self_loop_segments_into_one_logical_edge() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_safe_anchor_avoids_leaf_inside_extractable_sibling_cluster() {
     let layout = layout_dagre_flowchart(
@@ -1115,6 +1132,7 @@ fn flowchart_safe_anchor_avoids_leaf_inside_extractable_sibling_cluster() {
     assert_eq!(edge.from_cluster.as_deref(), Some("P"));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_cross_boundary_edge_keeps_leaf_layout_endpoint_for_nonrecursive_cluster() {
     let layout =
@@ -1129,6 +1147,7 @@ fn flowchart_cross_boundary_edge_keeps_leaf_layout_endpoint_for_nonrecursive_clu
     assert_eq!(edge.to, "D2");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_regular_edge_id_containing_cyclic_special_is_not_a_helper() {
     let layout = layout_flowchart("flowchart TD\nA regular-cyclic-special-edge@--> B\n");
@@ -1139,6 +1158,7 @@ fn flowchart_regular_edge_id_containing_cyclic_special_is_not_a_helper() {
     assert_eq!(layout.edges[0].to, "B");
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_parallel_self_loops_match_graphlib_last_write_wins() {
     let layout = layout_dagre_flowchart(
@@ -1150,6 +1170,7 @@ fn flowchart_parallel_self_loops_match_graphlib_last_write_wins() {
     assert!(layout.edges[0].label.is_some());
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_edge_to_ancestor_cluster_keeps_directioned_clusters_in_parent_root() {
     let session = merman_render::environment::RenderEnvironment::deterministic()
@@ -1191,6 +1212,7 @@ fn flowchart_edge_to_ancestor_cluster_keeps_directioned_clusters_in_parent_root(
     assert!(layout.edges.iter().any(|edge| edge.id == "L_c_Outer_0"));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_nested_subgraph_labeled_edge_label_is_inside_inner_cluster() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -1235,6 +1257,7 @@ fn flowchart_nested_subgraph_labeled_edge_label_is_inside_inner_cluster() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_cross_subgraph_labeled_edge_label_belongs_to_outer_cluster() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -1294,6 +1317,7 @@ fn flowchart_cross_subgraph_labeled_edge_label_belongs_to_outer_cluster() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_multiline_edge_label_has_multiple_lines() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -1334,6 +1358,7 @@ fn flowchart_html_multiline_edge_label_has_multiple_lines() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_multigraph_edges_keep_distinct_routes_and_labels() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -1461,6 +1486,7 @@ fn flowchart_elk_parallel_edge_labels_stay_bound_to_source_edge_ids() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_isolated_cluster_with_multiple_labeled_edges_contains_all_labels() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -1509,6 +1535,7 @@ fn flowchart_isolated_cluster_with_multiple_labeled_edges_contains_all_labels() 
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_various_edge_styles_do_not_break_layout() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -1536,6 +1563,7 @@ fn flowchart_various_edge_styles_do_not_break_layout() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_node_shape_dimensions_follow_mermaid_rules() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2086,6 +2114,7 @@ Z@{ shape: folder, label: "Label" }
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_anchor_shape_ignores_label_for_layout() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2113,6 +2142,7 @@ fn flowchart_anchor_shape_ignores_label_for_layout() {
     assert!((node.height - 2.0).abs() <= 1e-9);
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_fixed_radius_circles_use_source_defined_nominal_diameters() {
     let layout = layout_flowchart(
@@ -2132,6 +2162,7 @@ fn flowchart_fixed_radius_circles_use_source_defined_nominal_diameters() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_public_shape_aliases_use_their_source_geometry() {
     let layout = layout_flowchart(
@@ -2190,6 +2221,7 @@ D@{ shape: cloud, label: "same" }
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_wrapping_width_increases_height_for_long_labels() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2240,6 +2272,7 @@ fn flowchart_wrapping_width_increases_height_for_long_labels() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn dagre_flowchart_empty_subgraph_node_uses_configured_svg_wrapping_width() {
     fn layout_for(wrapping_width: usize) -> FlowchartLayout {
@@ -2339,6 +2372,7 @@ Group --> Outside[out]
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_htmllabels_long_word_preserves_min_content_overflow_without_wrapping() {
     let session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2398,6 +2432,7 @@ fn flowchart_htmllabels_long_word_preserves_min_content_overflow_without_wrappin
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svglike_long_word_is_wrapped_into_multiple_lines() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2464,6 +2499,7 @@ fn flowchart_svglike_long_word_is_wrapped_into_multiple_lines() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_svglike_markdown_node_labels_wrap_for_shape_layout() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2514,6 +2550,7 @@ flowchart TB
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_subgraph_title_uses_wrapping_placeholder_metrics() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2572,6 +2609,7 @@ fn flowchart_subgraph_title_uses_wrapping_placeholder_metrics() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_subgraph_title_wraps_long_word_in_svglike_mode() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2648,6 +2686,7 @@ fn flowchart_subgraph_title_wraps_long_word_in_svglike_mode() {
     assert!(cluster.height >= cluster.title_label.height);
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_relative_font_size_class_affects_node_label_layout() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2700,6 +2739,7 @@ classDef small font-size:50%;
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_html_class_box_styles_follow_span_block_layout() {
     let layout = layout_flowchart(
@@ -2782,6 +2822,7 @@ classDef border border:1px solid red;
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_deterministic_fallback_keeps_font_style_geometry_font_agnostic() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2829,6 +2870,7 @@ classDef italic font-style:italic;
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn cyclic_subgraph_membership_drops_cycle_closing_edges_and_lays_out() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2891,6 +2933,7 @@ fn cyclic_subgraph_membership_drops_cycle_closing_edges_and_lays_out() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn repeated_subgraph_self_membership_flattens_and_lays_out() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2917,6 +2960,7 @@ fn repeated_subgraph_self_membership_flattens_and_lays_out() {
     assert!(layout.nodes.iter().any(|node| node.id == "C"));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn non_cyclic_subgraph_membership_chain_still_lays_out() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2943,6 +2987,7 @@ fn non_cyclic_subgraph_membership_chain_still_lays_out() {
     assert!(cluster_ids.contains("B"));
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn dagre_duplicate_subgraph_membership_with_empty_later_group_still_lays_out() {
     let _session = merman_render::environment::RenderEnvironment::deterministic()
@@ -2980,6 +3025,7 @@ fn dagre_duplicate_subgraph_membership_with_empty_later_group_still_lays_out() {
     assert!(node_ids.contains("X"));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn duplicate_subgraph_id_uses_first_definition_for_layout_presentation() {
     for (source, member_ids) in [
@@ -3020,6 +3066,7 @@ fn duplicate_subgraph_id_uses_first_definition_for_layout_presentation() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn dagre_duplicate_subgraph_id_uses_one_first_definition_for_layout_presentation() {
     let layout = layout_dagre_flowchart(
@@ -3035,6 +3082,7 @@ fn dagre_duplicate_subgraph_id_uses_one_first_definition_for_layout_presentation
     assert_eq!(clusters[0].title, "First title");
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn dagre_duplicate_subgraph_id_keeps_first_title_when_first_definition_is_empty() {
     let layout = layout_dagre_flowchart(
@@ -3050,6 +3098,7 @@ fn dagre_duplicate_subgraph_id_keeps_first_title_when_first_definition_is_empty(
     assert_eq!(clusters[0].title, "First title");
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn dagre_duplicate_subgraph_id_keeps_first_title_when_later_definition_is_empty() {
     let layout = layout_dagre_flowchart(

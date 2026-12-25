@@ -34,6 +34,7 @@ fn render(source: &str, layout: &str) -> (merman_model::ManagedJson, String) {
     )
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_relationship_labels_use_mermaid_12_3_stereotypes() {
     let (_, svg) = render(
@@ -106,6 +107,7 @@ fn render_with_layout_options(
     (projection, svg)
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_html_markdown_measures_visible_inline_literals_without_added_spaces() {
     use merman_render::environment::TextMeasurementProfile;
@@ -182,6 +184,7 @@ fn usecase_html_markdown_measures_visible_inline_literals_without_added_spaces()
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_svg_distinguishes_plain_and_positioned_labels_with_signed_host_bbox_offsets() {
     const TEXT_WIDTH: f64 = 40.0;
@@ -394,6 +397,7 @@ Plain approved@-- "Approved" --> Business
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_neo_marker_margin_is_reserved_for_static_relationships() {
     let source = r#"usecase-beta
@@ -456,6 +460,7 @@ style inline animation:dash 2s linear infinite
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn usecase_svg_labels_preserve_actual_create_text_groups_and_classic_markers() {
     const SOURCE: &str =
@@ -556,6 +561,7 @@ fn usecase_svg_labels_preserve_actual_create_text_groups_and_classic_markers() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_dagre_preserves_shapes_source_ids_and_accessibility() {
     let (_, svg) = render(SOURCE, "dagre");
@@ -730,6 +736,7 @@ fn usecase_elk_spreads_implicit_ports_on_ellipses() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_sanitizes_before_stereotype_folding_and_keeps_endpoint_labels_unfolded() {
     let source = r#"usecase-beta
@@ -778,6 +785,7 @@ json Data@{"field":"<script>alert(2)</script>clean"}
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_dagre_respects_shared_curve_selection() {
     let source = "usecase-beta\ndirection LR\nA --> B\nA --> C\nB --> C";
@@ -800,6 +808,7 @@ fn usecase_dagre_respects_shared_curve_selection() {
     assert_ne!(linear, basis);
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_palette_separates_containers_and_participants_and_preserves_edge_classes() {
     let source = "usecase-beta\nactor A\nsystemBoundary S(System)\nB(Login)\nend\nA link@--> B\nlink@{animation:slow}\nclass link custom\nnote for B \"Help\"\njson Data@{\"x\":1}";
@@ -845,6 +854,7 @@ fn usecase_palette_separates_containers_and_participants_and_preserves_edge_clas
     assert!(css.contains("stroke:#405060;fill:#abcdef"), "{css}");
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_svg_terminal_font_uses_matching_selectors_while_html_keeps_role_font() {
     struct FontHost;
@@ -1025,21 +1035,25 @@ fn usecase_svg_terminal_font_uses_matching_selectors_while_html_keeps_role_font(
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_svg_actor_percent_font_inherits_root_before_repeated_source_style() {
     assert_usecase_svg_relative_role_font(true, "150%", 164.0, 208.0);
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_svg_actor_em_font_inherits_root_before_repeated_source_style() {
     assert_usecase_svg_relative_role_font(true, "2em", 276.0, 292.0);
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_svg_business_percent_font_inherits_root_before_repeated_source_style() {
     assert_usecase_svg_relative_role_font(false, "150%", 184.0, 148.0);
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_svg_business_em_font_inherits_root_before_repeated_source_style() {
     assert_usecase_svg_relative_role_font(false, "2em", 296.0, 232.0);
@@ -1173,6 +1187,7 @@ fn assert_usecase_svg_relative_role_font(
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_applies_compiled_text_styles_and_root_fonts_in_both_label_modes() {
     let source = r#"usecase-beta
@@ -1270,6 +1285,7 @@ note for B "Help"
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_dagre_extracts_only_boundaries_without_external_connections() {
     let source = "usecase-beta\ndirection LR\nsystemBoundary S\nA(A)\nB(B)\nend\nA --> B";
@@ -1300,6 +1316,7 @@ fn usecase_dagre_extracts_only_boundaries_without_external_connections() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_dagre_keeps_self_loop_segments_and_helper_labels() {
     for source in [
@@ -1352,6 +1369,7 @@ fn usecase_dagre_keeps_self_loop_segments_and_helper_labels() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_plain_labels_preserve_sanitized_break_tags_and_entities_in_both_label_modes() {
     let source = r#"usecase-beta
@@ -1393,6 +1411,7 @@ A edge@-- "g<br/>h" --> B
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_html_inline_rem_uses_the_document_root_and_em_uses_the_role_font() {
     fn label_boxes(svg: &str) -> Vec<(f64, f64)> {
@@ -1470,6 +1489,7 @@ fn usecase_html_inline_rem_uses_the_document_root_and_em_uses_the_role_font() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_html_labels_reset_paragraph_margins_and_match_the_measured_line_height() {
     let (_, svg) = render_config(
@@ -1497,6 +1517,7 @@ fn usecase_html_labels_reset_paragraph_margins_and_match_the_measured_line_heigh
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_plain_backslash_newlines_reach_measurement_and_both_label_modes() {
     for html in [false, true] {
@@ -1579,6 +1600,7 @@ const MATH_LITERAL_BREAK_SOURCES: &[&str] = &[
     "usecase-beta\njson Data@{\"$$x<br/>y$$\":1}\n",
 ];
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_math_capability_admission_matches_html_label_rendering() {
     for source in MATH_LABEL_SOURCES.iter().chain(MATH_LITERAL_BREAK_SOURCES) {
@@ -1636,6 +1658,7 @@ fn usecase_math_labels_render_real_math_for_every_label_owner() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_json_infinities_survive_the_complete_render_pipeline() {
     let source = r#"usecase-beta
@@ -1666,6 +1689,7 @@ json Data@{"positive":1e309,"negative":-1e309,"actualNull":null,"nested":[1e400,
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_utf16_json_preserves_distinct_keys_until_utf8_svg_output() {
     let source = r#"usecase-beta
@@ -1741,6 +1765,7 @@ json Data@{"surrogate":"\ud800","values":["$$x^2$$"]}
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_neo_applies_shared_shadow_and_stroke_rules_without_overriding_roles() {
     let (_, svg) = render_config(
@@ -1771,6 +1796,7 @@ fn usecase_neo_applies_shared_shadow_and_stroke_rules_without_overriding_roles()
     assert!(css.contains(r#"[data-look="neo"].node.usecase-element .usecase-business-marker"#));
 }
 
+#[cfg(all(feature = "layout-dagre", feature = "rough-svg"))]
 #[test]
 fn usecase_note_renders_theme_colors_in_every_builtin_theme_and_look() {
     for theme in [
@@ -1813,6 +1839,7 @@ fn usecase_note_renders_theme_colors_in_every_builtin_theme_and_look() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_raw_palette_preserves_public_appearance_normalization() {
     for (look, node_look, edge_look) in [
@@ -1848,6 +1875,7 @@ fn usecase_raw_palette_preserves_public_appearance_normalization() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_neo_gradient_paint_references_have_scoped_resources() {
     for theme in ["default", "neo", "neo-dark"] {
@@ -2046,6 +2074,7 @@ mod theme {
             .next_back()
     }
 
+    #[cfg(feature = "layout-dagre")]
     #[test]
     fn usecase_absolute_generic_size_drives_geometry_and_host_measurement() {
         let mut geometries = Vec::new();
@@ -2103,6 +2132,7 @@ mod theme {
         assert_eq!(geometries[0], geometries[1]);
     }
 
+    #[cfg(feature = "layout-dagre")]
     #[test]
     fn usecase_source_property_spelling_survives_svg_and_html() {
         // A hyphenated mixed-case name is a CSS_IDENTIFIER in the pinned grammar.
@@ -2124,6 +2154,7 @@ mod theme {
         }
     }
 
+    #[cfg(feature = "layout-dagre")]
     #[test]
     fn usecase_native_theme_keeps_boundary_strokes_with_site_neo() {
         let source = r#"usecase-beta
@@ -2186,6 +2217,7 @@ style Branded stroke:#123456
         }
     }
 
+    #[cfg(feature = "layout-dagre")]
     #[test]
     fn usecase_native_theme_styles_roles_and_keeps_source_paint() {
         const SOURCE: &str = r#"---
@@ -2403,6 +2435,7 @@ style Login fill:#abcdef
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn usecase_shoal_diagram_title_clears_the_body_with_zero_padding() {
@@ -2766,6 +2799,7 @@ fn usecase_shoal_actor_contacts_clear_the_stick_figure_and_caption() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn usecase_shoal_hand_drawn_paints_shells_glyphs_and_relationships() {
@@ -2837,6 +2871,7 @@ fn usecase_shoal_hand_drawn_paints_shells_glyphs_and_relationships() {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn usecase_shoal_sketch_viewport_resolves_absolute_stroke_lengths() {
@@ -2861,6 +2896,7 @@ fn usecase_shoal_sketch_viewport_resolves_absolute_stroke_lengths() {
     assert_eq!(viewport_width("0.5in"), wide);
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_native_dagre_hand_draws_the_same_surfaces_as_shoal() {
@@ -3662,6 +3698,7 @@ fn usecase_shoal_marketplace_actor_captions_on_transparent_canvas() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn usecase_native_theme_paints_sketch_with_a_cutout_on_the_labeled_edge() {

@@ -7,6 +7,7 @@ use merman_render::family;
 use merman_render::resources::{RenderResourcePolicy, ResourceLimitId, ResourceLimitPhase};
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_prepared_html_and_svg_reject_a_one_byte_retained_limit() {
     for layout in [
@@ -52,6 +53,7 @@ fn class_prepared_html_and_svg_reject_a_one_byte_retained_limit() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_notes_do_not_retain_temporary_html_or_svg_preparations() {
     for html_labels in [true, false] {

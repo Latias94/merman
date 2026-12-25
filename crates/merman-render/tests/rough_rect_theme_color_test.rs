@@ -73,6 +73,7 @@ fn shared_rough_rectangles_keep_geometry_and_random_sequence_independent_of_css_
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn rough_shape_geometry_accepts_css_color_syntax_without_placeholder_paths() {
     for source in [

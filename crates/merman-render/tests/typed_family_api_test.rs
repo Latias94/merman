@@ -253,7 +253,11 @@ fn every_catalog_variant_prepares_its_declared_family_or_exact_missing_capabilit
                 Some(RenderCapability::LayoutCytoscape)
             }
             DiagramFamilyId::MINDMAP
-                if !cfg!(any(feature = "layout-cytoscape", feature = "layout-dagre")) =>
+                if !cfg!(any(
+                    feature = "layout-cytoscape",
+                    feature = "layout-dagre",
+                    feature = "layout-shoal"
+                )) =>
             {
                 Some(RenderCapability::LayoutDagre)
             }

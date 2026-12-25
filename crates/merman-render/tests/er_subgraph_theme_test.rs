@@ -98,6 +98,7 @@ fn er_html_group_title_reserves_space_at_the_winning_source_font_size() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_html_cluster_titles_use_er_ink_and_colliding_ids_keep_their_references() {
     for &layout in LAYOUTS {
@@ -168,6 +169,7 @@ end
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn dagre_duplicate_subgraphs_keep_first_box_style_and_class_without_svg_source_text_color() {
     let source = r##"---
@@ -246,6 +248,7 @@ style Shared stroke-width:7px
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn cluster_source_label_styles_stay_on_html_spans_and_do_not_leak_to_svg_or_member_labels() {
     let cases = [

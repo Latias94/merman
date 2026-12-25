@@ -49,6 +49,7 @@ fn label_geometry(svg: &str) -> Vec<(String, f64, f64, usize)> {
         .collect()
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_markdown_config_no_wrap_measures_the_nonbreaking_terminal() {
     for body in [
@@ -75,6 +76,7 @@ fn usecase_markdown_config_no_wrap_measures_the_nonbreaking_terminal() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_markdown_config_no_wrap_preserves_authored_breaks() {
     let body = "actor A(\"`MMMM MMMM<br/>MMMM MMMM`\")";
@@ -86,6 +88,7 @@ fn usecase_markdown_config_no_wrap_preserves_authored_breaks() {
     assert!((narrow[0].2 - wide[0].2).abs() < 0.02);
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_markdown_config_also_prepares_boundary_and_relationship_terminals() {
     let text = "MMMM MMMM MMMM MMMM MMMM MMMM MMMM MMMM MMMM MMMM";
@@ -110,6 +113,7 @@ fn usecase_markdown_config_also_prepares_boundary_and_relationship_terminals() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn usecase_markdown_config_auto_wrap_and_plain_text_keep_their_break_opportunities() {
     for (body, auto_wrap) in [
@@ -124,6 +128,7 @@ fn usecase_markdown_config_auto_wrap_and_plain_text_keep_their_break_opportuniti
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn usecase_markdown_config_prepared_html_obeys_the_retained_text_budget() {
     use merman_render::resources::{RenderResourcePolicy, ResourceLimitId};

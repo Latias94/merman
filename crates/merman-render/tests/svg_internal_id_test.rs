@@ -125,6 +125,7 @@ fn assert_css_root_scope_normalizes_selector_significant_id_characters(family: &
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn css_root_scope_normalizes_selector_significant_ids_across_families() {
     for (family, source) in [
@@ -315,6 +316,7 @@ section Work
     assert_scoped_definition_id(&svg, "m15-gantt-proto", "constructor-text");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn flowchart_iconify_internal_ids_are_scoped_per_node() {
     let pack = br##"{

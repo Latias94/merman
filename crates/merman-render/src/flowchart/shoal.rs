@@ -1399,7 +1399,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "parity-svg")]
+    #[cfg(all(feature = "parity-svg", feature = "rough-svg"))]
     fn hand_drawn_paper_cut_keeps_the_layered_node_shadows() {
         use crate::theme::{BuiltinPreset, NativeTheme, ThemeCompiler};
 
@@ -1440,7 +1440,12 @@ mod tests {
     #[test]
     #[cfg(feature = "parity-svg")]
     fn rendered_point_markers_follow_authored_css_color_and_width() {
-        for look in ["handDrawn", "neo"] {
+        let looks: &[&str] = &[
+            #[cfg(feature = "rough-svg")]
+            "handDrawn",
+            "neo",
+        ];
+        for &look in looks {
             let source = format!(
                 "---\nconfig:\n  layout: shoal\n  look: {look}\n---\n\
                  flowchart LR\n\

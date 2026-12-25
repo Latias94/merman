@@ -8,9 +8,9 @@ use crate::model::LayoutPoint;
 use crate::usecase::UsecaseDiagramLayout;
 use crate::{LayoutOptions, family};
 use base64::Engine as _;
-use kurbo::{
-    BezPath, Ellipse, ParamCurve, ParamCurveNearest, Point, Rect, RoundedRect, Shape, Vec2,
-};
+#[cfg(all(feature = "parity-svg", feature = "rough-svg"))]
+use kurbo::ParamCurve;
+use kurbo::{BezPath, Ellipse, ParamCurveNearest, Point, Rect, RoundedRect, Shape, Vec2};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::families::usecase::{
     UsecaseActorType, UsecaseArrowType, UsecaseNodeKind, UsecaseRelationshipType,
@@ -99,7 +99,7 @@ A <-- repeat -- A
 }
 
 #[test]
-#[cfg(feature = "parity-svg")]
+#[cfg(all(feature = "parity-svg", feature = "rough-svg"))]
 fn usecase_shoal_hand_drawn_edges_advance_a_repeatable_random_stream() {
     let render = |seed| {
         let source = format!(

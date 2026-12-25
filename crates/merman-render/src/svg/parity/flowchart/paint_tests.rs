@@ -3,6 +3,7 @@ use super::*;
 use merman_render_core::svg_bounds::SvgPathBounds;
 use merman_render_core::svg_edge_parity::{curve, svg_path_length_from_d};
 use merman_render_flow::svg::{self as flow_svg, test_support::*};
+#[cfg(feature = "rough-svg")]
 use rustc_hash::FxHashMap;
 
 const DAGRE_LINEAR_CONFIG: &str = "---\nconfig:\n  layout: dagre\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\n";
@@ -410,6 +411,7 @@ fn elk_compact_refuses_a_missing_section_even_when_parity_can_paint_it() {
     });
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn geometry_frontier_preserves_the_actual_rough_paths_after_nested_prefixes() {
     for seed in [-1_i64, 4_294_967_296, 7] {
@@ -470,6 +472,7 @@ fn geometry_frontier_preserves_the_actual_rough_paths_after_nested_prefixes() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn geometry_without_positioned_labels_does_not_prepare_rough_paths() {
     let source = "---\nconfig:\n  layout: dagre\n  htmlLabels: false\n  look: handDrawn\n  handDrawnSeed: -1\n---\nflowchart LR\nA --> B";
@@ -647,7 +650,12 @@ fn canonical_route_contract_owns_ports_and_labels_even_with_a_different_config()
         .into(),
     );
 
-    for (html, look) in [(false, "classic"), (true, "handDrawn")] {
+    let cases: &[(bool, &str)] = &[
+        (false, "classic"),
+        #[cfg(feature = "rough-svg")]
+        (true, "handDrawn"),
+    ];
+    for &(html, look) in cases {
         let source = format!(
             "---
 config:

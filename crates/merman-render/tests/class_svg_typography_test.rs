@@ -1,3 +1,5 @@
+#![cfg(feature = "diagram-class")]
+
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_render::LayoutOptions;
 use merman_render::environment::{
@@ -115,6 +117,7 @@ fn render_and_layout_class_with_edge_label_measurer(
     (svg, layout)
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_html_cardinalities_preserve_breaks_and_entity_depth_in_measured_content() {
     let source = "classDiagram\nA \"1<br/>many\" --> \"&amp;lt;owner&amp;gt;\\n**literal**\" B\n";
@@ -320,6 +323,7 @@ fn class_rejected_math_relationship_uses_html_measurement_even_when_svg_labels_a
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_relationship_label_centers_text_bbox_and_pads_background_in_namespaces() {
     let source = "classDiagram\ndirection TB\nclass Resource {\n<<abstract>>\n+String id\n}\nnamespace Publishing {\nclass Document {\n+String title\n+addSection(title: String) void\n+renderSummary() String\n}\nclass Section {\n+String heading\n+wordCount() int\n}\n}\nResource <|-- Document\nDocument \"1\" *-- \"1..*\" Section : contains\n";
@@ -414,6 +418,7 @@ fn class_relationship_label_centers_text_bbox_and_pads_background_in_namespaces(
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_relationship_svg_labels_wrap_prepared_words_without_losing_styles_or_graphemes() {
     for layout in ["dagre", "elk"]
@@ -506,6 +511,7 @@ impl TextMeasurer for SvgFontMeasurer {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_svg_abstract_method_measurement_matches_the_terminal_tspan_reset() {
     for layout in ["dagre", "elk"]
@@ -586,6 +592,7 @@ fn class_svg_abstract_method_measurement_matches_the_terminal_tspan_reset() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_note_measures_visible_markdown_instead_of_source_delimiters() {
     let measurer = Arc::new(SvgFontMeasurer::default());
@@ -638,6 +645,7 @@ fn class_svg_note_measures_visible_markdown_instead_of_source_delimiters() {
     }));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_note_preserves_terminal_entity_depth_and_visible_baseline() {
     for (source, visible) in [

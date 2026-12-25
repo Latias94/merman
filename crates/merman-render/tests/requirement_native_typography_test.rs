@@ -73,6 +73,7 @@ fn requirement_native_html_checks_retained_declarations_and_accepts_measured_lon
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn requirement_native_html_uses_node_mode_and_sanitized_projection() {
     for style in [
@@ -213,6 +214,7 @@ fn requirement_native_node_size_boundary_accepts_absolute_units_and_final_inheri
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn requirement_native_node_styles_inspect_both_same_named_cards() {
     for (element_style, requirement_style, rejected) in [

@@ -19,6 +19,7 @@ fn render_flowchart(source: &str) -> String {
         .to_owned()
 }
 
+#[cfg(all(feature = "layout-dagre", feature = "rough-svg"))]
 #[test]
 fn flowchart_look_selects_complete_colored_marker_definitions() {
     for look in ["classic", "neo", "handDrawn"] {
@@ -93,6 +94,7 @@ fn flowchart_elk_edge_group_uses_shared_plural_class() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_neo_animated_edges_keep_unoffset_markers() {
     let svg = render_flowchart(
@@ -117,6 +119,7 @@ fn flowchart_neo_animated_edges_keep_unoffset_markers() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_null_edge_metadata_restores_animation_and_curve_defaults() {
     for default_interpolate in ["", "linkStyle default interpolate natural\n"] {
@@ -165,6 +168,7 @@ fn flowchart_null_edge_metadata_restores_animation_and_curve_defaults() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_empty_metadata_label_keeps_the_existing_caption() {
     for html_labels in [true, false] {
@@ -282,6 +286,7 @@ fn flowchart_elk_line_hops_follow_elk_config_and_preserve_routes() {
     }
 }
 
+#[cfg(all(feature = "layout-dagre", feature = "rough-svg"))]
 #[test]
 fn flowchart_start_stop_aliases_apply_effective_small_shadow() {
     for look in ["neo", "classic", "handDrawn"] {

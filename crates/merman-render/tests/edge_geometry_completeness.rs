@@ -11,6 +11,7 @@ use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use merman_render::{environment::RenderEnvironment, family};
 use std::collections::BTreeMap;
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn geometry_contains_every_painted_edge_occurrence_for_each_flowchart_adapter() {
     let cases = [

@@ -46,6 +46,7 @@ fn label_size(source: &str, id: &str, layout: &str) -> (f64, f64) {
     )
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn structural_fonts_measure_the_authored_size_for_nodes_and_collapsed_subgraphs() {
     for layout in LAYOUTS {
@@ -74,6 +75,7 @@ fn structural_fonts_measure_the_authored_size_for_nodes_and_collapsed_subgraphs(
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn bpmn_wrappers_apply_source_fonts_to_html_label_measurements() {
     let diagram = "flowchart LR\nA@{ shape: bpmn-start, label: \"WIDE\" }\n";

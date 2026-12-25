@@ -78,6 +78,7 @@ fn assert_inside_viewport(node: Node<'_, '_>, path: &BezPath) {
     assert_eq!(ink.intersect(viewport), ink);
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "diagram-er")]
 #[test]
 fn er_shoal_hand_draws_table_and_entity_frames_with_seeded_dividers() {
@@ -185,6 +186,7 @@ fn er_shoal_insets_forks_and_seats_dashed_shafts_on_the_solid_prong_in_each_dire
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "diagram-requirement")]
 #[test]
 fn requirement_shoal_hand_draws_boxes_dividers_and_shafts_at_the_same_contacts() {
@@ -245,6 +247,7 @@ fn requirement_shoal_hand_draws_boxes_dividers_and_shafts_at_the_same_contacts()
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(feature = "diagram-requirement")]
 #[test]
 fn requirement_shoal_reserves_the_automatic_caption_between_the_outline_and_arrow() {

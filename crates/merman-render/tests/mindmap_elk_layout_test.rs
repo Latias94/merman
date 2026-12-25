@@ -54,6 +54,7 @@ fn svg_points(svg: &str, id: &str) -> Vec<LayoutPoint> {
     serde_json::from_slice(&bytes).expect("point JSON")
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn mindmap_registered_dagre_and_tidy_keep_their_own_routes() {
     let (dagre, _) = render("dagre");
@@ -149,6 +150,7 @@ fn mindmap_registered_elk_preserves_labels_and_clips_circle_routes() {
     assert!(routed_bend, "SVG must retain the provider's bends");
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn mindmap_missing_loader_uses_available_family_fallback() {
     let (fallback, _) = render("not-registered");

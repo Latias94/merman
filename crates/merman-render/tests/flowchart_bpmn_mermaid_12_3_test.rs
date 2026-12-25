@@ -80,6 +80,7 @@ fn class_contains(node: roxmltree::Node<'_, '_>, class: &str) -> bool {
         .is_some_and(|classes| classes.split_ascii_whitespace().any(|part| part == class))
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn bpmn_shared_shapes_reach_layout_svg_and_editor_in_every_existing_look() {
     let names: Vec<_> =
@@ -310,6 +311,7 @@ fn bpmn_internal_options_do_not_create_new_flowchart_author_metadata() {
     assert!(!svg.contains("bpmn-activity-markers"));
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn bpmn_body_styles_and_event_ring_weights_keep_the_source_precedence_in_every_look() {
     let input = format!(

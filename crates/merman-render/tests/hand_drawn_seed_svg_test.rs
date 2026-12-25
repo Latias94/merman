@@ -121,6 +121,7 @@ fn first_svg_move_y(d: &str) -> f64 {
         .expect("move y number")
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_svg_hand_drawn_basic_rect_uses_rough_node_wrapper_and_hachure_paths() {
     let source_for_seed = |seed| {
@@ -176,6 +177,7 @@ fn flowchart_svg_hand_drawn_basic_rect_uses_rough_node_wrapper_and_hachure_paths
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_svg_hand_drawn_decision_hachure_keeps_diamond_silhouette() {
     let svg = render_svg(
@@ -205,6 +207,7 @@ fn flowchart_svg_hand_drawn_decision_hachure_keeps_diamond_silhouette() {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_svg_hand_drawn_high_risk_shapes_keep_hachure_starts_in_bounds() {
     let svg = render_svg(
@@ -263,6 +266,7 @@ fn flowchart_svg_hand_drawn_high_risk_shapes_keep_hachure_starts_in_bounds() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_svg_hand_drawn_class_default_styles_reach_rough_nodes() {
     let svg = render_svg(
@@ -294,6 +298,7 @@ fn flowchart_svg_hand_drawn_class_default_styles_reach_rough_nodes() {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_svg_hand_drawn_seed_controls_visible_rough_paths() {
     assert_seeded_svg_contract(
@@ -325,6 +330,7 @@ fn flowchart_svg_hand_drawn_seed_controls_visible_rough_paths() {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_svg_preserves_javascript_seed_arithmetic_before_imul_coercion() {
     let source_for_seed = |seed: Value| {
@@ -365,6 +371,7 @@ fn flowchart_svg_preserves_javascript_seed_arithmetic_before_imul_coercion() {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn flowchart_svg_hand_drawn_seed_controls_edge_and_cluster_rough_paths() {
     let source_for_seed = |seed| {
@@ -435,6 +442,7 @@ linkStyle 0 stroke:#123456,stroke-width:2px
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn class_svg_hand_drawn_seed_controls_visible_rough_paths() {
     assert_seeded_svg_contract(
@@ -469,6 +477,7 @@ fn class_svg_hand_drawn_seed_controls_visible_rough_paths() {
     );
 }
 
+#[cfg(all(feature = "layout-elk", feature = "rough-svg"))]
 #[test]
 fn er_svg_hand_drawn_seed_controls_visible_rough_paths() {
     assert_seeded_svg_contract(
@@ -505,6 +514,7 @@ fn er_svg_hand_drawn_seed_controls_visible_rough_paths() {
     );
 }
 
+#[cfg(all(feature = "layout-elk", feature = "rough-svg"))]
 #[test]
 fn requirement_svg_hand_drawn_seed_controls_visible_rough_paths() {
     assert_seeded_svg_contract(
@@ -542,6 +552,7 @@ fn requirement_svg_hand_drawn_seed_controls_visible_rough_paths() {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(all(
     feature = "layout-shoal",
     feature = "diagram-block",
@@ -644,6 +655,7 @@ fn shoal_repeated_shapes_have_distinct_reproducible_rough_paths() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[cfg(all(feature = "diagram-c4", feature = "layout-shoal"))]
 #[test]
 fn shoal_c4_equal_shafts_take_distinct_reproducible_rough_strokes() {

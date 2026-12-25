@@ -1514,6 +1514,7 @@ fn path_commands(node: roxmltree::Node<'_, '_>) -> String {
         .collect()
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn producer_pool_metadata_selects_pool_shell_classes_without_author_syntax() {
     use merman_model::OperationControl;
@@ -1895,6 +1896,7 @@ fn shoal_swimlane_line_hops_modify_only_the_painted_straights() {
     assert!(hopped > 0, "fixture must contain a paintable crossing");
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn producer_pool_default_lane_reuse_preserves_membership_ranks_and_shells() {
     use merman_model::OperationControl;

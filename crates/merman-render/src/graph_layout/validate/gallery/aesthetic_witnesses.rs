@@ -1,9 +1,10 @@
 use super::super::aesthetic::emit;
+#[cfg(all(feature = "parity-svg", feature = "rough-svg"))]
+use super::number;
 use super::{Affine, Body, CrossAxis, Edge, Label, LabelOwner, PointMarker, Rect, Scene, Vec2};
 #[cfg(feature = "parity-svg")]
 use super::{
-    Document, Shaft, attr, number, render, render_studio, render_studio_with_options, to_viewport,
-    view_box,
+    Document, Shaft, attr, render, render_studio, render_studio_with_options, to_viewport, view_box,
 };
 #[cfg(feature = "parity-svg")]
 use crate::{LayoutAdaptation, LayoutOptions};
@@ -626,7 +627,7 @@ fn cyclic_size_boundary_does_not_jump_at_49_nodes() {
 }
 
 #[test]
-#[cfg(feature = "parity-svg")]
+#[cfg(all(feature = "parity-svg", feature = "rough-svg"))]
 fn sketch_connector_color_and_marker_size_survive_svg_emission() {
     let source = include_str!(
         "../../../../../../fixtures/_verification/shoal-stress/mmd/S87_flow_linkstyle_rainbow_handdrawn.mmd"

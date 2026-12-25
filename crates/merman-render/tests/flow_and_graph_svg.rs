@@ -30,12 +30,14 @@ mod c4_svg_test;
 #[path = "class_er_sketch_paths_test.rs"]
 mod class_er_sketch_paths_test;
 
+#[cfg(feature = "layout-dagre")]
 #[path = "class_generic_style_parity_test.rs"]
 mod class_generic_style_parity_test;
 
 #[path = "class_grid_test.rs"]
 mod class_grid_test;
 
+#[cfg(feature = "layout-dagre")]
 #[path = "class_html_typography_test.rs"]
 mod class_html_typography_test;
 
@@ -54,6 +56,7 @@ mod class_prepared_resources_test;
 #[path = "class_relation_surface_test.rs"]
 mod class_relation_surface_test;
 
+#[cfg(feature = "layout-dagre")]
 #[path = "class_source_color_parity_test.rs"]
 mod class_source_color_parity_test;
 
@@ -93,18 +96,22 @@ mod er_swimlane_test;
 #[path = "er_swimlane_theme_modes_test.rs"]
 mod er_swimlane_theme_modes_test;
 
+#[cfg(feature = "layout-dagre")]
 #[path = "er_text_stage_consumers_test.rs"]
 mod er_text_stage_consumers_test;
 
 #[path = "er_typography_test.rs"]
 mod er_typography_test;
 
+#[cfg(feature = "layout-dagre")]
 #[path = "flowchart_accessibility_asset_dimensions_test.rs"]
 mod flowchart_accessibility_asset_dimensions_test;
 
+#[cfg(feature = "layout-dagre")]
 #[path = "flowchart_bpmn_mermaid_12_3_test.rs"]
 mod flowchart_bpmn_mermaid_12_3_test;
 
+#[cfg(all(feature = "layout-dagre", feature = "rough-svg"))]
 #[path = "flowchart_bpmn_theme.rs"]
 mod flowchart_bpmn_theme;
 
@@ -114,6 +121,7 @@ mod flowchart_circle_mermaid_12_2_test;
 #[path = "flowchart_cluster_clipping_test.rs"]
 mod flowchart_cluster_clipping_test;
 
+#[cfg(feature = "layout-elk")]
 #[path = "flowchart_cluster_theme_test.rs"]
 mod flowchart_cluster_theme_test;
 
@@ -135,12 +143,15 @@ mod flowchart_mermaid12_dom_test;
 #[path = "flowchart_mermaid12_styles_test.rs"]
 mod flowchart_mermaid12_styles_test;
 
+#[cfg(feature = "layout-elk")]
 #[path = "flowchart_stacked_rectangle_svg_test.rs"]
 mod flowchart_stacked_rectangle_svg_test;
 
+#[cfg(feature = "layout-elk")]
 #[path = "flowchart_step_svg_test.rs"]
 mod flowchart_step_svg_test;
 
+#[cfg(feature = "layout-dagre")]
 #[path = "flowchart_structural_class_theme.rs"]
 mod flowchart_structural_class_theme;
 
@@ -153,6 +164,7 @@ mod flowchart_structural_typography_measurement;
 #[path = "flowchart_svg_label_measurement_contract_test.rs"]
 mod flowchart_svg_label_measurement_contract_test;
 
+#[cfg(feature = "layout-dagre")]
 #[path = "flowchart_title_measurement_test.rs"]
 mod flowchart_title_measurement_test;
 
@@ -195,6 +207,7 @@ mod requirement_grid_test;
 #[path = "requirement_layered_test.rs"]
 mod requirement_layered_test;
 
+#[cfg(feature = "layout-dagre")]
 #[path = "requirement_literal_rows_test.rs"]
 mod requirement_literal_rows_test;
 
@@ -228,9 +241,11 @@ mod state_adapter_semantics_test;
 #[path = "state_grid_test.rs"]
 mod state_grid_test;
 
+#[cfg(feature = "layout-dagre")]
 #[path = "state_html_entity_projection_test.rs"]
 mod state_html_entity_projection_test;
 
+#[cfg(feature = "layout-dagre")]
 #[path = "state_html_typography_test.rs"]
 mod state_html_typography_test;
 
@@ -243,6 +258,7 @@ mod state_palette_test;
 #[path = "state_preparation_test.rs"]
 mod state_preparation_test;
 
+#[cfg(feature = "layout-dagre")]
 #[path = "state_svg_terminal_semantics_test.rs"]
 mod state_svg_terminal_semantics_test;
 
@@ -273,6 +289,7 @@ mod usecase_layered_test;
 #[path = "usecase_markdown_config_test.rs"]
 mod usecase_markdown_config_test;
 
+#[cfg(feature = "layout-dagre")]
 #[path = "usecase_plain_text_projection_test.rs"]
 mod usecase_plain_text_projection_test;
 

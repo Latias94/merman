@@ -98,6 +98,7 @@ fn translation(node: roxmltree::Node<'_, '_>) -> (f64, f64) {
     (coordinates[0], coordinates[1])
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_html_cluster_keeps_wrapping_after_long_word_expands_min_content() {
     let title = format!("prefix {} suffix", "W".repeat(36));
@@ -312,6 +313,7 @@ fn flowchart_elk_side_edges_attach_to_the_expanded_html_cluster_frame() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_explicit_cluster_size_preserves_provider_frame_and_expands_viewport() {
     let unstyled = source("Ready");
@@ -491,6 +493,7 @@ fn shoal_svg_markdown_group_title_emits_the_measured_styled_rows() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn flowchart_svg_cluster_titles_keep_their_existing_frame_path() {
     let title = format!("prefix {} suffix", "W".repeat(36));

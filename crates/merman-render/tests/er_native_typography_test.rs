@@ -217,6 +217,7 @@ fn er_dagre_native_admission_rejects_malformed_retained_html() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn er_native_html_admission_follows_entity_visibility_under_colliding_subgraphs() {
     for (provider, keeps_declaration) in [

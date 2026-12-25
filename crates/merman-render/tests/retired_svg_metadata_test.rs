@@ -67,6 +67,7 @@ fn assert_live_ids_and_references(svg: &str) {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 #[cfg(feature = "diagram-ishikawa")]
 fn ishikawa_omits_retired_text_bbox_metadata_but_keeps_layout_and_text_geometry() {
@@ -206,6 +207,7 @@ fn tree_view_omits_retired_edge_ids_but_keeps_line_geometry_and_paint() {
     assert!(css.contains("font-family:"));
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 #[cfg(feature = "diagram-flowchart")]
 fn hand_drawn_clusters_omit_retired_path_ids_but_keep_authored_paint_and_live_ids() {

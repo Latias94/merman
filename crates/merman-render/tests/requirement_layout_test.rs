@@ -41,6 +41,7 @@ fn render_with_config(
     (projection["layout"]["RequirementDiagram"].clone(), svg)
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_registered_layout_keeps_direction_nodes_and_relationship_labels() {
     let (dagre, _) = render(SOURCE, "dagre");
@@ -77,6 +78,7 @@ fn requirement_registered_layout_keeps_direction_nodes_and_relationship_labels()
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn requirement_shared_names_keep_two_boxes_and_resolve_bare_relationships() {
     const SHARED: &str = "requirementElement0-sink-0";
@@ -288,6 +290,7 @@ fn requirement_elk_packing_retains_raw_sections_and_paints_fallback() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn requirement_prototype_ids_keep_nodes_and_edges_in_default_and_dagre_layouts() {
     let fixture = include_str!(
@@ -369,6 +372,7 @@ fn requirement_prototype_ids_keep_nodes_and_edges_in_default_and_dagre_layouts()
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn requirement_label_mode_controls_nodes_edges_and_self_loop_anchors() {
     let source = format!("{SOURCE}safety - refines -> safety\n");
@@ -561,6 +565,7 @@ fn requirement_elk_line_hops_change_only_crossing_paths() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn requirement_svg_labels_preserve_wrapped_markdown_and_bold_names() {
     let source = "requirementDiagram\nrequirement Safety {\ntext: \"**strong** and *emphasis*<br/>second row &amp; value\"\n}\n";

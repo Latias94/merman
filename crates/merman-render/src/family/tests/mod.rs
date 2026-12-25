@@ -4387,17 +4387,17 @@ fn edge_geometry_json_family_cases_match_actual_svg_coordinates() {
             "elk_parallel",
             "---\nconfig:\n  layout: elk\n  htmlLabels: false\n---\nflowchart LR\nA((Circle)) -->|one| B{Diamond}\nA -->|two| B\nB --> C[End]",
         ),
-        #[cfg(feature = "layout-dagre")]
+        #[cfg(all(feature = "layout-dagre", feature = "rough-svg"))]
         (
             "hand_drawn",
             "---\nconfig:\n  layout: dagre\n  htmlLabels: false\n  look: handDrawn\n  handDrawnSeed: 7\n---\nflowchart LR\nA((Circle)) -->|one| B[End]\nB -->|back| A",
         ),
-        #[cfg(feature = "layout-dagre")]
+        #[cfg(all(feature = "layout-dagre", feature = "rough-svg"))]
         (
             "fallback_rough_nested",
             "---\nconfig:\n  layout: dagre\n  htmlLabels: false\n  look: handDrawn\n  handDrawnSeed: -1\n---\nflowchart LR\nsubgraph Group\n direction TB\n A((Circle)) -->|inner| B[End]\nend\nX -->|outer| Y\nY --> Group",
         ),
-        #[cfg(feature = "layout-dagre")]
+        #[cfg(all(feature = "layout-dagre", feature = "rough-svg"))]
         (
             "fallback_uint32_zero_nested",
             "---\nconfig:\n  layout: dagre\n  htmlLabels: false\n  look: handDrawn\n  handDrawnSeed: 4294967296\n---\nflowchart LR\nsubgraph Group\n direction TB\n A((Circle)) -->|inner| B[End]\nend\nX -->|outer| Y\nY --> Group",

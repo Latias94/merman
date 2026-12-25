@@ -227,6 +227,7 @@ fn native_theme_v2_class_density_scales_default_padding() {
     assert!(width(&render("compact", explicit)) > airy);
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_numeric_collisions_keep_nodes_members_and_interaction_owners_distinct() {
     let source = concat!(
@@ -310,6 +311,7 @@ fn class_svg_numeric_collisions_keep_nodes_members_and_interaction_owners_distin
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_keeps_raw_note_input_and_distinct_namespace_attachments() {
     let raw_payload = " \t raw note \t ";
@@ -417,6 +419,7 @@ fn try_render_class_svg_with_resource_policy(
     Ok(rendered.svg().to_owned())
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_cardinality_geometry_keeps_mermaids_fixed_font_size() {
     fn cardinality_dimensions(
@@ -496,6 +499,7 @@ fn class_cardinality_geometry_keeps_mermaids_fixed_font_size() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_edge_label_layout_and_writer_share_html_labels_precedence() {
     for (config, expected_html) in [
@@ -535,6 +539,7 @@ fn class_edge_label_layout_and_writer_share_html_labels_precedence() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_family_svg_accepts_exact_max_svg_bytes_and_rejects_one_byte_less() {
     let source = r#"classDiagram
@@ -655,6 +660,7 @@ fn deep_class_namespace_text(depth: usize) -> String {
     lines.join("\n")
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_root_role_comes_from_the_detected_mermaid_diagram_id() {
     for (source, expected_role) in [
@@ -707,6 +713,7 @@ fn class_svg_root_role_comes_from_the_detected_mermaid_diagram_id() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_svg_root_honors_state_use_max_width_without_changing_view_box() {
     let diagram =
@@ -778,6 +785,7 @@ fn class_svg_root_honors_state_use_max_width_without_changing_view_box() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_unified_titles_inherit_root_font_size_for_both_detector_aliases() {
     for diagram_keyword in ["classDiagram", "classDiagram-v2"] {
@@ -835,6 +843,7 @@ class Animal
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_stylesheet_matches_signed_mermaid_12_css_contract() {
     const FIXTURE: &str = "stress_class_many_relations_labels_020";
@@ -889,6 +898,7 @@ fn class_parse_for_render_model_handles_deep_namespace_chain() {
         .expect("deep namespace parse should finish without stack overflow");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_layout_handles_deep_namespace_chain() {
     let session = RenderEnvironment::deterministic().begin_session().unwrap();
@@ -918,6 +928,7 @@ fn class_layout_handles_deep_namespace_chain() {
         .expect("deep namespace layout should finish without stack overflow");
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_dotted_namespace_titles_use_hierarchical_segment_labels() {
     let svg = render_class_svg_from_text(
@@ -943,6 +954,7 @@ namespace Company.Project.Module {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_scopes_text_color_for_html_labels() {
     let svg = render_class_svg_from_text(
@@ -969,6 +981,7 @@ fn class_svg_scopes_text_color_for_html_labels() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_honors_configured_class_text_color() {
     let svg = render_class_svg_from_text_with_engine(
@@ -993,6 +1006,7 @@ classDiagram
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_keeps_class_text_and_generic_text_color_owners_distinct() {
     let svg = render_class_svg_from_text_with_engine(
@@ -1013,6 +1027,7 @@ classDiagram
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_uses_configured_look_in_dom_attributes() {
     let svg = render_class_svg_from_text(
@@ -1036,6 +1051,7 @@ Animal --> Keeper
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn class_svg_hand_drawn_basic_node_uses_rough_wrapper_and_hachure_paths() {
     let svg = render_class_svg_from_text_with_engine(
@@ -1129,6 +1145,7 @@ classDiagram
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn class_svg_hand_drawn_inline_styles_reach_rough_paths_and_labels() {
     let svg = render_class_svg_from_text(
@@ -1148,6 +1165,7 @@ classDiagram
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn class_svg_hand_drawn_notes_use_rough_wrapper_and_note_hachure_paths() {
     let svg = render_class_svg_from_text(
@@ -1175,6 +1193,7 @@ classDiagram
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn class_svg_hand_drawn_edges_use_rough_transition_class() {
     let svg = render_class_svg_from_text(
@@ -1199,6 +1218,7 @@ classDiagram
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_svg_dagre_keeps_raw_points_and_shortens_marked_endpoints() {
     use base64::Engine as _;
@@ -1287,6 +1307,7 @@ fn class_svg_dagre_keeps_raw_points_and_shortens_marked_endpoints() {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_note_connectors_preserve_legacy_line_color_consumption() {
     let svg = render_class_svg_from_text_with_engine(
@@ -1318,6 +1339,7 @@ fn class_note_connectors_preserve_legacy_line_color_consumption() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_security_level_controls_unsafe_click_href_rendering() {
     let strict = render_class_svg_from_text(
@@ -1786,6 +1808,7 @@ class C1["One"]
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_namespace_clusters_keep_theme_fill() {
     let svg = render_class_svg_from_text(
@@ -1812,6 +1835,7 @@ namespace Platform.Core {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_honors_numeric_stroke_width_theme_css() {
     let svg = render_class_svg_from_text_with_engine(
@@ -1848,6 +1872,7 @@ classDiagram
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_honors_configured_note_theme_colors() {
     for html_labels in [true, false] {
@@ -1887,6 +1912,7 @@ classDiagram
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_namespaces_use_hierarchical_labels_and_keep_relation_label() {
     let svg = render_class_fixture(
@@ -1923,6 +1949,7 @@ fn class_svg_namespaces_use_hierarchical_labels_and_keep_relation_label() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_nested_namespace_relation_endpoints_share_node_coordinate_frame() {
     use base64::Engine as _;
@@ -2016,6 +2043,7 @@ fn class_svg_nested_namespace_relation_endpoints_share_node_coordinate_frame() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_svg_nested_namespace_subgraphs_keep_mermaid_wrapper_structure() {
     let text = std::fs::read_to_string(
@@ -2060,6 +2088,7 @@ fn class_svg_nested_namespace_subgraphs_keep_mermaid_wrapper_structure() {
     assert!(svg.contains("<p>Outer.Foo</p>"));
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_svg_namespace_extraction_depends_on_cross_boundary_edges() {
     let extracted = render_class_svg_from_text(
@@ -2184,6 +2213,7 @@ A --> Outside
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_multiple_dotted_namespace_subgraphs_use_segment_labels() {
     let svg = render_class_fixture(
@@ -2213,6 +2243,7 @@ fn class_svg_multiple_dotted_namespace_subgraphs_use_segment_labels() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_handles_deep_namespace_subgraph_chain() {
     const DEPTH: usize = 128;
@@ -2251,6 +2282,7 @@ fn class_svg_handles_deep_namespace_subgraph_chain() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_long_relation_labels_wrap_to_mermaid_html_cap() {
     let svg = render_class_fixture(
@@ -2271,6 +2303,7 @@ fn class_svg_long_relation_labels_wrap_to_mermaid_html_cap() {
     assert!(label.contains("max-width: 200px"));
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_cardinality_terminals_emit_positive_measured_bounds() {
     let svg = render_class_fixture(
@@ -2285,6 +2318,7 @@ fn class_svg_cardinality_terminals_emit_positive_measured_bounds() {
     assert!(attr_f64(terminal, "height") > 0.0);
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_authored_none_cardinalities_are_not_missing_labels() {
     for diagram_type in ["classDiagram", "classDiagram-v2"] {
@@ -2301,6 +2335,7 @@ fn class_svg_authored_none_cardinalities_are_not_missing_labels() {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn class_svg_hand_drawn_cardinality_terminals_keep_xhtml_and_measured_bounds() {
     let svg = render_class_svg_from_text(
@@ -2316,6 +2351,7 @@ classDiagram
     assert!(attr_f64(terminal, "height") > 0.0);
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_svg_dagre_edge_labels_precede_terminals_in_edge_labels_group() {
     let svg = render_class_svg_from_text_with_engine(
@@ -2348,6 +2384,7 @@ fn class_svg_dagre_edge_labels_precede_terminals_in_edge_labels_group() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_relation_titles_decode_entities_once() {
     let svg = render_class_fixture(
@@ -2366,6 +2403,7 @@ fn class_svg_relation_titles_decode_entities_once() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_relation_only_generic_nodes_keep_type_suffix() {
     let svg = render_class_fixture(
@@ -2382,6 +2420,7 @@ fn class_svg_relation_only_generic_nodes_keep_type_suffix() {
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_preserves_numeric_theme_font_size_css_spelling() {
     let svg = render_class_svg_from_text_with_engine(
@@ -2407,6 +2446,7 @@ classDiagram
     );
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_px_string_theme_font_size_drives_svg_label_wrapping_without_losing_text() {
     let svg = render_class_svg_from_text_with_engine(
@@ -2468,6 +2508,7 @@ classDiagram
     }
 }
 
+#[cfg(all(feature = "layout-elk", feature = "rough-svg"))]
 #[test]
 fn class_edge_label_background_selector_has_no_runtime_label_group_consumer() {
     let source = r#"classDiagram
@@ -2864,6 +2905,7 @@ fn class_elk_rewrites_detected_crossings_even_when_hops_are_squeezed_out() {
     );
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_cardinality_terminals_share_measured_bounds_and_centered_inner_in_both_layouts() {
     for layout in ["dagre", "elk"] {
@@ -2978,6 +3020,7 @@ fn class_cardinality_terminals_share_measured_bounds_and_centered_inner_in_both_
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_svg_member_escape_normalization_matches_layout_and_visible_text() {
     for layout in ["dagre", "elk"]
@@ -3080,6 +3123,7 @@ fn class_svg_member_escape_normalization_matches_layout_and_visible_text() {
     }
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn class_svg_empty_markdown_members_restore_source_row_for_layout_and_emission() {
     struct SlashWidthMeasurer;
@@ -3378,6 +3422,7 @@ mod class_svg_terminal_contracts {
             .collect()
     }
 
+    #[cfg(feature = "layout-dagre")]
     #[test]
     fn class_svg_generic_title_shares_sanitized_words_without_mutating_model() {
         let profile = TextMeasurementProfile::new(
@@ -3504,6 +3549,7 @@ mod class_svg_terminal_contracts {
         }
     }
 
+    #[cfg(feature = "layout-dagre")]
     #[test]
     fn class_svg_terminal_title_shares_visible_words_and_bolder_emphasis() {
         let (width, _, svg) = render("classDiagram\nclass A[\"**MM** *ii* plain\"]\n");
@@ -3526,6 +3572,7 @@ mod class_svg_terminal_contracts {
         assert_eq!(words[2].attribute("font-style"), Some("normal"));
     }
 
+    #[cfg(feature = "layout-dagre")]
     #[test]
     fn class_svg_terminal_edge_shares_markdown_words_and_final_faces() {
         let (_, width, svg) =
@@ -3555,6 +3602,7 @@ mod class_svg_terminal_contracts {
         assert_eq!(background.attribute("width"), Some("20"));
     }
 
+    #[cfg(feature = "layout-dagre")]
     #[test]
     fn class_svg_terminal_title_fallback_keeps_dom_word_spaces() {
         for layout_engine in ["dagre"]
@@ -3599,6 +3647,7 @@ mod class_svg_terminal_contracts {
         }
     }
 
+    #[cfg(feature = "layout-dagre")]
     #[test]
     fn class_svg_terminal_title_measures_retained_literal_rows_and_exact_faces() {
         for layout_engine in ["dagre"]
@@ -3672,6 +3721,7 @@ mod class_svg_terminal_contracts {
         }
     }
 
+    #[cfg(feature = "layout-dagre")]
     #[test]
     fn class_svg_terminal_title_retains_conditional_literal_fallback_and_entity_depth() {
         let slashes = [1, 2, 3, 4].map(|count| "\\".repeat(count));
@@ -3721,6 +3771,7 @@ mod class_svg_terminal_contracts {
     }
 }
 
+#[cfg(feature = "layout-elk")]
 #[test]
 fn class_svg_preserves_db_accessibility_text() {
     for (title, description, expected_title, expected_description) in [
