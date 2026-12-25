@@ -1852,7 +1852,7 @@ jobs:
       - name: Setup JDK
         uses: actions/setup-java@v6.3.0
         with:
-          distribution: temurin
+          distribution: zulu
           java-version: ${{ steps.android-toolchain.outputs.java }}
           problem-matcher: true
 
