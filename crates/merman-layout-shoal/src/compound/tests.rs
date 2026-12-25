@@ -2078,3 +2078,55 @@ fn compound_snap_preserves_smooth_sweep_knots_on_crossed_subgraph_gap() {
         out.edges
     );
 }
+
+#[test]
+fn compound_snap_clears_contour_departure_on_ellipse_endpoints() {
+    use crate::{Direction, KnotKind, ShapeContourHint};
+
+    let mut group = GroupSpec::new(0);
+    group.direction = Some(Direction::Right);
+    let mut g = Graph {
+        direction: Direction::Down,
+        groups: vec![group],
+        ..Default::default()
+    };
+    let mut start = NodeSpec::new(
+        Size {
+            width: 14.0,
+            height: 14.0,
+        },
+        0,
+    );
+    start.parent = Some(GroupId(0));
+    start.contour = ShapeContourHint::Ellipse;
+    let mut a = NodeSpec::new(
+        Size {
+            width: 80.0,
+            height: 40.0,
+        },
+        1,
+    );
+    a.parent = Some(GroupId(0));
+    let mut b = NodeSpec::new(
+        Size {
+            width: 80.0,
+            height: 40.0,
+        },
+        2,
+    );
+    b.parent = Some(GroupId(0));
+    g.nodes = vec![start, a, b];
+    g.edges = vec![
+        EdgeSpec::new(NodeId(0).into(), NodeId(1).into()),
+        EdgeSpec::new(NodeId(0).into(), NodeId(2).into()),
+    ];
+    let out = crate::layout(&g, &Options::default()).unwrap();
+    for edge in &out.edges {
+        assert_ne!(
+            edge.points[0].kind,
+            KnotKind::ContourDeparture,
+            "compound snap must keep normal departure on snapped ellipse endpoints: {:?}",
+            edge.points
+        );
+    }
+}

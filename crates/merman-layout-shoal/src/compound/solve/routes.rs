@@ -38,8 +38,9 @@ pub(in crate::compound) fn snap(edge: &mut EdgeGeometry, end: usize, contact: Co
     let next = if end == 0 { 1 } else { idx - 1 };
     let old = point(edge.points[idx]);
     let old_side = if end == 0 { edge.ports.0 } else { edge.ports.1 };
-    let kind = if contact.side == old_side {
-        edge.points[idx].kind
+    let kind = if contact.side == old_side && edge.points[idx].kind == crate::KnotKind::SmoothSweep
+    {
+        crate::KnotKind::SmoothSweep
     } else {
         crate::KnotKind::Free
     };
