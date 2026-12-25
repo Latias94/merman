@@ -48,7 +48,8 @@ pub use config_contract::{
     AnalysisConfigClientProjection, AnalysisConfigClientRuntimeConstraint,
     AnalysisConfigClientSetting, AnalysisConfigClientSettingNormalization,
     AnalysisConfigClientValueSet, AnalysisConfigContract, AnalysisConfigHostDefaults,
-    AnalysisConfigHostDefaultsError, AnalysisConfigSchemaProjection, FIXED_TODAY_SCHEMA_PATTERN,
+    AnalysisConfigHostDefaultsError, AnalysisConfigSchemaProjection, COMPATIBILITY_SCHEMA_PATTERN,
+    FIXED_TODAY_SCHEMA_PATTERN,
 };
 pub use document::{
     DocumentDiagram, DocumentDiagramKind, DocumentSource, FenceDelimiter, FenceDelimiterSpans,
@@ -64,6 +65,7 @@ pub use fix_plan::{
     CanonicalEdit, FixCandidate, FixCatalog, FixId, FixIdParseError, FixOrigin, FixPlan,
     FixPlanError, FixSelection, SkippedFixConflict,
 };
+pub use merman_model::config::CompatibilityPolicy;
 pub use options_json::{
     AnalysisOptionsJson, AnalysisOptionsJsonError, LintOptionsJson, LintRuleSeverityOverrideJson,
     ResourceOptionsJson, analysis_options_from_json_value, analysis_options_json_from_json_value,

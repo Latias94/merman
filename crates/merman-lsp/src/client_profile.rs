@@ -40,6 +40,8 @@ pub(crate) struct DiagnosticProtocolProfile {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct CodeActionProjection {
+    pub(crate) quickfix: bool,
+    pub(crate) source_fix_all: bool,
     pub(crate) is_preferred: bool,
 }
 
@@ -188,15 +190,20 @@ impl ClientProtocolProfile {
             || diagnostics
                 .and_then(|diagnostics| diagnostics.data_support)
                 .unwrap_or(false);
-        let code_action_literals = code_actions
+        let code_action_value_set = code_actions
             .and_then(|code_actions| code_actions.code_action_literal_support.as_ref())
-            .is_some_and(|support| {
-                support
-                    .code_action_kind
-                    .value_set
-                    .iter()
-                    .any(|kind| kind == CodeActionKind::QUICKFIX.as_str())
-            });
+            .map(|support| support.code_action_kind.value_set.as_slice())
+            .unwrap_or(&[]);
+        let quickfix_literal = code_action_value_set
+            .iter()
+            .any(|kind| kind == CodeActionKind::QUICKFIX.as_str());
+        let source_fix_all_literal = code_action_value_set.iter().any(|kind| {
+            kind == CodeActionKind::SOURCE.as_str()
+                || kind == CodeActionKind::SOURCE_FIX_ALL.as_str()
+                || kind == crate::code_actions::SOURCE_FIX_ALL_MERMAN_KIND
+        });
+        let quickfix = diagnostic_data && quickfix_literal;
+        let source_fix_all = source_fix_all_literal;
         let deprecated_tag = diagnostics
             .and_then(|diagnostics| diagnostics.tag_support.as_ref())
             .is_some_and(|support| support.value_set.contains(&DiagnosticTag::DEPRECATED));
@@ -227,7 +234,9 @@ impl ClientProtocolProfile {
                     .unwrap_or(false),
                 data: diagnostic_data,
             },
-            code_actions: (diagnostic_data && code_action_literals).then(|| CodeActionProjection {
+            code_actions: (quickfix || source_fix_all).then(|| CodeActionProjection {
+                quickfix,
+                source_fix_all,
                 is_preferred: code_actions
                     .and_then(|code_actions| code_actions.is_preferred_support)
                     .unwrap_or(false),
@@ -276,7 +285,11 @@ impl ClientProtocolProfile {
                 code_description: true,
                 data: true,
             },
-            code_actions: Some(CodeActionProjection { is_preferred: true }),
+            code_actions: Some(CodeActionProjection {
+                quickfix: true,
+                source_fix_all: true,
+                is_preferred: true,
+            }),
             semantic_tokens: Some(SemanticTokenProjection::all()),
             semantic_tokens_refresh: false,
             diagnostic_pull: false,
@@ -467,6 +480,29 @@ mod tests {
                 expected,
                 "diagnostic_data={diagnostic_data}, quickfix_literal={quickfix_literal}, preferred={preferred}"
             );
+        }
+    }
+
+    #[test]
+    fn source_fix_all_negotiates_independently_of_diagnostic_data() {
+        for kind in ["source", "source.fixAll", "source.fixAll.merman"] {
+            let capabilities: ClientCapabilities = serde_json::from_value(serde_json::json!({
+                "textDocument": {
+                    "codeAction": {
+                        "codeActionLiteralSupport": {
+                            "codeActionKind": { "valueSet": [kind] }
+                        }
+                    }
+                }
+            }))
+            .unwrap();
+
+            let profile = ClientProtocolProfile::negotiate(&capabilities);
+            let projection = profile
+                .code_actions
+                .expect("source.fixAll literal should enable code actions");
+            assert!(!projection.quickfix, "kind={kind}");
+            assert!(projection.source_fix_all, "kind={kind}");
         }
     }
 

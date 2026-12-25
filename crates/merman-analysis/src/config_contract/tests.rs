@@ -82,6 +82,7 @@ fn client_projection_exposes_each_manifest_setting_and_typed_constraint_once() {
             "fixed_local_offset_minutes",
             "fixed_unix_millis",
             "site_config",
+            "compatibility",
             "resources.limits.max_source_bytes",
             "resources.limits.max_document_diagrams",
             "lint.profile",
@@ -94,12 +95,12 @@ fn client_projection_exposes_each_manifest_setting_and_typed_constraint_once() {
     assert_eq!(projection.severities, ["error", "warning", "info", "hint"]);
     let settings = &projection.constraints.settings;
     assert!(
-        settings[..6]
+        settings[..7]
             .iter()
             .all(|setting| setting.change_scope == AnalysisConfigChangeScope::SnapshotAffecting)
     );
     assert!(
-        settings[6..]
+        settings[7..]
             .iter()
             .all(|setting| setting.change_scope == AnalysisConfigChangeScope::DiagnosticsOnly)
     );
@@ -128,17 +129,24 @@ fn client_projection_exposes_each_manifest_setting_and_typed_constraint_once() {
     );
     assert_eq!(
         settings[4].normalization,
+        AnalysisConfigClientSettingNormalization::String {
+            pattern: Some(COMPATIBILITY_SCHEMA_PATTERN.to_string()),
+            values: None,
+        }
+    );
+    assert_eq!(
+        settings[5].normalization,
         AnalysisConfigClientSettingNormalization::Integer {
             minimum: 1,
             maximum: u32::MAX as i64,
         }
     );
     assert_eq!(
-        settings[7].normalization,
+        settings[8].normalization,
         AnalysisConfigClientSettingNormalization::RuleIdList
     );
     let AnalysisConfigClientSettingNormalization::RuleSeverityOverrides { fields } =
-        &settings[9].normalization
+        &settings[10].normalization
     else {
         panic!("rule severities must retain their owned object fields");
     };
@@ -232,6 +240,8 @@ fn policy_descriptors_drive_runtime_classification_and_field_schema_scope() {
             AnalysisConfigPolicyId::SiteConfig => AnalysisOptions::default().with_site_config(
                 merman_model::MermaidConfig::from_value(json!({ "theme": "dark" })),
             ),
+            AnalysisConfigPolicyId::Compatibility => AnalysisOptions::default()
+                .with_compatibility_policy(merman_model::config::CompatibilityPolicy::Mermaid12),
             AnalysisConfigPolicyId::Resources => {
                 AnalysisOptions::default().with_max_source_bytes(Some(1))
             }

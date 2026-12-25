@@ -93,6 +93,12 @@ pub(super) fn validate_config_field(
             })?;
             if let Some(source) = enum_source {
                 validate_enum_value(source, string, field.path)?;
+            } else if field.id
+                == AnalysisConfigFieldId::Options(AnalysisOptionsFieldId::Compatibility)
+            {
+                merman_model::config::CompatibilityPolicy::parse(string).map_err(|error| {
+                    AnalysisOptionsJsonError::new(format!("compatibility: {error}"))
+                })?;
             }
             Ok(())
         }
@@ -290,6 +296,9 @@ fn decode_analysis_options_object(
                 decoded.fixed_unix_millis = Some(decoded_integer(field, value)?);
             }
             AnalysisOptionsFieldId::SiteConfig => decoded.site_config = Some(value.clone()),
+            AnalysisOptionsFieldId::Compatibility => {
+                decoded.compatibility = Some(decoded_string(value));
+            }
             AnalysisOptionsFieldId::Resources => {
                 decoded.resources = Some(decode_resource_options(member)?);
             }

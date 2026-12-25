@@ -27,6 +27,8 @@ pub struct AnalysisOptionsJson {
     pub fixed_local_offset_minutes: Option<i32>,
     pub fixed_unix_millis: Option<i64>,
     pub site_config: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compatibility: Option<String>,
     pub resources: Option<ResourceOptionsJson>,
     pub lint: Option<LintOptionsJson>,
 }
@@ -183,6 +185,9 @@ impl AnalysisOptionsJson {
         if let Some(site_config) = self.site_config()? {
             analysis = analysis.with_site_config(site_config);
         }
+        if let Some(compatibility) = self.compatibility_policy()? {
+            analysis = analysis.with_compatibility_policy(compatibility);
+        }
         if let Some(offset_minutes) = offset_minutes {
             analysis = analysis
                 .try_with_fixed_local_offset_minutes(offset_minutes)
@@ -316,6 +321,17 @@ impl AnalysisOptionsJson {
         merman_core::validate_untrusted_site_config(site_config)
             .map_err(|error| AnalysisOptionsJsonError::new(error.to_string()))?;
         Ok(Some(MermaidConfig::from_value(site_config.clone())))
+    }
+
+    pub fn compatibility_policy(
+        &self,
+    ) -> Result<Option<merman_model::config::CompatibilityPolicy>, AnalysisOptionsJsonError> {
+        let Some(raw) = self.compatibility.as_deref() else {
+            return Ok(None);
+        };
+        merman_model::config::CompatibilityPolicy::parse(raw)
+            .map(Some)
+            .map_err(|error| AnalysisOptionsJsonError::new(format!("compatibility: {error}")))
     }
 }
 
@@ -944,6 +960,79 @@ mod tests {
             err.to_string()
                 .contains("must not mix top-level analysis options with `analysis` or `merman`"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn shared_analysis_options_json_parses_and_applies_compatibility_policy() {
+        let default_options = analysis_options_from_json_value(&serde_json::json!({})).unwrap();
+        assert_eq!(
+            default_options.compatibility_policy(),
+            merman_model::config::CompatibilityPolicy::Mermaid13
+        );
+
+        for raw in ["mermaid-12", "mermaid12", "v12"] {
+            let options = analysis_options_from_json_value(&serde_json::json!({
+                "analysis": { "compatibility": raw }
+            }))
+            .unwrap();
+            assert_eq!(
+                options.compatibility_policy(),
+                merman_model::config::CompatibilityPolicy::Mermaid12,
+                "raw={raw}"
+            );
+        }
+
+        let explicit_null =
+            analysis_options_from_json_value(&serde_json::json!({ "compatibility": null }))
+                .unwrap();
+        assert_eq!(
+            explicit_null.compatibility_policy(),
+            merman_model::config::CompatibilityPolicy::Mermaid13
+        );
+
+        let invalid =
+            analysis_options_from_json_value(&serde_json::json!({ "compatibility": "mermaid-99" }))
+                .unwrap_err();
+        assert!(
+            invalid.to_string().contains("compatibility"),
+            "unexpected error: {invalid}"
+        );
+    }
+
+    #[cfg(feature = "diagram-flowchart")]
+    #[test]
+    fn compatibility_policy_from_json_governs_mermaid12_yaml_anchors() {
+        let source = concat!(
+            "---\n",
+            "anchor: &shared default\n",
+            "config:\n",
+            "  theme: *shared\n",
+            "---\n",
+            "flowchart TD\n",
+            "A --> B\n",
+        );
+
+        let v13_options = analysis_options_from_json_value(&serde_json::json!({
+            "compatibility": "mermaid-13"
+        }))
+        .unwrap();
+        let v13_payload = crate::Analyzer::with_options(v13_options).analyze(source);
+        assert!(
+            !v13_payload.valid,
+            "Mermaid 13 must reject YAML anchors/aliases in frontmatter: {:?}",
+            v13_payload.diagnostics
+        );
+
+        let v12_options = analysis_options_from_json_value(&serde_json::json!({
+            "compatibility": "mermaid-12"
+        }))
+        .unwrap();
+        let v12_payload = crate::Analyzer::with_options(v12_options).analyze(source);
+        assert!(
+            v12_payload.valid,
+            "Mermaid 12 must accept YAML anchors/aliases in frontmatter: {:?}",
+            v12_payload.diagnostics
         );
     }
 }

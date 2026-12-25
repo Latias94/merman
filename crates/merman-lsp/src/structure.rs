@@ -14,10 +14,10 @@ use merman_editor_core::{
 };
 use tower_lsp_server::jsonrpc::{Error, Result};
 use tower_lsp_server::ls_types::{
-    DocumentSymbol, DocumentSymbolResponse, FoldingRange, FoldingRangeKind, GotoDefinitionResponse,
-    Hover, HoverContents, Location, MarkedString, MarkupContent, MarkupKind, Position,
-    PrepareRenameResponse, Range, RenameParams, SelectionRange, SymbolInformation, SymbolKind, Uri,
-    WorkspaceEdit,
+    DocumentHighlight, DocumentHighlightKind, DocumentSymbol, DocumentSymbolResponse, FoldingRange,
+    FoldingRangeKind, GotoDefinitionResponse, Hover, HoverContents, Location, MarkedString,
+    MarkupContent, MarkupKind, Position, PrepareRenameResponse, Range, RenameParams,
+    SelectionRange, SymbolInformation, SymbolKind, Uri, WorkspaceEdit,
 };
 
 #[allow(deprecated)]
@@ -110,6 +110,32 @@ pub fn references(
             .map(|location| location_to_lsp(location, snapshot.uri()))
             .collect()
     })
+}
+
+pub fn document_highlights(
+    snapshot: &DocumentSnapshot,
+    position: Position,
+) -> Option<Vec<DocumentHighlight>> {
+    let core_position = core_position_from_lsp(position);
+    let locations = core_references(snapshot.as_editor(), core_position, true)?;
+    let definition_range =
+        core_goto_definition(snapshot.as_editor(), core_position).map(|location| location.range);
+    let highlights = locations
+        .into_iter()
+        .filter(|location| location.uri.as_str() == snapshot.uri().as_str())
+        .map(|location| {
+            let kind = if definition_range == Some(location.range) {
+                DocumentHighlightKind::WRITE
+            } else {
+                DocumentHighlightKind::READ
+            };
+            DocumentHighlight {
+                range: range_to_lsp(location.range),
+                kind: Some(kind),
+            }
+        })
+        .collect::<Vec<_>>();
+    (!highlights.is_empty()).then_some(highlights)
 }
 
 pub fn prepare_rename(
@@ -282,17 +308,17 @@ fn symbol_kind(kind: EditorSemanticKind) -> SymbolKind {
 #[cfg(test)]
 mod tests {
     use super::{
-        document_symbols, document_symbols_with_hierarchy_support, folding_ranges, goto_definition,
-        hover, prepare_rename, references, rename, rename_with_workspace_edit_encoding,
-        selection_ranges,
+        document_highlights, document_symbols, document_symbols_with_hierarchy_support,
+        folding_ranges, goto_definition, hover, prepare_rename, references, rename,
+        rename_with_workspace_edit_encoding, selection_ranges,
     };
     use crate::snapshot::snapshot_for_test;
     use crate::workspace_edit::WorkspaceEditEncoding;
     use std::str::FromStr;
     use tower_lsp_server::ls_types::{
-        DocumentChanges, DocumentSymbolResponse, FoldingRangeKind, GotoDefinitionResponse,
-        HoverContents, Position, PrepareRenameResponse, RenameParams, TextDocumentIdentifier,
-        TextDocumentPositionParams, Uri,
+        DocumentChanges, DocumentHighlightKind, DocumentSymbolResponse, FoldingRangeKind,
+        GotoDefinitionResponse, HoverContents, Position, PrepareRenameResponse, RenameParams,
+        TextDocumentIdentifier, TextDocumentPositionParams, Uri,
     };
 
     #[test]
@@ -456,5 +482,29 @@ mod tests {
         assert!(edit.document_changes.is_none());
         let changes = edit.changes.as_ref().expect("plain changes");
         assert_eq!(changes[&uri].len(), 2);
+    }
+
+    #[test]
+    fn document_highlights_mark_declaration_write_and_references_read() {
+        let uri = Uri::from_str("file:///tmp/highlights.mmd").unwrap();
+        let snapshot = snapshot_for_test(uri, 1, "flowchart TD\nA-->B\nA-->C\nB-->C\n");
+
+        let highlights_a =
+            document_highlights(&snapshot, Position::new(2, 0)).expect("highlights for A");
+        assert_eq!(highlights_a.len(), 2);
+        assert_eq!(highlights_a[0].range.start, Position::new(1, 0));
+        assert_eq!(highlights_a[0].kind, Some(DocumentHighlightKind::WRITE));
+        assert_eq!(highlights_a[1].range.start, Position::new(2, 0));
+        assert_eq!(highlights_a[1].kind, Some(DocumentHighlightKind::READ));
+
+        let highlights_b =
+            document_highlights(&snapshot, Position::new(3, 0)).expect("highlights for B");
+        assert_eq!(highlights_b.len(), 2);
+        assert_eq!(highlights_b[0].range.start, Position::new(1, 4));
+        assert_eq!(highlights_b[0].kind, Some(DocumentHighlightKind::WRITE));
+        assert_eq!(highlights_b[1].range.start, Position::new(3, 0));
+        assert_eq!(highlights_b[1].kind, Some(DocumentHighlightKind::READ));
+
+        assert!(document_highlights(&snapshot, Position::new(0, 0)).is_none());
     }
 }

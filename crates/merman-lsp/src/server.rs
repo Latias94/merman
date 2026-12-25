@@ -1,4 +1,5 @@
 use crate::client_profile::ClientProtocolProfile;
+use crate::code_actions::source_fix_all_kind;
 use crate::completion::{
     completion_for_snapshot_with_profile, resolve_completion_item_with_profile,
 };
@@ -19,6 +20,7 @@ use crate::session::{
     default_lsp_analysis_options,
 };
 use crate::structure::{
+    document_highlights as structure_document_highlights,
     document_symbols_with_hierarchy_support as structure_document_symbols_with_hierarchy_support,
     folding_ranges as structure_folding_ranges, goto_definition as structure_goto_definition,
     hover_with_profile as structure_hover_with_profile, prepare_rename as structure_prepare_rename,
@@ -37,10 +39,10 @@ use tower_lsp_server::ls_types::{
     DiagnosticOptions, DiagnosticServerCapabilities, DidChangeTextDocumentParams,
     DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
     DocumentDiagnosticParams, DocumentDiagnosticReport, DocumentDiagnosticReportResult,
-    DocumentSymbolParams, DocumentSymbolResponse, FoldingRange, FoldingRangeParams,
-    FoldingRangeProviderCapability, FullDocumentDiagnosticReport, GotoDefinitionParams,
-    GotoDefinitionResponse, Hover, HoverParams, HoverProviderCapability, InitializeParams,
-    InitializeResult, MessageType, OneOf, PrepareRenameResponse, ReferenceParams,
+    DocumentHighlight, DocumentHighlightParams, DocumentSymbolParams, DocumentSymbolResponse,
+    FoldingRange, FoldingRangeParams, FoldingRangeProviderCapability, FullDocumentDiagnosticReport,
+    GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverParams, HoverProviderCapability,
+    InitializeParams, InitializeResult, MessageType, OneOf, PrepareRenameResponse, ReferenceParams,
     RelatedFullDocumentDiagnosticReport, RelatedUnchangedDocumentDiagnosticReport, RenameOptions,
     RenameParams, SelectionRange, SelectionRangeParams, SelectionRangeProviderCapability,
     SemanticTokens, SemanticTokensDeltaParams, SemanticTokensFullDeltaResult, SemanticTokensParams,
@@ -137,6 +139,7 @@ impl MermanLanguageServer {
             }),
             definition_provider: Some(OneOf::Left(true)),
             references_provider: Some(OneOf::Left(true)),
+            document_highlight_provider: Some(OneOf::Left(true)),
             rename_provider: Some(OneOf::Right(RenameOptions {
                 prepare_provider: Some(true),
                 work_done_progress_options: Default::default(),
@@ -150,9 +153,16 @@ impl MermanLanguageServer {
                 .code_actions
                 .as_ref()
                 .filter(|_| cfg!(feature = "fixes"))
-                .map(|_| {
+                .map(|projection| {
+                    let mut kinds = Vec::new();
+                    if projection.quickfix {
+                        kinds.push(CodeActionKind::QUICKFIX);
+                    }
+                    if projection.source_fix_all {
+                        kinds.push(source_fix_all_kind());
+                    }
                     CodeActionProviderCapability::Options(CodeActionOptions {
-                        code_action_kinds: Some(vec![CodeActionKind::QUICKFIX]),
+                        code_action_kinds: Some(kinds),
                         work_done_progress_options: Default::default(),
                         resolve_provider: Some(false),
                     })
@@ -414,9 +424,11 @@ impl LanguageServer for MermanLanguageServer {
         let uri = params.text_document.uri.clone();
         self.session
             .query_code_actions(&uri, |context| {
-                Ok(context
-                    .diagnostic_round_trip()
-                    .code_actions_with_profile(&params, profile))
+                Ok(context.diagnostic_round_trip().code_actions_for_request(
+                    &params,
+                    profile,
+                    context.snapshot.as_ref(),
+                ))
             })
             .await
     }
@@ -636,6 +648,20 @@ impl LanguageServer for MermanLanguageServer {
                     position,
                     params.context.include_declaration,
                 ))
+            })
+            .await
+    }
+
+    async fn document_highlight(
+        &self,
+        params: DocumentHighlightParams,
+    ) -> Result<Option<Vec<DocumentHighlight>>> {
+        let uri = params.text_document_position_params.text_document.uri;
+        let position = params.text_document_position_params.position;
+
+        self.session
+            .query_structure(&uri, |snapshot| {
+                Ok(structure_document_highlights(snapshot, position))
             })
             .await
     }

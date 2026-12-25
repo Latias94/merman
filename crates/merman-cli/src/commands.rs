@@ -752,6 +752,7 @@ fn analyzer_for(
 ) -> Result<Analyzer, CliError> {
     let parse = ParseCliArgs {
         theme: None,
+        compat: args.compat,
         source: crate::cli::SourceCliArgs {
             config_file: args.config_file.clone(),
             runtime: args.runtime.clone(),
@@ -760,14 +761,16 @@ fn analyzer_for(
     };
     let runtime_policy = runtime_policy_for(&parse)?;
     let site_config = site_config_for(&parse, resources)?;
-    Ok(Analyzer::with_options(
-        merman_analysis::AnalysisOptions::default()
-            .with_source(source)
-            .with_site_config(site_config)
-            .with_runtime_policy(runtime_policy)
-            .with_resource_policy(*resources.input_policy())
-            .with_rule_config(lint_rule_config(args)),
-    ))
+    let mut options = merman_analysis::AnalysisOptions::default()
+        .with_source(source)
+        .with_site_config(site_config)
+        .with_runtime_policy(runtime_policy)
+        .with_resource_policy(*resources.input_policy())
+        .with_rule_config(lint_rule_config(args));
+    if let Some(compat) = args.compat {
+        options = options.with_compatibility_policy(compat);
+    }
+    Ok(Analyzer::with_options(options))
 }
 
 #[cfg(feature = "analysis")]
@@ -813,4 +816,132 @@ fn is_markdown_input(input: Option<&Path>) -> bool {
     input
         .map(merman_analysis::markdown::is_markdown_path)
         .unwrap_or(false)
+}
+
+#[cfg(all(
+    test,
+    feature = "analysis",
+    feature = "fixes",
+    feature = "svg",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre"
+))]
+mod compat_tests {
+    use super::*;
+    use clap::Parser;
+    use std::io::{Cursor, Write};
+    use std::sync::{Arc, Mutex};
+
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for Capture {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn invoke(args: &[&str], input: &str) -> Result<(i32, String), CliError> {
+        let cli = crate::cli::Cli::try_parse_from(args).unwrap();
+        let cwd = std::env::current_dir().unwrap();
+        let facts = crate::invocation::InvocationFacts {
+            cwd: Some(cwd.clone()),
+            stdin_is_terminal: false,
+            stdout_is_terminal: false,
+            color: Default::default(),
+        };
+        let invocation = crate::invocation::resolve(cli, &facts)?;
+        let stdout = Arc::new(Mutex::new(Vec::new()));
+        let mut context = RunContext::for_test(
+            Box::new(Cursor::new(input.as_bytes().to_vec())),
+            SharedWriter::new(Capture(Arc::clone(&stdout))),
+            SharedWriter::new(std::io::sink()),
+        );
+        context.begin_operation(&invocation)?;
+        let preflight = crate::output::preflight(invocation, &cwd, &context)?;
+        let result = run(preflight, &mut context);
+        context.finish_operation();
+        let code = result?;
+        let text = String::from_utf8(stdout.lock().unwrap().clone()).unwrap();
+        Ok((code, text))
+    }
+
+    #[test]
+    fn compat_flag_behaves_consistently_across_lint_fix_parse_and_layout() {
+        let v12_anchor_source = concat!(
+            "---\n",
+            "anchor: &shared default\n",
+            "config:\n",
+            "  theme: *shared\n",
+            "---\n",
+            "flowchart\n",
+            "A --> B\n",
+        );
+
+        let (lint_v13_code, lint_v13_json) = invoke(
+            &["merman-cli", "lint", "--format", "json", "-"],
+            v12_anchor_source,
+        )
+        .unwrap();
+        assert_eq!(
+            lint_v13_code, 1,
+            "default Mermaid 13 lint should fail: {lint_v13_json}"
+        );
+
+        let (lint_v12_code, lint_v12_json) = invoke(
+            &[
+                "merman-cli",
+                "lint",
+                "--compat",
+                "mermaid-12",
+                "--format",
+                "json",
+                "-",
+            ],
+            v12_anchor_source,
+        )
+        .unwrap();
+        assert_eq!(
+            lint_v12_code, 0,
+            "Mermaid 12 lint should succeed: {lint_v12_json}"
+        );
+
+        let (fix_v12_code, fixed_v12) = invoke(
+            &["merman-cli", "fix", "--compat", "mermaid-12", "-"],
+            v12_anchor_source,
+        )
+        .unwrap();
+        assert_eq!(fix_v12_code, 0);
+        assert!(
+            fixed_v12.contains("flowchart TB"),
+            "Mermaid 12 fix should still apply safe authoring fixes: {fixed_v12}"
+        );
+
+        assert!(
+            invoke(&["merman-cli", "parse", "-"], v12_anchor_source).is_err(),
+            "default Mermaid 13 parse should reject YAML anchors/aliases"
+        );
+        let (parse_v12_code, parse_v12_json) = invoke(
+            &["merman-cli", "parse", "--compat", "mermaid-12", "-"],
+            v12_anchor_source,
+        )
+        .unwrap();
+        assert_eq!(parse_v12_code, 0);
+        assert!(parse_v12_json.contains("flowchart-v2"), "{parse_v12_json}");
+
+        assert!(
+            invoke(&["merman-cli", "layout", "-"], v12_anchor_source).is_err(),
+            "default Mermaid 13 layout should reject YAML anchors/aliases"
+        );
+        let (layout_v12_code, layout_v12_json) = invoke(
+            &["merman-cli", "layout", "--compat", "mermaid-12", "-"],
+            v12_anchor_source,
+        )
+        .unwrap();
+        assert_eq!(layout_v12_code, 0);
+        assert!(layout_v12_json.contains("\"nodes\""), "{layout_v12_json}");
+    }
 }
