@@ -669,7 +669,7 @@ impl NativeFontContext {
     /// Starts an independent operation scope with the selected glyph coverage policy.
     ///
     /// Strict contexts return an error instead of declining unsupported shaping requests.
-    /// Native export (`merman-usvg 0.50.2`) checks visible positioned glyphs and omitted text
+    /// Native export (`merman-usvg 0.51.0`) checks visible positioned glyphs and omitted text
     /// under strict coverage rather than silently painting missing glyphs.
     /// Font bytes and selection order are shared; caches, counters, and failures are reset.
     /// Both [`Self::for_operation`] and [`Self::for_export`] preserve this policy.
@@ -680,6 +680,20 @@ impl NativeFontContext {
         inner.state = RwLock::new(MeasurementState::default());
         inner.update_policy_identity(enabled);
         Self(Arc::new(inner))
+    }
+
+    /// Trims cached font bytes, open file descriptors, and native lookup caches under memory
+    /// pressure while keeping the context usable for subsequent measurements and exports.
+    ///
+    /// When `aggressive` is `true`, clears the shaping measurement cache alongside all
+    /// dynamically admitted fonttide caches and catalog caches.
+    pub fn trim_caches(&self, aggressive: bool) {
+        self.0.registry.trim_caches(aggressive);
+        self.0.registry.catalog().trim_caches(aggressive);
+        if aggressive && let Ok(mut state) = self.0.state.write() {
+            state.cache.clear();
+            state.cache_bytes = 0;
+        }
     }
 
     pub(crate) fn strict_glyph_coverage(&self) -> bool {

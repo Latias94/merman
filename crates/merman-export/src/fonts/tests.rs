@@ -1013,3 +1013,68 @@ fn baseline_probes_are_lazy_and_respect_the_shared_cache_limit() {
         }
     }
 }
+
+#[test]
+fn trim_caches_clears_measurement_cache_aggressively_and_keeps_context_usable() {
+    let context = NativeFontOptions::default()
+        .with_font_file(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/Cousine-Regular.ttf"),
+        )
+        .load(&OperationControl::new())
+        .unwrap();
+    let style = TextStyle {
+        font_size: 16.0,
+        ..TextStyle::default()
+    };
+    let request = || HostTextMeasurementRequest {
+        operation: TextMeasurementOperation::RawBBoxWidth,
+        phase: TextMeasurementPhase::SvgBBox,
+        text: "trim-check",
+        style: &style,
+        max_width: None,
+        wrap_mode: WrapMode::SvgLike,
+    };
+    let first = context.measure(request()).unwrap();
+    assert!(first.is_some());
+    assert_eq!(context.0.state.read().unwrap().cache.len(), 1);
+
+    context.trim_caches(false);
+    assert_eq!(context.0.state.read().unwrap().cache.len(), 1);
+
+    context.trim_caches(true);
+    assert_eq!(context.0.state.read().unwrap().cache.len(), 0);
+    assert_eq!(context.0.state.read().unwrap().cache_bytes, 0);
+
+    let after = context.measure(request()).unwrap();
+    assert!(matches!(
+        (first, after),
+        (
+            Some(HostTextMeasurement::Length(a)),
+            Some(HostTextMeasurement::Length(b))
+        ) if a == b
+    ));
+    assert_eq!(context.0.state.read().unwrap().cache.len(), 1);
+}
+
+#[test]
+#[cfg(all(feature = "platform-font-query", not(target_family = "wasm")))]
+fn platform_font_query_maps_css_fonts_4_ui_design_families_to_system_ui_aliases() {
+    let inputs = [
+        usvg::FontFamily::Named("ui-sans-serif".to_owned()),
+        usvg::FontFamily::Named("ui-serif".to_owned()),
+        usvg::FontFamily::Named("ui-rounded".to_owned()),
+        usvg::FontFamily::Named("ui-monospace".to_owned()),
+        usvg::FontFamily::Named("Cousine".to_owned()),
+    ];
+    let mapped: Vec<_> = inputs.iter().map(resolver::map_usvg_family).collect();
+    assert_eq!(
+        mapped,
+        vec![
+            fonttide::FamilyName::SystemUiAlias("ui-sans-serif".to_owned()),
+            fonttide::FamilyName::SystemUiAlias("ui-serif".to_owned()),
+            fonttide::FamilyName::SystemUiAlias("ui-rounded".to_owned()),
+            fonttide::FamilyName::SystemUiAlias("ui-monospace".to_owned()),
+            fonttide::FamilyName::Named("Cousine".to_owned()),
+        ]
+    );
+}
