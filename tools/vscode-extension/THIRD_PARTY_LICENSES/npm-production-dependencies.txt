@@ -1,7 +1,7 @@
 Merman npm production dependency licenses
 Package: merman-vscode
 Generator: npm ls --omit=dev --parseable --all / Merman license report
-package-lock.json SHA-256: ad1571547b6cc5db4611466eeaf03f722b7293445ee34427d1c2712f8d361f94
+package-lock.json SHA-256: a5ad663ffafd8e1d3bcbd2f0c354234d6a063a62a06539dd9d27a0840a7667e6
 
 The following npm package may be included in this product:
 
