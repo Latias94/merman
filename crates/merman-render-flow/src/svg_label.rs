@@ -50,7 +50,8 @@ use merman_render_core::text::{
     TextMeasurer, TextMetrics, TextStyle,
     inline_html::{MermaidMarkdownWordType, SvgTextEntityMode},
     literal_label::{
-        FlowchartSvgLabelSource, FlowchartSvgWidthMode, flowchart_svg_label_rows_heap_bytes,
+        FlowchartSvgLabelSource, FlowchartSvgWidthMode, WrappedSvgLabelRows,
+        flowchart_svg_label_rows_heap_bytes,
     },
     measure_svg_markdown_word_lines,
     measurement::{MeasurementReuseKey, TextMeasurementOperation, measurement_reuse_key},
@@ -347,11 +348,40 @@ pub fn normalized_label_width_bits(width: Option<f64>) -> Option<u64> {
         .map(canonical_f64_bits)
 }
 
+#[derive(Debug)]
+enum PreparedSvgWrappedLines {
+    PlainLine(Box<str>),
+    Lines(Vec<Vec<String>>),
+}
+
+impl PreparedSvgWrappedLines {
+    fn heap_bytes(&self) -> usize {
+        match self {
+            Self::PlainLine(text) => text.len(),
+            Self::Lines(lines) => flowchart_svg_label_rows_heap_bytes(lines),
+        }
+    }
+
+    fn plain_line(&self) -> Option<&str> {
+        match self {
+            Self::PlainLine(text) => Some(text),
+            Self::Lines(_) => None,
+        }
+    }
+
+    fn as_cow(&self) -> Cow<'_, [Vec<String>]> {
+        match self {
+            Self::PlainLine(text) => Cow::Owned(vec![text.split(' ').map(str::to_owned).collect()]),
+            Self::Lines(lines) => Cow::Borrowed(lines),
+        }
+    }
+}
+
 /// A fully measured label bound to one exact style, width, wrapping mode, and built-in route.
 #[derive(Debug)]
 pub struct PreparedFlowchartSvgLabel {
     binding: FlowchartSvgLabelBinding,
-    wrapped_lines: Vec<Vec<String>>,
+    wrapped_lines: PreparedSvgWrappedLines,
     metrics: TextMetrics,
     _retained_reservation: Option<PreparedTextRetainedReservation>,
 }
@@ -412,8 +442,19 @@ impl FlowchartSvgLabelSourceEntry {
 }
 
 impl PreparedFlowchartSvgLabel {
-    pub fn wrapped_lines(&self) -> &[Vec<String>] {
-        &self.wrapped_lines
+    pub fn plain_line(&self) -> Option<&str> {
+        self.wrapped_lines.plain_line()
+    }
+
+    pub(crate) fn wrapped_lines_slice(&self) -> Option<&[Vec<String>]> {
+        match &self.wrapped_lines {
+            PreparedSvgWrappedLines::PlainLine(_) => None,
+            PreparedSvgWrappedLines::Lines(lines) => Some(lines),
+        }
+    }
+
+    pub fn wrapped_lines_cow(&self) -> Cow<'_, [Vec<String>]> {
+        self.wrapped_lines.as_cow()
     }
 
     pub fn matches_wrapping(&self, binding: &FlowchartSvgLabelWrapBindingRequest<'_>) -> bool {
@@ -487,6 +528,59 @@ impl<'a> FlowchartSvgLabelMeasurementRequest<'a> {
         source: &FlowchartSvgLabelSource,
         plain_markdown: bool,
     ) -> MeasuredFlowchartSvgLabel<'a> {
+        if !plain_markdown {
+            if matches!(self.binding.wrapping, FlowchartSvgWrapping::Uax14) {
+                match source.wrap_uax14_rows(
+                    self.measurer,
+                    self.binding.wrap_style,
+                    self.max_width_px,
+                ) {
+                    WrappedSvgLabelRows::PlainLine(line) => {
+                        let metrics = FlowchartSvgLabelSource::metrics_from_plain_line(
+                            self.measurer,
+                            self.binding.metrics_style,
+                            line,
+                            self.binding.width_mode,
+                        );
+                        return MeasuredFlowchartSvgLabel {
+                            binding: self.binding,
+                            wrapped_lines: PreparedSvgWrappedLines::PlainLine(line.into()),
+                            metrics,
+                        };
+                    }
+                    WrappedSvgLabelRows::Lines(wrapped_lines) => {
+                        let metrics = source.metrics_from_wrapped(
+                            self.measurer,
+                            self.binding.metrics_style,
+                            &wrapped_lines,
+                            self.binding.width_mode,
+                        );
+                        return MeasuredFlowchartSvgLabel {
+                            binding: self.binding,
+                            wrapped_lines: PreparedSvgWrappedLines::Lines(wrapped_lines),
+                            metrics,
+                        };
+                    }
+                }
+            }
+            if let Some(line) = source.plain_single_line()
+                && self
+                    .max_width_px
+                    .is_none_or(|width| !width.is_finite() || width <= 0.0)
+            {
+                let metrics = FlowchartSvgLabelSource::metrics_from_plain_line(
+                    self.measurer,
+                    self.binding.metrics_style,
+                    line,
+                    self.binding.width_mode,
+                );
+                return MeasuredFlowchartSvgLabel {
+                    binding: self.binding,
+                    wrapped_lines: PreparedSvgWrappedLines::PlainLine(line.into()),
+                    metrics,
+                };
+            }
+        }
         let wrapped_lines = self.binding.wrapping.wrapped_lines(
             source,
             self.measurer,
@@ -520,7 +614,7 @@ impl<'a> FlowchartSvgLabelMeasurementRequest<'a> {
         };
         MeasuredFlowchartSvgLabel {
             binding: self.binding,
-            wrapped_lines,
+            wrapped_lines: PreparedSvgWrappedLines::Lines(wrapped_lines),
             metrics,
         }
     }
@@ -529,7 +623,7 @@ impl<'a> FlowchartSvgLabelMeasurementRequest<'a> {
 /// Wrapped rows and layout metrics awaiting retention for their label occurrence.
 pub struct MeasuredFlowchartSvgLabel<'a> {
     binding: FlowchartSvgLabelBindingRequest<'a>,
-    wrapped_lines: Vec<Vec<String>>,
+    wrapped_lines: PreparedSvgWrappedLines,
     metrics: TextMetrics,
 }
 
@@ -559,7 +653,7 @@ impl MeasuredFlowchartSvgLabel<'_> {
                         - std::mem::size_of::<Arc<FlowchartSvgTextStyleKey>>()),
                 )
                 .saturating_add(FLOWCHART_PREPARED_OWNER_SLOT_BYTES)
-                .saturating_add(flowchart_svg_label_rows_heap_bytes(&self.wrapped_lines));
+                .saturating_add(self.wrapped_lines.heap_bytes());
             for style in [self.binding.wrap_style, self.binding.metrics_style] {
                 for value in [&style.font_family, &style.font_weight, &style.font_style] {
                     bytes = bytes.saturating_add(value.as_ref().map_or(0, String::len));

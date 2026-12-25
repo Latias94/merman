@@ -6,7 +6,7 @@ use merman_model::OperationControl;
 use merman_render::svg::ResvgCompatibleSvg;
 
 use crate::conversion::{
-    plan_embedded_images, plan_pdf_filter_images, validate_embedded_image_limit,
+    plan_embedded_images_with_presence, plan_pdf_filter_images, validate_embedded_image_limit,
 };
 use crate::operation::{
     RECURSIVE_SVG_BACKEND_STACK_BYTES, check_encoded_output_bytes, export_checkpoint,
@@ -453,6 +453,7 @@ fn prepare_pdf_on_backend_stack(
     let ParsedExportSvg {
         tree,
         conversion_plan,
+        has_raster_images,
         font_plan,
         #[cfg(feature = "native-fonts")]
         font_context,
@@ -472,17 +473,38 @@ fn prepare_pdf_on_backend_stack(
                 || layer.right() > viewport.width()
                 || layer.bottom() > viewport.height()
         });
-    let embedded_image_plan =
-        plan_embedded_images(&tree, options.embedded_image_limit, data_plan, control)?;
-    let svg_size = pdf_svg_size(&tree)?;
-    let layout = pdf_page_layout(svg_size, options.page_policy)?;
-    let (filter_plan, directional_filter_transform_residual) = plan_pdf_filter_images(
+    let embedded_image_plan = plan_embedded_images_with_presence(
         &tree,
-        layout.drawing_size.width() / svg_size.width(),
-        options.filter_scale,
-        options.filter_image_limit,
+        options.embedded_image_limit,
+        data_plan,
+        has_raster_images || conversion_plan.nested_svg_images > 0,
         control,
     )?;
+    let svg_size = pdf_svg_size(&tree)?;
+    let layout = pdf_page_layout(svg_size, options.page_policy)?;
+    let (filter_plan, directional_filter_transform_residual) =
+        if conversion_plan.filtered_groups == 0 {
+            export_checkpoint(control)?;
+            (
+                PdfFilterImagePlan {
+                    filtered_groups: 0,
+                    requested_scale: options.filter_scale,
+                    effective_scale: options.filter_scale,
+                    requested_image_pixels: 0,
+                    effective_image_pixels: 0,
+                    limited: false,
+                },
+                false,
+            )
+        } else {
+            plan_pdf_filter_images(
+                &tree,
+                layout.drawing_size.width() / svg_size.width(),
+                options.filter_scale,
+                options.filter_image_limit,
+                control,
+            )?
+        };
     let report = PdfExportReport {
         tree_source,
         directional_filter_transform_residual,

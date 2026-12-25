@@ -135,6 +135,44 @@ pub enum FlowchartSvgWidthMode {
     ComputedLength,
 }
 
+#[inline]
+fn is_plain_single_line_svg_literal(label: &str) -> bool {
+    let bytes = label.as_bytes();
+    if bytes.is_empty() || bytes[0] == b' ' || bytes[bytes.len() - 1] == b' ' {
+        return false;
+    }
+    let mut prev_space = false;
+    for &byte in bytes {
+        if !(b' '..=b'~').contains(&byte) || matches!(byte, b'<' | b'>' | b'\\' | b'&') {
+            return false;
+        }
+        let is_space = byte == b' ';
+        if is_space && prev_space {
+            return false;
+        }
+        prev_space = is_space;
+    }
+    true
+}
+
+/// Wrapped SVG rows returned by [`FlowchartSvgLabelSource::wrap_uax14_rows`].
+#[doc(hidden)]
+pub enum WrappedSvgLabelRows<'a> {
+    /// Single-line printable ASCII literal with single-space word boundaries and no `<>&\`.
+    PlainLine(&'a str),
+    /// General wrapped source-word rows.
+    Lines(Vec<Vec<String>>),
+}
+
+#[derive(Debug, Clone)]
+enum FlowchartSvgLabelSourceRepr {
+    PlainLine(Box<str>),
+    Lines {
+        source_lines: Vec<Vec<String>>,
+        plain_text: Option<String>,
+    },
+}
+
 /// Pure source projection of Mermaid's non-Markdown SVG createText payload.
 ///
 /// The source rows retain authored entity and tag boundaries while `plain_text` is the exact
@@ -142,8 +180,7 @@ pub enum FlowchartSvgWidthMode {
 /// and text-measurement routing; measured preparation lives in the private Flowchart sidecar.
 #[derive(Debug, Clone)]
 pub struct FlowchartSvgLabelSource {
-    source_lines: Vec<Vec<String>>,
-    plain_text: Option<String>,
+    repr: FlowchartSvgLabelSourceRepr,
 }
 
 /// Heap storage held by the SVG word rows after their producer returns.
@@ -210,26 +247,55 @@ fn authored_entity_len(text: &str) -> Option<usize> {
 
 impl FlowchartSvgLabelSource {
     pub fn new(source: &str) -> Self {
+        if is_plain_single_line_svg_literal(source) {
+            return Self {
+                repr: FlowchartSvgLabelSourceRepr::PlainLine(source.into()),
+            };
+        }
         let source_lines = flowchart_non_markdown_svg_source_word_lines(source);
         let literal_word = matches!(source_lines.as_slice(), [row]
             if matches!(row.as_slice(), [word] if !word.as_bytes().contains(&b'&')));
         let plain_text = (!literal_word).then(|| flowchart_source_plain_projection(&source_lines));
         Self {
-            source_lines,
-            plain_text,
+            repr: FlowchartSvgLabelSourceRepr::Lines {
+                source_lines,
+                plain_text,
+            },
         }
     }
 
     pub fn plain_text(&self) -> &str {
-        self.plain_text
-            .as_deref()
-            .unwrap_or_else(|| &self.source_lines[0][0])
+        match &self.repr {
+            FlowchartSvgLabelSourceRepr::PlainLine(text) => text,
+            FlowchartSvgLabelSourceRepr::Lines {
+                source_lines,
+                plain_text,
+            } => plain_text.as_deref().unwrap_or_else(|| &source_lines[0][0]),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn plain_single_line(&self) -> Option<&str> {
+        match &self.repr {
+            FlowchartSvgLabelSourceRepr::PlainLine(text) => Some(text),
+            FlowchartSvgLabelSourceRepr::Lines { .. } => None,
+        }
     }
 
     #[doc(hidden)]
     pub fn retained_heap_bytes(&self) -> usize {
-        flowchart_svg_label_rows_heap_bytes(&self.source_lines)
-            .saturating_add(self.plain_text.as_ref().map_or(0, String::capacity))
+        match &self.repr {
+            FlowchartSvgLabelSourceRepr::PlainLine(text) => text.len(),
+            FlowchartSvgLabelSourceRepr::Lines {
+                source_lines,
+                plain_text,
+            } => flowchart_svg_label_rows_heap_bytes(source_lines)
+                .saturating_add(plain_text.as_ref().map_or(0, String::capacity)),
+        }
+    }
+
+    fn plain_line_to_source_words(text: &str) -> Vec<Vec<String>> {
+        vec![text.split(' ').map(str::to_owned).collect()]
     }
 
     pub fn wrapped_lines(
@@ -239,13 +305,91 @@ impl FlowchartSvgLabelSource {
         max_width_px: Option<f64>,
         break_long_words: bool,
     ) -> Vec<Vec<String>> {
-        flowchart_wrap_svg_source_word_lines(
-            measurer,
-            &self.source_lines,
-            style,
-            max_width_px,
-            break_long_words,
-        )
+        match &self.repr {
+            FlowchartSvgLabelSourceRepr::PlainLine(text) => {
+                let source_lines = Self::plain_line_to_source_words(text);
+                flowchart_wrap_svg_source_word_lines(
+                    measurer,
+                    &source_lines,
+                    style,
+                    max_width_px,
+                    break_long_words,
+                )
+            }
+            FlowchartSvgLabelSourceRepr::Lines { source_lines, .. } => {
+                flowchart_wrap_svg_source_word_lines(
+                    measurer,
+                    source_lines,
+                    style,
+                    max_width_px,
+                    break_long_words,
+                )
+            }
+        }
+    }
+
+    /// Use UAX #14 soft breaks for literal SVG labels, keeping plain single-line labels on a
+    /// zero-allocation borrowed path when they fit without wrapping.
+    #[doc(hidden)]
+    pub fn wrap_uax14_rows(
+        &self,
+        measurer: &dyn TextMeasurer,
+        style: &TextStyle,
+        max_width_px: Option<f64>,
+    ) -> WrappedSvgLabelRows<'_> {
+        if measurer.cancellation_requested() {
+            return WrappedSvgLabelRows::Lines(Vec::new());
+        }
+        match &self.repr {
+            FlowchartSvgLabelSourceRepr::PlainLine(text) => {
+                let Some(limit) = max_width_px.filter(|width| width.is_finite() && *width > 0.0)
+                else {
+                    return WrappedSvgLabelRows::PlainLine(text);
+                };
+                use super::svg_word_wrap::{SvgWrappedLine, wrap_svg_line_uax14};
+                match wrap_svg_line_uax14(measurer, style, text, limit) {
+                    None => WrappedSvgLabelRows::Lines(Vec::new()),
+                    Some(SvgWrappedLine::Unchanged) => {
+                        if measurer.cancellation_requested() {
+                            WrappedSvgLabelRows::Lines(Vec::new())
+                        } else {
+                            WrappedSvgLabelRows::PlainLine(text)
+                        }
+                    }
+                    Some(SvgWrappedLine::Split(lines)) => {
+                        if measurer.cancellation_requested() {
+                            return WrappedSvgLabelRows::Lines(Vec::new());
+                        }
+                        WrappedSvgLabelRows::Lines(
+                            lines
+                                .into_iter()
+                                .map(|line| {
+                                    if line.contains(' ') && !line.contains(['&', '<', '>']) {
+                                        line.split(' ').map(str::to_owned).collect()
+                                    } else if line.contains('&') {
+                                        vec![line.replace('&', "&amp;")]
+                                    } else {
+                                        vec![line.into_owned()]
+                                    }
+                                })
+                                .collect(),
+                        )
+                    }
+                }
+            }
+            FlowchartSvgLabelSourceRepr::Lines { .. } => {
+                let mut rows = self.wrapped_lines_uax14(measurer, style, max_width_px);
+                for row in &mut rows {
+                    if let [text] = row.as_slice()
+                        && text.contains(' ')
+                        && !text.contains(['&', '<', '>'])
+                    {
+                        *row = text.split(' ').map(str::to_owned).collect();
+                    }
+                }
+                WrappedSvgLabelRows::Lines(rows)
+            }
+        }
     }
 
     /// Use UAX #14 soft breaks for literal SVG labels. The caller can reuse these rows for
@@ -260,34 +404,97 @@ impl FlowchartSvgLabelSource {
         if measurer.cancellation_requested() {
             return Vec::new();
         }
-        let Some(limit) = max_width_px.filter(|width| width.is_finite() && *width > 0.0) else {
-            return self.source_lines.clone();
-        };
-
-        use super::svg_word_wrap::{SvgWrappedLine, wrap_svg_line_uax14};
-        let mut wrapped = Vec::new();
-        for row in &self.source_lines {
-            if measurer.cancellation_requested() {
-                return Vec::new();
-            }
-            let visible = flowchart_svg_source_word_lines_plain_text(std::slice::from_ref(row));
-            match wrap_svg_line_uax14(measurer, style, &visible, limit) {
-                None => return Vec::new(),
-                Some(SvgWrappedLine::Unchanged) => wrapped.push(row.clone()),
-                Some(SvgWrappedLine::Split(lines)) => {
-                    // The source-word writer and metrics both decode once.
-                    wrapped.extend(
+        match &self.repr {
+            FlowchartSvgLabelSourceRepr::PlainLine(text) => {
+                let Some(limit) = max_width_px.filter(|width| width.is_finite() && *width > 0.0)
+                else {
+                    return Self::plain_line_to_source_words(text);
+                };
+                use super::svg_word_wrap::{SvgWrappedLine, wrap_svg_line_uax14};
+                match wrap_svg_line_uax14(measurer, style, text, limit) {
+                    None => Vec::new(),
+                    Some(SvgWrappedLine::Unchanged) => {
+                        if measurer.cancellation_requested() {
+                            Vec::new()
+                        } else {
+                            Self::plain_line_to_source_words(text)
+                        }
+                    }
+                    Some(SvgWrappedLine::Split(lines)) => {
+                        if measurer.cancellation_requested() {
+                            return Vec::new();
+                        }
                         lines
                             .into_iter()
-                            .map(|line| vec![line.replace('&', "&amp;")]),
-                    );
+                            .map(|line| vec![line.replace('&', "&amp;")])
+                            .collect()
+                    }
                 }
             }
+            FlowchartSvgLabelSourceRepr::Lines { source_lines, .. } => {
+                let Some(limit) = max_width_px.filter(|width| width.is_finite() && *width > 0.0)
+                else {
+                    return source_lines.clone();
+                };
+
+                use super::svg_word_wrap::{SvgWrappedLine, wrap_svg_line_uax14};
+                let mut wrapped = Vec::new();
+                for row in source_lines {
+                    if measurer.cancellation_requested() {
+                        return Vec::new();
+                    }
+                    let visible =
+                        flowchart_svg_source_word_lines_plain_text(std::slice::from_ref(row));
+                    match wrap_svg_line_uax14(measurer, style, &visible, limit) {
+                        None => return Vec::new(),
+                        Some(SvgWrappedLine::Unchanged) => wrapped.push(row.clone()),
+                        Some(SvgWrappedLine::Split(lines)) => {
+                            // The source-word writer and metrics both decode once.
+                            wrapped.extend(
+                                lines
+                                    .into_iter()
+                                    .map(|line| vec![line.replace('&', "&amp;")]),
+                            );
+                        }
+                    }
+                }
+                if measurer.cancellation_requested() {
+                    return Vec::new();
+                }
+                wrapped
+            }
         }
+    }
+
+    #[doc(hidden)]
+    pub fn metrics_from_plain_line(
+        measurer: &dyn TextMeasurer,
+        style: &TextStyle,
+        line: &str,
+        width_mode: FlowchartSvgWidthMode,
+    ) -> crate::text::TextMetrics {
         if measurer.cancellation_requested() {
-            return Vec::new();
+            return crate::text::TextMetrics {
+                width: 0.0,
+                height: 0.0,
+                line_count: 0,
+            };
         }
-        wrapped
+        let width = match width_mode {
+            FlowchartSvgWidthMode::Bbox => {
+                measurer.measure_svg_tspan_text_bbox_width_px(line, style)
+            }
+            FlowchartSvgWidthMode::ComputedLength => {
+                measurer.measure_svg_text_computed_length_px(line, style)
+            }
+        };
+        let top = measurer.measure_svg_create_text_bbox_y_offset_px(line, style);
+        let bottom = top + measurer.measure_svg_tspan_text_bbox_height_px(line, style);
+        crate::text::TextMetrics {
+            width,
+            height: (bottom - top).max(0.0),
+            line_count: 1,
+        }
     }
 
     pub fn metrics(

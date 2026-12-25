@@ -146,7 +146,15 @@ pub fn write_ordinary_edge_label<'a>(
                 );
                 let text = match prepared_svg_label.as_ref() {
                     Some(FlowchartSvgLabelRenderPlan::Prepared { measured, .. }) => {
-                        SvgEdgeLabelText::Wrapped(measured.wrapped_lines())
+                        if let Some(plain) = measured.plain_line() {
+                            SvgEdgeLabelText::PlainLine(plain)
+                        } else {
+                            SvgEdgeLabelText::Wrapped(
+                                measured
+                                    .wrapped_lines_slice()
+                                    .expect("non-plain prepared label holds wrapped lines"),
+                            )
+                        }
                     }
                     Some(FlowchartSvgLabelRenderPlan::Source { source, style, .. }) => {
                         SvgEdgeLabelText::Source {

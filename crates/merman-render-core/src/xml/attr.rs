@@ -2,20 +2,55 @@ use std::fmt::Write as _;
 
 use crate::svg_output::SvgOutput;
 
-fn xml_attr_replacement(ch: char) -> Option<&'static str> {
-    if !super::is_xml_1_0_char(ch) {
-        return Some("");
+#[inline]
+fn is_plain_attr_byte(byte: u8) -> bool {
+    byte >= 0x20 && !matches!(byte, b'&' | b'<' | b'"' | b'\'' | 0xef)
+}
+
+#[inline]
+fn write_escaped_attr<E>(
+    text: &str,
+    mut write: impl FnMut(&str) -> Result<(), E>,
+) -> Result<(), E> {
+    let bytes = text.as_bytes();
+    let Some(first_special) = bytes.iter().position(|&byte| !is_plain_attr_byte(byte)) else {
+        return if text.is_empty() { Ok(()) } else { write(text) };
+    };
+
+    let mut plain_start = 0usize;
+    let mut offset = first_special;
+    while offset < bytes.len() {
+        let (replacement, consumed) = match bytes[offset] {
+            b'\n' => (Some("&#10;"), 1),
+            b'\r' => (Some("&#13;"), 1),
+            b'\t' => (Some("&#9;"), 1),
+            0..=31 => (Some(""), 1),
+            b'&' => (Some("&amp;"), 1),
+            b'<' => (Some("&lt;"), 1),
+            b'"' => (Some("&quot;"), 1),
+            b'\'' => (Some("&#39;"), 1),
+            0xef if bytes[offset..].starts_with(&[0xef, 0xbf, 0xbe])
+                || bytes[offset..].starts_with(&[0xef, 0xbf, 0xbf]) =>
+            {
+                (Some(""), 3)
+            }
+            _ => (None, 1),
+        };
+        if let Some(replacement) = replacement {
+            if plain_start < offset {
+                write(&text[plain_start..offset])?;
+            }
+            if !replacement.is_empty() {
+                write(replacement)?;
+            }
+            plain_start = offset + consumed;
+        }
+        offset += consumed;
     }
-    match ch {
-        '\n' => Some("&#10;"),
-        '\r' => Some("&#13;"),
-        '\t' => Some("&#9;"),
-        '&' => Some("&amp;"),
-        '<' => Some("&lt;"),
-        '"' => Some("&quot;"),
-        '\'' => Some("&#39;"),
-        _ => None,
+    if plain_start < bytes.len() {
+        write(&text[plain_start..])?;
     }
+    Ok(())
 }
 
 pub fn escape_attr(text: &str) -> String {
@@ -31,26 +66,38 @@ pub fn escape_attr(text: &str) -> String {
 }
 
 pub fn escape_attr_into(out: &mut impl SvgOutput, text: &str) {
-    let mut start = 0usize;
-    for (i, ch) in text.char_indices() {
-        let Some(replacement) = xml_attr_replacement(ch) else {
-            continue;
-        };
-        if start < i {
-            out.push_str(&text[start..i]);
-        }
-        out.push_str(replacement);
-        start = i + ch.len_utf8();
-    }
-    if start < text.len() {
-        out.push_str(&text[start..]);
-    }
+    let Ok(()) = write_escaped_attr::<std::convert::Infallible>(text, |chunk| {
+        out.push_str(chunk);
+        Ok(())
+    });
 }
 
 pub fn escaped_attr_len(text: &str) -> usize {
-    text.chars().fold(0usize, |len, ch| {
-        len.saturating_add(xml_attr_replacement(ch).map_or(ch.len_utf8(), str::len))
-    })
+    let bytes = text.as_bytes();
+    let Some(first_special) = bytes.iter().position(|&byte| !is_plain_attr_byte(byte)) else {
+        return bytes.len();
+    };
+    let mut len = first_special;
+    let mut offset = first_special;
+    while offset < bytes.len() {
+        let (added, consumed) = match bytes[offset] {
+            b'\n' | b'\r' => (5, 1),
+            b'\t' => (4, 1),
+            0..=31 => (0, 1),
+            b'&' | b'\'' => (5, 1),
+            b'<' => (4, 1),
+            b'"' => (6, 1),
+            0xef if bytes[offset..].starts_with(&[0xef, 0xbf, 0xbe])
+                || bytes[offset..].starts_with(&[0xef, 0xbf, 0xbf]) =>
+            {
+                (0, 3)
+            }
+            _ => (1, 1),
+        };
+        len = len.saturating_add(added);
+        offset += consumed;
+    }
+    len
 }
 
 pub fn escape_attr_display<T: std::fmt::Display>(value: T) -> EscapeAttrDisplay<T> {
@@ -66,25 +113,62 @@ impl<T: std::fmt::Display> std::fmt::Display for EscapeAttrDisplay<T> {
         }
 
         impl std::fmt::Write for EscapedAttrWriter<'_, '_> {
+            #[inline]
             fn write_str(&mut self, text: &str) -> std::fmt::Result {
-                let mut start = 0usize;
-                for (i, ch) in text.char_indices() {
-                    let Some(replacement) = xml_attr_replacement(ch) else {
-                        continue;
-                    };
-                    if start < i {
-                        self.formatter.write_str(&text[start..i])?;
-                    }
-                    self.formatter.write_str(replacement)?;
-                    start = i + ch.len_utf8();
-                }
-                if start < text.len() {
-                    self.formatter.write_str(&text[start..])?;
-                }
-                Ok(())
+                write_escaped_attr(text, |chunk| self.formatter.write_str(chunk))
             }
         }
 
         write!(EscapedAttrWriter { formatter: f }, "{}", self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_escape(text: &str) -> String {
+        let mut out = String::new();
+        for ch in text.chars() {
+            if !crate::xml::is_xml_1_0_char(ch) {
+                continue;
+            }
+            match ch {
+                '\n' => out.push_str("&#10;"),
+                '\r' => out.push_str("&#13;"),
+                '\t' => out.push_str("&#9;"),
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '"' => out.push_str("&quot;"),
+                '\'' => out.push_str("&#39;"),
+                _ => out.push(ch),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn byte_fast_path_matches_scalar_reference_for_all_unicode_scalars() {
+        let mut all = String::new();
+        for code in 0..=0x10_FFFF_u32 {
+            if let Some(ch) = char::from_u32(code) {
+                all.push(ch);
+            }
+        }
+        let expected = reference_escape(&all);
+        assert_eq!(escape_attr(&all), expected);
+        assert_eq!(escaped_attr_len(&all), expected.len());
+        assert_eq!(escape_attr_display(&all).to_string(), expected);
+
+        for sample in [
+            "",
+            "plain-ascii_123.foo/bar:baz",
+            "hello & <world> \"' \t\r\n\0\u{1f}\u{feff}\u{fffe}\u{ffff}中文😀",
+        ] {
+            let expected = reference_escape(sample);
+            assert_eq!(escape_attr(sample), expected);
+            assert_eq!(escaped_attr_len(sample), expected.len());
+            assert_eq!(escape_attr_display(sample).to_string(), expected);
+        }
     }
 }

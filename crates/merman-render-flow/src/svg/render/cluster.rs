@@ -315,5 +315,8 @@ pub(in crate::svg) fn render_flowchart_cluster_pass(
     };
     let solid_backing =
         svg.canonical_axis && (ctx.diagram_type == "agentflow" || ctx.swimlane_direction.is_none());
+    if let Some(slot) = svg.emitted_color_slot() {
+        ctx.record_emitted_palette_slot(slot);
+    }
     svg.write(out, pass, shape, title, ctx.canvas, solid_backing)
 }

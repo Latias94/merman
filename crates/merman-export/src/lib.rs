@@ -839,6 +839,7 @@ impl ConfiguredExportFonts {
 struct ParsedExportSvg {
     tree: usvg::Tree,
     conversion_plan: SvgConversionPlan,
+    has_raster_images: bool,
     font_plan: ExportFontPlan,
     #[cfg(feature = "native-fonts")]
     font_context: Option<NativeFontContext>,
@@ -909,7 +910,10 @@ fn finish_export_tree(
     conversion_limits: SvgConversionLimits,
     control: &OperationControl,
 ) -> Result<ParsedExportSvg> {
-    let conversion_plan = conversion::plan_svg_conversion(&tree, conversion_limits, control)?;
+    let conversion::PlannedSvgConversion {
+        plan: conversion_plan,
+        has_raster_images,
+    } = conversion::plan_svg_conversion(&tree, conversion_limits, control)?;
     let font_plan = configured.plan.finish_with_tree(&tree, control)?;
     #[cfg(feature = "native-fonts")]
     if let Some(context) = &configured.context {
@@ -918,6 +922,7 @@ fn finish_export_tree(
     Ok(ParsedExportSvg {
         tree,
         conversion_plan,
+        has_raster_images,
         font_plan,
         #[cfg(feature = "native-fonts")]
         font_context: configured.context,

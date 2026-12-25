@@ -148,12 +148,27 @@ impl<T: Copy + PartialEq> AttributeVote<T> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct FontFamilySlice<'a>(&'a [SceneFontFamily<'a>]);
+
+impl PartialEq for FontFamilySlice<'_> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        font_families_eq(self.0, other.0)
+    }
+}
+
+#[inline]
+fn font_families_eq(a: &[SceneFontFamily<'_>], b: &[SceneFontFamily<'_>]) -> bool {
+    (std::ptr::eq(a.as_ptr(), b.as_ptr()) && a.len() == b.len()) || a == b
+}
+
 #[derive(Default)]
 struct GroupAttributes<'a> {
     fill: AttributeVote<Option<SceneColor>>,
     stroke: AttributeVote<Option<SceneColor>>,
     width: AttributeVote<f64>,
-    families: AttributeVote<&'a [SceneFontFamily<'a>]>,
+    families: AttributeVote<FontFamilySlice<'a>>,
     size: AttributeVote<f64>,
     style: AttributeVote<FontStyle>,
     weight: AttributeVote<Option<u16>>,
@@ -281,7 +296,8 @@ impl<'a> GroupAttributes<'a> {
                 SceneFontFamily::Named(name) => name.len() <= 256,
             })
         {
-            self.families.observe::<VERIFY>(style.families);
+            self.families
+                .observe::<VERIFY>(FontFamilySlice(style.families));
         }
         self.size.observe::<VERIFY>(style.size);
         self.style.observe::<VERIFY>(style.style);
@@ -313,35 +329,25 @@ fn text_anchor_attribute(anchor: SceneTextAnchor) -> &'static str {
 
 // On a layered diagram, many coordinates share a row or a column. Cache the
 // exact Display spelling for the duration of this document, with bounded storage.
-const DECIMAL_CACHE_SIZE: usize = 256;
+const DECIMAL_CACHE_SIZE: usize = 1024;
 
 #[derive(Clone, Copy, Default)]
 struct CachedDecimal {
     bits: u64,
-    bytes: [u8; 32],
-    len: usize,
+    bytes: [u8; 31],
+    len: u8,
 }
 
 impl fmt::Write for CachedDecimal {
     fn write_str(&mut self, value: &str) -> fmt::Result {
-        let end = self.len + value.len();
+        let len = usize::from(self.len);
+        let end = len + value.len();
         self.bytes
-            .get_mut(self.len..end)
+            .get_mut(len..end)
             .ok_or(fmt::Error)?
             .copy_from_slice(value.as_bytes());
-        self.len = end;
+        self.len = end as u8;
         Ok(())
-    }
-}
-
-struct PathOperand(CanonicalNumber);
-
-impl fmt::Display for PathOperand {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if !self.0.is_negative() {
-            out.write_str(" ")?;
-        }
-        self.0.fmt(out)
     }
 }
 
@@ -381,6 +387,30 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
     }
 
     #[inline]
+    fn write_svg_id(&mut self, id: SvgId<'_>) -> Result<()> {
+        if let Some(value) = id.admit_occurrence() {
+            self.write_str(value)?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn write_usize(&mut self, mut value: usize) -> Result<()> {
+        if value == 0 {
+            return self.write_str("0");
+        }
+        let mut buf = [0u8; 20];
+        let mut pos = buf.len();
+        while value > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (value % 10) as u8;
+            value /= 10;
+        }
+        let text = std::str::from_utf8(&buf[pos..]).expect("decimal digits are valid UTF-8");
+        self.write_str(text)
+    }
+
+    #[inline]
     fn number(&mut self, number: CanonicalNumber) -> Result<()> {
         let bits = number.value().to_bits();
         let mixed = bits ^ (bits >> 14) ^ (bits >> 29) ^ (bits >> 48);
@@ -393,11 +423,20 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
             }
             slot.bits = bits;
         }
-        let text = std::str::from_utf8(&slot.bytes[..slot.len]).expect("decimal is UTF-8");
+        let text =
+            std::str::from_utf8(&slot.bytes[..usize::from(slot.len)]).expect("decimal is UTF-8");
         if self.out.try_write_within_credit(text) {
             return Ok(());
         }
         self.out.write_str(text).map_err(|_| self.output_error())
+    }
+
+    #[inline]
+    fn path_operand(&mut self, number: CanonicalNumber) -> Result<()> {
+        if !number.is_negative() {
+            self.write_str(" ")?;
+        }
+        self.number(number)
     }
 
     #[inline]
@@ -640,25 +679,31 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
         if let Some(width) = attributes.width.shared() {
             nonnegative(width)?;
             let width = canonical_number(width);
-            self.emit(format_args!(r#" stroke-width="{width}""#))?;
+            self.write_str(r#" stroke-width=""#)?;
+            self.number(width)?;
+            self.write_str(r#"""#)?;
         }
         if let Some(families) = attributes.families.shared() {
-            self.font_families(families)?;
+            self.font_families(families.0)?;
         }
         if let Some(size) = attributes.size.shared() {
             let size = positive(size)?;
-            self.emit(format_args!(r#" font-size="{size}px""#))?;
+            self.write_str(r#" font-size=""#)?;
+            self.number(size)?;
+            self.write_str(r#"px""#)?;
         }
         if let Some(style) = attributes.style.shared() {
-            let style = style.id();
-            self.emit(format_args!(r#" font-style="{style}""#))?;
+            self.write_str(r#" font-style=""#)?;
+            self.write_str(style.id())?;
+            self.write_str(r#"""#)?;
         }
         if let Some(weight) = attributes.weight() {
             self.font_weight(weight)?;
         }
         if let Some(anchor) = attributes.anchor.shared() {
-            let anchor = text_anchor_attribute(anchor);
-            self.emit(format_args!(r#" text-anchor="{anchor}""#))?;
+            self.write_str(r#" text-anchor=""#)?;
+            self.write_str(text_anchor_attribute(anchor))?;
+            self.write_str(r#"""#)?;
         }
         self.markers(attributes.markers, [None; 2])
     }
@@ -739,7 +784,11 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
         )?;
         if rect.radius > 0.0 {
             let radius = canonical_number(rect.radius);
-            self.emit(format_args!(r#" rx="{radius}" ry="{radius}""#))?;
+            self.write_str(r#" rx=""#)?;
+            self.number(radius)?;
+            self.write_str(r#"" ry=""#)?;
+            self.number(radius)?;
+            self.write_str(r#"""#)?;
         }
         self.paint(rect.paint, attributes)?;
         self.write_str("/>")
@@ -748,7 +797,10 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
     fn circle(&mut self, circle: SceneCircle, attributes: &GroupAttributes<'_>) -> Result<()> {
         let [cx, cy] = point(circle.center)?;
         let radius = positive(circle.radius)?;
-        self.emit(format_args!(r#"<circle cx="{cx}" cy="{cy}" r="{radius}""#))?;
+        self.number_attributes(
+            "<circle",
+            &[(r#" cx=""#, cx), (r#"" cy=""#, cy), (r#"" r=""#, radius)],
+        )?;
         self.paint(circle.paint, attributes)?;
         self.write_str("/>")
     }
@@ -756,9 +808,15 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
     fn ellipse(&mut self, ellipse: SceneEllipse, attributes: &GroupAttributes<'_>) -> Result<()> {
         let [cx, cy] = point(ellipse.center)?;
         let [rx, ry] = positive_size(ellipse.radii[0], ellipse.radii[1])?;
-        self.emit(format_args!(
-            r#"<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}""#
-        ))?;
+        self.number_attributes(
+            "<ellipse",
+            &[
+                (r#" cx=""#, cx),
+                (r#"" cy=""#, cy),
+                (r#"" rx=""#, rx),
+                (r#"" ry=""#, ry),
+            ],
+        )?;
         self.paint(ellipse.paint, attributes)?;
         self.write_str("/>")
     }
@@ -779,8 +837,12 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
                 self.out.observe_operation()?;
             }
             let [translated_x, translated_y] = point([point_x + dx, point_y + dy])?;
-            let separator = if index == 0 { "" } else { " " };
-            self.emit(format_args!("{separator}{translated_x},{translated_y}"))?;
+            if index != 0 {
+                self.write_str(" ")?;
+            }
+            self.number(translated_x)?;
+            self.write_str(",")?;
+            self.number(translated_y)?;
         }
         self.write_str(r#"""#)?;
         self.paint(polygon.paint, attributes)?;
@@ -796,12 +858,12 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
     ) -> Result<()> {
         self.path_open(path.commands)?;
         if marker_carrier {
-            self.emit(format_args!(
-                r#" fill="none" stroke="none" aria-hidden="true""#
-            ))?;
+            self.write_str(r#" fill="none" stroke="none" aria-hidden="true""#)?;
             if let Some(stroke) = path.paint.stroke {
                 let width = canonical_number(stroke.width);
-                self.emit(format_args!(r#" stroke-width="{width}""#))?;
+                self.write_str(r#" stroke-width=""#)?;
+                self.number(width)?;
+                self.write_str(r#"""#)?;
             }
         } else {
             self.paint(path.paint, attributes)?;
@@ -839,10 +901,11 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
         inherited: [Option<SceneMarkerRef>; 2],
     ) -> Result<()> {
         let scope = self.scope;
-        for ((attribute, reference), inherited) in ["marker-start", "marker-end"]
-            .into_iter()
-            .zip(markers)
-            .zip(inherited)
+        for ((prefix, reference), inherited) in
+            [r##" marker-start="url(#"##, r##" marker-end="url(#"##]
+                .into_iter()
+                .zip(markers)
+                .zip(inherited)
         {
             if reference != inherited
                 && let Some(SceneMarkerRef(index)) = reference
@@ -850,9 +913,11 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
                 if index >= self.marker_count {
                     return Err(invalid("path refers to an absent marker"));
                 }
-                self.emit(format_args!(
-                    r##" {attribute}="url(#{scope}-scene-marker-{index})""##
-                ))?;
+                self.write_str(prefix)?;
+                self.write_svg_id(scope)?;
+                self.write_str("-scene-marker-")?;
+                self.write_usize(index)?;
+                self.write_str(r#")""#)?;
             }
         }
         Ok(())
@@ -1073,12 +1138,21 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
                     nonnegative(rx)?;
                     nonnegative(ry)?;
                     let [rx, ry] = [rx, ry].map(canonical_number);
-                    let rotation = PathOperand(finite(x_axis_rotation_deg)?);
-                    let [end_x, end_y] = point(end)?.map(PathOperand);
-                    let [large_arc, sweep] = [large_arc, clockwise].map(u8::from);
-                    self.emit(format_args!(
-                        "A{rx} {ry}{rotation} {large_arc} {sweep}{end_x}{end_y}"
-                    ))?;
+                    let rotation = finite(x_axis_rotation_deg)?;
+                    let [end_x, end_y] = point(end)?;
+                    self.write_str("A")?;
+                    self.number(rx)?;
+                    self.write_str(" ")?;
+                    self.number(ry)?;
+                    self.path_operand(rotation)?;
+                    self.write_str(match (large_arc, clockwise) {
+                        (false, false) => " 0 0",
+                        (false, true) => " 0 1",
+                        (true, false) => " 1 0",
+                        (true, true) => " 1 1",
+                    })?;
+                    self.path_operand(end_x)?;
+                    self.path_operand(end_y)?;
                     pen = end;
                 }
                 ScenePathCommand::Close => {
@@ -1097,13 +1171,19 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
             self.inherited_color("stroke", stroke.color, attributes.stroke.shared().flatten())?;
             if attributes.width.shared() != Some(stroke.width) {
                 let width = canonical_number(stroke.width);
-                self.emit(format_args!(r#" stroke-width="{width}""#))?;
+                self.write_str(r#" stroke-width=""#)?;
+                self.number(width)?;
+                self.write_str(r#"""#)?;
             }
             if let Some([on, off]) = stroke.dash {
                 nonnegative(on)?;
                 nonnegative(off)?;
                 let [on, off] = [on, off].map(canonical_number);
-                self.emit(format_args!(r#" stroke-dasharray="{on} {off}""#))?;
+                self.write_str(r#" stroke-dasharray=""#)?;
+                self.number(on)?;
+                self.write_str(" ")?;
+                self.number(off)?;
+                self.write_str(r#"""#)?;
             }
             if let Some(cap) = match stroke.line_cap {
                 SceneLineCap::Butt => None,
@@ -1189,7 +1269,11 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
     fn color_opacity(&mut self, attribute: &'static str, color: SceneColor) -> Result<()> {
         if color.alpha != 1.0 {
             let alpha = canonical_number(color.alpha);
-            self.emit(format_args!(r#" {attribute}-opacity="{alpha}""#))?;
+            self.write_str(" ")?;
+            self.write_str(attribute)?;
+            self.write_str(r#"-opacity=""#)?;
+            self.number(alpha)?;
+            self.write_str(r#"""#)?;
         }
         Ok(())
     }
@@ -1228,7 +1312,11 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
             self.elements(1)?;
             let [left, top] = point(run.position)?;
             let dy = finite(run.dy)?;
-            self.emit(format_args!(r#"<tspan x="{left}" y="{top}" dy="{dy}">"#))?;
+            self.number_attributes(
+                "<tspan",
+                &[(r#" x=""#, left), (r#"" y=""#, top), (r#"" dy=""#, dy)],
+            )?;
+            self.write_str(">")?;
             self.text_content(run.text)?;
             self.write_str("</tspan>")?;
         }
@@ -1266,19 +1354,27 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
             self.write_str("<text")?;
         }
         if attributes.anchor.shared() != Some(anchor) {
-            let anchor = text_anchor_attribute(anchor);
-            self.emit(format_args!(r#" text-anchor="{anchor}""#))?;
+            self.write_str(r#" text-anchor=""#)?;
+            self.write_str(text_anchor_attribute(anchor))?;
+            self.write_str(r#"""#)?;
         }
         self.write_str(baseline_attributes)?;
-        if attributes.families.shared() != Some(text_style.families) {
+        if attributes
+            .families
+            .shared()
+            .is_none_or(|shared| !font_families_eq(shared.0, text_style.families))
+        {
             self.font_families(text_style.families)?;
         }
         if attributes.size.shared() != Some(text_style.size) {
-            self.emit(format_args!(r#" font-size="{size}px""#))?;
+            self.write_str(r#" font-size=""#)?;
+            self.number(size)?;
+            self.write_str(r#"px""#)?;
         }
         if attributes.style.shared() != Some(text_style.style) {
-            let style = text_style.style.id();
-            self.emit(format_args!(r#" font-style="{style}""#))?;
+            self.write_str(r#" font-style=""#)?;
+            self.write_str(text_style.style.id())?;
+            self.write_str(r#"""#)?;
         }
         if let Some(weight) = text_style.weight
             && attributes.weight() != Some(weight)
@@ -1286,9 +1382,9 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
             self.font_weight(weight)?;
         }
         if let Some(length) = text_length {
-            self.emit(format_args!(
-                r#" textLength="{length}" lengthAdjust="spacingAndGlyphs""#
-            ))?;
+            self.write_str(r#" textLength=""#)?;
+            self.number(length)?;
+            self.write_str(r#"" lengthAdjust="spacingAndGlyphs""#)?;
         }
         self.paint(
             ScenePaint {
@@ -1303,7 +1399,7 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
     fn font_families(&mut self, families: &[SceneFontFamily<'_>]) -> Result<()> {
         self.write_str(r#" font-family=""#)?;
         let families = cached_font_families_attr(&mut self.cached_font_families, families)?;
-        if self.out.write_str(families).is_err() {
+        if !self.out.try_write_within_credit(families) && self.out.write_str(families).is_err() {
             return Err(self.output_error());
         }
         self.write_str(r#"""#)
@@ -1313,7 +1409,9 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
         if !(1..=1000).contains(&weight) {
             return Err(invalid("invalid resolved font weight"));
         }
-        self.emit(format_args!(r#" font-weight="{weight}""#))
+        self.write_str(r#" font-weight=""#)?;
+        self.write_usize(usize::from(weight))?;
+        self.write_str(r#"""#)
     }
 }
 

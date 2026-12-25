@@ -186,6 +186,13 @@ pub fn write_flowchart_svg_label_plan_with_style(
     include_style: bool,
     extra_style: Option<&str>,
 ) {
+    if let Some(plain) = plan.plain_line() {
+        let style = extra_style
+            .filter(|style| !style.is_empty())
+            .or_else(|| include_style.then_some(""));
+        svg_label::write_svg_text_plain_single_line(out, plain, style, false, None);
+        return;
+    }
     let lines = plan.wrapped_lines();
     if let Some(extra_style) = extra_style.filter(|style| !style.is_empty()) {
         svg_label::write_svg_text_source_word_lines_with_style(

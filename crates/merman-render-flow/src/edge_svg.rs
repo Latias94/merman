@@ -113,39 +113,65 @@ impl FlowchartEdgeDataPoints {
             0
         };
         work.charge_emit_work(points.len())?;
-        let mut coordinate_len = |value: f64| {
-            if !value.is_finite() || value == 0.0 {
-                1
-            } else {
-                self.number.format_finite(value).len()
-            }
-        };
-        let json_bytes = points
-            .iter()
-            .enumerate()
-            .try_fold(2usize, |bytes, (index, point)| {
-                bytes.checked_add(
-                    usize::from(index > 0)
-                        + r#"{"x":,"y":}"#.len()
-                        + axis_bytes
-                        + coordinate_len(point.x)
-                        + coordinate_len(point.y),
-                )
-            })
-            .ok_or_else(|| work.arithmetic_overflow())?;
-        let base64_bytes =
-            base64::encoded_len(json_bytes, true).ok_or_else(|| work.arithmetic_overflow())?;
-        work.check_svg_append(document_bytes, base64_bytes)?;
-        self.json.clear();
-        self.base64.clear();
+        // Each finite JS number formats to at most 24 bytes in ryu_js (e.g.
+        // `-1.7976931348623157e+308`); use 28 bytes for generous headroom so we can
+        // prove single-pass safety in O(1) without allocating near `MaxSvgBytes`.
+        const MAX_JS_NUMBER_BYTES: usize = 28;
+        let max_point_bytes = r#"{"x":,"y":}"#.len() + 2 * MAX_JS_NUMBER_BYTES + axis_bytes;
+        let max_base64_bytes = points
+            .len()
+            .checked_mul(max_point_bytes.saturating_add(1))
+            .and_then(|bytes| bytes.checked_add(2))
+            .and_then(|json_bytes| base64::encoded_len(json_bytes, true));
+        let single_pass_safe = work
+            .svg_byte_budget()
+            .capacity_hint_limit()
+            .zip(max_base64_bytes)
+            .is_some_and(|(limit, max_b64)| {
+                document_bytes
+                    .checked_add(max_b64)
+                    .is_some_and(|total| total <= limit)
+            });
+
         let allocation_error = |_| Error::LayoutAllocationFailed {
             backend: "Flowchart edge data-points",
         };
+        let exact_json_bytes = if single_pass_safe {
+            None
+        } else {
+            let mut json_bytes = 2usize;
+            for (index, point) in points.iter().enumerate() {
+                let x = js_number_len(point.x, &mut self.number);
+                let y = js_number_len(point.y, &mut self.number);
+                let point_bytes = usize::from(index > 0)
+                    .checked_add(r#"{"x":,"y":}"#.len())
+                    .and_then(|bytes| bytes.checked_add(axis_bytes))
+                    .and_then(|bytes| bytes.checked_add(x))
+                    .and_then(|bytes| bytes.checked_add(y))
+                    .ok_or_else(|| work.arithmetic_overflow())?;
+                json_bytes = json_bytes
+                    .checked_add(point_bytes)
+                    .ok_or_else(|| work.arithmetic_overflow())?;
+            }
+            let exact_base64_bytes =
+                base64::encoded_len(json_bytes, true).ok_or_else(|| work.arithmetic_overflow())?;
+            work.check_svg_append(document_bytes, exact_base64_bytes)?;
+            Some((json_bytes, exact_base64_bytes))
+        };
+
+        self.json.clear();
+        self.base64.clear();
+        let reserve_json_bytes = exact_json_bytes.map_or_else(
+            || {
+                points
+                    .len()
+                    .saturating_mul((r#"{"x":0,"y":0}"#.len() + axis_bytes).saturating_add(16))
+                    .saturating_add(2)
+            },
+            |(json_bytes, _)| json_bytes,
+        );
         self.json
-            .try_reserve(json_bytes)
-            .map_err(allocation_error)?;
-        self.base64
-            .try_reserve(base64_bytes)
+            .try_reserve(reserve_json_bytes)
             .map_err(allocation_error)?;
         #[cfg(feature = "layout-layered")]
         if let Some(axes) = axes {
@@ -159,12 +185,34 @@ impl FlowchartEdgeDataPoints {
         if self.json.is_empty() {
             json_stringify_points_into(&mut self.json, points, &mut self.number);
         }
-        debug_assert_eq!(self.json.len(), json_bytes);
+        let base64_bytes = if let Some((expected_json_bytes, exact_base64_bytes)) = exact_json_bytes
+        {
+            debug_assert_eq!(self.json.len(), expected_json_bytes);
+            exact_base64_bytes
+        } else {
+            let base64_bytes = base64::encoded_len(self.json.len(), true)
+                .ok_or_else(|| work.arithmetic_overflow())?;
+            work.check_svg_append(document_bytes, base64_bytes)?;
+            base64_bytes
+        };
+        self.base64
+            .try_reserve(base64_bytes)
+            .map_err(allocation_error)?;
         base64::engine::general_purpose::STANDARD
             .encode_string(self.json.as_bytes(), &mut self.base64);
         debug_assert_eq!(self.base64.len(), base64_bytes);
         Ok(&self.base64)
     }
+}
+
+fn js_number_len(mut value: f64, buffer: &mut ryu_js::Buffer) -> usize {
+    if !value.is_finite() {
+        return 1;
+    }
+    if value == -0.0 {
+        value = 0.0;
+    }
+    buffer.format_finite(value).len()
 }
 
 struct FlowchartEdgeSvgEmission<'a> {

@@ -49,6 +49,9 @@ pub(in crate::svg) fn render_swimlane_cluster(
     let canonical = ctx.layout.route_contract.group_parents().is_some();
     let is_pool = super::uses_pool_shell(ctx, lane.id.as_str());
     let color_slot = lane_color_slot(ctx, &lane.id);
+    if let Some(slot) = color_slot {
+        ctx.record_emitted_palette_slot(slot);
+    }
     let label_ink = if canonical && pass != FlowchartClusterPass::Background {
         let title_text_style = ctx
             .svg_label_sidecar

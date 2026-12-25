@@ -5,6 +5,7 @@
 
 use super::*;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 
 /// Wire version, independent of the DrawList JSON schema.
 pub const DRAW_LIST_BINARY_VERSION: u16 = 1;
@@ -29,6 +30,58 @@ const PREFIX: usize = 32 + 16 * SECTIONS;
 // Zero denotes an offset table. ROOT is a single, directly addressed record.
 const STRIDES: [usize; SECTIONS] = [1, 0, 32, 40, 0, 0, 0, 0, 32, 0, 8, 8, 28, 0];
 const ARITY: [usize; 6] = [2, 2, 4, 6, 5, 0];
+const FX_K: u64 = 0x517c_c1b7_2722_0a95;
+
+#[inline]
+fn fx_hash_word(hash: u64, word: u64) -> u64 {
+    (hash.rotate_left(5) ^ word).wrapping_mul(FX_K)
+}
+
+#[inline]
+fn fx_hash_bytes(mut bytes: &[u8]) -> u64 {
+    let mut hash = 0_u64;
+    while bytes.len() >= 8 {
+        let word = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+        hash = fx_hash_word(hash, word);
+        bytes = &bytes[8..];
+    }
+    if bytes.len() >= 4 {
+        let word = u64::from(u32::from_le_bytes(bytes[..4].try_into().unwrap()));
+        hash = fx_hash_word(hash, word);
+        bytes = &bytes[4..];
+    }
+    if bytes.len() >= 2 {
+        let word = u64::from(u16::from_le_bytes(bytes[..2].try_into().unwrap()));
+        hash = fx_hash_word(hash, word);
+        bytes = &bytes[2..];
+    }
+    if let Some(&last) = bytes.first() {
+        hash = fx_hash_word(hash, u64::from(last));
+    }
+    hash ^ (hash >> 32)
+}
+
+#[derive(Default)]
+struct FxHasher(u64);
+
+impl Hasher for FxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        self.0 = fx_hash_word(self.0, fx_hash_bytes(bytes));
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = fx_hash_word(self.0, i as u64);
+    }
+}
+
+type FxBuildHasher = BuildHasherDefault<FxHasher>;
 
 #[cfg(any(test, feature = "draw-list-decode"))]
 fn malformed() -> Error {
@@ -63,6 +116,35 @@ fn aligned(n: usize) -> Result<usize> {
     Ok(add(n, 7)? & !7)
 }
 
+/// Encodes a [`PaintScene`] directly as DrawListBin v1 under the operation's
+/// `max_layout_json_bytes` ceiling.
+///
+/// When [`DrawListOptions::expand_markers`] is `false`, this streams straight from the borrowed
+/// [`PaintScene`] into MDLB without materializing an intermediate owned [`DrawList`], producing
+/// byte-identical output to `DrawList::from_paint_scene_with_options(...).to_binary_bounded(...)`.
+pub fn encode_paint_scene_binary(
+    family: &str,
+    scene: &PaintScene<'_>,
+    layers: SceneEdgeLayers<'_>,
+    options: &DrawListOptions,
+    meter: &OperationWorkMeter,
+) -> Result<Vec<u8>> {
+    if options.expand_markers {
+        return DrawList::from_paint_scene_with_options(
+            family,
+            scene,
+            layers,
+            &DrawListOptions {
+                expand_markers: false,
+            },
+            meter,
+        )?
+        .into_expanded_markers_for_binary(meter)?
+        .to_binary_bounded(meter);
+    }
+    Encoder::new(meter)?.encode_paint_scene(family, scene, layers)
+}
+
 impl DrawList {
     /// Encodes a trusted drawing as DrawListBin v1.
     pub fn to_binary(&self) -> Result<Vec<u8>> {
@@ -75,6 +157,19 @@ impl DrawList {
     /// Admission includes the directory, all offset tables and final padding.
     pub fn to_binary_bounded(&self, meter: &OperationWorkMeter) -> Result<Vec<u8>> {
         Encoder::new(meter)?.encode(&self.0)
+    }
+
+    /// Encodes a [`PaintScene`] directly as DrawListBin v1 under the operation's
+    /// `max_layout_json_bytes` ceiling, bypassing owned [`DrawList`] materialization when
+    /// `options.expand_markers` is `false`.
+    pub fn encode_paint_scene_binary(
+        family: &str,
+        scene: &PaintScene<'_>,
+        layers: SceneEdgeLayers<'_>,
+        options: &DrawListOptions,
+        meter: &OperationWorkMeter,
+    ) -> Result<Vec<u8>> {
+        encode_paint_scene_binary(family, scene, layers, options, meter)
     }
 
     /// Reloads a drawing with the default [materialization limit](DEFAULT_MATERIALIZATION_BYTES).
@@ -94,27 +189,95 @@ impl DrawList {
 struct Record(Vec<u8>);
 
 impl Record {
+    #[inline]
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    #[inline]
     fn words(&mut self, fields: &[u32]) {
         for field in fields {
             self.0.extend_from_slice(&field.to_le_bytes());
         }
     }
 
+    #[inline]
     fn numbers(&mut self, values: &[f64]) {
         for value in values {
             self.0.extend_from_slice(&value.to_le_bytes());
         }
     }
 
+    #[inline]
+    fn bounds(&mut self, b: DrawBox) {
+        self.numbers(&[b.x, b.y, b.width, b.height]);
+    }
+}
+
+struct StackBuf<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> StackBuf<N> {
+    #[inline]
+    const fn new() -> Self {
+        Self {
+            bytes: [0; N],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn words(&mut self, fields: &[u32]) {
+        for &field in fields {
+            self.bytes[self.len..self.len + 4].copy_from_slice(&field.to_le_bytes());
+            self.len += 4;
+        }
+    }
+
+    #[inline]
+    fn numbers(&mut self, values: &[f64]) {
+        for &value in values {
+            self.bytes[self.len..self.len + 8].copy_from_slice(&value.to_le_bytes());
+            self.len += 8;
+        }
+    }
+
+    #[inline]
     fn bounds(&mut self, b: DrawBox) {
         self.numbers(&[b.x, b.y, b.width, b.height]);
     }
 
+    #[inline]
     fn transform(&mut self, t: DrawGroupTransform) {
         self.numbers(&t.columns[0]);
         self.numbers(&t.columns[1]);
         self.numbers(&t.translation);
     }
+
+    #[inline]
+    fn zero_pad_to(&mut self, target: usize) {
+        debug_assert!(target <= N && target >= self.len);
+        self.len = target;
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct InternSlot {
+    hash: u32,
+    id_plus_one: u32,
+}
+
+#[derive(Default)]
+struct InternIndex {
+    slots: Vec<InternSlot>,
+    len: usize,
 }
 
 #[derive(Default)]
@@ -122,12 +285,121 @@ struct Section {
     offsets: Vec<u8>,
     data: Vec<u8>,
     count: u32,
-    ids: HashMap<Vec<u8>, u32>,
+    index: InternIndex,
+}
+
+impl Section {
+    #[inline]
+    fn record_slice(&self, id: u32, stride: usize) -> &[u8] {
+        if stride != 0 {
+            let start = id as usize * stride;
+            &self.data[start..start + stride]
+        } else {
+            let off_pos = id as usize * 4;
+            let start =
+                u32::from_le_bytes(self.offsets[off_pos..off_pos + 4].try_into().unwrap()) as usize;
+            let end = u32::from_le_bytes(self.offsets[off_pos + 4..off_pos + 8].try_into().unwrap())
+                as usize;
+            &self.data[start..end]
+        }
+    }
+
+    #[inline]
+    fn find(&self, needle: &[u8], stride: usize, hash: u64) -> Option<u32> {
+        let slots = &self.index.slots;
+        if slots.is_empty() {
+            return None;
+        }
+        let mask = slots.len() - 1;
+        let hash32 = hash as u32;
+        let mut pos = (hash as usize) & mask;
+        loop {
+            let slot = slots[pos];
+            if slot.id_plus_one == 0 {
+                return None;
+            }
+            if slot.hash == hash32 && self.record_slice(slot.id_plus_one - 1, stride) == needle {
+                return Some(slot.id_plus_one - 1);
+            }
+            pos = (pos + 1) & mask;
+        }
+    }
+
+    fn insert_id(&mut self, id: u32, stride: usize, hash: u64) {
+        if self.index.slots.is_empty() || (self.index.len + 1) * 10 >= self.index.slots.len() * 7 {
+            let new_cap = if self.index.slots.is_empty() {
+                16
+            } else {
+                self.index.slots.len() * 2
+            };
+            let mut new_slots = vec![InternSlot::default(); new_cap];
+            let mask = new_cap - 1;
+            for old in &self.index.slots {
+                if old.id_plus_one == 0 {
+                    continue;
+                }
+                let existing_id = old.id_plus_one - 1;
+                let existing_hash = fx_hash_bytes(self.record_slice(existing_id, stride));
+                let mut pos = (existing_hash as usize) & mask;
+                while new_slots[pos].id_plus_one != 0 {
+                    pos = (pos + 1) & mask;
+                }
+                new_slots[pos] = InternSlot {
+                    hash: existing_hash as u32,
+                    id_plus_one: old.id_plus_one,
+                };
+            }
+            self.index.slots = new_slots;
+        }
+        let mask = self.index.slots.len() - 1;
+        let mut pos = (hash as usize) & mask;
+        while self.index.slots[pos].id_plus_one != 0 {
+            pos = (pos + 1) & mask;
+        }
+        self.index.slots[pos] = InternSlot {
+            hash: hash as u32,
+            id_plus_one: id + 1,
+        };
+        self.index.len += 1;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CachedSceneStyle {
+    families_ptr: usize,
+    families_len: usize,
+    size_bits: u64,
+    weight: Option<u16>,
+    style: FontStyle,
+    fill_bits: [u64; 4],
+    id: u32,
+    work_units: usize,
+}
+
+impl CachedSceneStyle {
+    #[inline]
+    fn matches(&self, candidate: SceneTextStyle<'_>) -> bool {
+        self.families_ptr == candidate.families.as_ptr() as usize
+            && self.families_len == candidate.families.len()
+            && self.size_bits == candidate.size.to_bits()
+            && self.weight == candidate.weight
+            && self.style == candidate.style
+            && self.fill_bits
+                == [
+                    candidate.fill.red.to_bits(),
+                    candidate.fill.green.to_bits(),
+                    candidate.fill.blue.to_bits(),
+                    candidate.fill.alpha.to_bits(),
+                ]
+    }
 }
 
 struct Encoder<'a> {
     meter: &'a OperationWorkMeter,
     sections: [Section; SECTIONS],
+    marker_keys: HashMap<Vec<u8>, u32, FxBuildHasher>,
+    scratch_buf: Record,
+    text_scratch: String,
     used: usize,
 }
 
@@ -137,6 +409,9 @@ impl<'a> Encoder<'a> {
         let mut writer = Self {
             meter,
             sections: Default::default(),
+            marker_keys: HashMap::with_hasher(FxBuildHasher::default()),
+            scratch_buf: Record::default(),
+            text_scratch: String::new(),
             used: PREFIX,
         };
         for (section, stride) in writer.sections.iter_mut().zip(STRIDES) {
@@ -158,6 +433,7 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
 
+    #[inline]
     fn push(&mut self, kind: usize, bytes: &[u8]) -> Result<u32> {
         let additional = add(bytes.len(), if STRIDES[kind] == 0 { 4 } else { 0 })?;
         self.meter
@@ -182,38 +458,77 @@ impl<'a> Encoder<'a> {
         Ok(id)
     }
 
-    fn intern(&mut self, kind: usize, record: Record) -> Result<u32> {
-        if let Some(&id) = self.sections[kind].ids.get(&record.0) {
+    #[inline]
+    fn intern_bytes(&mut self, kind: usize, bytes: &[u8]) -> Result<u32> {
+        let stride = STRIDES[kind];
+        let hash = fx_hash_bytes(bytes);
+        if let Some(id) = self.sections[kind].find(bytes, stride, hash) {
             return Ok(id);
         }
-        let id = self.push(kind, &record.0)?;
-        self.sections[kind].ids.insert(record.0, id);
+        let id = self.push(kind, bytes)?;
+        self.sections[kind].insert_id(id, stride, hash);
         Ok(id)
     }
 
+    #[inline]
     fn string(&mut self, value: Option<&str>) -> Result<u32> {
         let Some(value) = value else { return Ok(NONE) };
         self.meter.charge_emit_work(value.len().div_ceil(64))?;
-        if let Some(&id) = self.sections[STRINGS].ids.get(value.as_bytes()) {
-            return Ok(id);
-        }
-        let id = self.push(STRINGS, value.as_bytes())?;
-        self.sections[STRINGS]
-            .ids
-            .insert(value.as_bytes().to_vec(), id);
-        Ok(id)
+        self.intern_bytes(STRINGS, value.as_bytes())
     }
 
+    fn normalized_scene_string(&mut self, value: Option<&str>) -> Result<u32> {
+        let Some(value) = value else { return Ok(NONE) };
+        self.meter.charge_emit_work(value.len().div_ceil(64))?;
+        if value.is_empty() {
+            return self.string(Some(""));
+        }
+        if value.len() <= 1024
+            && value
+                .as_bytes()
+                .iter()
+                .all(|&b| (b >= 0x20 || b == b'\t' || b == b'\n') && b != 0xef)
+        {
+            self.meter.checkpoint(OperationPhase::Emit)?;
+            return self.string(Some(value));
+        }
+        let mut scratch = std::mem::take(&mut self.text_scratch);
+        scratch.clear();
+        scratch.reserve(value.len());
+        let mut chars = value.chars().peekable();
+        let mut index = 0usize;
+        while let Some(ch) = chars.next() {
+            if index.is_multiple_of(1024) {
+                self.meter.checkpoint(OperationPhase::Emit)?;
+            }
+            index += 1;
+            if ch == '\r' {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                scratch.push('\n');
+            } else if is_xml_1_0_char(ch) {
+                scratch.push(ch);
+            }
+        }
+        let result = self.string(Some(&scratch));
+        self.text_scratch = scratch;
+        result
+    }
+
+    #[inline]
     fn color(&mut self, color: Option<DrawColor>) -> Result<u32> {
         let Some(c) = color else { return Ok(NONE) };
-        let mut record = Record::default();
+        let mut record = StackBuf::<32>::new();
         record.numbers(&[c.red, c.green, c.blue, c.alpha]);
-        self.intern(COLORS, record)
+        self.intern_bytes(COLORS, record.as_slice())
     }
 
+    #[inline]
     fn paint(&mut self, paint: DrawPaint) -> Result<u32> {
-        let mut record = Record::default();
-        record.words(&[self.color(paint.fill)?]);
+        let fill = self.color(paint.fill)?;
+        let mut record = StackBuf::<40>::new();
+        record.words(&[fill]);
         if let Some(s) = paint.stroke {
             let cap = match s.line_cap {
                 DrawLineCap::Butt => 0,
@@ -225,8 +540,9 @@ impl<'a> Encoder<'a> {
                 DrawLineJoin::Round => 1,
                 DrawLineJoin::Bevel => 2,
             };
+            let stroke_color = self.color(Some(s.color))?;
             record.words(&[
-                self.color(Some(s.color))?,
+                stroke_color,
                 cap | (join << 2) | (u32::from(s.dash.is_some()) << 4),
                 0,
             ]);
@@ -234,31 +550,47 @@ impl<'a> Encoder<'a> {
             record.numbers(&s.dash.unwrap_or_default());
         } else {
             record.words(&[NONE]);
-            record.0.resize(40, 0);
+            record.zero_pad_to(40);
         }
-        self.intern(PAINTS, record)
+        self.intern_bytes(PAINTS, record.as_slice())
     }
 
-    fn style(&mut self, style: &DrawTextStyle) -> Result<u32> {
+    fn style<'data>(
+        &mut self,
+        style: &'data DrawTextStyle,
+        last_style: &mut Option<(&'data DrawTextStyle, u32, usize)>,
+    ) -> Result<u32> {
+        if let Some((cached, id, work)) = *last_style
+            && cached == style
+        {
+            self.meter.charge_emit_work(work)?;
+            return Ok(id);
+        }
         self.meter.charge_emit_work(style.families.len())?;
         self.scratch(add(24, mul(style.families.len(), 8)?)?)?;
-        let mut record = Record::default();
+        let fill = self.color(Some(style.fill))?;
         let slant = match style.style {
             DrawFontStyle::Normal => 0,
             DrawFontStyle::Italic => 1,
             DrawFontStyle::Oblique => 2,
         };
+        let mut record = std::mem::take(&mut self.scratch_buf);
+        record.clear();
         record.words(&[
-            self.color(Some(style.fill))?,
+            fill,
             style.weight.map_or(NONE, u32::from),
             slant,
             word(style.families.len())?,
         ]);
         record.numbers(&[style.size]);
+        let mut work_units = style.families.len();
         for (i, family) in style.families.iter().enumerate() {
             validation_checkpoint(Some(self.meter), i)?;
             match family {
-                DrawFontFamily::Named(name) => record.words(&[0, self.string(Some(name))?]),
+                DrawFontFamily::Named(name) => {
+                    work_units = work_units.saturating_add(name.len().div_ceil(64));
+                    record.words(&[0, self.string(Some(name))?]);
+                }
                 DrawFontFamily::Generic(name) => {
                     use DrawGenericFontFamily::*;
                     record.words(&[
@@ -275,12 +607,99 @@ impl<'a> Encoder<'a> {
                 }
             }
         }
-        self.intern(STYLES, record)
+        let result = self.intern_bytes(STYLES, &record.0);
+        self.scratch_buf = record;
+        let id = result?;
+        *last_style = Some((style, id, work_units));
+        Ok(id)
+    }
+
+    fn scene_style(
+        &mut self,
+        style: SceneTextStyle<'_>,
+        cacheable: bool,
+        last_style: &mut Option<CachedSceneStyle>,
+    ) -> Result<u32> {
+        if cacheable
+            && let Some(cached) = *last_style
+            && cached.matches(style)
+        {
+            self.meter.charge_emit_work(cached.work_units)?;
+            return Ok(cached.id);
+        }
+        validate_font_families(style.families)?;
+        validate_font_weight(style.weight)?;
+        let size = positive_number(style.size)?;
+        let fill_color = color(style.fill)?;
+        self.meter.charge_emit_work(style.families.len())?;
+        self.scratch(add(24, mul(style.families.len(), 8)?)?)?;
+        let fill = self.color(Some(fill_color))?;
+        let slant = match style.style {
+            FontStyle::Normal => 0,
+            FontStyle::Italic => 1,
+            FontStyle::Oblique => 2,
+        };
+        let mut record = std::mem::take(&mut self.scratch_buf);
+        record.clear();
+        record.words(&[
+            fill,
+            style.weight.map_or(NONE, u32::from),
+            slant,
+            word(style.families.len())?,
+        ]);
+        record.numbers(&[size]);
+        let mut work_units = style.families.len();
+        for (i, family) in style.families.iter().enumerate() {
+            validation_checkpoint(Some(self.meter), i)?;
+            match family {
+                SceneFontFamily::Named(name) => {
+                    let name_work = name.len().div_ceil(64);
+                    // Preserve both projection and binary string work accounting.
+                    self.meter.charge_emit_work(name_work)?;
+                    work_units = work_units.saturating_add(name_work.saturating_mul(2));
+                    record.words(&[0, self.string(Some(name))?]);
+                }
+                SceneFontFamily::Generic(name) => {
+                    record.words(&[
+                        1,
+                        match name {
+                            GenericFontFamily::Serif => 0,
+                            GenericFontFamily::SansSerif => 1,
+                            GenericFontFamily::Monospace => 2,
+                            GenericFontFamily::Cursive => 3,
+                            GenericFontFamily::Fantasy => 4,
+                            GenericFontFamily::SystemUi => 5,
+                        },
+                    ]);
+                }
+            }
+        }
+        let result = self.intern_bytes(STYLES, &record.0);
+        self.scratch_buf = record;
+        let id = result?;
+        if cacheable {
+            *last_style = Some(CachedSceneStyle {
+                families_ptr: style.families.as_ptr() as usize,
+                families_len: style.families.len(),
+                size_bits: style.size.to_bits(),
+                weight: style.weight,
+                style: style.style,
+                fill_bits: [
+                    style.fill.red.to_bits(),
+                    style.fill.green.to_bits(),
+                    style.fill.blue.to_bits(),
+                    style.fill.alpha.to_bits(),
+                ],
+                id,
+                work_units,
+            });
+        }
+        Ok(id)
     }
 
     fn effects(&mut self, effects: Option<DrawGroupEffects>) -> Result<u32> {
         let Some(e) = effects else { return Ok(NONE) };
-        let mut record = Record::default();
+        let mut record = StackBuf::<92>::new();
         record.words(&[u32::from(e.transform.is_some())
             | (u32::from(e.opacity.is_some()) << 1)
             | (u32::from(e.clip.is_some()) << 2)]);
@@ -293,11 +712,11 @@ impl<'a> Encoder<'a> {
         if let Some(clip) = e.clip {
             record.bounds(clip);
         }
-        self.intern(EFFECTS, record)
+        self.intern_bytes(EFFECTS, record.as_slice())
     }
 
     fn clip(&mut self, clip: DrawLocalClip) -> Result<u32> {
-        let mut record = Record::default();
+        let mut record = StackBuf::<84>::new();
         match clip {
             DrawLocalClip::Rect { bounds, radius } => {
                 record.words(&[0]);
@@ -310,7 +729,7 @@ impl<'a> Encoder<'a> {
                 record.transform(transform);
             }
         }
-        self.intern(CLIPS, record)
+        self.intern_bytes(CLIPS, record.as_slice())
     }
 
     fn window(&mut self, window: &DrawClipWindow) -> Result<u32> {
@@ -319,7 +738,8 @@ impl<'a> Encoder<'a> {
         let rects = mul(window.cutouts.len(), 32)?;
         let circles = mul(window.circle_cutouts.len(), 24)?;
         self.scratch(add(48, add(rects, circles)?)?)?;
-        let mut record = Record::default();
+        let mut record = std::mem::take(&mut self.scratch_buf);
+        record.clear();
         record.words(&[
             2,
             u32::from(window.separate_markers),
@@ -339,21 +759,182 @@ impl<'a> Encoder<'a> {
             record.numbers(&circle.center);
             record.numbers(&[circle.radius]);
         }
-        self.intern(CLIPS, record)
+        let result = self.intern_bytes(CLIPS, &record.0);
+        self.scratch_buf = record;
+        result
+    }
+
+    fn scene_window(&mut self, window: SceneClipWindow<'_>) -> Result<u32> {
+        let clip_rect = |rect: kurbo::Rect| -> Result<DrawClipRect> {
+            Ok(DrawClipRect {
+                min: coordinates([rect.x0, rect.y0])?,
+                max: coordinates([rect.x1, rect.y1])?,
+            })
+        };
+        clip_rect(window.frame)?;
+        let mut frame = window.frame.abs();
+        let mut cutouts = Vec::new();
+        for &cutout in window.cutouts {
+            self.meter.charge_emit_work(1)?;
+            let projected = clip_rect(cutout)?;
+            if projected.min[0] < projected.max[0] && projected.min[1] < projected.max[1] {
+                frame = frame.union(cutout);
+                cutouts.push(projected);
+            }
+        }
+        let frame = clip_rect(frame)?;
+        validate_clip_rect(frame)?;
+        self.meter
+            .charge_emit_work(add(cutouts.len(), window.circle_cutouts.len())?)?;
+        let rects = mul(cutouts.len(), 32)?;
+        let circles = mul(window.circle_cutouts.len(), 24)?;
+        self.scratch(add(48, add(rects, circles)?)?)?;
+        let mut record = std::mem::take(&mut self.scratch_buf);
+        record.clear();
+        record.words(&[
+            2,
+            u32::from(window.separate_markers),
+            word(cutouts.len())?,
+            word(window.circle_cutouts.len())?,
+        ]);
+        for (i, rect) in std::iter::once(&frame).chain(&cutouts).enumerate() {
+            validation_checkpoint(Some(self.meter), i)?;
+            record.numbers(&rect.min);
+            record.numbers(&rect.max);
+        }
+        for (i, circle) in window.circle_cutouts.iter().enumerate() {
+            self.meter.charge_emit_work(1)?;
+            validation_checkpoint(Some(self.meter), i)?;
+            let center = coordinates(circle.center)?;
+            let radius = positive_number(circle.radius)?;
+            record.numbers(&center);
+            record.numbers(&[radius]);
+        }
+        let result = self.intern_bytes(CLIPS, &record.0);
+        self.scratch_buf = record;
+        result
     }
 
     fn commands(&mut self, commands: &[DrawPathCommand]) -> Result<u32> {
         let start = self.sections[COMMANDS].count;
+        let cmd_count = word(commands.len())?;
+        let mut geo_count = 0usize;
+        for &command in commands {
+            let arity = match command {
+                DrawPathCommand::MoveTo { .. } | DrawPathCommand::LineTo { .. } => 2,
+                DrawPathCommand::QuadTo { .. } => 4,
+                DrawPathCommand::CubicTo { .. } => 6,
+                DrawPathCommand::ArcTo { .. } => 5,
+                DrawPathCommand::Close => 0,
+            };
+            geo_count = add(geo_count, arity)?;
+        }
+        let geo_count_u32 = word(geo_count)?;
+        let cmd_bytes = mul(commands.len(), 8)?;
+        let geo_bytes = mul(geo_count, 8)?;
+        let additional = add(cmd_bytes, geo_bytes)?;
+        self.meter
+            .preflight_layout_json_bytes(self.used, additional)?;
+        let next = add(self.used, additional)?;
+        word(next)?;
+        isize::try_from(next).map_err(|_| size_error())?;
+        let next_cmd_count = self.sections[COMMANDS]
+            .count
+            .checked_add(cmd_count)
+            .ok_or_else(size_error)?;
+        let mut geo_cursor = self.sections[GEOMETRY].count;
+        let next_geo_count = geo_cursor
+            .checked_add(geo_count_u32)
+            .ok_or_else(size_error)?;
+        if next / 64 != self.used / 64 {
+            self.meter.charge_emit_work(next / 64 - self.used / 64)?;
+        }
+        self.used = next;
+        let [cmd_section, geo_section] = self
+            .sections
+            .get_disjoint_mut([COMMANDS, GEOMETRY])
+            .expect("distinct sections");
+        cmd_section.data.reserve(cmd_bytes);
+        geo_section.data.reserve(geo_bytes);
         for &command in commands {
             let (tag, numbers) = command_fields(command);
-            let mut bytes = [0; 8];
-            bytes[..4].copy_from_slice(&tag.to_le_bytes());
-            bytes[4..].copy_from_slice(&self.sections[GEOMETRY].count.to_le_bytes());
-            self.push(COMMANDS, &bytes)?;
-            for value in &numbers[..ARITY[(tag & 255) as usize]] {
-                self.push(GEOMETRY, &value.to_le_bytes())?;
+            let arity = ARITY[(tag & 255) as usize];
+            cmd_section.data.extend_from_slice(&tag.to_le_bytes());
+            cmd_section
+                .data
+                .extend_from_slice(&geo_cursor.to_le_bytes());
+            for &value in &numbers[..arity] {
+                geo_section.data.extend_from_slice(&value.to_le_bytes());
             }
+            geo_cursor += arity as u32;
         }
+        cmd_section.count = next_cmd_count;
+        geo_section.count = next_geo_count;
+        Ok(start)
+    }
+
+    fn scene_commands(&mut self, commands: &[ScenePathCommand]) -> Result<u32> {
+        validate_path_start(matches!(
+            commands.first(),
+            Some(ScenePathCommand::MoveTo(_))
+        ))?;
+        self.meter.charge_emit_work(commands.len())?;
+        let start = self.sections[COMMANDS].count;
+        let cmd_count = word(commands.len())?;
+        let mut geo_count = 0usize;
+        for &command in commands {
+            let arity = match command {
+                ScenePathCommand::MoveTo(_) | ScenePathCommand::LineTo(_) => 2,
+                ScenePathCommand::QuadTo { .. } => 4,
+                ScenePathCommand::CubicTo { .. } => 6,
+                ScenePathCommand::ArcTo { .. } => 5,
+                ScenePathCommand::Close => 0,
+            };
+            geo_count = add(geo_count, arity)?;
+        }
+        let geo_count_u32 = word(geo_count)?;
+        let cmd_bytes = mul(commands.len(), 8)?;
+        let geo_bytes = mul(geo_count, 8)?;
+        let additional = add(cmd_bytes, geo_bytes)?;
+        self.meter
+            .preflight_layout_json_bytes(self.used, additional)?;
+        let next = add(self.used, additional)?;
+        word(next)?;
+        isize::try_from(next).map_err(|_| size_error())?;
+        let next_cmd_count = self.sections[COMMANDS]
+            .count
+            .checked_add(cmd_count)
+            .ok_or_else(size_error)?;
+        let mut geo_cursor = self.sections[GEOMETRY].count;
+        let next_geo_count = geo_cursor
+            .checked_add(geo_count_u32)
+            .ok_or_else(size_error)?;
+        if next / 64 != self.used / 64 {
+            self.meter.charge_emit_work(next / 64 - self.used / 64)?;
+        }
+        self.used = next;
+        let [cmd_section, geo_section] = self
+            .sections
+            .get_disjoint_mut([COMMANDS, GEOMETRY])
+            .expect("distinct sections");
+        cmd_section.data.reserve(cmd_bytes);
+        geo_section.data.reserve(geo_bytes);
+        for (i, &command) in commands.iter().enumerate() {
+            if i.is_multiple_of(64) {
+                self.meter.checkpoint(OperationPhase::Emit)?;
+            }
+            let (tag, numbers, arity) = scene_command_fields(command)?;
+            cmd_section.data.extend_from_slice(&tag.to_le_bytes());
+            cmd_section
+                .data
+                .extend_from_slice(&geo_cursor.to_le_bytes());
+            for &value in &numbers[..arity] {
+                geo_section.data.extend_from_slice(&value.to_le_bytes());
+            }
+            geo_cursor += arity as u32;
+        }
+        cmd_section.count = next_cmd_count;
+        geo_section.count = next_geo_count;
         Ok(start)
     }
 
@@ -421,7 +1002,7 @@ impl<'a> Encoder<'a> {
                 key.numbers(numbers);
             }
         }
-        if let Some(&id) = self.sections[MARKERS].ids.get(&key.0) {
+        if let Some(&id) = self.marker_keys.get(&key.0) {
             return Ok(id);
         }
         record.0[4..8].copy_from_slice(&self.sections[COMMANDS].count.to_le_bytes());
@@ -429,76 +1010,230 @@ impl<'a> Encoder<'a> {
             self.commands(commands)?;
         }
         let id = self.push(MARKERS, &record.0)?;
-        self.sections[MARKERS].ids.insert(key.0, id);
+        self.marker_keys.insert(key.0, id);
         Ok(id)
     }
 
-    fn run(&mut self, text: &str, position: [f64; 2], dy: f64) -> Result<()> {
+    fn scene_marker(&mut self, marker: SceneMarker<'_>) -> Result<u32> {
+        self.meter.charge_emit_work(1)?;
+        self.meter
+            .charge_emit_work(add(1, marker.extra_parts.len())?)?;
+        self.meter.charge_emit_work(marker.commands.len())?;
+        for part in marker.extra_parts {
+            self.meter.charge_emit_work(1)?;
+            self.meter.charge_emit_work(part.commands.len())?;
+        }
+        let view_box_val = marker.view_box.map(view_box).transpose()?;
+        let reference = coordinates(marker.reference)?;
+        let width = positive_number(marker.width)?;
+        let height = positive_number(marker.height)?;
+        let units = match marker.units {
+            SceneMarkerUnits::UserSpaceOnUse => 0,
+            SceneMarkerUnits::StrokeWidth => 1,
+        };
+        let (orient, orient_angle) = match marker.orient {
+            SceneMarkerOrient::Auto => (0, None),
+            SceneMarkerOrient::AutoStartReverse => (1, None),
+            SceneMarkerOrient::Angle(degrees) => {
+                finite(degrees)?;
+                (2, Some(degrees))
+            }
+        };
+        let overflow = match marker.overflow_visible {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        };
+        let flags = units
+            | (orient << 1)
+            | (overflow << 3)
+            | (u32::from(marker.round_stroke) << 5)
+            | (u32::from(view_box_val.is_some()) << 6);
         let mut record = Record::default();
-        record.words(&[self.string(Some(text))?]);
+        record.words(&[flags, 0]);
+        record.numbers(&reference);
+        record.numbers(&[width, height]);
+        if let Some(bounds) = view_box_val {
+            record.bounds(bounds);
+        }
+        if let Some(angle) = orient_angle {
+            record.numbers(&[angle]);
+        }
+        record.words(&[word(add(1, marker.extra_parts.len())?)?]);
+        self.scratch(add(
+            record.0.len(),
+            mul(add(1, marker.extra_parts.len())?, 8)?,
+        )?)?;
+        let parts = std::iter::once((marker.paint, marker.commands)).chain(
+            marker
+                .extra_parts
+                .iter()
+                .map(|part| (part.paint, part.commands)),
+        );
+        for (i, (part_paint, commands)) in parts.clone().enumerate() {
+            validation_checkpoint(Some(self.meter), i)?;
+            validate_path_start(matches!(
+                commands.first(),
+                Some(ScenePathCommand::MoveTo(_))
+            ))?;
+            let draw_paint = paint(part_paint)?;
+            record.words(&[self.paint(draw_paint)?, word(commands.len())?]);
+        }
+        let mut key = Record(record.0.clone());
+        for (_, commands) in parts.clone() {
+            for (i, &command) in commands.iter().enumerate() {
+                if i.is_multiple_of(64) {
+                    self.meter.checkpoint(OperationPhase::Emit)?;
+                }
+                let (tag, values, arity) = scene_command_fields(command)?;
+                let numbers = &values[..arity];
+                let command_bytes = add(4, mul(numbers.len(), 8)?)?;
+                self.scratch(add(key.0.len(), command_bytes)?)?;
+                key.words(&[tag]);
+                key.numbers(numbers);
+            }
+        }
+        if let Some(&id) = self.marker_keys.get(&key.0) {
+            return Ok(id);
+        }
+        record.0[4..8].copy_from_slice(&self.sections[COMMANDS].count.to_le_bytes());
+        for (_, commands) in parts {
+            self.scene_commands(commands)?;
+        }
+        let id = self.push(MARKERS, &record.0)?;
+        self.marker_keys.insert(key.0, id);
+        Ok(id)
+    }
+
+    #[inline]
+    fn run(&mut self, text: &str, position: [f64; 2], dy: f64) -> Result<()> {
+        let text_id = self.string(Some(text))?;
+        let mut record = StackBuf::<28>::new();
+        record.words(&[text_id]);
         record.numbers(&[position[0], position[1], dy]);
-        self.push(RUNS, &record.0)?;
+        self.push(RUNS, record.as_slice())?;
         Ok(())
     }
 
-    fn item(&mut self, item: &DrawItem) -> Result<()> {
-        let mut r = Record::default();
+    #[inline]
+    fn scene_run(&mut self, text: &str, position: [f64; 2], dy: f64) -> Result<()> {
+        let pos = coordinates(position)?;
+        let dy = number(dy)?;
+        let text_id = self.normalized_scene_string(Some(text))?;
+        let mut record = StackBuf::<28>::new();
+        record.words(&[text_id]);
+        record.numbers(&[pos[0], pos[1], dy]);
+        self.push(RUNS, record.as_slice())?;
+        Ok(())
+    }
+
+    fn item<'data>(
+        &mut self,
+        item: &'data DrawItem,
+        last_style: &mut Option<(&'data DrawTextStyle, u32, usize)>,
+    ) -> Result<()> {
         match item {
             DrawItem::Rect {
                 bounds,
                 radius,
                 paint,
             } => {
-                r.words(&[0, self.paint(*paint)?]);
+                let paint_id = self.paint(*paint)?;
+                let mut r = StackBuf::<48>::new();
+                r.words(&[0, paint_id]);
                 r.bounds(*bounds);
                 r.numbers(&[*radius]);
+                self.push(ITEMS, r.as_slice())?;
             }
             DrawItem::Circle {
                 center,
                 radius,
                 paint,
             } => {
-                r.words(&[1, self.paint(*paint)?]);
+                let paint_id = self.paint(*paint)?;
+                let mut r = StackBuf::<32>::new();
+                r.words(&[1, paint_id]);
                 r.numbers(center);
                 r.numbers(&[*radius]);
+                self.push(ITEMS, r.as_slice())?;
             }
             DrawItem::Ellipse {
                 center,
                 radii,
                 paint,
             } => {
-                r.words(&[2, self.paint(*paint)?]);
+                let paint_id = self.paint(*paint)?;
+                let mut r = StackBuf::<40>::new();
+                r.words(&[2, paint_id]);
                 r.numbers(center);
                 r.numbers(radii);
+                self.push(ITEMS, r.as_slice())?;
             }
             DrawItem::Polygon { points, paint } => {
                 self.scratch(add(8, mul(points.len(), 16)?)?)?;
-                r.words(&[3, self.paint(*paint)?]);
+                let paint_id = self.paint(*paint)?;
+                let mut r = std::mem::take(&mut self.scratch_buf);
+                r.clear();
+                r.words(&[3, paint_id]);
                 for (i, point) in points.iter().enumerate() {
                     validation_checkpoint(Some(self.meter), i)?;
                     r.numbers(point);
                 }
+                let result = self.push(ITEMS, &r.0);
+                self.scratch_buf = r;
+                result?;
             }
             DrawItem::Path(path) | DrawItem::WindowedPath { path, .. } => {
                 let windowed = matches!(item, DrawItem::WindowedPath { .. });
-                self.scratch(add(
-                    if windowed { 28 } else { 24 },
-                    mul(path.clips.len(), 4)?,
-                )?)?;
-                r.words(&[
-                    if windowed { 5 } else { 4 },
-                    self.paint(path.paint)?,
-                    self.commands(&path.commands)?,
-                    word(path.commands.len())?,
-                    index(path.start_marker)?,
-                    index(path.end_marker)?,
-                ]);
-                if let DrawItem::WindowedPath { window, .. } = item {
-                    r.words(&[self.window(window)?]);
-                }
-                for (i, &clip) in path.clips.iter().enumerate() {
-                    validation_checkpoint(Some(self.meter), i)?;
-                    r.words(&[self.clip(clip)?]);
+                let paint_id = self.paint(path.paint)?;
+                let cmd_start = self.commands(&path.commands)?;
+                let cmd_len = word(path.commands.len())?;
+                let start_marker = index(path.start_marker)?;
+                let end_marker = index(path.end_marker)?;
+                let window_id = if let DrawItem::WindowedPath { window, .. } = item {
+                    Some(self.window(window)?)
+                } else {
+                    None
+                };
+                if path.clips.is_empty() {
+                    let mut r = StackBuf::<28>::new();
+                    r.words(&[
+                        if windowed { 5 } else { 4 },
+                        paint_id,
+                        cmd_start,
+                        cmd_len,
+                        start_marker,
+                        end_marker,
+                    ]);
+                    if let Some(window_id) = window_id {
+                        r.words(&[window_id]);
+                    }
+                    self.push(ITEMS, r.as_slice())?;
+                } else {
+                    self.scratch(add(
+                        if windowed { 28 } else { 24 },
+                        mul(path.clips.len(), 4)?,
+                    )?)?;
+                    let mut r = std::mem::take(&mut self.scratch_buf);
+                    r.clear();
+                    r.words(&[
+                        if windowed { 5 } else { 4 },
+                        paint_id,
+                        cmd_start,
+                        cmd_len,
+                        start_marker,
+                        end_marker,
+                    ]);
+                    if let Some(window_id) = window_id {
+                        r.words(&[window_id]);
+                    }
+                    for (i, &clip) in path.clips.iter().enumerate() {
+                        validation_checkpoint(Some(self.meter), i)?;
+                        r.words(&[self.clip(clip)?]);
+                    }
+                    let result = self.push(ITEMS, &r.0);
+                    self.scratch_buf = r;
+                    result?;
                 }
             }
             DrawItem::Text(_) | DrawItem::TextRuns(_) => {
@@ -522,6 +1257,7 @@ impl<'a> Encoder<'a> {
                 } else {
                     unreachable!()
                 };
+                let style_id = self.style(style, last_style)?;
                 let anchor = match anchor {
                     DrawTextAnchor::Start => 0,
                     DrawTextAnchor::Middle => 1,
@@ -536,9 +1272,10 @@ impl<'a> Encoder<'a> {
                     | (baseline << 2)
                     | (u32::from(length.is_some()) << 4)
                     | (u32::from(bounds.is_some()) << 5);
+                let mut r = StackBuf::<60>::new();
                 r.words(&[
                     tag,
-                    self.style(style)?,
+                    style_id,
                     start,
                     self.sections[RUNS].count - start,
                     flags,
@@ -549,9 +1286,188 @@ impl<'a> Encoder<'a> {
                 if let Some(bounds) = bounds {
                     r.bounds(bounds);
                 }
+                self.push(ITEMS, r.as_slice())?;
             }
         }
-        self.push(ITEMS, &r.0)?;
+        Ok(())
+    }
+
+    fn scene_positioned_text(
+        &mut self,
+        text: SceneText<'_>,
+        cacheable_style: bool,
+        last_style: &mut Option<CachedSceneStyle>,
+    ) -> Result<()> {
+        let start = self.sections[RUNS].count;
+        self.scene_run(text.text, text.position, text.dy)?;
+        let style_id = self.scene_style(text.style, cacheable_style, last_style)?;
+        let reserved = text.reserved_bounds.map(bounds).transpose()?;
+        let anchor_bits = match text.anchor {
+            SceneTextAnchor::Start => 0,
+            SceneTextAnchor::Middle => 1,
+            SceneTextAnchor::End => 2,
+        };
+        let baseline_bits = match text.baseline {
+            SceneTextBaseline::Alphabetic => 0,
+            SceneTextBaseline::Central => 1,
+            SceneTextBaseline::Middle => 2,
+        };
+        let flags = anchor_bits | (baseline_bits << 2) | (u32::from(reserved.is_some()) << 5);
+        let mut r = StackBuf::<60>::new();
+        r.words(&[6, style_id, start, self.sections[RUNS].count - start, flags]);
+        if let Some(reserved) = reserved {
+            r.bounds(reserved);
+        }
+        self.push(ITEMS, r.as_slice())?;
+        Ok(())
+    }
+
+    fn scene_item(
+        &mut self,
+        item: SceneItem<'_>,
+        marker_count: usize,
+        last_style: &mut Option<CachedSceneStyle>,
+    ) -> Result<()> {
+        self.meter.charge_emit_work(1)?;
+        match item {
+            SceneItem::Rect(rect) | SceneItem::ViewportRect { rect, .. } => {
+                let b = bounds(rect.bounds)?;
+                let radius = length(rect.radius)?;
+                let paint_id = self.paint(paint(rect.paint)?)?;
+                let mut r = StackBuf::<48>::new();
+                r.words(&[0, paint_id]);
+                r.bounds(b);
+                r.numbers(&[radius]);
+                self.push(ITEMS, r.as_slice())?;
+            }
+            SceneItem::Circle(circle) => {
+                let center = coordinates(circle.center)?;
+                let radius = positive_number(circle.radius)?;
+                let paint_id = self.paint(paint(circle.paint)?)?;
+                let mut r = StackBuf::<32>::new();
+                r.words(&[1, paint_id]);
+                r.numbers(&center);
+                r.numbers(&[radius]);
+                self.push(ITEMS, r.as_slice())?;
+            }
+            SceneItem::Ellipse(ellipse) => {
+                let center = coordinates(ellipse.center)?;
+                let radii = [
+                    positive_number(ellipse.radii[0])?,
+                    positive_number(ellipse.radii[1])?,
+                ];
+                let paint_id = self.paint(paint(ellipse.paint)?)?;
+                let mut r = StackBuf::<40>::new();
+                r.words(&[2, paint_id]);
+                r.numbers(&center);
+                r.numbers(&radii);
+                self.push(ITEMS, r.as_slice())?;
+            }
+            SceneItem::Polygon(polygon) => {
+                validate_polygon_size(polygon.points.len())?;
+                self.meter.charge_emit_work(polygon.points.len())?;
+                self.scratch(add(8, mul(polygon.points.len(), 16)?)?)?;
+                let paint_id = self.paint(paint(polygon.paint)?)?;
+                let [dx, dy] = polygon.offset;
+                let mut r = std::mem::take(&mut self.scratch_buf);
+                r.clear();
+                r.words(&[3, paint_id]);
+                for (i, &[left, top]) in polygon.points.iter().enumerate() {
+                    validation_checkpoint(Some(self.meter), i)?;
+                    let pt = coordinates([left + dx, top + dy])?;
+                    r.numbers(&pt);
+                }
+                let result = self.push(ITEMS, &r.0);
+                self.scratch_buf = r;
+                result?;
+            }
+            SceneItem::Path(path) | SceneItem::ViewportPath { path, .. } => {
+                let paint_id = self.paint(paint(path.paint)?)?;
+                let cmd_start = self.scene_commands(path.commands)?;
+                let cmd_len = word(path.commands.len())?;
+                let start_marker = index(marker_index(
+                    path.start_marker.map(|SceneMarkerRef(i)| i),
+                    marker_count,
+                )?)?;
+                let end_marker = index(marker_index(
+                    path.end_marker.map(|SceneMarkerRef(i)| i),
+                    marker_count,
+                )?)?;
+                let mut r = StackBuf::<24>::new();
+                r.words(&[4, paint_id, cmd_start, cmd_len, start_marker, end_marker]);
+                self.push(ITEMS, r.as_slice())?;
+            }
+            SceneItem::WindowedPath { path, window } => {
+                let paint_id = self.paint(paint(path.paint)?)?;
+                let cmd_start = self.scene_commands(path.commands)?;
+                let cmd_len = word(path.commands.len())?;
+                let start_marker = index(marker_index(
+                    path.start_marker.map(|SceneMarkerRef(i)| i),
+                    marker_count,
+                )?)?;
+                let end_marker = index(marker_index(
+                    path.end_marker.map(|SceneMarkerRef(i)| i),
+                    marker_count,
+                )?)?;
+                let window_id = self.scene_window(window)?;
+                let mut r = StackBuf::<28>::new();
+                r.words(&[
+                    5,
+                    paint_id,
+                    cmd_start,
+                    cmd_len,
+                    start_marker,
+                    end_marker,
+                    window_id,
+                ]);
+                self.push(ITEMS, r.as_slice())?;
+            }
+            SceneItem::Text(text) => {
+                self.scene_positioned_text(text, true, last_style)?;
+            }
+            #[cfg(feature = "lean-text-layout")]
+            SceneItem::TextWithFontStack { text, font_family } => {
+                with_scene_font_stack(text, font_family, self.meter, |text| {
+                    // Temporary font stack Vec must not populate the pointer-based style cache.
+                    let mut no_cache = None;
+                    self.scene_positioned_text(text, false, &mut no_cache)
+                })?;
+            }
+            SceneItem::TextRuns(text) => {
+                validate_text_run_count(text.runs.len())?;
+                self.meter.charge_emit_work(text.runs.len())?;
+                let start = self.sections[RUNS].count;
+                for run in text.runs {
+                    self.scene_run(run.text, run.position, run.dy)?;
+                }
+                let style_id = self.scene_style(text.style, true, last_style)?;
+                let text_length = text.text_length.map(positive_number).transpose()?;
+                let reserved = text.reserved_bounds.map(bounds).transpose()?;
+                let anchor_bits = match text.anchor {
+                    SceneTextAnchor::Start => 0,
+                    SceneTextAnchor::Middle => 1,
+                    SceneTextAnchor::End => 2,
+                };
+                let baseline_bits = match text.baseline {
+                    SceneTextBaseline::Alphabetic => 0,
+                    SceneTextBaseline::Central => 1,
+                    SceneTextBaseline::Middle => 2,
+                };
+                let flags = anchor_bits
+                    | (baseline_bits << 2)
+                    | (u32::from(text_length.is_some()) << 4)
+                    | (u32::from(reserved.is_some()) << 5);
+                let mut r = StackBuf::<60>::new();
+                r.words(&[7, style_id, start, self.sections[RUNS].count - start, flags]);
+                if let Some(length) = text_length {
+                    r.numbers(&[length]);
+                }
+                if let Some(reserved) = reserved {
+                    r.bounds(reserved);
+                }
+                self.push(ITEMS, r.as_slice())?;
+            }
+        }
         Ok(())
     }
 
@@ -571,8 +1487,8 @@ impl<'a> Encoder<'a> {
             root.words(&[self.marker(marker)?]);
         }
         self.push(ROOT, &root.0)?;
+        let mut last_style = None;
         for group in &data.groups {
-            let mut record = Record::default();
             let role = match group.role {
                 DrawRole::Depth => 0,
                 DrawRole::Node => 1,
@@ -584,23 +1500,30 @@ impl<'a> Encoder<'a> {
                 DrawRole::Annotation => 7,
             };
             let interaction = group.interaction.as_ref();
+            let id = self.string(group.id.as_deref())?;
+            let effects_id = self.effects(group.effects)?;
+            let href = self.string(interaction.and_then(|v| v.href.as_deref()))?;
+            let target = self.string(interaction.and_then(|v| v.target.as_deref()))?;
+            let tooltip = self.string(interaction.and_then(|v| v.tooltip.as_deref()))?;
+            let mut record = StackBuf::<32>::new();
             record.words(&[
                 role | (u32::from(interaction.is_some()) << 3),
-                self.string(group.id.as_deref())?,
-                self.effects(group.effects)?,
-                self.string(interaction.and_then(|v| v.href.as_deref()))?,
-                self.string(interaction.and_then(|v| v.target.as_deref()))?,
-                self.string(interaction.and_then(|v| v.tooltip.as_deref()))?,
+                id,
+                effects_id,
+                href,
+                target,
+                tooltip,
                 self.sections[ITEMS].count,
                 word(group.items.len())?,
             ]);
-            self.push(GROUPS, &record.0)?;
+            self.push(GROUPS, record.as_slice())?;
             for item in &group.items {
-                self.item(item)?;
+                self.item(item, &mut last_style)?;
             }
         }
         // Row zero is the nullable surface slot table. Subsequent rows include empty paths.
-        let mut slots = Record::default();
+        let mut slots = std::mem::take(&mut self.scratch_buf);
+        slots.clear();
         self.scratch(mul(data.edge_layers.clips.len(), 4)?)?;
         for (i, clip) in data.edge_layers.clips.iter().enumerate() {
             validation_checkpoint(Some(self.meter), i)?;
@@ -612,10 +1535,13 @@ impl<'a> Encoder<'a> {
                 None => NONE,
             }]);
         }
-        self.push(EDGES, &slots.0)?;
+        let res = self.push(EDGES, &slots.0);
+        self.scratch_buf = slots;
+        res?;
         for row in &data.edge_layers.paths {
             self.scratch(mul(row.len(), 16)?)?;
-            let mut record = Record::default();
+            let mut record = std::mem::take(&mut self.scratch_buf);
+            record.clear();
             for (i, layer) in row.iter().enumerate() {
                 validation_checkpoint(Some(self.meter), i)?;
                 record.words(&[
@@ -625,13 +1551,157 @@ impl<'a> Encoder<'a> {
                     index(layer.end_marker)?,
                 ]);
             }
-            self.push(EDGES, &record.0)?;
+            let res = self.push(EDGES, &record.0);
+            self.scratch_buf = record;
+            res?;
+        }
+        self.finish()
+    }
+
+    fn encode_paint_scene(
+        mut self,
+        family: &str,
+        scene: &PaintScene<'_>,
+        layers: SceneEdgeLayers<'_>,
+    ) -> Result<Vec<u8>> {
+        let marker_count = scene.markers.len();
+        let viewport = scene.viewport;
+        let vb = view_box(viewport.view_box)?;
+        let width = positive_number(viewport.width)?;
+        let height = positive_number(viewport.height)?;
+        let canvas = viewport.canvas.map(color).transpose()?;
+
+        let mut root = Record::default();
+        self.scratch(add(68, mul(marker_count, 4)?)?)?;
+        self.meter.charge_emit_work(family.len().div_ceil(64))?;
+        let family_id = self.string(Some(family))?;
+        let title_id = self.normalized_scene_string(scene.metadata.title)?;
+        let desc_id = self.normalized_scene_string(scene.metadata.description)?;
+        let canvas_id = self.color(canvas)?;
+        root.words(&[family_id, title_id, desc_id, canvas_id]);
+        root.bounds(vb);
+        root.numbers(&[width, height]);
+        root.words(&[word(marker_count)?]);
+        for &marker in scene.markers {
+            root.words(&[self.scene_marker(marker)?]);
+        }
+        self.push(ROOT, &root.0)?;
+
+        let mut edge_rows = (!layers.paths.is_empty()).then(|| layers.paths.iter().copied());
+        let mut last_style = None;
+        for_each_paint_group(scene, |group| {
+            self.meter.charge_emit_work(1)?;
+            let group_effects = group.effects.copied().map(effects).transpose()?;
+            if group.items.is_empty() {
+                return Ok(());
+            }
+            let role = match group.role {
+                SceneRole::Depth => 0,
+                SceneRole::Node => 1,
+                SceneRole::Edge => 2,
+                SceneRole::EdgeLabel => 3,
+                SceneRole::Cluster => 4,
+                SceneRole::Note => 5,
+                SceneRole::Activation => 6,
+                SceneRole::Annotation => 7,
+            };
+            let id_str = group
+                .interaction
+                .map(|interaction| interaction.owner_id)
+                .or_else(|| group.id.map(SvgId::semantic_str));
+            let id = self.string(id_str)?;
+            let effects_id = self.effects(group_effects)?;
+            let href = self.string(group.interaction.and_then(|v| v.href))?;
+            let target = self.string(group.interaction.and_then(|v| v.target))?;
+            let tooltip = self.string(group.interaction.and_then(|v| v.tooltip))?;
+            let mut record = StackBuf::<32>::new();
+            record.words(&[
+                role | (u32::from(group.interaction.is_some()) << 3),
+                id,
+                effects_id,
+                href,
+                target,
+                tooltip,
+                self.sections[ITEMS].count,
+                word(group.items.len())?,
+            ]);
+            self.push(GROUPS, record.as_slice())?;
+            for &item in group.items {
+                self.scene_item(item, marker_count, &mut last_style)?;
+                if matches!(group.role, SceneRole::Edge)
+                    && let Some(rows) = &mut edge_rows
+                {
+                    let row = rows
+                        .next()
+                        .ok_or_else(|| invalid("missing edge layer row"))?;
+                    if !row.is_empty() {
+                        let path = match item {
+                            SceneItem::Path(path) => path,
+                            SceneItem::WindowedPath { path, .. } => path,
+                            _ => return Err(invalid("edge layers require a path")),
+                        };
+                        validate_edge_stroke(path.paint.stroke.is_some())?;
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        if edge_rows.is_some_and(|mut rows| rows.next().is_some()) {
+            return Err(invalid("edge layers refer to absent paths"));
+        }
+
+        // Row zero is the nullable surface slot table. Subsequent rows include empty paths.
+        let mut slots = std::mem::take(&mut self.scratch_buf);
+        slots.clear();
+        self.scratch(mul(layers.clips.len(), 4)?)?;
+        for (i, clip) in layers.clips.iter().enumerate() {
+            self.meter.charge_emit_work(1)?;
+            validation_checkpoint(Some(self.meter), i)?;
+            slots.words(&[match clip {
+                Some(c) => {
+                    let b = bounds(c.bounds)?;
+                    let radius = length(c.radius)?;
+                    self.clip(DrawLocalClip::Rect { bounds: b, radius })?
+                }
+                None => NONE,
+            }]);
+        }
+        let res = self.push(EDGES, &slots.0);
+        self.scratch_buf = slots;
+        res?;
+        for &row in layers.paths {
+            self.scratch(mul(row.len(), 16)?)?;
+            let mut record = std::mem::take(&mut self.scratch_buf);
+            record.clear();
+            for (i, layer) in row.iter().enumerate() {
+                self.meter.charge_emit_work(1)?;
+                validation_checkpoint(Some(self.meter), i)?;
+                validate_clip_index(layer.clip, layers.clips)?;
+                let c = color(layer.color)?;
+                let start_marker = index(marker_index(
+                    layer.start_marker.map(|SceneMarkerRef(m)| m),
+                    marker_count,
+                )?)?;
+                let end_marker = index(marker_index(
+                    layer.end_marker.map(|SceneMarkerRef(m)| m),
+                    marker_count,
+                )?)?;
+                record.words(&[
+                    word(layer.clip)?,
+                    self.color(Some(c))?,
+                    start_marker,
+                    end_marker,
+                ]);
+            }
+            let res = self.push(EDGES, &record.0);
+            self.scratch_buf = record;
+            res?;
         }
         self.finish()
     }
 
     fn finish(self) -> Result<Vec<u8>> {
-        let mut directory = Record::default();
+        let mut directory = StackBuf::<{ 16 * SECTIONS }>::new();
         let mut total = PREFIX;
         for (kind, section) in self.sections.iter().enumerate() {
             let length = add(section.offsets.len(), section.data.len())?;
@@ -648,7 +1718,7 @@ impl<'a> Encoder<'a> {
             .extend_from_slice(&DRAW_LIST_BINARY_VERSION.to_le_bytes());
         bytes.0.extend_from_slice(&32_u16.to_le_bytes());
         bytes.words(&[DRAW_LIST_SCHEMA_VERSION, 0, length, word(SECTIONS)?, 32, 0]);
-        bytes.0.extend_from_slice(&directory.0);
+        bytes.0.extend_from_slice(directory.as_slice());
         for section in self.sections {
             for part in [section.offsets, section.data] {
                 for chunk in part.chunks(4096) {
@@ -661,6 +1731,53 @@ impl<'a> Encoder<'a> {
         self.meter.checkpoint(OperationPhase::Emit)?;
         Ok(bytes.0)
     }
+}
+
+#[inline]
+fn scene_command_fields(command: ScenePathCommand) -> Result<(u32, [f64; 6], usize)> {
+    Ok(match command {
+        ScenePathCommand::MoveTo(end) => {
+            let [x, y] = coordinates(end)?;
+            (0, [x, y, 0., 0., 0., 0.], 2)
+        }
+        ScenePathCommand::LineTo(end) => {
+            let [x, y] = coordinates(end)?;
+            (1, [x, y, 0., 0., 0., 0.], 2)
+        }
+        ScenePathCommand::QuadTo { control, end } => {
+            let [a, b] = coordinates(control)?;
+            let [x, y] = coordinates(end)?;
+            (2, [a, b, x, y, 0., 0.], 4)
+        }
+        ScenePathCommand::CubicTo {
+            control1,
+            control2,
+            end,
+        } => {
+            let [a, b] = coordinates(control1)?;
+            let [c, d] = coordinates(control2)?;
+            let [x, y] = coordinates(end)?;
+            (3, [a, b, c, d, x, y], 6)
+        }
+        ScenePathCommand::ArcTo {
+            radii,
+            x_axis_rotation_deg,
+            large_arc,
+            clockwise,
+            end,
+        } => {
+            radii.into_iter().try_for_each(nonnegative)?;
+            let [a, b] = radii.map(canonicalize_number);
+            let rot = number(x_axis_rotation_deg)?;
+            let [x, y] = coordinates(end)?;
+            (
+                4 | (u32::from(large_arc) << 8) | (u32::from(clockwise) << 9),
+                [a, b, rot, x, y, 0.],
+                5,
+            )
+        }
+        ScenePathCommand::Close => (5, [0.; 6], 0),
+    })
 }
 
 fn command_fields(command: DrawPathCommand) -> (u32, [f64; 6]) {

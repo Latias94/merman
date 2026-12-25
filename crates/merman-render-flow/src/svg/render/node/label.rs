@@ -302,14 +302,40 @@ fn render_flowchart_node_label_with_wrapper(
             .map_or(Default::default(), |(sidecar, owner)| {
                 sidecar.prepared_label_for_terminal(owner, label.text)
             });
-        let label_html = super::helpers::timed_node_label_html(common.timing, details, || {
-            flowchart_label_html_with_prepared_label(
-                label.text,
-                label.label_type,
-                ctx.config,
-                ctx.math_renderer,
-                prepared_label,
-            )
+        enum EmittedHtmlLabel<'a> {
+            PlainParagraph(&'a str),
+            Html(std::borrow::Cow<'a, str>),
+        }
+        impl std::fmt::Display for EmittedHtmlLabel<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                match self {
+                    Self::PlainParagraph(text) => {
+                        f.write_str("<p>")?;
+                        f.write_str(text)?;
+                        f.write_str("</p>")
+                    }
+                    Self::Html(html) => f.write_str(html),
+                }
+            }
+        }
+        let prepared_plain = match prepared_label {
+            crate::svg_label::FlowchartPreparedLabelResolution::PreparedHtml(prepared) => {
+                prepared.plain_text().map(|plain| (prepared, plain))
+            }
+            _ => None,
+        };
+        let emitted_html = super::helpers::timed_node_label_html(common.timing, details, || {
+            if let Some((_, plain)) = prepared_plain {
+                EmittedHtmlLabel::PlainParagraph(plain)
+            } else {
+                EmittedHtmlLabel::Html(flowchart_label_html_with_prepared_label(
+                    label.text,
+                    label.label_type,
+                    ctx.config,
+                    ctx.math_renderer,
+                    prepared_label,
+                ))
+            }
         });
         let final_style = common.label_emission.final_style();
         let span_style_attr = OptionalStyleAttr(final_style.trim());
@@ -319,15 +345,19 @@ fn render_flowchart_node_label_with_wrapper(
                 prepared_label,
                 crate::svg_label::FlowchartPreparedLabelResolution::PreparedMath(_)
             ) || ctx.math_renderer.is_some());
-        let label_box = (ctx.node_wrap_mode == merman_render_core::text::WrapMode::HtmlLike
-            && !is_math_html_label)
-            .then(|| {
-                merman_render_core::text::html_label_layout::flowchart_html_label_box(
-                    ctx.measurer,
-                    &label_html,
-                )
-            })
-            .flatten();
+        let label_box = match &emitted_html {
+            EmittedHtmlLabel::PlainParagraph(_) => None,
+            EmittedHtmlLabel::Html(label_html) => (ctx.node_wrap_mode
+                == merman_render_core::text::WrapMode::HtmlLike
+                && !is_math_html_label)
+                .then(|| {
+                    merman_render_core::text::html_label_layout::flowchart_html_label_box(
+                        ctx.measurer,
+                        label_html,
+                    )
+                })
+                .flatten(),
+        };
 
         let mut label_below_minimum = false;
         let needs_wrap = if ctx.node_wrap_mode == merman_render_core::text::WrapMode::HtmlLike {
@@ -356,21 +386,36 @@ fn render_flowchart_node_label_with_wrapper(
                 label_below_minimum = width.outer < min_width;
                 width.wrap.is_some()
             } else {
-                let raw = crate::svg::label::flowchart_html_label_metrics_with_geometry(
-                    merman_render_core::text::create_text_html::FlowchartLabelMetricsRequest {
-                        measurer: ctx.measurer,
-                        raw_label: label.text,
-                        label_type: label.label_type,
-                        style: node_text_style,
-                        max_width_px: None,
-                        wrap_mode: ctx.node_wrap_mode,
-                        config: ctx.config,
-                        math_renderer: None,
-                    },
-                    &label_html,
-                    common.label_emission.compiled_styles.html_label_geometry(),
-                )
-                .width;
+                let html_geometry = common.label_emission.compiled_styles.html_label_geometry();
+                let raw = if let Some((prepared, _)) = prepared_plain
+                    && let Some(cached) =
+                        prepared.cached_raw_width(ctx.measurer, node_text_style, html_geometry)
+                {
+                    cached
+                } else {
+                    let xhtml = match &emitted_html {
+                        EmittedHtmlLabel::PlainParagraph(_) => prepared_plain
+                            .expect("plain paragraph comes from prepared plain label")
+                            .0
+                            .xhtml(),
+                        EmittedHtmlLabel::Html(html) => std::borrow::Cow::Borrowed(html.as_ref()),
+                    };
+                    crate::svg::label::flowchart_html_label_metrics_with_geometry(
+                        merman_render_core::text::create_text_html::FlowchartLabelMetricsRequest {
+                            measurer: ctx.measurer,
+                            raw_label: label.text,
+                            label_type: label.label_type,
+                            style: node_text_style,
+                            max_width_px: None,
+                            wrap_mode: ctx.node_wrap_mode,
+                            config: ctx.config,
+                            math_renderer: None,
+                        },
+                        &xhtml,
+                        html_geometry,
+                    )
+                    .width
+                };
                 label_below_minimum = raw < min_width;
                 raw > wrapping_width
             }
@@ -428,7 +473,7 @@ fn render_flowchart_node_label_with_wrapper(
             escape_attr_display(div_style),
             super::helpers::flowchart_node_label_span_class(label.label_type),
             span_style_attr,
-            label_html
+            emitted_html
         );
         out.push_str("</g>");
     }

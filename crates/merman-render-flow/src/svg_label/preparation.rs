@@ -691,7 +691,7 @@ impl FlowchartSvgLabelSidecarBuilder {
             .base_typography
             .as_ref()
             .and_then(FlowchartBaseTypographyPlan::code_font_family);
-        let prepared = match PreparedFlowchartHtmlLabel::prepare_with_code_font(
+        let mut prepared = match PreparedFlowchartHtmlLabel::prepare_with_code_font(
             &request,
             self.work_meter.as_ref(),
             code_family,
@@ -702,7 +702,11 @@ impl FlowchartSvgLabelSidecarBuilder {
                 return failed_prepared_metrics();
             }
         };
-        let metrics = prepared.layout_metrics(request, html_geometry);
+        let metrics = prepared.layout_metrics_and_cache_raw_width(
+            request,
+            html_geometry,
+            &mut self.recent_svg_style.borrow_mut(),
+        );
         self.pending.borrow_mut().html.insert(owner, prepared);
         metrics
     }
@@ -979,6 +983,26 @@ fn measure_svg_label_without_sidecar_with_metrics_style(
         );
     }
     let source = FlowchartSvgLabelSource::new(request.raw_label);
+    if matches!(wrapping, FlowchartSvgWrapping::Uax14) {
+        return match source.wrap_uax14_rows(request.measurer, request.style, request.max_width_px) {
+            merman_render_core::text::literal_label::WrappedSvgLabelRows::PlainLine(line) => {
+                FlowchartSvgLabelSource::metrics_from_plain_line(
+                    request.measurer,
+                    metrics_style,
+                    line,
+                    width_mode,
+                )
+            }
+            merman_render_core::text::literal_label::WrappedSvgLabelRows::Lines(wrapped_lines) => {
+                source.metrics_from_wrapped(
+                    request.measurer,
+                    metrics_style,
+                    &wrapped_lines,
+                    width_mode,
+                )
+            }
+        };
+    }
     let wrapped_lines = wrapping.wrapped_lines(
         &source,
         request.measurer,
@@ -1059,7 +1083,24 @@ mod tests {
         for (source, kind, wrapper, plain) in [
             ("Alpha beta", "text", serde_json::json!({}), true),
             ("Alpha  beta", "text", serde_json::json!({}), true),
+            (
+                "n_1: Auth-Service (v2.0) / API, ok?!",
+                "text",
+                serde_json::json!({}),
+                true,
+            ),
+            (
+                "quote \"a\" 'b' + 100% #tag [x]",
+                "text",
+                serde_json::json!({}),
+                true,
+            ),
             ("Alpha beta", "markdown", serde_json::json!({}), true),
+            ("a_b", "markdown", serde_json::json!({}), false),
+            ("fa:fa-check done", "text", serde_json::json!({}), false),
+            ("x $$a+b$$", "text", serde_json::json!({}), false),
+            ("a > b", "text", serde_json::json!({}), false),
+            ("a\\nb", "text", serde_json::json!({}), false),
             ("A<br>B", "text", serde_json::json!({}), false),
             ("A&lt;br&gt;B", "text", serde_json::json!({}), false),
             ("**Bold**", "markdown", serde_json::json!({}), false),

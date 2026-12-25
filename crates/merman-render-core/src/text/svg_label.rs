@@ -107,6 +107,37 @@ pub fn write_svg_text_source_word_lines_with_style(
     write_svg_text_source_word_lines_impl(out, lines, Some(style), center_text, font_weight, None);
 }
 
+/// Emits a single unwrapped plain ASCII SVG label line without materializing `Vec<Vec<String>>`.
+#[doc(hidden)]
+pub fn write_svg_text_plain_single_line(
+    out: &mut impl SvgOutput,
+    line: &str,
+    style: Option<&str>,
+    center_text: bool,
+    font_weight: Option<u16>,
+) {
+    open_svg_text(out, style, center_text, None);
+    open_tspan(
+        out,
+        0,
+        center_text,
+        true,
+        SVG_SOURCE_WORD_LINE_HEIGHT_EM,
+        false,
+    );
+    for (word_index, word) in line.split(' ').enumerate() {
+        write_svg_text_inner_word(
+            out,
+            word_index,
+            word,
+            SvgTextEntityMode::CreateTextSource,
+            true,
+            font_weight,
+        );
+    }
+    out.push_str("</tspan></text>");
+}
+
 pub fn write_measured_svg_title(
     out: &mut impl SvgOutput,
     lines: &[Vec<String>],

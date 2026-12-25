@@ -201,6 +201,9 @@ pub(in crate::svg) fn render_node_with_paint(
     let node_classes = resolved.node_classes;
     let bpmn_classes = crate::bpmn::BpmnShape::resolve(shape).map(|shape| shape.classes());
     let color_slot = super::super::agentflow::container_color_slot(ctx, node_id);
+    if let Some(slot) = color_slot {
+        ctx.record_emitted_palette_slot(slot);
+    }
     let prepared = ctx.prepared_nodes.node(node_id).ok_or_else(|| {
         merman_render_core::Error::InvalidModel {
             message: format!("Flowchart node `{node_id}` has no prepared terminal style"),

@@ -95,12 +95,16 @@ pub(crate) fn unsupported_native_text_style_with_meter(
                 return Ok(Some(property));
             }
         }
-        charge_style_lists(flowchart_style_lists(model), meter)?;
+        for styles in flowchart_style_lists(model) {
+            charge_style_lists([styles], meter)?;
+            if !styles.is_empty()
+                && let Some(property) = declaration_scan::style_lists([styles], &control)?
+            {
+                return Ok(Some(property));
+            }
+        }
         control.checkpoint()?;
-        return Ok(declaration_scan::style_lists(
-            flowchart_style_lists(model),
-            &control,
-        )?);
+        return Ok(None);
     }
     #[cfg(feature = "diagram-gantt")]
     if let RenderSemanticModel::Gantt(model) = parsed.model() {

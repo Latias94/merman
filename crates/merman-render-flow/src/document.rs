@@ -22,7 +22,8 @@ use merman_render_core::{
 
 use crate::{
     stylesheet::{
-        FlowchartStylesheetRequest, TITLE_FONT_SIZE_PX, title_css_class, write_flowchart_stylesheet,
+        EmittedPaletteSlots, FlowchartStylesheetRequest, TITLE_FONT_SIZE_PX, title_css_class,
+        write_flowchart_stylesheet,
     },
     theme::FlowchartNativeStyle,
 };
@@ -64,6 +65,7 @@ pub struct FlowchartSvgDocument<'a> {
     title_anchor_x: f64,
     title_top_margin: f64,
     diagram_padding: f64,
+    capacity_hint: usize,
 }
 
 pub fn prepare_flowchart_svg_document(
@@ -89,6 +91,7 @@ pub fn prepare_flowchart_svg_document(
         title_anchor_x: request.title_anchor_x,
         title_top_margin: request.title_top_margin,
         diagram_padding: request.diagram_padding,
+        capacity_hint: 0,
     }
 }
 
@@ -229,6 +232,12 @@ impl WrittenFlowchartSvg<'_> {
 }
 
 impl FlowchartSvgDocument<'_> {
+    #[inline]
+    pub(crate) fn with_capacity_hint(mut self, bytes: usize) -> Self {
+        self.capacity_hint = bytes;
+        self
+    }
+
     /// Writes the root and its document-level children on a single operation-owned sink.
     ///
     /// `emit_graph_children` appends complete children of the graph group and reports whether
@@ -241,7 +250,7 @@ impl FlowchartSvgDocument<'_> {
         emit_graph_children: impl FnOnce(&mut BoundedSvgOutput<'work>) -> Result<bool>,
     ) -> Result<WrittenFlowchartSvg<'work>> {
         self.write_with_node_paint(work_meter, stylesheet, false, None, |out| {
-            emit_graph_children(out).map(|animated| (animated, None))
+            emit_graph_children(out).map(|animated| (animated, None, None))
         })
     }
 
@@ -251,9 +260,15 @@ impl FlowchartSvgDocument<'_> {
         stylesheet: FlowchartStylesheetRequest<'_, FlowchartDocumentId<'_>>,
         defer_viewport: bool,
         measured_title: Option<&MeasuredTitle>,
-        emit_graph_children: impl FnOnce(&mut BoundedSvgOutput<'work>) -> Result<(bool, Option<Bounds>)>,
+        emit_graph_children: impl FnOnce(
+            &mut BoundedSvgOutput<'work>,
+        )
+            -> Result<(bool, Option<Bounds>, Option<EmittedPaletteSlots>)>,
     ) -> Result<WrittenFlowchartSvg<'work>> {
         let mut out = BoundedSvgOutput::new(work_meter);
+        if self.capacity_hint > 0 {
+            out.hint_additional_capacity(self.capacity_hint);
+        }
         let diagram_id = stylesheet.diagram_id;
         let diagram_type = stylesheet.diagram_type;
         let gradient_id = stylesheet.gradient_id;
@@ -269,7 +284,7 @@ impl FlowchartSvgDocument<'_> {
             out.checkpoint()?;
         }
         out.push_str("<g>");
-        let (has_step_animation, node_paint) = emit_graph_children(&mut out)?;
+        let (has_step_animation, node_paint, emitted_palette) = emit_graph_children(&mut out)?;
         out.push_str("</g>");
         if self.uses_elk_adapter_dom {
             // ELK writes the look filters as a sibling after the marker/root wrapper.
@@ -317,7 +332,7 @@ impl FlowchartSvgDocument<'_> {
         out.checkpoint()?;
 
         if let Some(palette) = deferred_palette {
-            palette.insert(&mut out)?;
+            palette.insert_with_emitted_slots(&mut out, emitted_palette)?;
         }
         let root_document = if defer_viewport {
             self.root_viewport
