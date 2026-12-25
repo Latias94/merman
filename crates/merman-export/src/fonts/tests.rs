@@ -236,6 +236,31 @@ fn acquisition_replays_cancellation_before_io() {
     ));
 }
 
+#[test]
+fn export_font_observer_propagates_poison_error() {
+    let observer = NativeExportFontObserver::new(&usvg::fontdb::Database::new());
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _guard = observer.admitted_faces().unwrap();
+        panic!("poison admitted_faces mutex");
+    }));
+    assert!(matches!(
+        observer.admitted_faces(),
+        Err(NativeFontError::Measurement(_))
+    ));
+    #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+    {
+        let mut db = usvg::fontdb::Database::new();
+        let font_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/NotoSans-Latin-subset.ttf");
+        db.load_font_file(font_path).unwrap();
+        let face_id = db.faces().next().unwrap().id;
+        assert!(matches!(
+            observer.admit(face_id, NativeExportFontSource::System),
+            Err(NativeFontError::Measurement(_))
+        ));
+    }
+}
+
 #[cfg(all(
     feature = "platform-font-query",
     any(target_os = "macos", target_os = "windows", target_os = "linux")

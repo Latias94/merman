@@ -226,7 +226,7 @@ fn install(
         } else {
             NativeExportFontSource::System
         };
-        observer.admit(id, source);
+        observer.admit(id, source)?;
         if glyph_fallback {
             observer.mark_glyph_fallback();
         } else if selected.family_fallback_used {

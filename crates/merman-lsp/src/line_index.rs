@@ -66,7 +66,8 @@ struct LineIndexLease {
 
 impl Drop for LineIndexLease {
     fn drop(&mut self) {
-        *lock_recovering_poison(&self.budget.inner.used) -= self.bytes;
+        let mut used = lock_recovering_poison(&self.budget.inner.used);
+        *used = used.saturating_sub(self.bytes);
     }
 }
 
@@ -274,5 +275,18 @@ mod tests {
         let index = cache.get_or_build(&budget, starts);
         assert_eq!(index.starts, starts());
         assert_eq!(budget.used_bytes(), charge());
+    }
+
+    #[test]
+    fn lease_drop_saturates_instead_of_underflowing_after_poisoned_counter_drift() {
+        let budget = LineIndexBudget::new(charge());
+        let lease = budget.reserve(charge()).expect("initial lease fits budget");
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut used = budget.inner.used.lock().unwrap();
+            *used = 0;
+            panic!("simulate panic after mutating retained byte counter");
+        }));
+        drop(lease);
+        assert_eq!(budget.used_bytes(), 0);
     }
 }
