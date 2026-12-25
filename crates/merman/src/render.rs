@@ -44,10 +44,10 @@ mod ergonomic;
 mod scene;
 #[cfg(feature = "lean-compact-svg")]
 pub use scene::SceneRequest;
-#[cfg(all(feature = "lean-draw-list", not(feature = "native-compact")))]
-use scene::render_draw_list_target;
 #[cfg(feature = "lean-compact-svg")]
 use scene::render_lean_compact_svg_target;
+#[cfg(all(feature = "lean-draw-list", not(feature = "native-compact")))]
+use scene::{render_draw_list_binary_target, render_draw_list_target};
 #[cfg(feature = "svg")]
 mod evidence;
 #[cfg(any(
@@ -2376,11 +2376,8 @@ impl PresentationArtifact {
                     .map(|json| RenderOutput::DrawListJson(Some(json)))
             }
             #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
-            RenderTarget::DrawListBinary(request) => {
-                let project = project_draw_list_binary(request.expand_markers());
-                render_draw_list_target(self, request.with_expand_markers(false), project)
-                    .map(|bytes| RenderOutput::DrawListBinary(Some(bytes)))
-            }
+            RenderTarget::DrawListBinary(request) => render_draw_list_binary_target(self, request)
+                .map(|bytes| RenderOutput::DrawListBinary(Some(bytes))),
             #[cfg(feature = "lean-compact-svg")]
             RenderTarget::CompactSvg(request) => render_lean_compact_svg_target(self, request)
                 .map(|svg| RenderOutput::CompactSvg(Some(svg))),
@@ -2521,22 +2518,6 @@ impl PresentationArtifact {
 }
 
 #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
-fn project_draw_list_binary(
-    expand_markers: bool,
-) -> impl FnOnce(DrawList, &merman_render::resources::OperationWorkMeter) -> Result<Vec<u8>, RenderError>
-{
-    // Defer expansion until the projection knows the wire format, on both render backends.
-    move |draw_list, meter| {
-        let drawing = if expand_markers {
-            draw_list.into_expanded_markers_for_binary(meter)?
-        } else {
-            draw_list
-        };
-        Ok(drawing.to_binary_bounded(meter)?)
-    }
-}
-
-#[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
 fn project_draw_list_json(
     draw_list: DrawList,
     meter: &merman_render::resources::OperationWorkMeter,
@@ -2545,14 +2526,21 @@ fn project_draw_list_json(
 }
 
 #[cfg(feature = "native-compact")]
-fn render_draw_list_target<T>(
+fn emit_draw_list_target<T>(
     semantic: PresentationArtifact,
     request: DrawListRequest,
-    project: impl FnOnce(
-        DrawList,
-        &merman_render::resources::OperationWorkMeter,
-    ) -> Result<T, RenderError>,
-) -> Result<T, RenderError> {
+    emit: impl FnOnce(
+        &merman_render::family::FamilyRenderArtifact<'_>,
+        &SvgRenderOptions,
+        &merman_render::draw_list::DrawListOptions,
+    ) -> merman_render::Result<T>,
+) -> Result<
+    (
+        T,
+        std::sync::Arc<merman_render::resources::OperationWorkMeter>,
+    ),
+    RenderError,
+> {
     let draw_list_options = request.environment.draw_list_options;
     let fallback = request.native_math_fallback();
     let mut request = request.into_compact_request();
@@ -2582,14 +2570,42 @@ fn render_draw_list_target<T>(
     );
     #[cfg(feature = "native-fonts")]
     request.environment.check_native_font_discovery()?;
-    let draw_list = artifact?.render_draw_list_with_options(&request.options, &draw_list_options);
+    let emitted = emit(&artifact?, &request.options, &draw_list_options);
     #[cfg(feature = "native-fonts")]
     request.environment.check_native_fonts()?;
-    let draw_list = draw_list?;
+    let emitted = emitted?;
     meter
         .checkpoint(OperationPhase::Emit)
         .map_err(merman_render::Error::from)?;
+    Ok((emitted, meter))
+}
+
+#[cfg(feature = "native-compact")]
+fn render_draw_list_target<T>(
+    semantic: PresentationArtifact,
+    request: DrawListRequest,
+    project: impl FnOnce(
+        DrawList,
+        &merman_render::resources::OperationWorkMeter,
+    ) -> Result<T, RenderError>,
+) -> Result<T, RenderError> {
+    let (draw_list, meter) =
+        emit_draw_list_target(semantic, request, |artifact, options, draw_list_options| {
+            artifact.render_draw_list_with_options(options, draw_list_options)
+        })?;
     project(draw_list, &meter)
+}
+
+#[cfg(feature = "native-compact")]
+fn render_draw_list_binary_target(
+    semantic: PresentationArtifact,
+    request: DrawListRequest,
+) -> Result<Vec<u8>, RenderError> {
+    let (bytes, _) =
+        emit_draw_list_target(semantic, request, |artifact, options, draw_list_options| {
+            artifact.render_draw_list_binary_with_options(options, draw_list_options)
+        })?;
+    Ok(bytes)
 }
 
 impl RenderOutput {

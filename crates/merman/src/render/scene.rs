@@ -132,11 +132,17 @@ pub(super) fn render_lean_compact_svg_target(
 }
 
 #[cfg(all(feature = "lean-draw-list", not(feature = "native-compact")))]
-pub(super) fn render_draw_list_target<T>(
+fn emit_lean_draw_list_target<T>(
     semantic: PresentationArtifact,
     request: DrawListRequest,
-    project: impl FnOnce(DrawList, &OperationWorkMeter) -> Result<T, RenderError>,
-) -> Result<T, RenderError> {
+    emit: impl FnOnce(
+        &merman_model::presentation::PresentationDiagram,
+        &LayoutOptions,
+        &merman_render::SvgRenderOptions,
+        &merman_render::draw_list::DrawListOptions,
+        merman_render::environment::RenderSession,
+    ) -> merman_render::Result<T>,
+) -> Result<(T, std::sync::Arc<OperationWorkMeter>), RenderError> {
     let (parsed, operation) = semantic.into_parts();
     let input = parsed.projected_diagram(
         request.environment.projected_config.as_ref(),
@@ -150,7 +156,7 @@ pub(super) fn render_draw_list_target<T>(
         operation.control,
     )?;
     let meter = session.work_meter().clone();
-    let draw_list = merman_render::render_lean_draw_list(
+    let emitted = emit(
         diagram,
         &request.layout,
         &merman_render::SvgRenderOptions::default(),
@@ -160,7 +166,31 @@ pub(super) fn render_draw_list_target<T>(
     meter
         .checkpoint(OperationPhase::Emit)
         .map_err(merman_render::Error::from)?;
+    Ok((emitted, meter))
+}
+
+#[cfg(all(feature = "lean-draw-list", not(feature = "native-compact")))]
+pub(super) fn render_draw_list_target<T>(
+    semantic: PresentationArtifact,
+    request: DrawListRequest,
+    project: impl FnOnce(DrawList, &OperationWorkMeter) -> Result<T, RenderError>,
+) -> Result<T, RenderError> {
+    let (draw_list, meter) =
+        emit_lean_draw_list_target(semantic, request, merman_render::render_lean_draw_list)?;
     project(draw_list, &meter)
+}
+
+#[cfg(all(feature = "lean-draw-list", not(feature = "native-compact")))]
+pub(super) fn render_draw_list_binary_target(
+    semantic: PresentationArtifact,
+    request: DrawListRequest,
+) -> Result<Vec<u8>, RenderError> {
+    let (bytes, _) = emit_lean_draw_list_target(
+        semantic,
+        request,
+        merman_render::render_lean_draw_list_binary,
+    )?;
+    Ok(bytes)
 }
 
 #[cfg(any(feature = "lean-compact-svg", not(feature = "native-compact")))]

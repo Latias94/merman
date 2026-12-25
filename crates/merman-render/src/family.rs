@@ -2973,6 +2973,57 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
         options: &SvgRenderOptions,
         draw_list_options: &crate::draw_list::DrawListOptions,
     ) -> Result<crate::draw_list::DrawList> {
+        self.with_draw_list_scene(options, |scene, layers, meter| {
+            crate::draw_list::DrawList::from_paint_scene_with_options(
+                self.family_id().as_str(),
+                scene,
+                layers,
+                draw_list_options,
+                meter,
+            )
+        })
+    }
+
+    /// Exports the compact scene directly as DrawListBin v1 using the session's operation meter.
+    #[cfg(feature = "native-compact")]
+    pub fn render_draw_list_binary(&self, options: &SvgRenderOptions) -> Result<Vec<u8>> {
+        self.render_draw_list_binary_with_options(
+            options,
+            &crate::draw_list::DrawListOptions::default(),
+        )
+    }
+
+    /// Exports the compact scene directly as DrawListBin v1 with optional marker expansion.
+    ///
+    /// When `draw_list_options.expand_markers` is `false`, this streams straight from the borrowed
+    /// paint scene without allocating an owned intermediate [`crate::draw_list::DrawList`].
+    #[cfg(feature = "native-compact")]
+    pub fn render_draw_list_binary_with_options(
+        &self,
+        options: &SvgRenderOptions,
+        draw_list_options: &crate::draw_list::DrawListOptions,
+    ) -> Result<Vec<u8>> {
+        self.with_draw_list_scene(options, |scene, layers, meter| {
+            crate::draw_list::encode_paint_scene_binary(
+                self.family_id().as_str(),
+                scene,
+                layers,
+                draw_list_options,
+                meter,
+            )
+        })
+    }
+
+    #[cfg(feature = "native-compact")]
+    fn with_draw_list_scene<T>(
+        &self,
+        options: &SvgRenderOptions,
+        visit: impl FnOnce(
+            &compact_paint::PaintScene<'_>,
+            compact_paint::SceneEdgeLayers<'_>,
+            &crate::resources::OperationWorkMeter,
+        ) -> Result<T>,
+    ) -> Result<T> {
         let session = self.context.session();
         session.checkpoint(OperationPhase::Emit)?;
         if session.portability_requirement() == ThemePortabilityRequirement::RequirePortable {
@@ -2994,15 +3045,7 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
             &options,
             &debug,
             true,
-            |scene, layers, _| {
-                crate::draw_list::DrawList::from_paint_scene_with_options(
-                    self.family_id().as_str(),
-                    scene,
-                    layers,
-                    draw_list_options,
-                    session.work_meter(),
-                )
-            },
+            |scene, layers, _| visit(scene, layers, session.work_meter()),
         )
     }
 
