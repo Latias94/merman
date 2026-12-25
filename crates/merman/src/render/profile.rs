@@ -328,7 +328,21 @@ pub(super) fn project_graphical_defaults(
                 GraphLayoutBackend::Shoal
                     if !matches!(
                         frozen.get_str("flowchart.curve"),
-                        Some("basis" | "rounded" | "linear")
+                        Some(
+                            "basis"
+                                | "rounded"
+                                | "linear"
+                                | "step"
+                                | "stepBefore"
+                                | "stepAfter"
+                                | "cardinal"
+                                | "monotoneX"
+                                | "monotoneY"
+                                | "bumpX"
+                                | "bumpY"
+                                | "catmullRom"
+                                | "natural"
+                        )
                     ) =>
                 {
                     defaults.push(("flowchart.curve", json!("linear")));

@@ -194,7 +194,7 @@ fn admit_request(
         ),
         #[cfg(feature = "layout-shoal-flat")]
         FlowchartSvgRoute::CanonicalAxis(_) => (
-            matches!(curve, "linear" | "basis" | "rounded"),
+            merman_render_core::route_paint::RouteStyle::is_known_interpolate(curve),
             "flowchart-requires-classic-shoal-svg-labels-and-supported-curve",
         ),
         _ => {
@@ -262,11 +262,16 @@ fn admit_edge(
     );
     let valid_curve = match edge.interpolate.as_deref() {
         None | Some("linear") => true,
-        Some("basis") => ctx.layout.route_contract.is_canonical_axis(),
         Some("rounded") => {
             ctx.layout.route_contract.is_elk_parity()
                 || ctx.layout.route_contract.is_canonical_axis()
         }
+        #[cfg(feature = "layout-shoal-flat")]
+        Some(curve) if merman_render_core::route_paint::RouteStyle::is_known_interpolate(curve) => {
+            ctx.layout.route_contract.is_canonical_axis()
+        }
+        #[cfg(not(feature = "layout-shoal-flat"))]
+        Some("basis") => ctx.layout.route_contract.is_canonical_axis(),
         Some(_) => false,
     };
     if !valid_stroke

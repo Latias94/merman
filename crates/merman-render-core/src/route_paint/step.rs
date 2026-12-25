@@ -137,28 +137,63 @@ pub(super) struct StepCrossbar {
     level: f64,
     to: f64,
     axis: Axis,
+    b_index: usize,
+    c_index: usize,
 }
 
 impl StepCrossbar {
     pub(super) fn from_knots(knots: &[RoutePoint]) -> Option<Self> {
-        let [a, b, c, d] = *knots else { return None };
-        if a.x == b.x && b.y == c.y && c.x == d.x {
-            Some(Self {
-                from: a.y,
-                level: b.y,
-                to: d.y,
-                axis: Axis::Vertical,
-            })
-        } else if a.y == b.y && b.x == c.x && c.y == d.y {
-            Some(Self {
-                from: a.x,
-                level: b.x,
-                to: d.x,
-                axis: Axis::Horizontal,
-            })
-        } else {
-            None
+        let len = knots.len();
+        if len < 4 {
+            return None;
         }
+        let a = knots[0];
+        let d = knots[len - 1];
+        if a.x != d.x
+            && let Some(c_index) = knots.iter().position(|p| p.x != a.x)
+            && c_index >= 2
+            && c_index + 1 < len
+        {
+            let b_index = c_index - 1;
+            let b = knots[b_index];
+            let c = knots[c_index];
+            if b.y == c.y
+                && knots[..=b_index].iter().all(|p| p.x == a.x)
+                && knots[c_index..].iter().all(|p| p.x == d.x)
+            {
+                return Some(Self {
+                    from: a.y,
+                    level: b.y,
+                    to: d.y,
+                    axis: Axis::Vertical,
+                    b_index,
+                    c_index,
+                });
+            }
+        }
+        if a.y != d.y
+            && let Some(c_index) = knots.iter().position(|p| p.y != a.y)
+            && c_index >= 2
+            && c_index + 1 < len
+        {
+            let b_index = c_index - 1;
+            let b = knots[b_index];
+            let c = knots[c_index];
+            if b.x == c.x
+                && knots[..=b_index].iter().all(|p| p.y == a.y)
+                && knots[c_index..].iter().all(|p| p.y == d.y)
+            {
+                return Some(Self {
+                    from: a.x,
+                    level: b.x,
+                    to: d.x,
+                    axis: Axis::Horizontal,
+                    b_index,
+                    c_index,
+                });
+            }
+        }
+        None
     }
 
     pub(super) fn follows(self, normal: Vec2) -> bool {
@@ -170,23 +205,31 @@ impl StepCrossbar {
     }
 }
 
-/// v13 moves an existing four-point step only when its crossbar lies between the ends,
+/// v13 moves an existing single-crossbar step only when its crossbar lies between the ends,
 /// both endpoints are real terminals (not a compound border stitch), and the relocated
 /// segments remain clear of obstacles.
 pub(super) fn move_step(
     style: RouteStyle,
-    knots: &mut [RoutePoint],
+    knots: &mut Vec<RoutePoint>,
     crossbar: StepCrossbar,
     terminals: (&Terminal, &Terminal),
     clearance: Option<EdgeClearance<'_>>,
 ) -> Result<(), RoutePaintError> {
-    let [a, b, c, d] = *knots else { return Ok(()) };
+    if knots.len() < 4 {
+        return Ok(());
+    }
     let StepCrossbar {
         from,
         level,
         to,
         axis,
+        b_index,
+        c_index,
     } = crossbar;
+    let a = knots[0];
+    let b = knots[b_index];
+    let c = knots[c_index];
+    let d = knots[knots.len() - 1];
     let shortened = terminals.0.lead_limit.is_finite();
     let sign = (to - from).signum();
     if !shortened
@@ -222,8 +265,13 @@ pub(super) fn move_step(
         }
         return Ok(());
     }
-    knots[1] = next_b;
-    knots[2] = next_c;
+    if knots.len() == 4 {
+        knots[1] = next_b;
+        knots[2] = next_c;
+    } else {
+        knots.clear();
+        knots.extend_from_slice(&[a, next_b, next_c, d]);
+    }
     Ok(())
 }
 
