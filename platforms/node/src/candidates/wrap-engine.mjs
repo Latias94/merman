@@ -86,8 +86,40 @@ export function wrapCandidateEngine(
   if (typeof engine.prepareSource === "function") {
     transport.prepareSource = (source) => {
       const prepared = currentEngine().prepareSource(source);
-      if (forwardsAbortSignal) return prepared;
-      return {
+      const drawListJsonSync = optionalMethod(prepared, "drawListJsonSync");
+      const drawListBinarySync = optionalMethod(prepared, "drawListBinarySync");
+      if (forwardsAbortSignal) {
+        if (!drawListBinarySync) return prepared;
+        const wrapped = {
+          dispose: () => {
+            try {
+              prepared.dispose?.();
+            } finally {
+              prepared.free?.();
+            }
+          },
+        };
+        for (const method of [
+          "renderSvgSync", "renderSvgBufferSync", "renderSvgTypedSync", "renderSvgBufferTypedSync",
+        ]) {
+          if (typeof prepared[method] === "function") {
+            wrapped[method] = (...args) => prepared[method](...args);
+          }
+        }
+        if (drawListJsonSync) {
+          wrapped.drawListJsonSync = (options, timeoutMs) =>
+            drawListJsonSync.call(prepared, options, timeoutMs);
+        }
+        wrapped.drawListBinarySync = (options, timeoutMs) => {
+          try {
+            return drawListBuffer(drawListBinarySync.call(prepared, options, timeoutMs));
+          } catch (cause) {
+            return binaryFailure(cause);
+          }
+        };
+        return wrapped;
+      }
+      const wrapped = {
         renderSvgSync: (options, timeoutMs) =>
           wasmSvgResult(() => prepared.renderSvgSync(options, timeoutMs)),
         dispose: () => {
@@ -98,6 +130,20 @@ export function wrapCandidateEngine(
           }
         },
       };
+      if (drawListJsonSync) {
+        wrapped.drawListJsonSync = (options, timeoutMs) =>
+          wasmSvgResult(() => drawListJsonSync.call(prepared, options, timeoutMs));
+      }
+      if (drawListBinarySync) {
+        wrapped.drawListBinarySync = (options, timeoutMs) => {
+          try {
+            return drawListBuffer(drawListBinarySync.call(prepared, options, timeoutMs));
+          } catch (cause) {
+            return binaryFailure(cause);
+          }
+        };
+      }
+      return wrapped;
     };
   }
   if (typeof engine.executeBatchSync === "function") {

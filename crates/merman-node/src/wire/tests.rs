@@ -138,6 +138,62 @@ fn warmed_and_prepared_sources_reuse_defaults_and_apply_request_overlays() {
     );
 }
 
+#[cfg(all(feature = "draw-list", feature = "all-diagrams"))]
+#[test]
+fn prepared_source_renders_draw_list_json_and_binary_with_overlays() {
+    let source = include_str!("../../../../fixtures/bindings/draw-list-flowchart.mmd");
+    let (engine, services) = create_engine_with_icon_packs("", None).unwrap();
+    let prepared = super::prepare_source(&engine, source, &services).unwrap();
+    for expand in [false, true] {
+        let options = serde_json::json!({"draw_list":{"expand_markers":expand}}).to_string();
+        let frame = serde_json::json!({
+            "operation_id": "draw-list-json",
+            "source": source,
+            "options_json": options,
+            "include_metadata": false,
+        })
+        .to_string();
+        let expected_wire: serde_json::Value =
+            serde_json::from_str(&execute_wire(&engine, &frame)).unwrap();
+        assert_eq!(expected_wire["ok"], true, "{expected_wire}");
+        let expected_json = expected_wire["result"]["data"].as_str().unwrap();
+        let prepared_json =
+            super::render_prepared_draw_list_json(&prepared, Some(&options), None).unwrap();
+        assert_eq!(prepared_json, expected_json);
+
+        let expected_bin = super::execute_draw_list_binary(
+            &engine,
+            &frame,
+            admitted_operation_control(None),
+            None,
+        )
+        .unwrap();
+        let prepared_bin =
+            super::render_prepared_draw_list_binary(&prepared, Some(&options), None).unwrap();
+        assert_eq!(&prepared_bin[..4], b"MDLB");
+        assert_eq!(prepared_bin, expected_bin);
+        let decoded = merman_bindings_core::DrawList::from_binary(&prepared_bin).unwrap();
+        assert_eq!(serde_json::to_string(&decoded).unwrap(), prepared_json);
+    }
+    for options in [
+        r#"{"site_config":{}}"#,
+        r#"{"layout":{"backend":"dagre"}}"#,
+        r#"{"compatibility":"mermaid12"}"#,
+    ] {
+        assert!(super::render_prepared_draw_list_json(&prepared, Some(options), None).is_err());
+        assert!(super::render_prepared_draw_list_binary(&prepared, Some(options), None).is_err());
+    }
+    for expired in [
+        super::render_prepared_draw_list_json(&prepared, None, Some(0)).unwrap_err(),
+        super::render_prepared_draw_list_binary(&prepared, None, Some(0)).unwrap_err(),
+    ] {
+        assert_eq!(
+            expired.status(),
+            merman_bindings_core::BindingStatus::Cancelled
+        );
+    }
+}
+
 #[cfg(feature = "all-diagrams")]
 #[test]
 fn batch_preserves_order_and_isolates_failures_and_timeouts() {

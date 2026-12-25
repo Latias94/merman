@@ -6,7 +6,7 @@ import {
 import { renderAscii, renderAsciiResult } from "../src/runtime-ascii.js";
 import { createEditorSession, editorDiagnostics } from "../src/runtime-editor.js";
 import { createRenderSession } from "../src/runtime-render-session.js";
-import { classifyDiagramForSlim } from "../src/slim.js";
+import { classifyDiagramForSlim, createSlimEngine } from "../src/slim.js";
 import {
   drawListBinary,
   drawListBinaryWithTextMeasurer,
@@ -98,6 +98,26 @@ renderSvgResult(source, { version: 4, svg: { profile: "auto" }, layout: { backen
 renderSvgResult(source, { svg: { profile: "parity" }, layout: { backend: "dagre" } });
 classifyDiagramForSlim(source, { svg: { profile: "compact" }, layout: { backend: "shoal" } });
 classifyDiagramForSlim(source, { profile: "auto" });
+classifyDiagramForSlim(source, { drawList: { expandMarkers: true } });
+{
+  const slim = createSlimEngine({
+    loadFull: () => ({
+      renderSvg: () => "",
+      drawListJson: () => "{}",
+      drawListBinary: () => new Uint8Array(),
+    }),
+  });
+  const slimJson: Promise<{ json: string; upgraded: boolean }> = slim.drawListJson(source, {
+    drawList: { expandMarkers: true },
+  });
+  const slimBin: Promise<{ bytes: Uint8Array; upgraded: boolean }> = slim.drawListBinary(source, {
+    draw_list: { expand_markers: false },
+  });
+  void [slimJson, slimBin];
+  // @ts-expect-error Slim DrawList options share the exclusive spelling rule.
+  slim.drawListBinary(source, { drawList: {}, draw_list: {} });
+  slim.dispose();
+}
 // @ts-expect-error SVG producer IDs match Options JSON v4.
 renderSvgResult(source, { svg: { profile: "native-compact" } });
 // @ts-expect-error Layout backend IDs match Options JSON v4.

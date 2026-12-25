@@ -1,6 +1,7 @@
 /// <reference lib="esnext.disposable" preserve="true" />
 
 import type {
+  DrawListBindingOptions,
   HostTextMeasurer,
   LayoutOptions,
   LoadedIconPack,
@@ -22,6 +23,14 @@ export type SlimRenderOptions = SvgBindingOptions & {
   hostTextMeasurer?: HostTextMeasurer;
 };
 
+export type SlimDrawListOptions = DrawListBindingOptions & {
+  fitWidth?: boolean;
+  themeCSS?: string;
+  themeVariables?: Readonly<Record<string, unknown>>;
+  iconPacks?: readonly LoadedIconPack[];
+  hostTextMeasurer?: HostTextMeasurer;
+};
+
 export interface SlimClassification {
   tier: SlimTier;
   reason: string;
@@ -32,6 +41,16 @@ export interface SlimRenderResult extends SlimClassification {
   upgraded: boolean;
 }
 
+export interface SlimDrawListJsonResult extends SlimClassification {
+  json: string;
+  upgraded: boolean;
+}
+
+export interface SlimDrawListBinaryResult extends SlimClassification {
+  bytes: Uint8Array;
+  upgraded: boolean;
+}
+
 export interface SlimUpgradeEvent {
   from: SlimFamilyTier | null;
   to: "full";
@@ -39,11 +58,15 @@ export interface SlimUpgradeEvent {
   error?: unknown;
 }
 
-/** The SVG subset of the raw WASM RenderSession binding. Adapters can implement the same shape. */
+/** The SVG and DrawList subset of the raw WASM RenderSession binding. Adapters can implement the same shape. */
 export interface SlimRenderSession {
   renderSvg(source: string, optionsJson?: string): string;
   renderSvgCompact?(source: string, diagramId?: string, layout?: string): string;
   renderSvgWithTextMeasurer?(source: string, optionsJson: string, measurer: HostTextMeasurer): string;
+  drawListJson?(source: string, optionsJson?: string): string;
+  drawListJsonWithTextMeasurer?(source: string, optionsJson: string, measurer: HostTextMeasurer): string;
+  drawListBinary?(source: string, optionsJson?: string): Uint8Array;
+  drawListBinaryWithTextMeasurer?(source: string, optionsJson: string, measurer: HostTextMeasurer): Uint8Array;
   warmup?(): void;
   free?(): void;
   dispose?(): void;
@@ -66,6 +89,8 @@ export interface SlimEngineConfig {
 
 export interface SlimEngine extends Disposable {
   renderSvg(source: string, options?: SlimRenderOptions): Promise<SlimRenderResult>;
+  drawListJson(source: string, options?: SlimDrawListOptions): Promise<SlimDrawListJsonResult>;
+  drawListBinary(source: string, options?: SlimDrawListOptions): Promise<SlimDrawListBinaryResult>;
   /** Warm one tier, or all configured slim tiers (full if neither is configured). */
   warmup(tier?: SlimTier): Promise<void>;
   dispose(): void;
@@ -88,9 +113,12 @@ function familyTier(family: string): SlimFamilyTier | null {
   return null;
 }
 
-export function classifyDiagramForSlim(source: string, options?: SlimRenderOptions): SlimClassification {
+export function classifyDiagramForSlim(
+  source: string,
+  options?: SlimRenderOptions | SlimDrawListOptions,
+): SlimClassification {
   const full = (reason: string): SlimClassification => ({ tier: "full", reason });
-  if (options?.profile === "parity" || options?.svg?.profile === "parity" || options?.svg?.pipeline === "parity") {
+  if ((options as SlimRenderOptions | undefined)?.profile === "parity" || options?.svg?.profile === "parity" || options?.svg?.pipeline === "parity") {
     return full("parity-requested");
   }
   if (options?.compatibility != null && /^(?:mermaid-?12|v?12)$/i.test(String(options.compatibility).trim())) return full("compatibility");
@@ -144,22 +172,21 @@ function free(session: SlimRenderSession): void {
   release?.call(session);
 }
 
-function render(
-  session: SlimRenderSession,
-  tier: SlimTier,
-  source: string,
-  options: SlimRenderOptions = {},
-): string {
-  const { profile, fitWidth, themeCSS, themeVariables, iconPacks, hostTextMeasurer, svg, layout, ...wire } = options;
-  const backend = layout?.backend === "cytoscape" ? "cose-bilkent" : layout?.backend;
-  if (
-    tier !== "full" && session.renderSvgCompact && Object.keys(wire).length === 0 &&
-    Object.keys(svg ?? {}).every(key => key === "profile" || key === "diagram_id") &&
-    Object.keys(layout ?? {}).every(key => key === "backend")
-  ) {
-    return session.renderSvgCompact(source, svg?.diagram_id, backend);
-  }
+type AnySlimOptions = SlimRenderOptions & {
+  drawList?: { expandMarkers?: boolean };
+  draw_list?: { expand_markers?: boolean };
+};
 
+function encodeSlimOptions(tier: SlimTier, options: AnySlimOptions, forDrawList: boolean): string {
+  const { profile, fitWidth, themeCSS, themeVariables, iconPacks, hostTextMeasurer, svg, layout, drawList, draw_list, ...wire } = options;
+  let drawListWire = draw_list;
+  if (drawList !== undefined) {
+    if (draw_list !== undefined) throw new TypeError("drawList and draw_list cannot be used together.");
+    if (drawList === null || typeof drawList !== "object" || Array.isArray(drawList)) throw new TypeError("drawList must be an object.");
+    const { expandMarkers, ...rest } = drawList;
+    drawListWire = expandMarkers === undefined ? rest : { ...rest, expand_markers: expandMarkers };
+  }
+  const backend = layout?.backend === "cytoscape" ? "cose-bilkent" : layout?.backend;
   const scope = wire.analysis ? "analysis" : wire.merman ? "merman" : undefined;
   const site = (scope && wire[scope]) || wire;
   const siteConfig = themeCSS === undefined && themeVariables === undefined ? undefined : {
@@ -175,21 +202,76 @@ function render(
       : profile === "auto" || svg?.profile === "auto"
         ? "auto"
         : undefined;
-  const optionsJson = JSON.stringify({
+  return JSON.stringify({
     ...wire,
+    ...(drawListWire === undefined ? {} : { draw_list: drawListWire }),
     ...(siteConfig && (scope ? { [scope]: { ...site, ...siteConfig } } : siteConfig)),
-    svg: { ...svg, profile: tier !== "full" ? "compact" : fullProfile },
+    svg: forDrawList ? svg : { ...svg, profile: tier !== "full" ? "compact" : fullProfile },
     layout: (layout || fitWidth) ? {
       ...layout,
       backend,
       adaptation: fitWidth ? "fit-width" : layout?.adaptation,
     } : undefined,
   });
+}
+
+function render(
+  session: SlimRenderSession,
+  tier: SlimTier,
+  source: string,
+  options: SlimRenderOptions = {},
+): string {
+  const { profile, fitWidth, themeCSS, themeVariables, iconPacks, hostTextMeasurer, svg, layout, ...wire } = options;
+  const backend = layout?.backend === "cytoscape" ? "cose-bilkent" : layout?.backend;
+  if (
+    tier !== "full" && session.renderSvgCompact && Object.keys(wire).length === 0 &&
+    Object.keys(svg ?? {}).every(key => key === "profile" || key === "diagram_id") &&
+    Object.keys(layout ?? {}).every(key => key === "backend")
+  ) {
+    return session.renderSvgCompact(source, svg?.diagram_id, backend);
+  }
+  const optionsJson = encodeSlimOptions(tier, options, false);
   if (hostTextMeasurer) {
     if (!session.renderSvgWithTextMeasurer) throw new Error("Full RenderSession must support host text measurement.");
     return session.renderSvgWithTextMeasurer(source, optionsJson, hostTextMeasurer);
   }
   return session.renderSvg(source, optionsJson);
+}
+
+function missingDrawListError(name: string): Error {
+  return Object.assign(new Error(`Full RenderSession lacks ${name}().`), {
+    code: 7, code_name: "MERMAN_UNSUPPORTED_OPERATION", kind: "missing-capability", capability_id: "draw-list",
+  });
+}
+
+function renderDrawListJson(
+  session: SlimRenderSession,
+  tier: SlimTier,
+  source: string,
+  options: SlimDrawListOptions = {},
+): string {
+  const optionsJson = encodeSlimOptions(tier, options as AnySlimOptions, true);
+  if (options.hostTextMeasurer) {
+    if (!session.drawListJsonWithTextMeasurer) throw new Error("Full RenderSession must support host text measurement.");
+    return session.drawListJsonWithTextMeasurer(source, optionsJson, options.hostTextMeasurer);
+  }
+  if (!session.drawListJson) throw missingDrawListError("drawListJson");
+  return session.drawListJson(source, optionsJson);
+}
+
+function renderDrawListBinary(
+  session: SlimRenderSession,
+  tier: SlimTier,
+  source: string,
+  options: SlimDrawListOptions = {},
+): Uint8Array {
+  const optionsJson = encodeSlimOptions(tier, options as AnySlimOptions, true);
+  if (options.hostTextMeasurer) {
+    if (!session.drawListBinaryWithTextMeasurer) throw new Error("Full RenderSession must support host text measurement.");
+    return session.drawListBinaryWithTextMeasurer(source, optionsJson, options.hostTextMeasurer);
+  }
+  if (!session.drawListBinary) throw missingDrawListError("drawListBinary");
+  return session.drawListBinary(source, optionsJson);
 }
 
 export function createSlimEngine(config: SlimEngineConfig): SlimEngine {
@@ -253,36 +335,67 @@ export function createSlimEngine(config: SlimEngineConfig): SlimEngine {
     if (activeCalls === 0) releaseSessions();
   }
 
+  async function dispatch<T>(
+    source: string,
+    options: SlimRenderOptions | SlimDrawListOptions | undefined,
+    run: (session: SlimRenderSession, tier: SlimTier) => T,
+    canRunSlim?: (session: SlimRenderSession) => boolean,
+  ): Promise<{ value: T; tier: SlimTier; upgraded: boolean; reason: string }> {
+    assertOpen();
+    const { tier, reason } = classifyDiagramForSlim(source, options);
+    const runFull = async (event: SlimUpgradeEvent) => {
+      config.onUpgrade?.(event);
+      const { session, module } = await load("full");
+      const value = withSession(() => {
+        const packs = options?.iconPacks;
+        if (!packs?.length) return run(session, "full");
+        if (!module) throw new Error("Per-render icon packs require a full RenderSession constructor.");
+        const scoped = new module.RenderSession(JSON.stringify(packs));
+        try {
+          return run(scoped, "full");
+        } finally {
+          free(scoped);
+        }
+      });
+      return { value, tier: "full" as const, upgraded: true, reason: event.reason };
+    };
+    if (tier === "full") return runFull({ from: familyTier(header(source)), to: "full", reason });
+    if (!loaders[tier]) return runFull({ from: tier, to: "full", reason: "slim-loader-unavailable" });
+    const { session } = await load(tier);
+    if (canRunSlim && !canRunSlim(session)) {
+      return runFull({ from: tier, to: "full", reason: "draw-list-unsupported" });
+    }
+    try {
+      const value = withSession(() => run(session, tier));
+      return { value, tier, upgraded: false, reason };
+    } catch (error) {
+      if (!isUnsupported(error)) throw error;
+      return runFull({ from: tier, to: "full", reason: "runtime-fallback", error });
+    }
+  }
+
   return {
     async renderSvg(source, options) {
-      assertOpen();
-      const { tier, reason } = classifyDiagramForSlim(source, options);
-      const renderFull = async (event: SlimUpgradeEvent): Promise<SlimRenderResult> => {
-        config.onUpgrade?.(event);
-        const { session, module } = await load("full");
-        const svg = withSession(() => {
-          const packs = options?.iconPacks;
-          if (!packs?.length) return render(session, "full", source, options);
-          if (!module) throw new Error("Per-render icon packs require a full RenderSession constructor.");
-          const scoped = new module.RenderSession(JSON.stringify(packs));
-          try {
-            return render(scoped, "full", source, options);
-          } finally {
-            free(scoped);
-          }
-        });
-        return { svg, tier: "full", upgraded: true, reason: event.reason };
-      };
-      if (tier === "full") return renderFull({ from: familyTier(header(source)), to: "full", reason });
-      if (!loaders[tier]) return renderFull({ from: tier, to: "full", reason: "slim-loader-unavailable" });
-      try {
-        const { session } = await load(tier);
-        const svg = withSession(() => render(session, tier, source, options));
-        return { svg, tier, upgraded: false, reason };
-      } catch (error) {
-        if (!isUnsupported(error)) throw error;
-        return renderFull({ from: tier, to: "full", reason: "runtime-fallback", error });
-      }
+      const { value: svg, ...meta } = await dispatch(source, options, (session, tier) => render(session, tier, source, options));
+      return { svg, ...meta };
+    },
+    async drawListJson(source, options) {
+      const { value: json, ...meta } = await dispatch(
+        source,
+        options,
+        (session, tier) => renderDrawListJson(session, tier, source, options),
+        session => typeof session.drawListJson === "function",
+      );
+      return { json, ...meta };
+    },
+    async drawListBinary(source, options) {
+      const { value: bytes, ...meta } = await dispatch(
+        source,
+        options,
+        (session, tier) => renderDrawListBinary(session, tier, source, options),
+        session => typeof session.drawListBinary === "function",
+      );
+      return { bytes, ...meta };
     },
     async warmup(tier) {
       const slimTiers = (["slim-flowchart", "slim-sequence"] as const).filter(candidate => loaders[candidate]);

@@ -132,6 +132,19 @@ pub(crate) fn prepare_source(
     })
 }
 
+fn validate_prepared_options(options_json: Option<&str>) -> Result<&str, BindingError> {
+    let options = options_json.unwrap_or_default();
+    if options_json.is_some() {
+        let label = "operation request options_json";
+        let contract = node_wire_contract();
+        ensure_field(options, label, contract.fields.options_json_utf8_bytes)
+            .map_err(json::caller_options_error)?;
+        validate_bounded_json_text(options, label, contract.documents.binding_options)
+            .map_err(json::caller_options_error)?;
+    }
+    Ok(options)
+}
+
 pub(crate) fn render_prepared_svg(
     prepared: &BoundPreparedSource,
     options_json: Option<&str>,
@@ -139,16 +152,35 @@ pub(crate) fn render_prepared_svg(
 ) -> Result<String, BindingError> {
     let control = admitted_operation_control(timeout_ms);
     binding_boundary(|| {
-        let options = options_json.unwrap_or_default();
-        if options_json.is_some() {
-            let label = "operation request options_json";
-            let contract = node_wire_contract();
-            ensure_field(options, label, contract.fields.options_json_utf8_bytes)
-                .map_err(json::caller_options_error)?;
-            validate_bounded_json_text(options, label, contract.documents.binding_options)
-                .map_err(json::caller_options_error)?;
-        }
+        let options = validate_prepared_options(options_json)?;
         direct_svg_response(prepared.render_svg_text(options.as_bytes(), control)?)
+    })
+}
+
+pub(crate) fn render_prepared_draw_list_json(
+    prepared: &BoundPreparedSource,
+    options_json: Option<&str>,
+    timeout_ms: Option<u32>,
+) -> Result<String, BindingError> {
+    let control = admitted_operation_control(timeout_ms);
+    binding_boundary(|| {
+        let options = validate_prepared_options(options_json)?;
+        direct_draw_list_response(prepared.draw_list_json_text(options.as_bytes(), control)?)
+    })
+}
+
+#[cfg(feature = "draw-list")]
+pub(crate) fn render_prepared_draw_list_binary(
+    prepared: &BoundPreparedSource,
+    options_json: Option<&str>,
+    timeout_ms: Option<u32>,
+) -> Result<Vec<u8>, BindingError> {
+    let control = admitted_operation_control(timeout_ms);
+    binding_boundary(|| {
+        let options = validate_prepared_options(options_json)?;
+        let data = prepared.draw_list_binary(options.as_bytes(), control)?;
+        validate_response_data_bytes(data.len())?;
+        Ok(data)
     })
 }
 
@@ -576,7 +608,6 @@ fn direct_svg_response(data: String) -> Result<String, BindingError> {
     direct_operation_response(OperationKey::Svg, &EMPTY_ENVELOPE, data)
 }
 
-#[cfg(feature = "transport-napi")]
 fn direct_draw_list_response(data: String) -> Result<String, BindingError> {
     static EMPTY_ENVELOPE: LazyLock<(usize, Result<(), String>)> = LazyLock::new(|| {
         let envelope =

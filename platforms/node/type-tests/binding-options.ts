@@ -36,6 +36,17 @@ engine.drawListJson(source, { options: drawListRequest.options });
 engine.drawListJsonSync(source, { optionsJson: '{"draw_list":{"expand_markers":true}}' });
 const bytes: MermanBuffer = engine.drawListBinarySync(source, { options: drawListRequest.options });
 const pending: Promise<MermanBuffer> = engine.drawListBinary(source, { timeoutMs: 20 });
+const prepared = engine.prepare(source);
+const preparedDrawListJson: string = prepared.drawListJsonSync({ options: { draw_list: { expand_markers: true } } });
+const preparedDrawListBytes: MermanBuffer = prepared.drawListBinarySync({ timeoutMs: 20, options: { draw_list: { expand_markers: false } } });
+void [preparedDrawListJson, preparedDrawListBytes];
+// @ts-expect-error Prepared DrawList requests do not accept diagramId.
+prepared.drawListJsonSync({ diagramId: "x" });
+// @ts-expect-error Prepared DrawList requests do not accept parse-time compatibility.
+prepared.drawListBinarySync({ options: { compatibility: "mermaid-12" } });
+// @ts-expect-error Prepared DrawList requests are synchronous and do not accept AbortSignal.
+prepared.drawListBinarySync({ signal: new AbortController().signal });
+prepared.dispose();
 const view = openDrawList(bytes);
 for (const group of view.readDrawing().groups) {
   for (const item of group.items) {

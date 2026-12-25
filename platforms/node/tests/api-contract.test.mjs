@@ -1673,6 +1673,106 @@ test("Node uses the Web DrawList view and its default materialization limit", as
   assert.throws(() => publicApi.openDrawList(Buffer.from("MDLB")), RangeError);
 });
 
+test("prepared sources expose DrawList JSON and binary on N-API and WASM transports", async () => {
+  const source = "flowchart LR\nA --> B";
+  const options = { draw_list: { expand_markers: true } };
+  const rawBytes = new Uint8Array(16).subarray(2, 12);
+  for (const forwardsAbortSignal of [true, false]) {
+    const calls = [];
+    const { transport } = transportFactory({
+      prepareSource(received) {
+        assert.equal(received, source);
+        return {
+          renderSvgSync: () => "<svg />",
+          drawListJsonSync(optionsJson, timeoutMs) {
+            calls.push(["json", optionsJson, timeoutMs]);
+            if (timeoutMs === 0) {
+              const failure = cancellationFailure("deadline_exceeded", "admission");
+              if (forwardsAbortSignal) return { errorJson: failure };
+              throw failure;
+            }
+            return '{"schemaVersion":1,"markers":[]}';
+          },
+          drawListBinarySync(optionsJson, timeoutMs) {
+            calls.push(["bin", optionsJson, timeoutMs]);
+            if (timeoutMs === 0) {
+              const failure = cancellationFailure("deadline_exceeded", "admission");
+              throw forwardsAbortSignal ? new Error(failure) : failure;
+            }
+            return rawBytes;
+          },
+          dispose() {},
+          free() {},
+        };
+      },
+    });
+    const wrapped = wrapCandidateEngine(transport, "prepared draw-list candidate", { forwardsAbortSignal });
+    const engine = await createNodeEngine({}, { loadTransport: async () => wrapped });
+    const prepared = engine.prepare(source);
+    try {
+      assert.equal(prepared.drawListJsonSync({ options, timeoutMs: 25 }), '{"schemaVersion":1,"markers":[]}');
+      const bin = prepared.drawListBinarySync({ options, timeoutMs: 30 });
+      assert.ok(Buffer.isBuffer(bin));
+      assert.equal(bin.buffer, rawBytes.buffer);
+      assert.equal(bin.byteOffset, rawBytes.byteOffset);
+      assert.equal(bin.byteLength, rawBytes.byteLength);
+      assert.deepEqual(calls, [
+        ["json", JSON.stringify(options), 25],
+        ["bin", JSON.stringify(options), 30],
+      ]);
+      assert.throws(() => prepared.drawListJsonSync({ timeoutMs: 0 }), MermanOperationError);
+      assert.throws(() => prepared.drawListBinarySync({ timeoutMs: 0 }), MermanOperationError);
+      assert.throws(() => prepared.drawListJsonSync({ diagramId: "x" }), TypeError);
+      assert.throws(() => prepared.drawListBinarySync({ diagramId: "x" }), TypeError);
+      assert.throws(() => prepared.drawListBinarySync({ options, optionsJson: "{}" }), TypeError);
+      assert.throws(() => prepared.drawListBinarySync({ timeoutMs: -1 }), RangeError);
+      prepared.dispose();
+      assert.throws(() => prepared.drawListJsonSync(), MermanDisposedError);
+      assert.throws(() => prepared.drawListBinarySync(), MermanDisposedError);
+    } finally {
+      await engine.dispose();
+    }
+  }
+});
+
+test("prepared DrawList reports missing-capability on older API 3 handles and rejects oversized binary output", async () => {
+  for (const forwardsAbortSignal of [true, false]) {
+    const { transport } = transportFactory({
+      prepareSource: () => ({ renderSvgSync: () => "<svg />", dispose() {}, free() {} }),
+    });
+    const wrapped = wrapCandidateEngine(transport, "older prepared candidate", { forwardsAbortSignal });
+    const engine = await createNodeEngine({}, { loadTransport: async () => wrapped });
+    const prepared = engine.prepare("flowchart LR\nA --> B");
+    const unsupported = (error) => error instanceof MermanOperationError &&
+      error.code === "MERMAN_UNSUPPORTED_OPERATION" && error.capabilityId === "draw-list";
+    try {
+      assert.equal(prepared.renderSvgSync(), "<svg />");
+      assert.throws(() => prepared.drawListJsonSync(), unsupported);
+      assert.throws(() => prepared.drawListBinarySync(), unsupported);
+    } finally {
+      prepared.dispose();
+      await engine.dispose();
+    }
+  }
+  const { transport } = transportFactory({
+    prepareSource: () => ({
+      renderSvgSync: () => "<svg />",
+      drawListBinarySync: () => Buffer.alloc(NODE_TRANSPORT_FIELD_LIMITS.data_utf8_bytes + 1),
+      dispose() {},
+      free() {},
+    }),
+  });
+  const wrapped = wrapCandidateEngine(transport, "oversized prepared candidate", { forwardsAbortSignal: true });
+  const engine = await createNodeEngine({}, { loadTransport: async () => wrapped });
+  const prepared = engine.prepare("flowchart LR\nA --> B");
+  try {
+    assert.throws(() => prepared.drawListBinarySync(), MermanInvalidTransportError);
+  } finally {
+    prepared.dispose();
+    await engine.dispose();
+  }
+});
+
 test("themeCatalog returns schema 2 from the shared metadata route", async () => {
   const catalog = {
     schema_version: 2,

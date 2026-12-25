@@ -312,6 +312,29 @@ impl BoundPreparedSource {
         )
     }
 
+    pub fn draw_list_json_text(
+        &self,
+        options: &[u8],
+        control: OperationControl,
+    ) -> Result<String, BindingError> {
+        let bytes = self
+            .prepared
+            .draw_list_json(options, control, &self.services)?;
+        String::from_utf8(bytes).map_err(|error| {
+            BindingError::internal(format!("DrawList JSON output was not valid UTF-8: {error}"))
+        })
+    }
+
+    #[cfg(feature = "draw-list")]
+    pub fn draw_list_binary(
+        &self,
+        options: &[u8],
+        control: OperationControl,
+    ) -> Result<Vec<u8>, BindingError> {
+        self.prepared
+            .draw_list_binary(options, control, &self.services)
+    }
+
     fn render(
         &self,
         changes: Option<crate::svg_options::SvgOverrides>,
