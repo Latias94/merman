@@ -10,7 +10,9 @@
     "onCommand:merman.showPreviewSource",
     "onCommand:merman.export",
     "onCommand:merman.exportSvg",
+    "onCommand:merman.exportOutlinedSvg",
     "onCommand:merman.exportPng",
+    "onCommand:merman.exportPdf",
     "onCommand:merman.copySvg",
     "onCommand:merman.copyPng",
     "onCommand:merman.showRuleCatalog",
@@ -86,9 +88,21 @@
       },
       {
         "category": "Merman",
+        "command": "merman.exportOutlinedSvg",
+        "icon": "$(export)",
+        "title": "Merman: Export Outlined SVG"
+      },
+      {
+        "category": "Merman",
         "command": "merman.exportPng",
         "icon": "$(file-media)",
         "title": "Merman: Export PNG"
+      },
+      {
+        "category": "Merman",
+        "command": "merman.exportPdf",
+        "icon": "$(file-pdf)",
+        "title": "Merman: Export PDF"
       },
       {
         "category": "Merman",
@@ -184,6 +198,13 @@
       },
       {
         "properties": {
+          "merman.analysis.compatibility": {
+            "markdownDescription": "Optional Mermaid compatibility policy forwarded to `merman-lsp` (`mermaid-13` or `mermaid-12`). Leave unset to use the connected server's default.",
+            "order": 35,
+            "pattern": "^(?:mermaid-?12|mermaid-?13|v12|v13)$",
+            "scope": "window",
+            "type": "string"
+          },
           "merman.analysis.fixed_local_offset_minutes": {
             "markdownDescription": "Optional deterministic local UTC offset in minutes forwarded to `merman-lsp` analysis options. Leave unset or set `null` to use the connected server's default.",
             "maximum": 1439,
@@ -472,6 +493,82 @@
             "scope": "window",
             "type": "string"
           },
+          "merman.render.compatibility": {
+            "default": "mermaid-13",
+            "enum": [
+              "mermaid-13",
+              "mermaid-12"
+            ],
+            "enumDescriptions": [
+              "Use Mermaid 13 parsing and rendering defaults.",
+              "Use Mermaid 12 compatibility mode (Parity SVG and legacy frontmatter YAML behavior)."
+            ],
+            "markdownDescription": "Mermaid compatibility policy passed to `merman-cli` for preview and export. Older CLIs ignore this setting automatically.",
+            "order": 51,
+            "scope": "window",
+            "type": "string"
+          },
+          "merman.render.layout": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "shoal",
+              "dagre",
+              "elk",
+              "cose-bilkent",
+              "grid",
+              "layered",
+              "tidy-tree"
+            ],
+            "enumDescriptions": [
+              "Use the diagram or family default layout engine.",
+              "Use Merman's Shoal hierarchical layout engine.",
+              "Use Dagre layout.",
+              "Use ELK layout.",
+              "Use Cytoscape CoSE-Bilkent layout.",
+              "Use Grid layout.",
+              "Use Layered layout.",
+              "Use Tidy-Tree layout (Mindmap)."
+            ],
+            "markdownDescription": "Site layout engine override passed to `merman-cli` for preview and graphical exports. Leave `auto` to use each diagram's default layout. Older CLIs ignore this setting automatically.",
+            "order": 52,
+            "scope": "window",
+            "type": "string"
+          },
+          "merman.render.preferShoal": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "on",
+              "off"
+            ],
+            "enumDescriptions": [
+              "Follow the CLI's default Shoal preference for the selected compatibility policy.",
+              "Pass `--prefer-shoal` so supported families prefer Shoal when no explicit layout is set.",
+              "Pass `--no-prefer-shoal` to keep family defaults unless a layout is explicitly chosen."
+            ],
+            "markdownDescription": "Control whether supported diagram families prefer the Shoal layout engine when `#merman.render.layout#` is `auto`. Older CLIs ignore this setting automatically.",
+            "order": 53,
+            "scope": "window",
+            "type": "string"
+          },
+          "merman.render.svgProfile": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "compact",
+              "parity"
+            ],
+            "enumDescriptions": [
+              "Try native Compact SVG for eligible diagrams and fall back to Mermaid Parity SVG.",
+              "Require native Compact SVG output.",
+              "Require Mermaid 12 Parity SVG output."
+            ],
+            "markdownDescription": "SVG output producer passed via `--svg-profile` to `merman-cli`. Older CLIs ignore this setting automatically.",
+            "order": 50,
+            "scope": "window",
+            "type": "string"
+          },
           "merman.sourceActions.enabled": {
             "default": true,
             "markdownDescription": "Show Merman source-scoped CodeLens actions above `.mmd` files and Markdown/MDX Mermaid fences. Disable this when another preview/export extension owns those editor actions.",
@@ -561,7 +658,15 @@
           "when": "resourceLangId == mermaid || resourceLangId == markdown || resourceLangId == mdx"
         },
         {
+          "command": "merman.exportOutlinedSvg",
+          "when": "resourceLangId == mermaid || resourceLangId == markdown || resourceLangId == mdx"
+        },
+        {
           "command": "merman.exportPng",
+          "when": "resourceLangId == mermaid || resourceLangId == markdown || resourceLangId == mdx"
+        },
+        {
+          "command": "merman.exportPdf",
           "when": "resourceLangId == mermaid || resourceLangId == markdown || resourceLangId == mdx"
         },
         {

@@ -33,6 +33,11 @@ class FakeExportHost {
     themeAppearance?: string;
     background?: string;
     inputKind?: string;
+    svgOutlines?: boolean;
+    svgProfile?: string;
+    compatibility?: string;
+    layout?: string;
+    preferShoal?: string;
   }> = [];
   readonly writtenFiles: Array<{ path: string; data: string; encoding?: string }> = [];
   readonly saveDialogs: vscode.SaveDialogOptions[] = [];
@@ -271,9 +276,31 @@ describe("export commands", () => {
 
     assert.equal(host.commands.has("merman.export"), true);
     assert.equal(host.commands.has("merman.exportSvg"), true);
+    assert.equal(host.commands.has("merman.exportOutlinedSvg"), true);
     assert.equal(host.commands.has("merman.exportPng"), true);
+    assert.equal(host.commands.has("merman.exportPdf"), true);
     assert.equal(host.commands.has("merman.copySvg"), true);
     assert.equal(host.commands.has("merman.copyPng"), true);
+  });
+
+  it("exports PDF via sanitized SVG input and outlined SVG with --svg-outlines", async () => {
+    const host = new FakeExportHost();
+    const { registerExport } = loadExportModule(host);
+    registerExport({ subscriptions: host.subscriptions } as unknown as vscode.ExtensionContext);
+
+    host.saveDialogResult = uri("file:///workspace/out.pdf", "C:\\workspace\\out.pdf");
+    await host.commands.get("merman.exportPdf")?.();
+    assert.equal(host.renderCalls.length, 2);
+    assert.equal(host.renderCalls[0]?.format, "svg");
+    assert.equal(host.renderCalls[1]?.format, "pdf");
+    assert.equal(host.renderCalls[1]?.inputKind, "svg");
+
+    host.renderCalls.length = 0;
+    host.saveDialogResult = uri("file:///workspace/out-outlined.svg", "C:\\workspace\\out-outlined.svg");
+    await host.commands.get("merman.exportOutlinedSvg")?.();
+    assert.equal(host.renderCalls.length, 1);
+    assert.equal(host.renderCalls[0]?.format, "svg");
+    assert.equal(host.renderCalls[0]?.svgOutlines, true);
   });
 
   it("exports active Mermaid SVG through the save dialog", async () => {
@@ -635,6 +662,11 @@ function loadExportModule(host: FakeExportHost): typeof import("../export.js") {
           themeAppearance?: string;
           background?: string;
           inputKind?: string;
+          svgOutlines?: boolean;
+          svgProfile?: string;
+          compatibility?: string;
+          layout?: string;
+          preferShoal?: string;
         }) => {
           host.renderCalls.push({
             source: renderRequest.source,
@@ -645,6 +677,11 @@ function loadExportModule(host: FakeExportHost): typeof import("../export.js") {
             ...(renderRequest.themeAppearance ? { themeAppearance: renderRequest.themeAppearance } : {}),
             ...(renderRequest.background ? { background: renderRequest.background } : {}),
             ...(renderRequest.inputKind ? { inputKind: renderRequest.inputKind } : {}),
+            ...(renderRequest.svgOutlines ? { svgOutlines: renderRequest.svgOutlines } : {}),
+            ...(renderRequest.svgProfile ? { svgProfile: renderRequest.svgProfile } : {}),
+            ...(renderRequest.compatibility ? { compatibility: renderRequest.compatibility } : {}),
+            ...(renderRequest.layout ? { layout: renderRequest.layout } : {}),
+            ...(renderRequest.preferShoal ? { preferShoal: renderRequest.preferShoal } : {}),
           });
           return {
             stdout: Buffer.from(host.renderStdout),

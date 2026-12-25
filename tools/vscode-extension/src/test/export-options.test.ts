@@ -25,6 +25,7 @@ describe("export options", () => {
   it("routes supported export formats to save dialog filters", () => {
     assert.deepEqual(exportFilters("svg"), { "SVG image": ["svg"] });
     assert.deepEqual(exportFilters("png"), { "PNG image": ["png"] });
+    assert.deepEqual(exportFilters("pdf"), { "PDF document": ["pdf"] });
   });
 
   it("displays only the saved file basename across URI shapes", () => {
@@ -45,11 +46,25 @@ describe("export options", () => {
 
   it("exposes export presets for quick-pick flows", () => {
     assert.deepEqual(
-      EXPORT_PRESETS.map((preset) => `${preset.label}:${preset.format}:${preset.openAfterExport}`),
-      ["SVG:svg:false", "PNG:png:false", "SVG and Open:svg:true", "PNG and Open:png:true"],
+      EXPORT_PRESETS.map((preset) =>
+        `${preset.label}:${preset.format}:${preset.openAfterExport}:${Boolean(preset.svgOutlines)}`
+      ),
+      [
+        "SVG:svg:false:false",
+        "Outlined SVG:svg:false:true",
+        "PNG:png:false:false",
+        "PDF:pdf:false:false",
+        "SVG and Open:svg:true:false",
+        "Outlined SVG and Open:svg:true:true",
+        "PNG and Open:png:true:false",
+        "PDF and Open:pdf:true:false",
+      ],
     );
     assert.equal(exportPresetForFormat("svg").label, "SVG");
+    assert.equal(exportPresetForFormat("svg", { svgOutlines: true }).label, "Outlined SVG");
+    assert.equal(exportPresetForFormat("svg", { svgOutlines: true }).svgOutlines, true);
     assert.equal(exportPresetForFormat("png").label, "PNG");
+    assert.equal(exportPresetForFormat("pdf").label, "PDF");
   });
 
   it("selects platform clipboard commands for PNG copy", () => {

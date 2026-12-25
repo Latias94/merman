@@ -2,13 +2,14 @@ import * as path from "node:path";
 
 import type { RenderFormat } from "./renderer.js";
 
-export type ExportFormat = Extract<RenderFormat, "svg" | "png">;
+export type ExportFormat = Extract<RenderFormat, "svg" | "png" | "pdf">;
 
 export interface ExportPreset {
   label: string;
   description: string;
   format: ExportFormat;
   openAfterExport: boolean;
+  svgOutlines?: boolean;
 }
 
 export const EXPORT_PRESETS: readonly ExportPreset[] = [
@@ -19,9 +20,22 @@ export const EXPORT_PRESETS: readonly ExportPreset[] = [
     openAfterExport: false,
   },
   {
+    label: "Outlined SVG",
+    description: "Font-independent vector image (--svg-outlines)",
+    format: "svg",
+    openAfterExport: false,
+    svgOutlines: true,
+  },
+  {
     label: "PNG",
     description: "Bitmap image",
     format: "png",
+    openAfterExport: false,
+  },
+  {
+    label: "PDF",
+    description: "Vector document",
+    format: "pdf",
     openAfterExport: false,
   },
   {
@@ -31,9 +45,22 @@ export const EXPORT_PRESETS: readonly ExportPreset[] = [
     openAfterExport: true,
   },
   {
+    label: "Outlined SVG and Open",
+    description: "Export outlined SVG, then open the file",
+    format: "svg",
+    openAfterExport: true,
+    svgOutlines: true,
+  },
+  {
     label: "PNG and Open",
     description: "Export, then open the file",
     format: "png",
+    openAfterExport: true,
+  },
+  {
+    label: "PDF and Open",
+    description: "Export, then open the file",
+    format: "pdf",
     openAfterExport: true,
   },
 ];
@@ -50,18 +77,30 @@ export function exportFilters(format: ExportFormat): Record<string, string[]> {
   switch (format) {
     case "png":
       return { "PNG image": ["png"] };
+    case "pdf":
+      return { "PDF document": ["pdf"] };
     case "svg":
     default:
       return { "SVG image": ["svg"] };
   }
 }
 
-export function exportPresetForFormat(format: ExportFormat): ExportPreset {
-  return EXPORT_PRESETS.find((preset) => preset.format === format && !preset.openAfterExport) ?? {
-    label: format.toUpperCase(),
+export function exportPresetForFormat(
+  format: ExportFormat,
+  options: { svgOutlines?: boolean } = {},
+): ExportPreset {
+  const wantOutlines = format === "svg" && options.svgOutlines === true;
+  return EXPORT_PRESETS.find(
+    (preset) =>
+      preset.format === format &&
+      !preset.openAfterExport &&
+      Boolean(preset.svgOutlines) === wantOutlines,
+  ) ?? {
+    label: wantOutlines ? "Outlined SVG" : format.toUpperCase(),
     description: "Export diagram",
     format,
     openAfterExport: false,
+    ...(wantOutlines ? { svgOutlines: true } : {}),
   };
 }
 

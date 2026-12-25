@@ -27,7 +27,9 @@ import {
 } from "./source-actions.js";
 
 const EXPORT_SVG_COMMAND = "merman.exportSvg";
+const EXPORT_OUTLINED_SVG_COMMAND = "merman.exportOutlinedSvg";
 const EXPORT_PNG_COMMAND = "merman.exportPng";
+const EXPORT_PDF_COMMAND = "merman.exportPdf";
 const EXPORT_COMMAND = "merman.export";
 const COPY_SVG_COMMAND = "merman.copySvg";
 const COPY_PNG_COMMAND = "merman.copyPng";
@@ -43,9 +45,26 @@ export function registerExport(context: vscode.ExtensionContext): void {
       },
     ),
     vscode.commands.registerCommand(
+      EXPORT_OUTLINED_SVG_COMMAND,
+      async (target?: MermaidSourceCommandArgument) => {
+        await exportDiagram(
+          context,
+          outputChannel,
+          exportPresetForFormat("svg", { svgOutlines: true }),
+          target,
+        );
+      },
+    ),
+    vscode.commands.registerCommand(
       EXPORT_PNG_COMMAND,
       async (target?: MermaidSourceCommandArgument) => {
         await exportDiagram(context, outputChannel, exportPresetForFormat("png"), target);
+      },
+    ),
+    vscode.commands.registerCommand(
+      EXPORT_PDF_COMMAND,
+      async (target?: MermaidSourceCommandArgument) => {
+        await exportDiagram(context, outputChannel, exportPresetForFormat("pdf"), target);
       },
     ),
     vscode.commands.registerCommand(EXPORT_COMMAND, async (target?: MermaidSourceCommandArgument) => {
@@ -99,9 +118,12 @@ async function exportDiagram(
     exportBaseName: source.input.exportBaseName,
     source: source.input.source,
     format: preset.format,
+    svgOutlines: preset.svgOutlines,
     openAfterExport: preset.openAfterExport,
-    signalLabel: `export-${preset.format}`,
-    progressTitle: `Exporting Mermaid ${preset.format.toUpperCase()}`,
+    signalLabel: preset.svgOutlines ? "export-outlined-svg" : `export-${preset.format}`,
+    progressTitle: preset.svgOutlines
+      ? "Exporting Mermaid Outlined SVG"
+      : `Exporting Mermaid ${preset.format.toUpperCase()}`,
     failureMessagePrefix: "Merman export failed",
   });
 }

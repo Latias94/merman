@@ -82,6 +82,7 @@ export class PreviewSession {
   constructor(
     defaults: Partial<PreviewSessionDefaults> = {},
     private readonly fitWidthForDocument?: (documentUri: string) => number | undefined,
+    private readonly renderSettingsKeyForDocument?: (documentUri: string) => string | undefined,
   ) {
     this.defaults = {
       ...DEFAULT_PREVIEW_SESSION_DEFAULTS,
@@ -264,6 +265,7 @@ export class PreviewSession {
       background: this.background,
       locked: this.locked,
       fitWidth: this.fitWidthForDocument?.(documentUri),
+      renderSettingsKey: this.renderSettingsKeyForDocument?.(documentUri),
       ...this.themeSnapshotSettings(),
     });
   }
@@ -516,6 +518,7 @@ export class PreviewSession {
       locked: this.locked,
       ...(lockedSourceMissing ? { lockedSourceMissing: true } : {}),
       fitWidth: this.fitWidthForDocument?.(this.currentSnapshot.documentUri),
+      renderSettingsKey: this.renderSettingsKeyForDocument?.(this.currentSnapshot.documentUri),
       ...this.themeSnapshotSettings(),
     });
   }

@@ -114,4 +114,56 @@ describe("renderer arguments", () => {
     const args = renderMermanArgs({ format: "png", inputKind: "svg", outputPath: "diagram.png" });
     assert.deepEqual(args.slice(-2), ["--input-kind", "svg"]);
   });
+
+  it("passes v0.13 graphical render controls and outlined SVG flags cleanly", () => {
+    assert.deepEqual(
+      renderMermanArgs({
+        format: "svg",
+        svgProfile: "compact",
+        layout: "shoal",
+        svgOutlines: true,
+      }),
+      [
+        "render", "-", "--output", "-", "--format", "svg", "--quiet",
+        "--svg-profile", "compact", "--layout", "shoal", "--svg-outlines",
+      ],
+    );
+    assert.deepEqual(
+      renderMermanArgs({
+        format: "svg",
+        compatibility: "mermaid-12",
+        svgProfile: "compact",
+        preferShoal: "off",
+      }),
+      [
+        "render", "-", "--output", "-", "--format", "svg", "--quiet",
+        "--compat", "mermaid-12", "--no-prefer-shoal",
+      ],
+    );
+    assert.deepEqual(
+      renderMermanArgs({
+        format: "pdf",
+        inputKind: "svg",
+        outputPath: "diagram.pdf",
+        compatibility: "mermaid-12",
+        layout: "shoal",
+        svgOutlines: true,
+      }),
+      [
+        "render", "-", "--output", "diagram.pdf", "--format", "pdf", "--quiet",
+        "--input-kind", "svg",
+      ],
+    );
+    assert.deepEqual(
+      renderMermanArgs({
+        format: "ascii",
+        compatibility: "mermaid-12",
+        svgProfile: "compact",
+        layout: "shoal",
+        preferShoal: "on",
+        svgOutlines: true,
+      }),
+      ["render", "-", "--output", "-", "--format", "ascii", "--quiet"],
+    );
+  });
 });

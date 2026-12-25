@@ -267,6 +267,108 @@ describe("Fit-width SVG preview", () => {
   });
 });
 
+describe("v0.13 CLI capability gating", () => {
+  const context = { extensionUri: { fsPath: "/extension" } } as vscode.ExtensionContext;
+  const outputChannel = { info: () => {} } as unknown as vscode.LogOutputChannel;
+  const v013Capabilities = {
+    cli_contract_version: 9,
+    outlined_svg: true,
+    native_compact: true,
+    capabilities: [{ id: "layout-shoal" }],
+    outputs: [{ id: "svg" }, { id: "png" }, { id: "pdf" }],
+  };
+
+  it("forwards v0.13 render controls, outlined SVG, and PDF when supported by the CLI", async () => {
+    const invocations: string[][] = [];
+    const renderer = loadRenderer(async ({ invocation }) => {
+      invocations.push(invocation.args);
+      return {
+        stdout: Buffer.from(invocation.args[0] === "capabilities"
+          ? JSON.stringify(v013Capabilities)
+          : "<svg/>"),
+        stderr: "",
+        invocation,
+      };
+    });
+
+    await renderer.renderMermanSource({
+      context,
+      outputChannel,
+      source: "flowchart LR\nA-->B",
+      format: "svg",
+      svgProfile: "compact",
+      compatibility: "mermaid-13",
+      preferShoal: "on",
+      svgOutlines: true,
+    });
+    await renderer.renderMermanSource({
+      context,
+      outputChannel,
+      source: "<svg/>",
+      inputKind: "svg",
+      format: "pdf",
+      outputPath: "diagram.pdf",
+    });
+
+    assert.equal(invocations.filter((args) => args[0] === "capabilities").length, 1);
+    assert.ok(invocations[1]?.includes("--svg-profile"));
+    assert.ok(invocations[1]?.includes("--prefer-shoal"));
+    assert.ok(invocations[1]?.includes("--svg-outlines"));
+    assert.ok(invocations[2]?.includes("--format") && invocations[2]?.includes("pdf"));
+  });
+
+  it("degrades v0.13 render flags gracefully and rejects PDF or outlined SVG on older CLIs", async () => {
+    const invocations: string[][] = [];
+    const renderer = loadRenderer(async ({ invocation }) => {
+      invocations.push(invocation.args);
+      return {
+        stdout: Buffer.from(invocation.args[0] === "capabilities"
+          ? JSON.stringify({ cli_contract_version: 8, outputs: [{ id: "svg" }, { id: "png" }] })
+          : "<svg/>"),
+        stderr: "",
+        invocation,
+      };
+    });
+
+    await renderer.renderMermanSource({
+      context,
+      outputChannel,
+      source: "flowchart LR\nA-->B",
+      format: "svg",
+      svgProfile: "compact",
+      compatibility: "mermaid-12",
+      layout: "shoal",
+      preferShoal: "on",
+    });
+    const renderArgs = invocations[1] ?? [];
+    for (const flag of ["--svg-profile", "--compat", "--layout", "--prefer-shoal", "--no-prefer-shoal"]) {
+      assert.equal(renderArgs.includes(flag), false, flag);
+    }
+
+    await assert.rejects(
+      renderer.renderMermanSource({
+        context,
+        outputChannel,
+        source: "<svg/>",
+        inputKind: "svg",
+        format: "pdf",
+        outputPath: "diagram.pdf",
+      }),
+      /PDF export requires a merman-cli build with PDF output support/,
+    );
+    await assert.rejects(
+      renderer.renderMermanSource({
+        context,
+        outputChannel,
+        source: "flowchart LR\nA-->B",
+        format: "svg",
+        svgOutlines: true,
+      }),
+      /Outlined SVG export requires a merman-cli build with outlined-svg support/,
+    );
+  });
+});
+
 function loadRenderer(
   run: (request: RenderProcessRequest) => Promise<unknown>,
   command = process.execPath,

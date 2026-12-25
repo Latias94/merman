@@ -17,12 +17,14 @@ describe("analysis settings normalization", () => {
   it("bootstraps only generated snapshot-affecting settings before documents open", () => {
     assert.deepEqual(bootstrapAnalysisSettings(rawSettings({
       fixed_today: "2026-08-12",
+      compatibility: "mermaid-12",
       "resources.limits.max_source_bytes": 8 * 1024 * 1024,
       "resources.limits.max_document_diagrams": 512,
       "lint.profile": "recommended",
       "lint.enable_rules": ["merman.parse.no_diagram"],
     })), {
       fixed_today: "2026-08-12",
+      compatibility: "mermaid-12",
       resources: {
         limits: {
           max_source_bytes: 8 * 1024 * 1024,
@@ -30,6 +32,9 @@ describe("analysis settings normalization", () => {
         },
       },
     });
+    assert.deepEqual(bootstrapAnalysisSettings(rawSettings({
+      compatibility: "mermaid-11",
+    })), {});
   });
 
   it("rejects invalid bootstrap dates and numeric ranges before initialize", () => {
