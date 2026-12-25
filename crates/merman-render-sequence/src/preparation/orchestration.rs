@@ -71,6 +71,7 @@ pub(super) struct SequenceLayoutGraph {
     pub(super) nodes: Vec<LayoutNode>,
     pub(super) edges: Vec<LayoutEdge>,
     pub(super) block_layouts_by_id: rustc_hash::FxHashMap<String, SequenceBlockLayout>,
+    pub(super) block_widths_by_id: rustc_hash::FxHashMap<String, f64>,
     pub(super) activations: Vec<SequenceActivationLayout>,
     pub(super) activation_geometry: SequencePreparedActivationGeometry,
     pub(super) bottom_box_top_y: f64,
@@ -950,7 +951,10 @@ pub(super) fn build_sequence_layout_graph(
         },
     )?;
 
-    let SequenceBlockPlan { directive_steps } = plan_sequence_blocks(BlockStepPlanContext {
+    let SequenceBlockPlan {
+        directive_steps,
+        widths_by_id: block_widths_by_id,
+    } = plan_sequence_blocks(BlockStepPlanContext {
         model: ctx.model,
         actor_index: ctx.actor_index,
         actor_centers_x: ctx.actor_centers_x,
@@ -1064,6 +1068,7 @@ pub(super) fn build_sequence_layout_graph(
         nodes,
         edges,
         block_layouts_by_id: state.block_layouts_by_id,
+        block_widths_by_id,
         activations,
         activation_geometry,
         bottom_box_top_y,

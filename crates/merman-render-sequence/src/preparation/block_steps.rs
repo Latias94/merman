@@ -21,6 +21,7 @@ use merman_render_core::{
     Result,
     text::{TextMeasurer, TextStyle},
 };
+use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 
 const SEQUENCE_BLOCK_CONTROL_LABELS: [&str; 6] = ["loop", "alt", "opt", "par", "critical", "break"];
@@ -158,6 +159,7 @@ pub(super) struct BlockStepPlanContext<'a> {
 
 pub(super) struct SequenceBlockPlan {
     pub(super) directive_steps: HashMap<String, f64>,
+    pub(super) widths_by_id: FxHashMap<String, f64>,
 }
 
 pub(super) fn plan_sequence_blocks(ctx: BlockStepPlanContext<'_>) -> Result<SequenceBlockPlan> {
@@ -185,18 +187,22 @@ pub(super) fn plan_sequence_blocks(ctx: BlockStepPlanContext<'_>) -> Result<Sequ
     }
     ctx.checkpoints.checkpoint()?;
 
-    Ok(SequenceBlockPlan { directive_steps })
+    Ok(SequenceBlockPlan {
+        directive_steps,
+        widths_by_id,
+    })
 }
 
 pub(super) fn calculate_sequence_block_widths(
     ctx: BlockStepPlanContext<'_>,
-) -> Result<HashMap<String, f64>> {
+) -> Result<FxHashMap<String, f64>> {
     let bounds_by_id = calculate_sequence_block_bounds(
         &ctx.model.messages,
         ctx.frame_width_context(),
         ctx.checkpoints,
     )?;
-    let mut widths_by_id = HashMap::with_capacity(bounds_by_id.len());
+    let mut widths_by_id = FxHashMap::default();
+    widths_by_id.reserve(bounds_by_id.len());
     for (index, (id, bounds)) in bounds_by_id.into_iter().enumerate() {
         ctx.checkpoints.checkpoint_loop(index)?;
         widths_by_id.insert(id, bounds.width);

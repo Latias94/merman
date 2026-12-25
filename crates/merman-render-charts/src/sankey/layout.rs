@@ -346,6 +346,26 @@ pub fn layout_sankey_diagram_typed(
         ky = 0.0;
     }
 
+    fn source_links_sorted(node_y0: &[f64], links: &[Link], link_indices: &[usize]) -> bool {
+        link_indices.windows(2).all(|pair| {
+            let ta = node_y0[links[pair[0]].target];
+            let tb = node_y0[links[pair[1]].target];
+            f64_cmp(ta, tb)
+                .then_with(|| links[pair[0]].index.cmp(&links[pair[1]].index))
+                .is_le()
+        })
+    }
+
+    fn target_links_sorted(node_y0: &[f64], links: &[Link], link_indices: &[usize]) -> bool {
+        link_indices.windows(2).all(|pair| {
+            let sa = node_y0[links[pair[0]].source];
+            let sb = node_y0[links[pair[1]].source];
+            f64_cmp(sa, sb)
+                .then_with(|| links[pair[0]].index.cmp(&links[pair[1]].index))
+                .is_le()
+        })
+    }
+
     fn sort_source_links_by_target_y0(node_y0: &[f64], links: &[Link], link_indices: &mut [usize]) {
         link_indices.sort_by(|&a, &b| {
             let ta = node_y0[links[a].target];
@@ -396,94 +416,173 @@ pub fn layout_sankey_diagram_typed(
         }
     }
 
-    fn target_top(
-        nodes: &[Node],
-        node_y0: &[f64],
-        links: &[Link],
-        py: f64,
-        source: usize,
-        target: usize,
-    ) -> f64 {
-        let source_link_count = nodes[source].source_links.len() as f64;
-        let mut y = node_y0[source] - (source_link_count - 1.0) * py / 2.0;
-        for &li in &nodes[source].source_links {
-            let node = links[li].target;
-            if node == target {
-                break;
-            }
-            y += links[li].width + py;
-        }
-        for &li in &nodes[target].target_links {
-            let node = links[li].source;
-            if node == source {
-                break;
-            }
-            y -= links[li].width;
-        }
-        y
+    // Loop-2 exact sequential subtraction cap: for ordinary node degrees (<= 32), subtracting from
+    // a contiguous L1-resident width buffer preserves exact IEEE-754 left-to-right rounding parity
+    // with d3-sankey (avoiding 1-ULP tie flips across 32 relaxation passes) in bounded O(1) work
+    // per edge; above this threshold, O(1) prefix-sum subtraction guarantees strict O(E) scaling
+    // on high-degree and parallel-link hubs.
+    const EXACT_PREFIX_SUBTRACT_DEGREE_LIMIT: usize = 32;
+
+    // Precomputed cumulative link-top offsets along sorted adjacency lists so each relaxation
+    // pass runs in O(E) instead of O(E²) while preserving exact left-to-right addition order.
+    struct RelaxCache {
+        source_top_y: Vec<f64>,
+        target_top_y: Vec<f64>,
+        source_dirty: Vec<bool>,
+        target_dirty: Vec<bool>,
+        refresh_stamp: Vec<u32>,
+        refresh_first: Vec<f64>,
+        refresh_epoch: u32,
+        scan_stamp: Vec<u32>,
+        scan_first: Vec<f64>,
+        scan_first_pos: Vec<usize>,
+        scan_epoch: u32,
+        prefix_widths: Vec<f64>,
+        neighbors: Vec<usize>,
     }
 
-    fn source_top(
-        nodes: &[Node],
-        node_y0: &[f64],
-        links: &[Link],
-        py: f64,
-        source: usize,
-        target: usize,
-    ) -> f64 {
-        let target_link_count = nodes[target].target_links.len() as f64;
-        let mut y = node_y0[target] - (target_link_count - 1.0) * py / 2.0;
-        for &li in &nodes[target].target_links {
-            let node = links[li].source;
-            if node == source {
-                break;
+    impl RelaxCache {
+        fn new(node_count: usize, link_count: usize) -> Self {
+            Self {
+                source_top_y: vec![0.0; link_count],
+                target_top_y: vec![0.0; link_count],
+                source_dirty: vec![true; node_count],
+                target_dirty: vec![true; node_count],
+                refresh_stamp: vec![0; node_count],
+                refresh_first: vec![0.0; node_count],
+                refresh_epoch: 0,
+                scan_stamp: vec![0; node_count],
+                scan_first: vec![0.0; node_count],
+                scan_first_pos: vec![0; node_count],
+                scan_epoch: 0,
+                prefix_widths: Vec::new(),
+                neighbors: Vec::new(),
             }
-            y += links[li].width + py;
         }
-        for &li in &nodes[source].source_links {
-            let node = links[li].target;
-            if node == target {
-                break;
+
+        fn next_refresh_epoch(&mut self) -> u32 {
+            match self.refresh_epoch.checked_add(1) {
+                Some(epoch) => self.refresh_epoch = epoch,
+                None => {
+                    self.refresh_stamp.fill(0);
+                    self.refresh_epoch = 1;
+                }
             }
-            y -= links[li].width;
+            self.refresh_epoch
         }
-        y
+
+        fn next_scan_epoch(&mut self) -> u32 {
+            match self.scan_epoch.checked_add(1) {
+                Some(epoch) => self.scan_epoch = epoch,
+                None => {
+                    self.scan_stamp.fill(0);
+                    self.scan_epoch = 1;
+                }
+            }
+            self.scan_epoch
+        }
+
+        fn ensure_source(
+            &mut self,
+            source: usize,
+            nodes: &[Node],
+            node_y0: &[f64],
+            links: &[Link],
+            py: f64,
+        ) {
+            if !self.source_dirty[source] {
+                return;
+            }
+            self.source_dirty[source] = false;
+            let list = &nodes[source].source_links;
+            if list.is_empty() {
+                return;
+            }
+            let epoch = self.next_refresh_epoch();
+            let mut y = node_y0[source] - (list.len() as f64 - 1.0) * py / 2.0;
+            for &li in list {
+                let target = links[li].target;
+                if self.refresh_stamp[target] != epoch {
+                    self.refresh_stamp[target] = epoch;
+                    self.refresh_first[target] = y;
+                }
+                self.source_top_y[li] = self.refresh_first[target];
+                y += links[li].width + py;
+            }
+        }
+
+        fn ensure_target(
+            &mut self,
+            target: usize,
+            nodes: &[Node],
+            node_y0: &[f64],
+            links: &[Link],
+            py: f64,
+        ) {
+            if !self.target_dirty[target] {
+                return;
+            }
+            self.target_dirty[target] = false;
+            let list = &nodes[target].target_links;
+            if list.is_empty() {
+                return;
+            }
+            let epoch = self.next_refresh_epoch();
+            let mut y = node_y0[target] - (list.len() as f64 - 1.0) * py / 2.0;
+            for &li in list {
+                let source = links[li].source;
+                if self.refresh_stamp[source] != epoch {
+                    self.refresh_stamp[source] = epoch;
+                    self.refresh_first[source] = y;
+                }
+                self.target_top_y[li] = self.refresh_first[source];
+                y += links[li].width + py;
+            }
+        }
     }
 
-    fn reorder_node_links(nodes: &mut [Node], node_y0: &[f64], links: &[Link], node_idx: usize) {
-        let needs_reorder = nodes[node_idx].target_links.iter().any(|&li| {
+    fn reorder_node_links(
+        nodes: &mut [Node],
+        node_y0: &[f64],
+        links: &[Link],
+        node_idx: usize,
+        cache: &mut RelaxCache,
+    ) {
+        // Deduplicate incident neighbor nodes via `scan_stamp` to avoid per-node HashSet/Vec
+        // allocations and skip sorting (and cache invalidation) when an adjacency list is already
+        // in sorted order.
+        let epoch = cache.next_scan_epoch();
+        cache.neighbors.clear();
+        for &li in &nodes[node_idx].target_links {
             let source = links[li].source;
-            nodes[source].source_links.len() > 1
-        }) || nodes[node_idx].source_links.iter().any(|&li| {
-            let target = links[li].target;
-            nodes[target].target_links.len() > 1
-        });
-        if !needs_reorder {
-            return;
+            if nodes[source].source_links.len() > 1 && cache.scan_stamp[source] != epoch {
+                cache.scan_stamp[source] = epoch;
+                cache.neighbors.push(source);
+            }
+        }
+        for i in 0..cache.neighbors.len() {
+            let source = cache.neighbors[i];
+            if !source_links_sorted(node_y0, links, &nodes[source].source_links) {
+                sort_source_links_by_target_y0(node_y0, links, &mut nodes[source].source_links);
+                cache.source_dirty[source] = true;
+            }
         }
 
-        // A multigraph may contain many links between the same pair of nodes. Sorting the same
-        // adjacency list once per parallel link turns one relaxation pass into O(E² log E).
-        // Neighbor sets preserve the resulting order while making the work proportional to the
-        // number of distinct adjacent nodes.
-        let mut sorted_sources = std::collections::HashSet::new();
-        let target_links = nodes[node_idx].target_links.clone();
-        for li in target_links {
-            let source = links[li].source;
-            if nodes[source].source_links.len() <= 1 || !sorted_sources.insert(source) {
-                continue;
-            }
-            sort_source_links_by_target_y0(node_y0, links, &mut nodes[source].source_links);
-        }
-
-        let mut sorted_targets = std::collections::HashSet::new();
-        let source_links = nodes[node_idx].source_links.clone();
-        for li in source_links {
+        let epoch = cache.next_scan_epoch();
+        cache.neighbors.clear();
+        for &li in &nodes[node_idx].source_links {
             let target = links[li].target;
-            if nodes[target].target_links.len() <= 1 || !sorted_targets.insert(target) {
-                continue;
+            if nodes[target].target_links.len() > 1 && cache.scan_stamp[target] != epoch {
+                cache.scan_stamp[target] = epoch;
+                cache.neighbors.push(target);
             }
-            sort_target_links_by_source_y0(node_y0, links, &mut nodes[target].target_links);
+        }
+        for i in 0..cache.neighbors.len() {
+            let target = cache.neighbors[i];
+            if !target_links_sorted(node_y0, links, &nodes[target].target_links) {
+                sort_target_links_by_source_y0(node_y0, links, &mut nodes[target].target_links);
+                cache.target_dirty[target] = true;
+            }
         }
     }
 
@@ -587,17 +686,43 @@ pub fn layout_sankey_diagram_typed(
         node_y0: &mut [f64],
         links: &[Link],
         columns: &mut [Vec<usize>],
+        cache: &mut RelaxCache,
         params: RelaxParams,
     ) {
         for column in columns.iter_mut().skip(1) {
             for &target in column.iter() {
                 let mut y = 0.0;
                 let mut w = 0.0;
+                let scan_epoch = cache.next_scan_epoch();
+                let exact_subtract =
+                    nodes[target].target_links.len() <= EXACT_PREFIX_SUBTRACT_DEGREE_LIMIT;
+                cache.prefix_widths.clear();
+                let mut target_prefix = 0.0;
                 for &li in &nodes[target].target_links {
                     let source = links[li].source;
+                    cache.ensure_source(source, nodes, node_y0, links, params.py);
+                    let top = if exact_subtract {
+                        if cache.scan_stamp[source] != scan_epoch {
+                            cache.scan_stamp[source] = scan_epoch;
+                            cache.scan_first_pos[source] = cache.prefix_widths.len();
+                        }
+                        let mut t = cache.source_top_y[li];
+                        for &prev_w in &cache.prefix_widths[..cache.scan_first_pos[source]] {
+                            t -= prev_w;
+                        }
+                        cache.prefix_widths.push(links[li].width);
+                        t
+                    } else {
+                        if cache.scan_stamp[source] != scan_epoch {
+                            cache.scan_stamp[source] = scan_epoch;
+                            cache.scan_first[source] = target_prefix;
+                        }
+                        target_prefix += links[li].width;
+                        cache.source_top_y[li] - cache.scan_first[source]
+                    };
                     let value = links[li].value / nodes[target].incoming_relaxation_scale;
                     let v = value * (nodes[target].layer as f64 - nodes[source].layer as f64);
-                    y += target_top(nodes, node_y0, links, params.py, source, target) * v;
+                    y += top * v;
                     w += v;
                 }
                 if w <= 0.0 {
@@ -606,7 +731,9 @@ pub fn layout_sankey_diagram_typed(
                 let dy = (y / w - node_y0[target]) * params.alpha;
                 node_y0[target] += dy;
                 nodes[target].y1 += dy;
-                reorder_node_links(nodes, node_y0, links, target);
+                cache.source_dirty[target] = true;
+                cache.target_dirty[target] = true;
+                reorder_node_links(nodes, node_y0, links, target, cache);
             }
             column.sort_by(|&a, &b| f64_cmp(node_y0[a], node_y0[b]).then_with(|| a.cmp(&b)));
             resolve_collisions(
@@ -618,6 +745,10 @@ pub fn layout_sankey_diagram_typed(
                 params.y1_extent,
                 params.beta,
             );
+            for &ni in column.iter() {
+                cache.source_dirty[ni] = true;
+                cache.target_dirty[ni] = true;
+            }
         }
     }
 
@@ -626,6 +757,7 @@ pub fn layout_sankey_diagram_typed(
         node_y0: &mut [f64],
         links: &[Link],
         columns: &mut [Vec<usize>],
+        cache: &mut RelaxCache,
         params: RelaxParams,
     ) {
         if columns.len() < 2 {
@@ -636,11 +768,36 @@ pub fn layout_sankey_diagram_typed(
             for &source in column.iter() {
                 let mut y = 0.0;
                 let mut w = 0.0;
+                let scan_epoch = cache.next_scan_epoch();
+                let exact_subtract =
+                    nodes[source].source_links.len() <= EXACT_PREFIX_SUBTRACT_DEGREE_LIMIT;
+                cache.prefix_widths.clear();
+                let mut source_prefix = 0.0;
                 for &li in &nodes[source].source_links {
                     let target = links[li].target;
+                    cache.ensure_target(target, nodes, node_y0, links, params.py);
+                    let top = if exact_subtract {
+                        if cache.scan_stamp[target] != scan_epoch {
+                            cache.scan_stamp[target] = scan_epoch;
+                            cache.scan_first_pos[target] = cache.prefix_widths.len();
+                        }
+                        let mut t = cache.target_top_y[li];
+                        for &prev_w in &cache.prefix_widths[..cache.scan_first_pos[target]] {
+                            t -= prev_w;
+                        }
+                        cache.prefix_widths.push(links[li].width);
+                        t
+                    } else {
+                        if cache.scan_stamp[target] != scan_epoch {
+                            cache.scan_stamp[target] = scan_epoch;
+                            cache.scan_first[target] = source_prefix;
+                        }
+                        source_prefix += links[li].width;
+                        cache.target_top_y[li] - cache.scan_first[target]
+                    };
                     let value = links[li].value / nodes[source].outgoing_relaxation_scale;
                     let v = value * (nodes[target].layer as f64 - nodes[source].layer as f64);
-                    y += source_top(nodes, node_y0, links, params.py, source, target) * v;
+                    y += top * v;
                     w += v;
                 }
                 if w <= 0.0 {
@@ -649,7 +806,9 @@ pub fn layout_sankey_diagram_typed(
                 let dy = (y / w - node_y0[source]) * params.alpha;
                 node_y0[source] += dy;
                 nodes[source].y1 += dy;
-                reorder_node_links(nodes, node_y0, links, source);
+                cache.source_dirty[source] = true;
+                cache.target_dirty[source] = true;
+                reorder_node_links(nodes, node_y0, links, source, cache);
             }
             column.sort_by(|&a, &b| f64_cmp(node_y0[a], node_y0[b]).then_with(|| a.cmp(&b)));
             resolve_collisions(
@@ -661,10 +820,15 @@ pub fn layout_sankey_diagram_typed(
                 params.y1_extent,
                 params.beta,
             );
+            for &ni in column.iter() {
+                cache.source_dirty[ni] = true;
+                cache.target_dirty[ni] = true;
+            }
         }
     }
 
     let mut columns_for_relax = columns.clone();
+    let mut relax_cache = RelaxCache::new(nodes.len(), links.len());
     for i in 0..iterations {
         let alpha = 0.99_f64.powi(i as i32);
         let beta = (1.0 - alpha).max((i as f64 + 1.0) / iterations as f64);
@@ -680,6 +844,7 @@ pub fn layout_sankey_diagram_typed(
             &mut node_y0,
             &links,
             &mut columns_for_relax,
+            &mut relax_cache,
             params,
         );
         relax_left_to_right(
@@ -687,6 +852,7 @@ pub fn layout_sankey_diagram_typed(
             &mut node_y0,
             &links,
             &mut columns_for_relax,
+            &mut relax_cache,
             params,
         );
     }
@@ -1093,5 +1259,62 @@ mod tests {
         assert_eq!(layout.nodes.last().unwrap().height, 0);
         assert!(work_meter.used() < 44 * NODE_COUNT);
         assert!(layout.links.iter().all(|link| link.width == layout.height));
+    }
+
+    #[test]
+    fn high_degree_sankey_hub_preserves_link_order_and_finite_geometry() {
+        const SPOKES: usize = 64;
+        let mut nodes = Vec::with_capacity(SPOKES * 2 + 1);
+        for i in 0..SPOKES {
+            nodes.push(SankeyNode {
+                id: format!("in-{i}"),
+            });
+        }
+        nodes.push(SankeyNode {
+            id: "hub".to_string(),
+        });
+        for i in 0..SPOKES {
+            nodes.push(SankeyNode {
+                id: format!("out-{i}"),
+            });
+        }
+        let mut links = Vec::with_capacity(SPOKES * 2);
+        for i in 0..SPOKES {
+            links.push(SankeyLink {
+                source: format!("in-{i}"),
+                target: "hub".to_string(),
+                value: json!(((i % 7) + 1) as f64),
+            });
+            links.push(SankeyLink {
+                source: "hub".to_string(),
+                target: format!("out-{i}"),
+                value: json!((((SPOKES - i) % 7) + 1) as f64),
+            });
+        }
+        let model = SankeyDiagramModel {
+            graph: SankeyGraph { nodes, links },
+        };
+        let work_meter =
+            OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let layout = layout_sankey_diagram_typed(
+            &model,
+            &json!({"sankey": {"height": 2000, "showValues": false}}),
+            &work_meter,
+        )
+        .unwrap();
+        assert_eq!(layout.nodes.len(), SPOKES * 2 + 1);
+        assert_eq!(layout.links.len(), SPOKES * 2);
+        assert!(
+            layout
+                .nodes
+                .iter()
+                .all(|n| n.y0.is_finite() && n.y1.is_finite() && n.y1 >= n.y0)
+        );
+        assert!(
+            layout
+                .links
+                .iter()
+                .all(|l| l.y0.is_finite() && l.y1.is_finite() && l.width > 0.0)
+        );
     }
 }

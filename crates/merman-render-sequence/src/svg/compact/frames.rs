@@ -28,7 +28,7 @@ use crate::{
     preparation::{
         SequenceDrawnTextNode, SequenceMathOccurrence, SequenceMathSidecar,
         SequencePreparedArtifact, measure_sequence_drawn_line_height, prepare_sequence_text_line,
-        sequence_block_label_wrap_width, sequence_block_widths_for_render,
+        sequence_block_label_wrap_width, sequence_block_widths_for_prepared_render,
         sequence_drawn_text_first_y, sequence_drawn_text_style, sequence_drawn_text_y,
     },
 };
@@ -207,7 +207,7 @@ pub(super) fn project_backgrounds(
 }
 
 pub(super) struct FrameProjection<'a> {
-    widths: FxHashMap<String, f64>,
+    widths: Cow<'a, FxHashMap<String, f64>>,
     stroke: SceneStroke,
     keyword_fill: SceneColor,
     keyword_stroke: SceneStroke,
@@ -245,9 +245,7 @@ impl<'a> FrameProjection<'a> {
 
         // Admit both actor passes, the message scan, and its two width-table projections.
         // Preparation already charges the text envelope for layout and SVG replay.
-        meter.charge_emit_work(model.actor_order.len().saturating_mul(2))?;
-        meter.charge_emit_work(model.messages.len().saturating_mul(3))?;
-        let widths = sequence_block_widths_for_render(
+        let widths = sequence_block_widths_for_prepared_render(
             model,
             prepared,
             nodes,
@@ -255,6 +253,12 @@ impl<'a> FrameProjection<'a> {
             request.measurer,
             meter,
         )?;
+        if matches!(widths, Cow::Owned(_)) {
+            meter.charge_emit_work(model.actor_order.len().saturating_mul(2))?;
+            meter.charge_emit_work(model.messages.len().saturating_mul(3))?;
+        } else {
+            meter.charge_emit_work(1)?;
+        }
         let metrics = prepared.block_label_box_metrics();
         let style = typography.loop_label().measurement_style();
         Ok(Self {
