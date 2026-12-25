@@ -300,6 +300,8 @@ fn parallel_legs_separate_in_approach_order_without_moving_their_contacts() {
         drawing: &drawing,
         bounds,
         spacing: 4.0,
+        pinned_knots: &[],
+        respect_groups: false,
     }
     .nudge(&[0, 1], &mut routes, &mut work)
     .unwrap();
@@ -410,6 +412,8 @@ fn channel_shift_keeps_measured_terminal_runways() {
             drawing: &drawing,
             bounds: root_bounds(&drawing),
             spacing: 4.,
+            pinned_knots: &[],
+            respect_groups: false,
         }
         .nudge(&[0, 1], &mut routes, work)
         .unwrap();
@@ -459,6 +463,8 @@ fn channel_shift_rejects_a_new_crossing_outside_the_old_route_bounds() {
             drawing,
             bounds: root_bounds(drawing),
             spacing: 4.,
+            pinned_knots: &[],
+            respect_groups: false,
         }
         .nudge(&[0, 1], &mut routes, work)
         .unwrap();
@@ -679,4 +685,91 @@ fn optional_work_rejection_keeps_the_complete_layered_drawing() {
     let refined = options;
     options.caps.max_ortho_grid_nodes = 0;
     assert_eq!(solve(&refined), solve(&options));
+}
+
+#[test]
+fn channel_nudge_separates_cross_group_and_labeled_interior_legs_while_pinning_stitches_and_labels()
+{
+    let mut e0 = spec(0, 1);
+    e0.label = Some(Size {
+        width: 12.0,
+        height: 8.0,
+    });
+    let graph = Graph {
+        edges: vec![e0, spec(2, 3)],
+        ..Graph::default()
+    };
+    let mut g0 = edge(
+        &[
+            (10., 10.),
+            (10., 50.),
+            (60., 50.),
+            (60., 90.),
+            (90., 90.),
+            (90., 110.),
+        ],
+        (Side::Bottom, Side::Top),
+    );
+    // Label sits on the second horizontal leg (y=90), leaving the first horizontal leg (y=50) free.
+    g0.label_center = Some(Point { x: 75., y: 90. });
+    let g1 = edge(
+        &[
+            (20., 10.),
+            (20., 50.),
+            (70., 50.),
+            (70., 90.),
+            (80., 90.),
+            (80., 110.),
+        ],
+        (Side::Bottom, Side::Top),
+    );
+    let drawing = LayoutOutput {
+        geometry: crate::LayoutGeometry {
+            bounds: Size {
+                width: 120.,
+                height: 120.,
+            },
+            edges: vec![g0, g1],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let router = OrthoRouter::new(&[], 4., 256, &mut work).unwrap();
+
+    // Case 1: pin stitch at (edge 0, knot 1) -> the y=50 leg must NOT move.
+    let mut routes = Routes::new(&drawing.edges, &mut work).unwrap();
+    channels::Scene {
+        router: &router,
+        graph: &graph,
+        drawing: &drawing,
+        bounds: root_bounds(&drawing),
+        spacing: 4.,
+        pinned_knots: &[(0, 1)],
+        respect_groups: false,
+    }
+    .nudge(&[0, 1], &mut routes, &mut work)
+    .unwrap();
+    assert!(routes.changes.iter().all(Option::is_none));
+
+    // Case 2: pin stitch at (edge 0, knot 3) only -> y=50 separates cleanly while label leg y=90 stays pinned.
+    let mut routes = Routes::new(&drawing.edges, &mut work).unwrap();
+    channels::Scene {
+        router: &router,
+        graph: &graph,
+        drawing: &drawing,
+        bounds: root_bounds(&drawing),
+        spacing: 4.,
+        pinned_knots: &[(0, 3)],
+        respect_groups: false,
+    }
+    .nudge(&[0, 1], &mut routes, &mut work)
+    .unwrap();
+    let [Some(a), Some(b)] = routes.changes.as_slice() else {
+        panic!("expected free interior leg y=50 to separate");
+    };
+    assert_ne!(a[1].y, b[1].y);
+    assert_eq!(a[3].y, 90.0);
+    assert_eq!(a[4].y, 90.0);
 }

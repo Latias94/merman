@@ -1938,3 +1938,143 @@ fn compound_refinement_uniformly_preserves_previously_clear_titles() {
     let equal_crossings = make(4, [false, false], 300.0);
     assert!(!accepts_refinement(&current, &equal_crossings, 400.0, &mut work).unwrap());
 }
+
+#[test]
+fn group_endpoint_edges_participate_in_flat_order_and_mixed_dir_keeps_same_scope_order() {
+    use crate::Direction;
+
+    // C3: two sibling groups linked only via `Endpoint::Group` edges get flat-order keys.
+    let mut g = Graph {
+        groups: vec![GroupSpec::new(0), GroupSpec::new(1)],
+        ..Default::default()
+    };
+    for seq in 0..4 {
+        let mut n = NodeSpec::new(
+            Size {
+                width: 40.0,
+                height: 24.0,
+            },
+            seq,
+        );
+        n.parent = Some(GroupId(seq / 2));
+        g.nodes.push(n);
+    }
+    g.edges = vec![
+        EdgeSpec::new(NodeId(0).into(), NodeId(1).into()),
+        EdgeSpec::new(NodeId(2).into(), NodeId(3).into()),
+        EdgeSpec::new(GroupId(0).into(), GroupId(1).into()),
+    ];
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let options = Options::default();
+    let hierarchy = hierarchy::build(&g, &options, &mut work).unwrap();
+    let (sides, returns) = sides::assign(&g, &hierarchy, &options, &mut work).unwrap();
+    let hints = compute_flat_order(
+        &g,
+        &hierarchy,
+        (&sides, returns.as_deref()),
+        &options,
+        &mut Expanded::default(),
+        &mut work,
+    )
+    .unwrap()
+    .expect("Endpoint::Group edges should produce flat-order hints");
+    assert!(hints.items[g.nodes.len()].is_some());
+    assert!(hints.items[g.nodes.len() + 1].is_some());
+
+    // C7: a mixed-direction subgraph no longer shuts off flat ordering for same-direction scopes.
+    let mut lr = GroupSpec::new(0);
+    lr.direction = Some(Direction::Right);
+    let mut mixed = Graph {
+        direction: Direction::Down,
+        groups: vec![lr, GroupSpec::new(1), GroupSpec::new(2)],
+        ..Default::default()
+    };
+    for (seq, parent) in [
+        (0, Some(0)),
+        (1, Some(0)),
+        (2, Some(1)),
+        (3, Some(1)),
+        (4, Some(2)),
+        (5, Some(2)),
+    ] {
+        let mut n = NodeSpec::new(
+            Size {
+                width: 40.0,
+                height: 24.0,
+            },
+            seq,
+        );
+        n.parent = parent.map(GroupId);
+        mixed.nodes.push(n);
+    }
+    mixed.edges = vec![
+        EdgeSpec::new(NodeId(0).into(), NodeId(1).into()),
+        EdgeSpec::new(NodeId(2).into(), NodeId(5).into()),
+        EdgeSpec::new(NodeId(3).into(), NodeId(4).into()),
+        EdgeSpec::new(NodeId(2).into(), NodeId(0).into()),
+    ];
+    let mut mixed_opts = Options::default();
+    mixed_opts.group_policy.inherit_crossed_direction = false;
+    let hierarchy = hierarchy::build(&mixed, &mixed_opts, &mut work).unwrap();
+    let (sides, returns) = sides::assign(&mixed, &hierarchy, &mixed_opts, &mut work).unwrap();
+    let hints = compute_flat_order(
+        &mixed,
+        &hierarchy,
+        (&sides, returns.as_deref()),
+        &mixed_opts,
+        &mut Expanded::default(),
+        &mut work,
+    )
+    .unwrap()
+    .expect("same-direction scopes should still get flat-order hints alongside a mixed-dir group");
+    // Same-direction group 1 and group 2 members get cross keys; mixed-dir group 0 nodes do not.
+    assert!(hints.items[0].is_none());
+    assert!(hints.items[2].is_some());
+    assert!(hints.items[5].is_some());
+}
+
+#[test]
+fn compound_snap_preserves_smooth_sweep_knots_on_crossed_subgraph_gap() {
+    use crate::KnotKind;
+
+    let mut g = Graph {
+        groups: vec![GroupSpec::new(0)],
+        ..Default::default()
+    };
+    for seq in 0..4 {
+        let mut n = NodeSpec::new(
+            Size {
+                width: 180.0,
+                height: 49.0,
+            },
+            seq,
+        );
+        n.parent = Some(GroupId(0));
+        g.nodes.push(n);
+    }
+    // 2x2 complete bipartite K_{2,2} inside a subgraph: crossed edges stay SmoothSweep.
+    g.edges = vec![
+        EdgeSpec::new(NodeId(0).into(), NodeId(2).into()),
+        EdgeSpec::new(NodeId(0).into(), NodeId(3).into()),
+        EdgeSpec::new(NodeId(1).into(), NodeId(2).into()),
+        EdgeSpec::new(NodeId(1).into(), NodeId(3).into()),
+    ];
+    let out = crate::layout(&g, &Options::default()).unwrap();
+    let smooth_crossed = out
+        .edges
+        .iter()
+        .filter(|e| {
+            let p = &e.points;
+            p.len() == 2
+                && (p[0].x - p[1].x).abs() > 1.0
+                && p[0].kind == KnotKind::SmoothSweep
+                && p[1].kind == KnotKind::SmoothSweep
+        })
+        .count();
+    assert_eq!(
+        smooth_crossed, 2,
+        "compound snap must preserve SmoothSweep knots on crossed subgraph gaps: {:?}",
+        out.edges
+    );
+}
