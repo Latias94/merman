@@ -2704,7 +2704,7 @@ fn curved_shelves_survive_independent_clusters_beyond_the_gap_cap() {
         assert!(
             mixed.pieces[independent..]
                 .iter()
-                .all(|p| matches!(p.track, Some(Track::Row(_))))
+                .all(|p| p.track.is_none())
         );
     }
 }

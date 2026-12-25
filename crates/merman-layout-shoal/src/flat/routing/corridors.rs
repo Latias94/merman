@@ -1427,8 +1427,10 @@ impl Gap {
                     first = end;
                     let pairs = pair_count(cluster.len());
                     if cluster.len() > cap || pairs > pairs_left {
-                        let tracks = greedy_tracks(pieces, cluster, work)?;
-                        self.tracks = self.tracks.max(tracks);
+                        if common_fan_end(pieces, cluster, work)?.is_none() {
+                            let tracks = greedy_tracks(pieces, cluster, work)?;
+                            self.tracks = self.tracks.max(tracks);
+                        }
                         continue;
                     }
                     pairs_left -= pairs;
