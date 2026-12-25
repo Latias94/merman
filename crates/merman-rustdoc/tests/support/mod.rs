@@ -6,7 +6,44 @@ use std::sync::OnceLock;
 
 pub fn proc_macro_artifact() -> (Vec<PathBuf>, PathBuf) {
     static ARTIFACT: OnceLock<(Vec<PathBuf>, PathBuf)> = OnceLock::new();
-    ARTIFACT.get_or_init(build_proc_macro).clone()
+    ARTIFACT
+        .get_or_init(|| prebuilt_proc_macro().unwrap_or_else(build_proc_macro))
+        .clone()
+}
+
+fn prebuilt_proc_macro() -> Option<(Vec<PathBuf>, PathBuf)> {
+    let raw_artifact = std::env::var_os("MERMAN_RUSTDOC_PREBUILT_MACRO")?;
+    if raw_artifact.is_empty() {
+        return None;
+    }
+    let artifact = PathBuf::from(raw_artifact);
+    assert!(
+        artifact.is_file(),
+        "MERMAN_RUSTDOC_PREBUILT_MACRO does not exist: {}",
+        artifact.display()
+    );
+    let dependencies = match std::env::var_os("MERMAN_RUSTDOC_PREBUILT_DEPS") {
+        Some(raw_deps) if !raw_deps.is_empty() => std::env::split_paths(&raw_deps)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .collect::<Vec<_>>(),
+        _ => {
+            let parent = artifact
+                .parent()
+                .expect("prebuilt proc-macro artifact must have a parent directory")
+                .to_path_buf();
+            let mut dirs = vec![parent.clone()];
+            let deps = parent.join("deps");
+            if deps.is_dir() {
+                dirs.push(deps);
+            }
+            dirs
+        }
+    };
+    assert!(
+        !dependencies.is_empty(),
+        "MERMAN_RUSTDOC_PREBUILT_DEPS must provide at least one dependency directory"
+    );
+    Some((dependencies, artifact))
 }
 
 pub fn dependency_args(directories: &[PathBuf]) -> Vec<OsString> {

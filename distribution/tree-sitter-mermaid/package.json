@@ -89,7 +89,8 @@
   },
   "allowScripts": {
     "tree-sitter@0.25.1": true,
-    "tree-sitter-cli@0.27.2": true
+    "tree-sitter-cli@0.27.2": true,
+    "tree-sitter-cli@0.27.3": true
   },
   "peerDependencies": {
     "tree-sitter": "^0.25.0"

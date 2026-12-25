@@ -917,10 +917,6 @@ impl MatrixShard {
     const fn includes(self, position: usize) -> bool {
         position % self.total == self.index - 1
     }
-
-    const fn runs_isolated_consumers(self) -> bool {
-        self.index == 1
-    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -989,12 +985,7 @@ pub(crate) fn verify_feature_matrix(args: Vec<String>) -> Result<(), XtaskError>
         cases.len(),
         artifact_cases.len()
     );
-    if options
-        .shard
-        .is_none_or(MatrixShard::runs_isolated_consumers)
-    {
-        run_isolated_diagram_consumers(&root, options.strict)?;
-    }
+    run_isolated_diagram_consumers(&root, options.strict, options.shard)?;
     if let Some(shard) = options.shard {
         let selected_cases = cases
             .iter()
@@ -2289,7 +2280,11 @@ fn isolated_consumer_manifest(
     Ok(staged)
 }
 
-fn run_isolated_diagram_consumers(root: &std::path::Path, strict: bool) -> Result<(), XtaskError> {
+fn run_isolated_diagram_consumers(
+    root: &std::path::Path,
+    strict: bool,
+    shard: Option<MatrixShard>,
+) -> Result<(), XtaskError> {
     let target_root = super::target_root();
     let all = merman::model::family::diagram_family_selectors()
         .iter()
@@ -2327,7 +2322,7 @@ fn run_isolated_diagram_consumers(root: &std::path::Path, strict: bool) -> Resul
     })?;
     let embedding = "flowchart,sequence,class,state,er,gantt,pie,gitGraph,mindmap,timeline,quadrantChart,xychart,journey";
     let embedding_models = format!("{embedding},swimlane");
-    for (name, features, families, models, render, ascii) in [
+    let diagram_cases = [
         ("none", "", "", "", "", ""),
         (
             "model-flowchart",
@@ -2506,7 +2501,14 @@ fn run_isolated_diagram_consumers(root: &std::path::Path, strict: bool) -> Resul
             "",
             "flowchart",
         ),
-    ] {
+    ];
+    let mut position = 0usize;
+    for (name, features, families, models, render, ascii) in diagram_cases {
+        let selected = shard.is_none_or(|shard| shard.includes(position));
+        position += 1;
+        if !selected {
+            continue;
+        }
         println!("feature-matrix isolated consumer={name}");
         let mut command = Command::new("cargo");
         command
@@ -2533,55 +2535,63 @@ fn run_isolated_diagram_consumers(root: &std::path::Path, strict: bool) -> Resul
         }
     }
     // Test targets activate the broad dev dependency; normal runs above must stay narrow.
-    let mut union_test = Command::new("cargo");
-    union_test
-        .args(["test", "--quiet", "--manifest-path"])
-        .arg(&manifest)
-        .args([
-            "--no-default-features",
-            "--features",
-            "source,ascii,data-flowchart,data-gantt,merman-core/diagram-flowchart,merman-ascii/diagram-gantt",
-        ])
-        .env("CARGO_TARGET_DIR", &target_root)
-        .env("MERMAN_EXPECTED_FAMILIES", "flowchart")
-        .env("MERMAN_EXPECTED_ASCII_FAMILIES", "gantt")
-        .current_dir(root);
-    apply_isolated_consumer_jobs(&mut union_test);
-    let status = union_test.status().map_err(|error| {
-        matrix_error(format!(
-            "cannot run model dev-feature union consumer: {error}"
-        ))
-    })?;
-    if !status.success() {
-        return Err(matrix_error(format!(
-            "model dev-feature union consumer failed with {status}"
-        )));
+    let run_union_test = shard.is_none_or(|shard| shard.includes(position));
+    position += 1;
+    if run_union_test {
+        let mut union_test = Command::new("cargo");
+        union_test
+            .args(["test", "--quiet", "--manifest-path"])
+            .arg(&manifest)
+            .args([
+                "--no-default-features",
+                "--features",
+                "source,ascii,data-flowchart,data-gantt,merman-core/diagram-flowchart,merman-ascii/diagram-gantt",
+            ])
+            .env("CARGO_TARGET_DIR", &target_root)
+            .env("MERMAN_EXPECTED_FAMILIES", "flowchart")
+            .env("MERMAN_EXPECTED_ASCII_FAMILIES", "gantt")
+            .current_dir(root);
+        apply_isolated_consumer_jobs(&mut union_test);
+        let status = union_test.status().map_err(|error| {
+            matrix_error(format!(
+                "cannot run model dev-feature union consumer: {error}"
+            ))
+        })?;
+        if !status.success() {
+            return Err(matrix_error(format!(
+                "model dev-feature union consumer failed with {status}"
+            )));
+        }
     }
-    let mut omitted_cmd = Command::new("cargo");
-    omitted_cmd
-        .args(["check", "--quiet", "--manifest-path"])
-        .arg(&manifest)
-        .args([
-            "--no-default-features",
-            "--features",
-            "omitted-sequence,data-flowchart,data-gantt",
-        ])
-        .env("CARGO_TARGET_DIR", &target_root)
-        .current_dir(root);
-    apply_isolated_consumer_jobs(&mut omitted_cmd);
-    let omitted = omitted_cmd
-        .output()
-        .map_err(|error| matrix_error(format!("cannot check omitted Sequence payload: {error}")))?;
-    let diagnostics = String::from_utf8_lossy(&omitted.stderr);
-    if omitted.status.success()
-        || !diagnostics.contains("E0432")
-        || !diagnostics.contains("sequence")
-    {
-        return Err(matrix_error(format!(
-            "omitted Sequence payload must fail with an unresolved import: {diagnostics}"
-        )));
+    let run_omitted_check = shard.is_none_or(|shard| shard.includes(position));
+    position += 1;
+    if run_omitted_check {
+        let mut omitted_cmd = Command::new("cargo");
+        omitted_cmd
+            .args(["check", "--quiet", "--manifest-path"])
+            .arg(&manifest)
+            .args([
+                "--no-default-features",
+                "--features",
+                "omitted-sequence,data-flowchart,data-gantt",
+            ])
+            .env("CARGO_TARGET_DIR", &target_root)
+            .current_dir(root);
+        apply_isolated_consumer_jobs(&mut omitted_cmd);
+        let omitted = omitted_cmd.output().map_err(|error| {
+            matrix_error(format!("cannot check omitted Sequence payload: {error}"))
+        })?;
+        let diagnostics = String::from_utf8_lossy(&omitted.stderr);
+        if omitted.status.success()
+            || !diagnostics.contains("E0432")
+            || !diagnostics.contains("sequence")
+        {
+            return Err(matrix_error(format!(
+                "omitted Sequence payload must fail with an unresolved import: {diagnostics}"
+            )));
+        }
     }
-    run_isolated_layout_consumers(root, &source_fixture, &manifest, strict)
+    run_isolated_layout_consumers(root, &source_fixture, &manifest, strict, shard, position)
 }
 
 const ANALYSIS_CONSUMER: &str =
@@ -2609,6 +2619,8 @@ fn run_isolated_layout_consumers(
     source_fixture: &std::path::Path,
     manifest: &std::path::Path,
     strict: bool,
+    shard: Option<MatrixShard>,
+    start_position: usize,
 ) -> Result<(), XtaskError> {
     // The first tree resolves the reduced manifest before the existing locked run.
     let staged_manifest = isolated_consumer_manifest(LAYOUT_CONSUMER_MANIFEST, source_fixture)?;
@@ -2670,7 +2682,11 @@ fn run_isolated_layout_consumers(
 
     let source = manifest.with_file_name("src").join("main.rs");
     let target_root = super::target_root();
-    for (recipe, program, args, engine) in probes {
+    for (offset, (recipe, program, args, engine)) in probes.into_iter().enumerate() {
+        let position = start_position + offset;
+        if shard.is_some_and(|shard| !shard.includes(position)) {
+            continue;
+        }
         println!("feature-matrix isolated layout consumer features={recipe}");
         std::fs::write(&source, program)
             .map_err(|error| matrix_error(format!("cannot stage layout consumer: {error}")))?;
@@ -4391,9 +4407,6 @@ path = '../local crate'
             MatrixShard { index: 2, total: 3 },
             MatrixShard { index: 3, total: 3 },
         ];
-        assert!(shards[0].runs_isolated_consumers());
-        assert!(!shards[1].runs_isolated_consumers());
-        assert!(!shards[2].runs_isolated_consumers());
         for position in 0..70 {
             let owners = shards
                 .iter()
@@ -4401,6 +4414,18 @@ path = '../local crate'
                 .count();
             assert_eq!(owners, 1, "position {position} must belong to one shard");
         }
+        // Every shard receives a balanced slice of isolated consumers instead of dumping all on shard 1.
+        let four_shards = [
+            MatrixShard { index: 1, total: 4 },
+            MatrixShard { index: 2, total: 4 },
+            MatrixShard { index: 3, total: 4 },
+            MatrixShard { index: 4, total: 4 },
+        ];
+        let counts: Vec<usize> = four_shards
+            .iter()
+            .map(|shard| (0..35).filter(|&pos| shard.includes(pos)).count())
+            .collect();
+        assert_eq!(counts, vec![9, 9, 9, 8]);
     }
 
     #[test]
