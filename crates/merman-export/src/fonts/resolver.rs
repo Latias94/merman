@@ -364,14 +364,22 @@ pub(super) fn resolve<T>(
 }
 
 #[cfg(feature = "platform-font-query")]
-fn font_query(font: &usvg::Font) -> FontQuery {
+pub(super) fn map_usvg_family(family: &usvg::FontFamily) -> FamilyName {
     use GenericFamily as Generic;
-    let families = font.families().iter().map(|family| match family {
+    match family {
         usvg::FontFamily::Named(name) if name.is_empty() => Generic::SansSerif.into(),
         usvg::FontFamily::Named(name)
-            if ["system-ui", "-apple-system", "BlinkMacSystemFont"]
-                .iter()
-                .any(|alias| name.eq_ignore_ascii_case(alias)) =>
+            if [
+                "system-ui",
+                "-apple-system",
+                "BlinkMacSystemFont",
+                "ui-sans-serif",
+                "ui-serif",
+                "ui-rounded",
+                "ui-monospace",
+            ]
+            .iter()
+            .any(|alias| name.eq_ignore_ascii_case(alias)) =>
         {
             FamilyName::SystemUiAlias(name.clone())
         }
@@ -381,14 +389,19 @@ fn font_query(font: &usvg::Font) -> FontQuery {
         usvg::FontFamily::Monospace => Generic::Monospace.into(),
         usvg::FontFamily::Cursive => Generic::Cursive.into(),
         usvg::FontFamily::Fantasy => Generic::Fantasy.into(),
-    });
+    }
+}
+
+#[cfg(feature = "platform-font-query")]
+fn font_query(font: &usvg::Font) -> FontQuery {
+    let families = font.families().iter().map(map_usvg_family);
     FontQuery {
         families: families.collect(),
         weight: FontWeight(font.weight()),
         stretch: super::stretch(font.stretch().into()),
         style: super::style(font.style().into()),
         language: font.selection_language().map(str::to_owned),
-        family_fallback: Some(Generic::Serif),
+        family_fallback: Some(GenericFamily::Serif),
         preferred_axes: Vec::new(),
     }
 }

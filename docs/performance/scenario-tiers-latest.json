@@ -1,19 +1,19 @@
 {
   "schema": "scenario-tiers-v1",
   "inputs": {
-    "cargo_lock_sha256": "ec9abbc41123740e8b7034e41a3c35994c0be329cd06ec518b7fb1c200d06af3",
+    "cargo_lock_sha256": "16310c9d265110b78bfc137c2a27e72615ed3e4e5143aa0967254cf7f0db7826",
     "corpus_sha256": "8a6b102f744a193bae0071b7d3fd120653a0ed5fbb1cc592d8b8b329f511f05e",
-    "recipe_sha256": "b83e6460e21d5faa66dbfdf1f4a266dccea6b13cc6a5d998343d5fe58edd8220",
+    "recipe_sha256": "5eee7b0a131d3bcbcdbb72738b10df42f7cc103ed0d9177ef03d73a668986071",
     "native_target": "aarch64-apple-darwin",
     "rustc": "1.100.0",
-    "sha256": "18d43a89e7cdda8cfd67bb8569c05601ca9fafa5bb58cebd948afe9582839cb3"
+    "sha256": "56f3b8370250ef8b394cb952670ba9c42018570f2e7b6e1398fdf22bf4b458bc"
   },
   "wasm_tools": {
     "wasm-bindgen": "0.2.130",
-    "wasm-opt": "133",
+    "wasm-opt": "134",
     "gzip": "487.40.2",
-    "brotli": "1.2.0",
-    "node": "24.11.0"
+    "brotli": "1.2.1",
+    "node": "26.15.1"
   },
   "tiers": {
     "T0-analysis": {
@@ -28,10 +28,10 @@
         ]
       },
       "dependencies": {
-        "runtime_crates": 75,
-        "normal_crates": 88,
-        "normal_build_crates": 94,
-        "third_party_runtime_crates": 65,
+        "runtime_crates": 49,
+        "normal_crates": 56,
+        "normal_build_crates": 60,
+        "third_party_runtime_crates": 39,
         "runtime_licenses": [
           "Apache-2.0",
           "Apache-2.0 OR BSL-1.0",
@@ -39,7 +39,6 @@
           "MIT",
           "MIT OR Apache-2.0",
           "MPL-2.0",
-          "Unicode-3.0",
           "Unlicense OR MIT"
         ],
         "normal_build_licenses": [
@@ -50,15 +49,14 @@
           "MIT",
           "MIT OR Apache-2.0",
           "MPL-2.0",
-          "Unicode-3.0",
           "Unlicense OR MIT"
         ],
         "forbidden_deps": {
           "html5ever": true,
           "cssparser": true,
-          "icu_normalizer": true,
-          "url": true,
-          "idna": true,
+          "icu_normalizer": false,
+          "url": false,
+          "idna": false,
           "quick-xml": false,
           "pulldown-cmark": false,
           "roughr-merman": false,
@@ -66,13 +64,13 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 7378912
+        "stripped_bytes": 7078208
       },
       "latency": {
         "analyze/flowchart-20": {
-          "cold_median_ns": 9462417,
-          "warm_median_ns": 202874,
-          "warm_p95_ns": 236000
+          "cold_median_ns": 7702500,
+          "warm_median_ns": 164792,
+          "warm_p95_ns": 178541
         }
       }
     },
@@ -88,16 +86,15 @@
         ]
       },
       "dependencies": {
-        "runtime_crates": 79,
-        "normal_crates": 92,
-        "normal_build_crates": 98,
-        "third_party_runtime_crates": 67,
+        "runtime_crates": 53,
+        "normal_crates": 60,
+        "normal_build_crates": 64,
+        "third_party_runtime_crates": 41,
         "runtime_licenses": [
           "Apache-2.0 OR MIT",
           "MIT",
           "MIT OR Apache-2.0",
           "MPL-2.0",
-          "Unicode-3.0",
           "Unlicense OR MIT"
         ],
         "normal_build_licenses": [
@@ -106,15 +103,14 @@
           "MIT",
           "MIT OR Apache-2.0",
           "MPL-2.0",
-          "Unicode-3.0",
           "Unlicense OR MIT"
         ],
         "forbidden_deps": {
           "html5ever": true,
           "cssparser": true,
-          "icu_normalizer": true,
-          "url": true,
-          "idna": true,
+          "icu_normalizer": false,
+          "url": false,
+          "idna": false,
           "quick-xml": false,
           "pulldown-cmark": true,
           "roughr-merman": false,
@@ -122,13 +118,13 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 6033424
+        "stripped_bytes": 5733072
       },
       "latency": {
         "ascii/flowchart-20": {
-          "cold_median_ns": 9818833,
-          "warm_median_ns": 336291,
-          "warm_p95_ns": 893667
+          "cold_median_ns": 8881083,
+          "warm_median_ns": 484479,
+          "warm_p95_ns": 557458
         }
       }
     },
@@ -144,10 +140,10 @@
         ]
       },
       "dependencies": {
-        "runtime_crates": 86,
-        "normal_crates": 99,
-        "normal_build_crates": 105,
-        "third_party_runtime_crates": 69,
+        "runtime_crates": 60,
+        "normal_crates": 67,
+        "normal_build_crates": 71,
+        "third_party_runtime_crates": 43,
         "runtime_licenses": [
           "Apache-2.0",
           "Apache-2.0 OR BSL-1.0",
@@ -155,7 +151,6 @@
           "MIT",
           "MIT OR Apache-2.0",
           "MPL-2.0",
-          "Unicode-3.0",
           "Unlicense OR MIT"
         ],
         "normal_build_licenses": [
@@ -166,15 +161,14 @@
           "MIT",
           "MIT OR Apache-2.0",
           "MPL-2.0",
-          "Unicode-3.0",
           "Unlicense OR MIT"
         ],
         "forbidden_deps": {
           "html5ever": true,
           "cssparser": true,
-          "icu_normalizer": true,
-          "url": true,
-          "idna": true,
+          "icu_normalizer": false,
+          "url": false,
+          "idna": false,
           "quick-xml": false,
           "pulldown-cmark": true,
           "roughr-merman": false,
@@ -184,14 +178,14 @@
       "artifact": "not_measured",
       "latency": {
         "ascii/flowchart-20": {
-          "cold_median_ns": 10715250,
-          "warm_median_ns": 329187,
-          "warm_p95_ns": 414792
+          "cold_median_ns": 9169833,
+          "warm_median_ns": 467979,
+          "warm_p95_ns": 537625
         },
         "ascii/sequence-50": {
-          "cold_median_ns": 6991917,
-          "warm_median_ns": 410145,
-          "warm_p95_ns": 925750
+          "cold_median_ns": 3798666,
+          "warm_median_ns": 381312,
+          "warm_p95_ns": 393166
         }
       }
     },
@@ -208,10 +202,10 @@
         ]
       },
       "dependencies": {
-        "runtime_crates": 34,
-        "normal_crates": 41,
-        "normal_build_crates": 44,
-        "third_party_runtime_crates": 22,
+        "runtime_crates": 30,
+        "normal_crates": 36,
+        "normal_build_crates": 36,
+        "third_party_runtime_crates": 18,
         "runtime_licenses": [
           "Apache-2.0",
           "Apache-2.0 OR BSL-1.0",
@@ -242,18 +236,18 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 4806496
+        "stripped_bytes": 4924960
       },
       "latency": {
         "draw-list/flowchart-20": {
-          "cold_median_ns": 8227042,
-          "warm_median_ns": 219562,
-          "warm_p95_ns": 275042
+          "cold_median_ns": 8720083,
+          "warm_median_ns": 125000,
+          "warm_p95_ns": 140125
         },
         "draw-list/flowchart-200": {
-          "cold_median_ns": 10027958,
-          "warm_median_ns": 801479,
-          "warm_p95_ns": 1713417
+          "cold_median_ns": 4632083,
+          "warm_median_ns": 574500,
+          "warm_p95_ns": 626625
         }
       }
     },
@@ -278,10 +272,10 @@
         ]
       },
       "dependencies": {
-        "runtime_crates": 105,
-        "normal_crates": 118,
-        "normal_build_crates": 125,
-        "third_party_runtime_crates": 86,
+        "runtime_crates": 79,
+        "normal_crates": 86,
+        "normal_build_crates": 91,
+        "third_party_runtime_crates": 60,
         "runtime_licenses": [
           "Apache-2.0",
           "Apache-2.0 OR BSL-1.0",
@@ -289,7 +283,6 @@
           "MIT",
           "MIT OR Apache-2.0",
           "MPL-2.0",
-          "Unicode-3.0",
           "Unlicense OR MIT"
         ],
         "normal_build_licenses": [
@@ -300,15 +293,14 @@
           "MIT",
           "MIT OR Apache-2.0",
           "MPL-2.0",
-          "Unicode-3.0",
           "Unlicense OR MIT"
         ],
         "forbidden_deps": {
           "html5ever": true,
           "cssparser": true,
-          "icu_normalizer": true,
-          "url": true,
-          "idna": true,
+          "icu_normalizer": false,
+          "url": false,
+          "idna": false,
           "quick-xml": true,
           "pulldown-cmark": true,
           "roughr-merman": false,
@@ -316,53 +308,53 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 16547312
+        "stripped_bytes": 16696528
       },
       "latency": {
         "draw-list/flowchart-20-matched": {
-          "cold_median_ns": 10906875,
-          "warm_median_ns": 143312,
-          "warm_p95_ns": 190584
+          "cold_median_ns": 7900334,
+          "warm_median_ns": 172979,
+          "warm_p95_ns": 187209
         },
         "draw-list/sequence-50-classic": {
-          "cold_median_ns": 7430917,
-          "warm_median_ns": 198166,
-          "warm_p95_ns": 525875
+          "cold_median_ns": 4265125,
+          "warm_median_ns": 204416,
+          "warm_p95_ns": 214042
         },
         "draw-list/class": {
-          "cold_median_ns": 8458000,
-          "warm_median_ns": 54416,
-          "warm_p95_ns": 71333
+          "cold_median_ns": 3722000,
+          "warm_median_ns": 59583,
+          "warm_p95_ns": 67792
         },
         "draw-list/state": {
-          "cold_median_ns": 7774334,
-          "warm_median_ns": 59874,
-          "warm_p95_ns": 74042
+          "cold_median_ns": 3808542,
+          "warm_median_ns": 62271,
+          "warm_p95_ns": 69208
         },
         "draw-list/er": {
-          "cold_median_ns": 7032000,
-          "warm_median_ns": 52708,
-          "warm_p95_ns": 62083
+          "cold_median_ns": 3786375,
+          "warm_median_ns": 53916,
+          "warm_p95_ns": 60333
         },
         "draw-list/kanban": {
-          "cold_median_ns": 6803000,
-          "warm_median_ns": 84917,
-          "warm_p95_ns": 190500
+          "cold_median_ns": 3614416,
+          "warm_median_ns": 43271,
+          "warm_p95_ns": 50167
         },
         "draw-list/packet": {
-          "cold_median_ns": 6967083,
-          "warm_median_ns": 44188,
-          "warm_p95_ns": 78834
+          "cold_median_ns": 3516084,
+          "warm_median_ns": 25250,
+          "warm_p95_ns": 30750
         },
         "draw-list/quadrant-chart": {
-          "cold_median_ns": 7379459,
-          "warm_median_ns": 47792,
-          "warm_p95_ns": 86792
+          "cold_median_ns": 3423750,
+          "warm_median_ns": 30104,
+          "warm_p95_ns": 35125
         },
         "draw-list/xychart": {
-          "cold_median_ns": 7643291,
-          "warm_median_ns": 54979,
-          "warm_p95_ns": 62167
+          "cold_median_ns": 3941833,
+          "warm_median_ns": 56416,
+          "warm_p95_ns": 63375
         }
       }
     },
@@ -379,10 +371,10 @@
         ]
       },
       "dependencies": {
-        "runtime_crates": 107,
-        "normal_crates": 124,
-        "normal_build_crates": 129,
-        "third_party_runtime_crates": 88,
+        "runtime_crates": 81,
+        "normal_crates": 92,
+        "normal_build_crates": 95,
+        "third_party_runtime_crates": 62,
         "runtime_licenses": [
           "Apache-2.0",
           "Apache-2.0 OR BSL-1.0",
@@ -390,7 +382,6 @@
           "MIT",
           "MIT OR Apache-2.0",
           "MPL-2.0",
-          "Unicode-3.0",
           "Unlicense OR MIT"
         ],
         "normal_build_licenses": [
@@ -401,15 +392,14 @@
           "MIT",
           "MIT OR Apache-2.0",
           "MPL-2.0",
-          "Unicode-3.0",
           "Unlicense OR MIT"
         ],
         "forbidden_deps": {
           "html5ever": true,
           "cssparser": true,
-          "icu_normalizer": true,
-          "url": true,
-          "idna": true,
+          "icu_normalizer": false,
+          "url": false,
+          "idna": false,
           "quick-xml": true,
           "pulldown-cmark": true,
           "roughr-merman": false,
@@ -419,14 +409,14 @@
       "artifact": "not_measured",
       "latency": {
         "draw-list/kanban": {
-          "cold_median_ns": 11336084,
-          "warm_median_ns": 48229,
-          "warm_p95_ns": 193667
+          "cold_median_ns": 7112750,
+          "warm_median_ns": 65292,
+          "warm_p95_ns": 75458
         },
         "draw-list/xychart": {
-          "cold_median_ns": 7518500,
-          "warm_median_ns": 54729,
-          "warm_p95_ns": 61333
+          "cold_median_ns": 4663000,
+          "warm_median_ns": 57354,
+          "warm_p95_ns": 64625
         }
       }
     },
@@ -443,10 +433,10 @@
         ]
       },
       "dependencies": {
-        "runtime_crates": 34,
-        "normal_crates": 41,
-        "normal_build_crates": 44,
-        "third_party_runtime_crates": 22,
+        "runtime_crates": 30,
+        "normal_crates": 36,
+        "normal_build_crates": 36,
+        "third_party_runtime_crates": 18,
         "runtime_licenses": [
           "Apache-2.0",
           "Apache-2.0 OR BSL-1.0",
@@ -477,18 +467,18 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 4841088
+        "stripped_bytes": 5008624
       },
       "latency": {
         "lean-svg/flowchart-20": {
-          "cold_median_ns": 9211833,
-          "warm_median_ns": 104813,
-          "warm_p95_ns": 282292
+          "cold_median_ns": 7557042,
+          "warm_median_ns": 154083,
+          "warm_p95_ns": 166333
         },
         "lean-svg/flowchart-200": {
-          "cold_median_ns": 9403291,
-          "warm_median_ns": 1677062,
-          "warm_p95_ns": 2699167
+          "cold_median_ns": 4720708,
+          "warm_median_ns": 691771,
+          "warm_p95_ns": 711541
         }
       }
     },
@@ -507,10 +497,10 @@
         ]
       },
       "dependencies": {
-        "runtime_crates": 107,
-        "normal_crates": 124,
-        "normal_build_crates": 129,
-        "third_party_runtime_crates": 88,
+        "runtime_crates": 81,
+        "normal_crates": 92,
+        "normal_build_crates": 95,
+        "third_party_runtime_crates": 62,
         "runtime_licenses": [
           "Apache-2.0",
           "Apache-2.0 OR BSL-1.0",
@@ -518,7 +508,6 @@
           "MIT",
           "MIT OR Apache-2.0",
           "MPL-2.0",
-          "Unicode-3.0",
           "Unlicense OR MIT"
         ],
         "normal_build_licenses": [
@@ -529,15 +518,14 @@
           "MIT",
           "MIT OR Apache-2.0",
           "MPL-2.0",
-          "Unicode-3.0",
           "Unlicense OR MIT"
         ],
         "forbidden_deps": {
           "html5ever": true,
           "cssparser": true,
-          "icu_normalizer": true,
-          "url": true,
-          "idna": true,
+          "icu_normalizer": false,
+          "url": false,
+          "idna": false,
           "quick-xml": true,
           "pulldown-cmark": true,
           "roughr-merman": false,
@@ -547,34 +535,34 @@
       "artifact": "not_measured",
       "latency": {
         "auto-svg/flowchart-20": {
-          "cold_median_ns": 9887083,
-          "warm_median_ns": 146583,
-          "warm_p95_ns": 428000
+          "cold_median_ns": 8938250,
+          "warm_median_ns": 207541,
+          "warm_p95_ns": 250958
         },
         "auto-svg/flowchart-200": {
-          "cold_median_ns": 12118333,
-          "warm_median_ns": 1190000,
-          "warm_p95_ns": 2757083
+          "cold_median_ns": 5760292,
+          "warm_median_ns": 882167,
+          "warm_p95_ns": 901625
         },
         "auto-svg/sequence-50": {
-          "cold_median_ns": 7340833,
-          "warm_median_ns": 193458,
-          "warm_p95_ns": 253584
+          "cold_median_ns": 3654666,
+          "warm_median_ns": 181896,
+          "warm_p95_ns": 194625
         },
         "auto-parity-fallback/flowchart-20-html": {
-          "cold_median_ns": 10616042,
-          "warm_median_ns": 251042,
-          "warm_p95_ns": 795084
+          "cold_median_ns": 4203959,
+          "warm_median_ns": 165708,
+          "warm_p95_ns": 174625
         },
         "compact-svg/flowchart-20-matched": {
-          "cold_median_ns": 8221041,
-          "warm_median_ns": 157937,
-          "warm_p95_ns": 289333
+          "cold_median_ns": 4158084,
+          "warm_median_ns": 127625,
+          "warm_p95_ns": 134709
         },
         "parity-svg/flowchart-20-matched": {
-          "cold_median_ns": 9463125,
-          "warm_median_ns": 182562,
-          "warm_p95_ns": 290209
+          "cold_median_ns": 4229667,
+          "warm_median_ns": 159291,
+          "warm_p95_ns": 168125
         }
       }
     },
@@ -597,12 +585,11 @@
         ]
       },
       "dependencies": {
-        "runtime_crates": 165,
-        "normal_crates": 183,
-        "normal_build_crates": 189,
-        "third_party_runtime_crates": 140,
+        "runtime_crates": 145,
+        "normal_crates": 160,
+        "normal_build_crates": 164,
+        "third_party_runtime_crates": 120,
         "runtime_licenses": [
-          "(MIT OR Apache-2.0) AND BSD-2-Clause",
           "0BSD OR MIT OR Apache-2.0",
           "Apache-2.0",
           "Apache-2.0 OR BSL-1.0",
@@ -621,7 +608,6 @@
           "Zlib OR Apache-2.0 OR MIT"
         ],
         "normal_build_licenses": [
-          "(MIT OR Apache-2.0) AND BSD-2-Clause",
           "(MIT OR Apache-2.0) AND Unicode-3.0",
           "0BSD OR MIT OR Apache-2.0",
           "Apache-2.0",
@@ -643,9 +629,9 @@
         "forbidden_deps": {
           "html5ever": true,
           "cssparser": true,
-          "icu_normalizer": true,
-          "url": true,
-          "idna": true,
+          "icu_normalizer": false,
+          "url": false,
+          "idna": false,
           "quick-xml": true,
           "pulldown-cmark": true,
           "roughr-merman": false,
@@ -655,14 +641,14 @@
       "artifact": "not_measured",
       "latency": {
         "direct-png/flowchart-20": {
-          "cold_median_ns": 25416791,
-          "warm_median_ns": 12251229,
-          "warm_p95_ns": 19119583
+          "cold_median_ns": 16793333,
+          "warm_median_ns": 8462854,
+          "warm_p95_ns": 8657166
         },
         "direct-pdf/flowchart-20": {
-          "cold_median_ns": 12066958,
-          "warm_median_ns": 2711583,
-          "warm_p95_ns": 5326250
+          "cold_median_ns": 7110167,
+          "warm_median_ns": 2087083,
+          "warm_p95_ns": 2276959
         }
       }
     },
@@ -679,10 +665,10 @@
         ]
       },
       "dependencies": {
-        "runtime_crates": 49,
-        "normal_crates": 58,
-        "normal_build_crates": 62,
-        "third_party_runtime_crates": 35,
+        "runtime_crates": 45,
+        "normal_crates": 53,
+        "normal_build_crates": 54,
+        "third_party_runtime_crates": 31,
         "runtime_licenses": [
           "(MIT OR Apache-2.0) AND Unicode-3.0",
           "Apache-2.0",
@@ -714,17 +700,17 @@
         }
       },
       "artifact": {
-        "raw_bytes": 5271149,
-        "stripped_bytes": 2691018,
-        "gzip_bytes": 1065534,
-        "brotli_bytes": 836645,
-        "sha256": "a81d938cd4df3d761eca886eaa052e7c46343783a68999d2f694f563baf31553"
+        "raw_bytes": 5349903,
+        "stripped_bytes": 2681638,
+        "gzip_bytes": 1052072,
+        "brotli_bytes": 820293,
+        "sha256": "efacea29de2e94bb628d9341b8f960c2175c96845f49b5bc35eafcfc259c94ea"
       },
       "latency": {
         "lean-svg/flowchart-20": {
-          "cold_median_ns": 105233833,
-          "warm_median_ns": 1318937,
-          "warm_p95_ns": 1877792
+          "cold_median_ns": 86693375,
+          "warm_median_ns": 625625,
+          "warm_p95_ns": 1637000
         }
       }
     },
@@ -740,10 +726,10 @@
         ]
       },
       "dependencies": {
-        "runtime_crates": 55,
-        "normal_crates": 64,
-        "normal_build_crates": 68,
-        "third_party_runtime_crates": 42,
+        "runtime_crates": 44,
+        "normal_crates": 52,
+        "normal_build_crates": 53,
+        "third_party_runtime_crates": 31,
         "runtime_licenses": [
           "(MIT OR Apache-2.0) AND Unicode-3.0",
           "Apache-2.0",
@@ -775,17 +761,17 @@
         }
       },
       "artifact": {
-        "raw_bytes": 3511425,
-        "stripped_bytes": 1615600,
-        "gzip_bytes": 639096,
-        "brotli_bytes": 508634,
-        "sha256": "deae481a27d0dafa6d045009a62619ff4a614240ca9fa2c775db754cd770ef98"
+        "raw_bytes": 3436536,
+        "stripped_bytes": 1531179,
+        "gzip_bytes": 606177,
+        "brotli_bytes": 480375,
+        "sha256": "602a548b3bd8d4aaf8bf50ca9782109982b6286a2fb1d501e7da2f094e553460"
       },
       "latency": {
         "lean-svg/sequence-50": {
-          "cold_median_ns": 86639958,
-          "warm_median_ns": 1124458,
-          "warm_p95_ns": 2880750
+          "cold_median_ns": 75297709,
+          "warm_median_ns": 849042,
+          "warm_p95_ns": 1053292
         }
       }
     },
@@ -813,10 +799,10 @@
         ]
       },
       "dependencies": {
-        "runtime_crates": 166,
-        "normal_crates": 190,
-        "normal_build_crates": 196,
-        "third_party_runtime_crates": 132,
+        "runtime_crates": 130,
+        "normal_crates": 152,
+        "normal_build_crates": 156,
+        "third_party_runtime_crates": 96,
         "runtime_licenses": [
           "(MIT OR Apache-2.0) AND Unicode-3.0",
           "Apache-2.0",
@@ -848,9 +834,9 @@
         "forbidden_deps": {
           "html5ever": true,
           "cssparser": true,
-          "icu_normalizer": true,
-          "url": true,
-          "idna": true,
+          "icu_normalizer": false,
+          "url": false,
+          "idna": false,
           "quick-xml": true,
           "pulldown-cmark": true,
           "roughr-merman": true,
@@ -858,22 +844,22 @@
         }
       },
       "artifact": {
-        "raw_bytes": 44128246,
-        "stripped_bytes": 23689851,
-        "gzip_bytes": 9173058,
-        "brotli_bytes": 6638784,
-        "sha256": "1ce8cfefc161a38c1388974f5f4d0f77d6b52619b3fba9a5f56f13fa5a7aee14"
+        "raw_bytes": 43320860,
+        "stripped_bytes": 22953979,
+        "gzip_bytes": 8770306,
+        "brotli_bytes": 6266971,
+        "sha256": "2a94594fe265ab58a9ab3198dc4266a18513e40f1ceda4decbc03d53f98f07c1"
       },
       "latency": {
         "parity-svg/flowchart-20": {
-          "cold_median_ns": 187688959,
-          "warm_median_ns": 3575583,
-          "warm_p95_ns": 9847334
+          "cold_median_ns": 127338917,
+          "warm_median_ns": 1227646,
+          "warm_p95_ns": 3027500
         },
         "parity-svg/sequence-50": {
-          "cold_median_ns": 127091125,
-          "warm_median_ns": 1663312,
-          "warm_p95_ns": 2995291
+          "cold_median_ns": 105826833,
+          "warm_median_ns": 838354,
+          "warm_p95_ns": 1011000
         }
       }
     },
@@ -892,10 +878,10 @@
         ]
       },
       "dependencies": {
-        "runtime_crates": 114,
-        "normal_crates": 133,
-        "normal_build_crates": 138,
-        "third_party_runtime_crates": 90,
+        "runtime_crates": 88,
+        "normal_crates": 101,
+        "normal_build_crates": 104,
+        "third_party_runtime_crates": 64,
         "runtime_licenses": [
           "Apache-2.0",
           "Apache-2.0 OR BSL-1.0",
@@ -904,7 +890,6 @@
           "MIT",
           "MIT OR Apache-2.0",
           "MPL-2.0",
-          "Unicode-3.0",
           "Unlicense OR MIT"
         ],
         "normal_build_licenses": [
@@ -916,15 +901,14 @@
           "MIT",
           "MIT OR Apache-2.0",
           "MPL-2.0",
-          "Unicode-3.0",
           "Unlicense OR MIT"
         ],
         "forbidden_deps": {
           "html5ever": true,
           "cssparser": true,
-          "icu_normalizer": true,
-          "url": true,
-          "idna": true,
+          "icu_normalizer": false,
+          "url": false,
+          "idna": false,
           "quick-xml": true,
           "pulldown-cmark": true,
           "roughr-merman": true,
@@ -932,23 +916,23 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 27152064
+        "stripped_bytes": 27202880
       },
       "latency": {
         "parity-svg/flowchart-20": {
-          "cold_median_ns": 7810708,
-          "warm_median_ns": 253667,
-          "warm_p95_ns": 499166
+          "cold_median_ns": 12187167,
+          "warm_median_ns": 261584,
+          "warm_p95_ns": 282417
         },
         "parity-svg/flowchart-200": {
-          "cold_median_ns": 14249541,
-          "warm_median_ns": 2780437,
-          "warm_p95_ns": 4637958
+          "cold_median_ns": 6890291,
+          "warm_median_ns": 1537937,
+          "warm_p95_ns": 1584750
         },
         "parity-svg/sequence-50": {
-          "cold_median_ns": 7043291,
-          "warm_median_ns": 174791,
-          "warm_p95_ns": 263042
+          "cold_median_ns": 3621666,
+          "warm_median_ns": 164770,
+          "warm_p95_ns": 173708
         }
       }
     }

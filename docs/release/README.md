@@ -2,6 +2,15 @@
 
 Use this index to choose an upgrade path by the version you have installed. Stable `0.9.3` retains Mermaid `12.1.0`, the Presentation API, and Options JSON schema `2`. Published prerelease `0.10.0-alpha.1` retains Mermaid `12.2.0` and Options JSON schema `3`. Use the [host installation guide](PREBUILT_PRODUCTS.md) for independently delivered package versions and channels. Typst, Tree-sitter, Roughr, Fonttide, and the VS Code extension use independent version numbers.
 
+## Merman 0.14.0
+
+The [0.14.0 changelog](../../CHANGELOG.md#0140---2026-12-26) preserves all `0.13.x` wire, schema, and ABI versions while exposing deterministic binary `DrawListBin v1` (`draw-list-bin`) across Rust, CLI, C ABI, UniFFI, Android JNI, Flutter, Node, Web, and WASI, wiring Mermaid `compatibility` end-to-end (including LSP `documentHighlight`/`source.fixAll`, VS Code v0.13 parity, Playground Canvas, and `merman-rustdoc` Theme v2), polishing Shoal layout geometry vs. Pele 1.13, shrinking native/WASM artifacts, and accelerating end-to-end rendering by 10.5%–15.1%.
+
+It also upgrades `fonttide` to `0.5.0` (mobile streaming, 32-FD `ExternalGlyphReader`, streaming `BitmapStrikeFilter`, Android OEM XML, HarmonyOS NEXT, iOS CoreText disk-first & downloadable assets, `FTIC` v1 cache, and `NativeFontContext::trim_caches`), upgrades all five vendored rendering crates (`roughr-merman 0.13.1`, `merman-usvg`/`merman-resvg 0.51.0`, `merman-krilla`/`merman-krilla-svg 0.9.0`), and migrates KaTeX outlining to `skrifa 0.50.0`—eliminating `ttf-parser` (`RUSTSEC-2026-0192`) workspace-wide.
+
+- [0.13.x to 0.14.0 upgrade guide](V013X_TO_V0140_UPGRADE_GUIDE.md): `merman-export` `usvg 0.51` `Resolvers` migration, `DrawListBin v1` adoption, and XML 1.0 strictness notes.
+- Check the [host installation guide](PREBUILT_PRODUCTS.md#published-versions) and [Publish Order](PUBLISH_ORDER.md) for verified channel availability and independent prerequisites (`fonttide 0.5.0`, `roughr-merman 0.13.1`, `merman-usvg 0.51.0`, `merman-resvg 0.51.0`, `merman-krilla 0.9.0`, `merman-krilla-svg 0.9.0`, and `tree-sitter-mermaid 0.3.7`).
+
 ## Merman 0.13.1
 
 The [0.13.1 changelog](../../CHANGELOG.md#0131---2026-12-19) preserves all `0.13.0` wire, schema, and ABI contracts while improving mixed-family layout ergonomics across Rust, CLI (`--prefer-shoal` / `--explain-layout`), and language SDKs, adding structured layout diagnostics, fixing Flowchart Compact SVG edge-label backplates, and adding Mermaid compatibility and Shoal controls to Playground.
@@ -147,6 +156,8 @@ Package-local changelogs project the release delta onto each SDK's actual APIs, 
 
 | Installed version | Target version | Migration reference |
 | --- | --- | --- |
+| `0.13.x` | `0.14.0` | [0.13.x to 0.14.0 upgrade guide](V013X_TO_V0140_UPGRADE_GUIDE.md): `merman-export` `usvg 0.51` `Resolvers`, `DrawListBin v1`, `fonttide 0.5.0`, zero `ttf-parser`, and UniFFI `0.33` |
+| `0.12.x` | `0.13.0` | [0.12.x to 0.13.0 upgrade guide](V012X_TO_V0130_UPGRADE_GUIDE.md): Mermaid 13.0 semantics, Shoal/Compact defaults, feature slimming, and rollback recipes |
 | `0.11.0` | `0.12.0` | [0.11.0 to 0.12.0 upgrade guide](V0110_TO_V0120_UPGRADE_GUIDE.md): Theme v2, contract schema `4`/CLI `9`/Web `12`/Node `3`/C ABI `4`, Rust API/feature updates, CLI OS fonts, and Mermaid `12.4.1` |
 | `0.10.0` | `0.11.0` | [Layout, ASCII, and binding migrations](../migrations/render-reuse-host-integration.md#refresh-wrappers-and-runtime-artifacts) |
 | `0.9.x` | `0.10.0` | [Consolidated stable upgrade guide](V093_TO_V0100_UPGRADE_GUIDE.md): final Options, Rust, model/layout, font and resource contracts |
@@ -174,9 +185,9 @@ Historical `0.8.0-alpha.*` upgrade guides and release reports are preserved in i
 
 | Contract | Reference | Version boundary |
 | --- | --- | --- |
-| Tree-sitter grammar and queries | [Query migration](../../distribution/tree-sitter-mermaid/docs/query-migration.md) and [owner release guide](TREE_SITTER_MERMAID.md) | Cargo and npm serve `0.3.6` for Merman LSP `0.12.0`. The grammar version and language ABI have their own release cycle. |
+| Tree-sitter grammar and queries | [Query migration](../../distribution/tree-sitter-mermaid/docs/query-migration.md) and [owner release guide](TREE_SITTER_MERMAID.md) | Cargo and npm serve `0.3.7` for Merman LSP `0.13.0`–`0.14.0`. The grammar version and language ABI have their own release cycle. |
 | C and Flutter native integration | [FFI protocol and contract evolution](../bindings/FFI_PROTOCOL.md) | Rolling source protocol; use generated headers and documentation from the same Merman release |
-| Typst package | [Package README](../../distribution/typst/merman/README.md) | Wrapper `0.6.0` bundles Merman `0.10.0`; published wrapper `0.5.0` retains Merman `0.9.0`. The wrapper version is independent of the workspace version |
+| Typst package | [Package README](../../distribution/typst/merman/README.md) | Shoal-only WASM package (< 15 MiB) following its own release track independent of the workspace version |
 | VS Code extension | [Extension README](../../tools/vscode-extension/README.md) | Independent extension version and artifact channel |
 
 ## Release operations and evidence

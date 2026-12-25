@@ -6,8 +6,9 @@ Parse, lay out, and render [Mermaid] diagrams for documentation, editor previews
 applications. Merman runs headlessly: its native rendering path needs no browser or JavaScript
 runtime. Use it as a Rust library, a CLI, or through browser and native bindings.
 
-The upcoming **0.13.0** release follows Mermaid **13.0.0** input semantics. Rust and CLI
-renders use Auto, which produces compact SVG for plain diagrams in all 35 families. Choose
+Merman **0.14.0** follows Mermaid **13.0.0** input semantics. Rust and CLI
+renders use Auto, which produces compact SVG for plain diagrams in all 35 families, and every
+language surface also supports deterministic binary **DrawListBin v1** (`MDLB`). Choose
 Mermaid **12.4.1** Parity when your application depends on its SVG classes or HTML labels.
 
 [![CI status](https://github.com/Latias94/merman/actions/workflows/ci.yml/badge.svg)](https://github.com/Latias94/merman/actions/workflows/ci.yml) [![merman on crates.io](https://img.shields.io/crates/v/merman.svg)](https://crates.io/crates/merman) [![Rust API documentation](https://docs.rs/merman/badge.svg)](https://docs.rs/merman) [![MSRV](https://img.shields.io/crates/msrv/merman.svg)](https://crates.io/crates/merman) [![MIT or Apache 2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](#license-and-attribution)
@@ -17,10 +18,10 @@ Mermaid **12.4.1** Parity when your application depends on its SVG classes or HT
 
 ## Choosing Features
 
-| I need… | Cargo selection for 0.13.0 | Start with |
+| I need… | Cargo selection for 0.14.0 | Start with |
 | --- | --- | --- |
-| A Rust app, docs site or native canvas | `merman` defaults (125 packages) | `Renderer::new().render_svg(source)?` or `render_draw_list` |
-| A small Flowchart preview | Defaults off, `lean-flowchart`, `layout-shoal`, `lean-compact-svg` (41 packages) | `render_compact_svg` |
+| A Rust app, docs site or native canvas | `merman` defaults (EPL-2.0-free) | `Renderer::new().render_svg(source)?`, `render_draw_list`, or `render_draw_list_binary` |
+| A small Flowchart preview | Defaults off, `lean-flowchart`, `layout-shoal`, `lean-compact-svg` | `render_compact_svg` |
 | HTML labels or `themeCSS` | Add `parity-svg` | Auto can fall back to Parity |
 | Mermaid 12.4.1 markup and layouts | Add `parity-svg` and `layout-mermaid-legacy` (includes EPL-2.0 ELK) | `Renderer::parity_v12()` |
 | Hand-drawn paths | Add `rough-svg` and `parity-svg` | `look: handDrawn` or `look: sketch` |
@@ -28,7 +29,7 @@ Mermaid **12.4.1** Parity when your application depends on its SVG classes or HT
 | Headless export | Add `png`, `pdf` and `bundled-fonts` | Supply a font context and call `render_png` or `render_pdf` |
 | Inline Rust documentation | `merman-rustdoc` defaults (132 packages) | `#[merman_rustdoc::merman]` |
 
-[Choose a setup](docs/integrations/CHOOSING_MODES.md) · [Feature catalog](docs/FEATURES.md) · [Upgrade from 0.12.x](docs/release/V012X_TO_V0130_UPGRADE_GUIDE.md)
+[Choose a setup](docs/integrations/CHOOSING_MODES.md) · [Feature catalog](docs/FEATURES.md) · [Upgrade from 0.13.x](docs/release/V013X_TO_V0140_UPGRADE_GUIDE.md) · [Upgrade from 0.12.x](docs/release/V012X_TO_V0130_UPGRADE_GUIDE.md)
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Latias94/merman/main/docs/assets/readme/default-flowchart.svg" width="680" alt="Default Mermaid styling: Mermaid source passes through Merman to an SVG string">
@@ -42,17 +43,15 @@ Rendered by Merman with Mermaid's default theme on a white canvas.
 
 ## Quick start
 
-These examples target 0.13.0. Until publication, use a sibling checkout with
-`merman = { path = "../merman/crates/merman" }` and install the CLI from the repository root
-with `cargo install --path crates/merman-cli --locked`. See the [host guide] for published builds.
+These examples target `0.14.0`. See the [host guide] for verified published builds across crates.io, npm, PyPI, pub.dev, and GitHub Releases.
 
 ### Rust
 
-With Rust 1.95 or later, add this dependency for the release.
+With Rust 1.95 or later, add `merman` to `Cargo.toml`:
 
 ```toml
 [dependencies]
-merman = "0.13.0"
+merman = "0.14.0"
 ```
 
 ```rust
@@ -72,8 +71,9 @@ add `parity-svg`. If the build lacks a requested capability, the renderer return
 ### CLI
 
 ```sh
-cargo install merman-cli --version 0.13.0 --locked
+cargo install merman-cli --version 0.14.0 --locked
 merman-cli render diagram.mmd -o diagram.svg
+merman-cli render diagram.mmd --format draw-list-bin -o diagram.mdlb
 merman-cli render diagram.mmd --format unicode --ascii-color ansi16 -o -
 merman-cli render diagram.mmd --theme studio -o studio.svg
 merman-cli render diagram.mmd --svg-profile parity -o parity.svg
@@ -141,7 +141,7 @@ Use the [changelog] and [release and upgrade index] when moving between releases
 ## License and attribution
 
 Merman's own code is available under the [Apache License 2.0](https://github.com/Latias94/merman/blob/main/LICENSE-APACHE) or [MIT License](https://github.com/Latias94/merman/blob/main/LICENSE-MIT).
-Distributed components retain their own licenses and notices. On `0.13.0`, default Rust `merman`
+Distributed components retain their own licenses and notices. Since `0.13.0`, default Rust `merman`
 features are EPL-2.0-free (`layout-shoal` + `native-compact`); EPL-2.0 ELK is only included when
 enabling `layout-elk` / `layout-mermaid-legacy` (or in full prebuilt binaries/SDKs that retain
 legacy layouts). See [THIRD_PARTY_NOTICES.md](https://github.com/Latias94/merman/blob/main/THIRD_PARTY_NOTICES.md) for the

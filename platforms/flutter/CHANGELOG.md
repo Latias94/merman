@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.14.0] - 2026-12-26
+
+### Added
+
+- Expose binary [DrawListBin v1](../../docs/rendering/DRAW_LIST.md#drawlistbin-v1-mdlb) rendering via `drawListBinary(source, {optionsJson})` on both `Merman` and `MermanEngine`, and add the typed `MermanCompatibility` enum alongside `MermanSvgOptions` while keeping Options JSON v4 and Native C / Flutter ABI 4. ([#632](https://github.com/Latias94/merman/pull/632))
+
+### Changed
+
+- Upgrade bundled native assets to `fonttide 0.5.0` (mobile streaming, Android OEM XML, HarmonyOS NEXT, and iOS disk-first discovery), `merman-usvg`/`merman-resvg 0.51.0`, `merman-krilla`/`merman-krilla-svg 0.9.0`, and `skrifa 0.50.0`, eliminating `ttf-parser` (`RUSTSEC-2026-0192`) completely and shrinking native binary sizes with `opt-level = "s"` + fat LTO. ([#631](https://github.com/Latias94/merman/pull/631), [#634](https://github.com/Latias94/merman/pull/634), [#636](https://github.com/Latias94/merman/pull/636))
+- Polish Shoal layout geometry and family visuals vs. Pele 1.13 and accelerate large-diagram parsing, layout, SVG emission, and direct `MDLB` encoding. ([#618](https://github.com/Latias94/merman/pull/618), [#629](https://github.com/Latias94/merman/pull/629), [#633](https://github.com/Latias94/merman/pull/633), [#635](https://github.com/Latias94/merman/pull/635), [#637](https://github.com/Latias94/merman/pull/637))
+
+### Fixed
+
+- Fix Shoal orthogonal/elbow/basis curve routing (all 12 Mermaid curve styles in Shoal and `step*` in Compact SVG), State pseudostate rendering, and XML 1.0 surrogate/PI validation. Fixes [#604](https://github.com/Latias94/merman/issues/604). ([#628](https://github.com/Latias94/merman/pull/628), [#636](https://github.com/Latias94/merman/pull/636))
+
 ## [0.13.1] - 2026-12-19
 
 ### Added
