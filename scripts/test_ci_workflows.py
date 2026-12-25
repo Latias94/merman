@@ -390,7 +390,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         profiles = steps["Test Shoal render profiles and frame replay"]
         self.assertNotIn("\n        if:", profiles)
         self.assertEqual(profiles.split("run: >-\n", 1)[1].split(), [
-            "cargo", "nextest", "run", "--locked", "-p", "merman", "--no-default-features",
+            "cargo", "nextest", "run", "--profile", "ci", "--locked", "-p", "merman", "--no-default-features",
             "--features", "all-diagrams,layout-shoal,native-compact,svg,parity-svg,rough-svg",
             "--test", "shoal_profiles_matrix", "--cargo-quiet",
         ])
@@ -445,6 +445,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("--execute", gnu)
         self.assertIn('tar -xJOf "target/distrib/merman-cli-$TARGET.tar.xz"', gnu)
         self.assertIn('MERMAN_TEST_FONT_INVENTORY_CLI_BIN="$cli" cargo nextest run --locked', gnu)
+        self.assertNotIn("--cargo-profile dist", gnu)
         self.assertLess(gnu.index("scripts/verify_cli_release_archive.py"),
                         gnu.index("MERMAN_TEST_FONT_INVENTORY_CLI_BIN"))
 
@@ -615,7 +616,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
             (
                 "build-test",
                 "Install Linux font build dependencies and test fonts",
-                "cargo nextest run --locked -p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf --cargo-quiet",
+                "cargo nextest run --profile ci --locked -p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf --cargo-quiet",
             ),
             (
                 "shoal-stress",
@@ -630,7 +631,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
             (
                 "theme-contracts",
                 "Install Linux font dependencies and test fonts",
-                "cargo nextest run --locked -p merman \\",
+                "cargo nextest run --profile ci --locked -p merman \\",
             ),
         ):
             with self.subTest(owner=owner):
@@ -708,8 +709,24 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
                     self.assertNotIn(LLD_FLAGS, job)
 
         build_test = workflow_job(ci, "build-test")
+        shoal_stress = workflow_job(ci, "shoal-stress")
+        self.assertIn("- name: Prune non-pinned Rust toolchains for deterministic cache keys\n        if: runner.os != 'Linux'", build_test)
+        self.assertLess(
+            build_test.index("Prune non-pinned Rust toolchains for deterministic cache keys"),
+            build_test.index("- name: Rust cache"),
+        )
+        self.assertNotIn("Prune non-pinned Rust toolchains", shoal_stress)
         self.assertIn("- name: Select lld for Linux host builds\n        if: runner.os == 'Linux'", build_test)
         self.assertLess(build_test.index(f"{LLD_FLAGS}="), build_test.index("- name: Rust cache"))
+        self.assertIn("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C linker=rust-lld -C linker-flavor=lld-link", build_test)
+        self.assertLess(
+            build_test.index("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="),
+            build_test.index("- name: Rust cache"),
+        )
+
+        cli_contracts = workflow_job(ci, "cli-contracts")
+        self.assertIn("shard: [1, 2]", cli_contracts)
+        self.assertIn('verify_cli_process_matrix.py --locked --shard "${{ matrix.shard }}/2" --nextest-profile ci', cli_contracts)
 
         nix = workflow_job(ci, "nix-cli-package")
         self.assertIn("nix-community/cache-nix-action@v7.0.2", nix)
@@ -745,7 +762,9 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("CARGO_TARGET_DIR: target/wasm-build", update_caches)
         self.assertIn("--target-triple wasm32-unknown-unknown", update_caches)
         self.assertIn("'ci-typst-wasm' && '. -> target/wasm-build'", update_caches)
-        self.assertIn("cargo check --workspace --all-targets --locked", update_caches)
+        self.assertIn("cargo check --workspace --all-targets --locked --features dugong-graphlib/json,merman/layout-mermaid-legacy,merman/compat-json,xtask/render-parity,merman-cli/network-icons", update_caches)
+        self.assertIn("CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C linker=rust-lld -C linker-flavor=lld-link", update_caches)
+        self.assertIn("gh cache delete", update_caches)
 
     def assert_dependency_target_cache(self, job: str, pool: str, save: str) -> None:
         for setting in (
@@ -803,6 +822,8 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("aarch64-apple-darwin,aarch64-apple-ios-sim", apple)
         self.assertIn("aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin", apple)
         self.assertIn("bash scripts/build-apple-xcframework.sh --smoke-slices", apple)
+        self.assertIn(". -> target/binding-generator", apple)
+        self.assertIn("--cached-projection", apple)
         self.assertIn("scripts/apple_package.py --allow-smoke-slices", apple)
         self.assertIn("--simulator --skip-device-build", apple)
         self.assertIn("--simulator --compare-original", apple)

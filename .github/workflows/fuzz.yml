@@ -273,6 +273,8 @@ jobs:
     name: libFuzzer (${{ matrix.label }})
     runs-on: ubuntu-26.04
     timeout-minutes: 45
+    env:
+      RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.resolve-fuzz-plan.outputs.matrix) }}
@@ -285,14 +287,22 @@ jobs:
       - name: Install Rust nightly
         run: rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal --component rust-src
 
+      - name: Install lld linker
+        timeout-minutes: 10
+        run: |
+          for src in /etc/apt/sources.list.d/*; do [ -f "$src" ] && grep -Fq 'packages.microsoft.com' "$src" && sudo rm -f "$src" || true; done
+          for attempt in 1 2 3; do sudo apt-get update --error-on=any && break; [ "$attempt" -lt 3 ] || exit 1; sleep $((attempt * 5)); done
+          sudo apt-get install --no-install-recommends --yes lld
+
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         env:
           RUSTUP_TOOLCHAIN: ${{ env.FUZZ_NIGHTLY }}
         with:
-          shared-key: fuzz-libfuzzer
+          shared-key: fuzz-libfuzzer-${{ matrix.label }}
           cache-bin: false
-          cache-targets: false
+          cache-targets: true
+          cache-workspace-crates: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
           workspaces: fuzz -> fuzz/target
@@ -320,6 +330,20 @@ jobs:
           FUZZ_ITEMS_JSON: ${{ toJSON(matrix.items) }}
         run: |
           set -euo pipefail
+          unified_features="$(
+            python3 - <<'PY'
+          import json, os
+          features = sorted({item["features"] for item in json.loads(os.environ["FUZZ_ITEMS_JSON"])})
+          print(",".join(features))
+          PY
+          )"
+          IFS=',' read -r -a feature_list <<< "$unified_features"
+          for feature in "${feature_list[@]}"; do
+            case "$feature" in
+              ascii|parse|render|svg|ffi|tree-sitter) ;;
+              *) echo "unsupported fuzz features: $feature" >&2; exit 1 ;;
+            esac
+          done
           while IFS=$'\t' read -r target features; do
             case "$target" in
               parse_mermaid|render_mermaid|render_ascii|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner) ;;
@@ -332,7 +356,7 @@ jobs:
             cargo +"$FUZZ_NIGHTLY" fuzz build \
               --fuzz-dir fuzz \
               --target x86_64-unknown-linux-gnu \
-              --no-default-features --features "$features" \
+              --no-default-features --features "$unified_features" \
               --sanitizer address \
               "$target"
           done < <(
@@ -349,6 +373,20 @@ jobs:
           FUZZ_ITEMS_JSON: ${{ toJSON(matrix.items) }}
         run: |
           set -euo pipefail
+          unified_features="$(
+            python3 - <<'PY'
+          import json, os
+          features = sorted({item["features"] for item in json.loads(os.environ["FUZZ_ITEMS_JSON"])})
+          print(",".join(features))
+          PY
+          )"
+          IFS=',' read -r -a feature_list <<< "$unified_features"
+          for feature in "${feature_list[@]}"; do
+            case "$feature" in
+              ascii|parse|render|svg|ffi|tree-sitter) ;;
+              *) echo "unsupported fuzz features: $feature" >&2; exit 1 ;;
+            esac
+          done
           while IFS=$'\t' read -r FUZZ_TARGET features seed dictionary FUZZ_MAX_LEN; do
             case "$FUZZ_TARGET" in
               parse_mermaid|render_mermaid|render_ascii|svg_pipeline|ffi_api|tree_sitter_mermaid_parse|tree_sitter_mermaid_edits|tree_sitter_mermaid_scanner) ;;
@@ -384,7 +422,7 @@ jobs:
             cargo +"$FUZZ_NIGHTLY" fuzz run \
               --fuzz-dir fuzz \
               --target x86_64-unknown-linux-gnu \
-              --no-default-features --features "$features" \
+              --no-default-features --features "$unified_features" \
               --sanitizer address \
               --jobs 1 \
               "$FUZZ_TARGET" \

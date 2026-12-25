@@ -251,31 +251,31 @@ jobs:
       - name: Test native theme rendering and export boundaries
         shell: bash
         run: |
-          cargo test --locked -p merman-ffi --no-default-features \
-            --features svg,parity-svg,rough-svg,diagram-flowchart,layout-dagre --test c_consumer_smoke
-          cargo test --locked -p merman-render --no-default-features \
+          cargo nextest run --profile ci --locked -p merman-ffi --no-default-features \
+            --features svg,parity-svg,rough-svg,diagram-flowchart,layout-dagre --test c_consumer_smoke --cargo-quiet
+          cargo nextest run --profile ci --locked -p merman-render --no-default-features \
             --features parity-svg,diagram-pie,diagram-info \
-            --test native_theme_canvas
-          cargo test --locked -p merman-render --no-default-features \
-            --features parity-svg,rough-svg,diagram-flowchart,layout-dagre --test flowchart_node_effects
-          cargo test --locked -p merman-bindings-core --no-default-features \
-            --features svg,parity-svg,rough-svg,all-diagrams,layout-dagre --lib
-          cargo test --locked -p merman --no-default-features --features svg,parity-svg,rough-svg,diagram-flowchart,layout-dagre \
-            --test theme_font_capability --test flowchart_edge_label_theme
-          cargo test --locked -p merman-export --no-default-features \
-            --features png,jpeg,pdf --lib
+            --test native_theme_canvas --cargo-quiet
+          cargo nextest run --profile ci --locked -p merman-render --no-default-features \
+            --features parity-svg,rough-svg,diagram-flowchart,layout-dagre --test flowchart_node_effects --cargo-quiet
+          cargo nextest run --profile ci --locked -p merman-bindings-core --no-default-features \
+            --features svg,parity-svg,rough-svg,all-diagrams,layout-dagre --lib --cargo-quiet
+          cargo nextest run --profile ci --locked -p merman --no-default-features --features svg,parity-svg,rough-svg,diagram-flowchart,layout-dagre \
+            --test theme_font_capability --test flowchart_edge_label_theme --cargo-quiet
+          cargo nextest run --profile ci --locked -p merman-export --no-default-features \
+            --features png,jpeg,pdf --lib --cargo-quiet
 
       - name: Test native theme consumers
         run: |
-          cargo test --locked -p merman --test v013_shoal_default_smoke
-          cargo test --locked -p merman --no-default-features \
+          cargo nextest run --profile ci --locked -p merman --test v013_shoal_default_smoke --cargo-quiet
+          cargo nextest run --profile ci --locked -p merman --no-default-features \
             --features svg,native-compact,parity-svg,rough-svg,all-diagrams,ascii,png,pdf,layout-shoal,layout-cytoscape,layout-dagre,layout-elk,system-fonts,compat-json \
-            --test native_theme --test render_operation --test prepared_source
+            --test native_theme --test render_operation --test prepared_source --cargo-quiet
 
       - name: Verify native theme preset colors
         run: |
           python3 scripts/verify_v2_presets.py --check-colors crates/merman-theme-contract/tests/fixtures/preset-colors-v2.json
-          cargo nextest run --locked -p merman-theme-contract --test theme_v2 --test theme_v2_decoding --features presets --cargo-quiet
+          cargo nextest run --profile ci --locked -p merman-theme-contract --test theme_v2 --test theme_v2_decoding --features presets --cargo-quiet
 
       - name: Verify generated CLI distribution assets
         run: python3 scripts/generate_cli_assets.py --check
@@ -354,8 +354,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-linux-core-dev
-          cache-targets: true
+          cache-targets: false
           cache-workspace-crates: false
           cache-bin: false
           save-if: false
@@ -711,8 +710,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-android-instrumentation
-          cache-targets: true
+          cache-targets: false
           cache-workspace-crates: false
           cache-bin: false
           save-if: false
@@ -825,8 +823,7 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-apple-uniffi-smoke
-          cache-targets: true
+          cache-targets: false
           cache-workspace-crates: false
           cache-bin: false
           save-if: false
@@ -1087,9 +1084,8 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-node-wasm
           workspaces: crates/merman-node
-          cache-targets: true
+          cache-targets: false
           cache-workspace-crates: false
           cache-bin: false
           save-if: false

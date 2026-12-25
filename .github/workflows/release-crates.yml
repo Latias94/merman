@@ -187,10 +187,6 @@ jobs:
           base_tag="$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^)"
           python3 scripts/verify-independent-crate-version-bumps.py --base-ref "$base_tag"
 
-      - name: Verify exhaustive Cargo feature and artifact recipes
-        if: ${{ steps.evidence.outputs.reusable != 'true' }}
-        run: cargo run --locked -p xtask -- verify-feature-matrix --strict
-
       - name: Verify crates.io publish graph
         run: |
           set -euo pipefail
@@ -200,6 +196,55 @@ jobs:
             exit 1
           fi
           printf 'crates.io publish graph contains %s packages\n' "${#crates[@]}"
+
+  feature-matrix-strict:
+    name: feature-matrix-strict (${{ matrix.shard }}/4)
+    needs: preflight
+    if: ${{ needs.preflight.outputs.reused_evidence != 'true' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.preflight.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Verify pinned source commit
+        env:
+          SOURCE_SHA: ${{ needs.preflight.outputs.source_sha }}
+          SOURCE_TREE: ${{ needs.preflight.outputs.source_tree }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: aarch64-linux-android,wasm32-unknown-unknown,wasm32-wasip1
+
+      - name: Install Linux linker and font build dependencies
+        timeout-minutes: 10
+        run: |
+          for src in /etc/apt/sources.list.d/*; do [ -f "$src" ] && grep -Fq 'packages.microsoft.com' "$src" && sudo rm -f "$src" || true; done
+          for attempt in 1 2 3; do sudo apt-get update --error-on=any && break; [ "$attempt" -lt 3 ] || exit 1; sleep $((attempt * 5)); done
+          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config
+
+      - name: Verify exhaustive Cargo feature and artifact recipes
+        env:
+          FEATURE_MATRIX_SHARD: ${{ matrix.shard }}
+        run: cargo run --locked -p xtask -- verify-feature-matrix --strict --shard "${FEATURE_MATRIX_SHARD}/4"
 
   web-owner-preflight:
     name: web-owner-preflight
@@ -342,7 +387,8 @@ jobs:
           cargo run --locked -p xtask --features wasm-host -- typst-package-smoke --profile publish --skip-wasm-build --examples-only --typst "${typst_bin}"
 
   publish:
-    needs: [validate-inputs, preflight, web-owner-preflight, typst-owner-preflight]
+    needs: [validate-inputs, preflight, feature-matrix-strict, web-owner-preflight, typst-owner-preflight]
+    if: ${{ !cancelled() && needs.validate-inputs.result == 'success' && needs.preflight.result == 'success' && needs.web-owner-preflight.result == 'success' && needs.typst-owner-preflight.result == 'success' && (needs.feature-matrix-strict.result == 'success' || (needs.preflight.outputs.reused_evidence == 'true' && needs.feature-matrix-strict.result == 'skipped')) }}
     runs-on: ubuntu-26.04
     timeout-minutes: 180
     environment: crates.io

@@ -309,7 +309,7 @@ class PreflightWorkflowTests(unittest.TestCase):
     def test_strict_feature_owners_install_cross_transport_targets(self):
         required = {"aarch64-linux-android", "wasm32-unknown-unknown", "wasm32-wasip1"}
         for name, job_id in (("release-preflight.yml", "feature-matrix-strict"),
-                             ("release-crates.yml", "preflight")):
+                             ("release-crates.yml", "feature-matrix-strict")):
             with self.subTest(workflow=name):
                 workflow = (ROOT / ".github/workflows" / name).read_text()
                 job = self.job(workflow, job_id)
@@ -326,7 +326,7 @@ class PreflightWorkflowTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/release-preflight.yml").read_text()
         versions = self.job(workflow, "versions-and-packages")
         command = re.search(
-            r"cargo test --locked -p merman-bindings-core --no-default-features \\\n"
+            r"cargo nextest run --profile ci --locked -p merman-bindings-core --no-default-features \\\n"
             r"\s+--features ([^\s]+) --lib",
             versions,
         )
@@ -503,11 +503,14 @@ class PreflightWorkflowTests(unittest.TestCase):
     def test_only_expensive_checks_are_conditional(self):
         workflow = (ROOT / ".github/workflows/release-crates.yml").read_text()
         preflight = self.job(workflow, "preflight")
+        feature_matrix = self.job(workflow, "feature-matrix-strict")
         web = self.job(workflow, "web-owner-preflight")
         self.assertIn("ref: ${{ github.workflow_sha }}", preflight)
         self.assertIn("actions: read", preflight)
-        self.assertIn("if: ${{ steps.evidence.outputs.reusable != 'true' }}", preflight)
-        self.assertEqual(preflight.count("        if:"), 1)
+        self.assertEqual(preflight.count("        if:"), 0)
+        self.assertIn("if: ${{ needs.preflight.outputs.reused_evidence != 'true' }}", feature_matrix)
+        self.assertIn("shard: [1, 2, 3, 4]", feature_matrix)
+        self.assertIn('verify-feature-matrix --strict --shard "${FEATURE_MATRIX_SHARD}/4"', feature_matrix)
         for command in ("verify_prerelease_compatibility.py", "verify-independent-crate-version-bumps.py",
                         "--list-crates-io-packages"):
             self.assertIn(command, preflight)
@@ -528,7 +531,11 @@ class PreflightWorkflowTests(unittest.TestCase):
         publish = self.job(workflow, "publish")
         self.assertIn("publish-receipted", publish)
         self.assertIn('test "$observed" = "$SOURCE_SHA"', publish)
-        self.assertIn("needs: [validate-inputs, preflight, web-owner-preflight, typst-owner-preflight]", publish)
+        self.assertIn(
+            "needs: [validate-inputs, preflight, feature-matrix-strict, web-owner-preflight, typst-owner-preflight]",
+            publish,
+        )
+        self.assertIn("needs.feature-matrix-strict.result == 'success'", publish)
 
     def test_failed_readonly_tag_check_does_not_count_as_an_upload(self):
         workflow = (ROOT / ".github/workflows/release-crates.yml").read_text()
