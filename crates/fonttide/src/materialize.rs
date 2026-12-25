@@ -11,6 +11,10 @@ use crate::{
 use std::sync::{Arc, OnceLock};
 
 mod tables;
+#[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+pub(crate) use tables::check_path;
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub(crate) use tables::file_directory;
 
 /// An entry in a located face's OpenType SFNT table directory.
 #[non_exhaustive]
@@ -336,7 +340,10 @@ pub(crate) enum LocatedSource {
         expected: Option<Arc<crate::platform::PlatformFace>>,
     },
     #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
-    CoreText(Arc<crate::platform::coretext::NativeFace>),
+    CoreText(
+        Arc<crate::platform::coretext::NativeFace>,
+        Arc<crate::io_pool::OpenFilePool>,
+    ),
 }
 
 impl std::fmt::Debug for LocatedSource {
@@ -348,7 +355,7 @@ impl std::fmt::Debug for LocatedSource {
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
             Self::Disk { .. } => "Disk",
             #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
-            Self::CoreText(_) => "CoreText",
+            Self::CoreText(..) => "CoreText",
         })
     }
 }
@@ -533,7 +540,7 @@ impl LocatedFace {
                 true
             }
             #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
-            (LocatedSource::CoreText(a), LocatedSource::CoreText(b)) => {
+            (LocatedSource::CoreText(a, _), LocatedSource::CoreText(b, _)) => {
                 let stamps_ok = match (self.native_stamp, other.native_stamp) {
                     (Some(a), Some(b)) => a == b,
                     _ => true,
@@ -564,7 +571,7 @@ impl LocatedFace {
             && self.variations() == resolved.variations()
         {
             #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
-            if matches!(self.backing.as_ref(), LocatedSource::CoreText(_)) {
+            if matches!(self.backing.as_ref(), LocatedSource::CoreText(..)) {
                 return self.metadata().post_script_name == resolved.metadata().post_script_name;
             }
             return self.index == resolved.face_index();
@@ -611,6 +618,18 @@ impl LocatedFace {
         control: &dyn Checkpoint,
     ) -> Result<Option<Vec<u8>>, Error> {
         self.with_tables(control, |tables| tables.read_table_range(&tag, offset, len))
+    }
+
+    /// Opens a bounded on-demand glyph and color-bitmap reader backed by this face's physical
+    /// source (`OpenFilePool` positional I/O on disk, zero-copy slice in memory, or native table
+    /// reads on pathless/sandboxed OS handles) without loading full `glyf`, `CFF `, `CFF2`,
+    /// `sbix`, or `CBDT` tables into memory.
+    pub fn open_glyph_reader(
+        &self,
+        limits: crate::ExternalGlyphLimits,
+        control: &dyn Checkpoint,
+    ) -> Result<crate::ExternalGlyphReader, Error> {
+        crate::external::ExternalGlyphReader::open(self, limits, control)
     }
 
     /// Inspects OpenType `cmap` format 14 support for `(base, selector)` using this face's
@@ -699,7 +718,7 @@ impl LocatedFace {
                 probe: scanned.as_ref().and_then(|face| face.probe.clone()),
             },
             #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
-            LocatedSource::CoreText(face) => {
+            LocatedSource::CoreText(face, _) => {
                 SourceIdentity::CoreText(face.clone(), self.native_stamp)
             }
         }
@@ -942,7 +961,7 @@ impl LocatedFace {
         control: &dyn Checkpoint,
     ) -> Result<Vec<u8>, Error> {
         #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
-        if let LocatedSource::CoreText(face) = self.backing.as_ref() {
+        if let LocatedSource::CoreText(face, _) = self.backing.as_ref() {
             return face.snapshot_filtered(filter, budget, control);
         }
         self.with_tables(control, |tables| {

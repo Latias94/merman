@@ -9,7 +9,7 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 #[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::control::{Checkpoint, Stage};
@@ -28,6 +28,8 @@ pub(crate) struct PooledFile {
     file: File,
     #[cfg(not(any(unix, windows)))]
     file: Mutex<File>,
+    #[cfg(test)]
+    bytes_read: Arc<AtomicU64>,
 }
 
 impl PooledFile {
@@ -94,7 +96,11 @@ impl PooledFile {
                             ),
                         ));
                     }
-                    Ok(n) => filled += n,
+                    Ok(n) => {
+                        filled += n;
+                        #[cfg(test)]
+                        self.bytes_read.fetch_add(n as u64, Ordering::Relaxed);
+                    }
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                     Err(err) => return Err(io_error(&self.path, err)),
                 }
@@ -199,6 +205,8 @@ pub(crate) struct OpenFilePool {
     state: Mutex<PoolState>,
     #[cfg(test)]
     open_calls: AtomicUsize,
+    #[cfg(test)]
+    bytes_read: Arc<AtomicU64>,
 }
 
 impl OpenFilePool {
@@ -266,6 +274,8 @@ impl OpenFilePool {
             file,
             #[cfg(not(any(unix, windows)))]
             file: Mutex::new(file),
+            #[cfg(test)]
+            bytes_read: Arc::clone(&self.bytes_read),
         });
 
         if max_open_files == 0 {
@@ -408,6 +418,11 @@ impl OpenFilePool {
     #[cfg(test)]
     pub(crate) fn open_calls(&self) -> usize {
         self.open_calls.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bytes_read(&self) -> u64 {
+        self.bytes_read.load(Ordering::Relaxed)
     }
 }
 

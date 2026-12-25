@@ -77,7 +77,7 @@ impl FontRegistry {
         let preflight = std::cell::Cell::new(state.stats.preflight_bytes);
         #[cfg(target_vendor = "apple")]
         let res = {
-            let origin = if let Some(LocatedSource::CoreText(native)) =
+            let origin = if let Some(LocatedSource::CoreText(native, _)) =
                 query.base.map(|face| face.backing.as_ref())
             {
                 Some(native.as_ref().clone())
@@ -194,7 +194,7 @@ impl FontRegistry {
                     0,
                     None,
                     MatchSource::Platform,
-                    LocatedSource::CoreText(Arc::new(face)),
+                    LocatedSource::CoreText(Arc::new(face), self.catalog.open_files()),
                     owner,
                     limits,
                 );

@@ -957,4 +957,35 @@ impl FontRegistry {
             Ok(result)
         })
     }
+
+    /// Opens an on-demand glyph and color-bitmap reader for `located` using default
+    /// [`crate::ExternalGlyphLimits`], validating that `located` belongs to this registry
+    /// generation and reusing the backing catalog's bounded open-file pool.
+    pub fn open_glyph_reader(
+        &self,
+        located: &LocatedFace,
+        control: &dyn Checkpoint,
+    ) -> Result<crate::ExternalGlyphReader, Error> {
+        self.open_glyph_reader_with_limits(located, crate::ExternalGlyphLimits::default(), control)
+    }
+
+    /// Opens an on-demand glyph and color-bitmap reader for `located` with explicit
+    /// [`crate::ExternalGlyphLimits`], validating that `located` belongs to this registry
+    /// generation.
+    pub fn open_glyph_reader_with_limits(
+        &self,
+        located: &LocatedFace,
+        limits: crate::ExternalGlyphLimits,
+        control: &dyn Checkpoint,
+    ) -> Result<crate::ExternalGlyphReader, Error> {
+        self.with_state_cancellable(Some((control, Stage::Load)), |state| {
+            if !Arc::ptr_eq(&state.location_owner, &located.owner) {
+                return Err(source_changed(
+                    located.provenance().path().unwrap_or(Path::new("font")),
+                    "different registry generation",
+                ));
+            }
+            located.open_glyph_reader(limits, control)
+        })
+    }
 }

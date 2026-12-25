@@ -99,6 +99,8 @@ pub enum ResourceKind {
     QueryBytes,
     SelectionEntries,
     SelectionBytes,
+    CompositeDepth,
+    CompositeGlyphs,
 }
 
 impl fmt::Display for ResourceKind {
@@ -134,6 +136,8 @@ impl ResourceKind {
             Self::QueryBytes => "font-query-bytes",
             Self::SelectionEntries => "font-selections",
             Self::SelectionBytes => "font-selection-bytes",
+            Self::CompositeDepth => "glyph-composite-depth",
+            Self::CompositeGlyphs => "glyph-composite-count",
         }
     }
 }

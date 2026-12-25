@@ -12,6 +12,7 @@ pub mod catalog;
 pub mod control;
 pub mod coverage;
 pub mod error;
+pub mod external;
 pub mod face;
 pub mod materialize;
 #[cfg(feature = "platform-query")]
@@ -37,6 +38,10 @@ pub use catalog::{Catalog, CatalogBuilder, CatalogFace, CatalogStats};
 pub use control::{Abort, CancellationToken, Checkpoint, CheckpointFn, NoopCheckpoint, Stage};
 pub use coverage::VariationCoverage;
 pub use error::{Error, ErrorKind};
+pub use external::{
+    ExternalBitmapFormat, ExternalBitmapGlyph, ExternalBitmapMetrics, ExternalBitmapStrike,
+    ExternalByteRange, ExternalCffVersion, ExternalGlyphLimits, ExternalGlyphReader,
+};
 pub use face::{
     ContentDigest, FaceKey, FaceMetadata, FaceProvenance, FamilyNameKind, FontClassification,
     FontData, FontStretch, FontStyle, FontWeight, InstanceKey, LocalizedFamilyName, ResolvedFace,

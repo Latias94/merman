@@ -109,7 +109,7 @@ fn read_at(
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-fn file_directory(
+pub(crate) fn file_directory(
     mut read_range: impl FnMut(u64, &mut [u8]) -> Result<(), Error>,
     _path: &Path,
     size: u64,
@@ -350,7 +350,7 @@ impl LocatedFace {
                 (Input::File(file), directory)
             }
             #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
-            LocatedSource::CoreText(face) => {
+            LocatedSource::CoreText(face, _) => {
                 self.verify(control)?;
                 (Input::Native(face), Directory::new())
             }
