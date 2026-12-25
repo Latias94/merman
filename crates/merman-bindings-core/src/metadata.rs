@@ -1270,6 +1270,7 @@ mod tests {
         #[cfg(feature = "svg-slim")]
         {
             let expected_operation_ids = [
+                "draw-list-bin",
                 "draw-list-json",
                 "edge-geometry-json",
                 "jpeg",
