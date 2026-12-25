@@ -1995,10 +1995,10 @@ fn sparse_sweep_and_dense_fallback_take_subquadratic_work_and_large_fans_share_t
             work.finish().unwrap();
             assert_eq!(
                 gap.tracks,
-                if style == RoutingStyle::Curved {
-                    0
-                } else if dense {
+                if dense {
                     count
+                } else if style == RoutingStyle::Curved {
+                    0
                 } else {
                     1
                 }
