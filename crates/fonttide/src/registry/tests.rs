@@ -8860,6 +8860,7 @@ fn auto_lru_resident_eviction_is_atomic_on_cancel_selection_limit_source_changed
                     dup_b_record,
                     &super::CandidateRequest::new(None, false),
                     false,
+                    &crate::MaterializeOptions::full_cached(),
                     &NoopCheckpoint,
                 )?
                 .unwrap();

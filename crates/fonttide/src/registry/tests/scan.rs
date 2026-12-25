@@ -606,6 +606,7 @@ fn equal_content_from_distinct_sources_keeps_both_source_charges() {
                     second,
                     &CandidateRequest::new(None, false),
                     false,
+                    &crate::MaterializeOptions::full_cached(),
                     &NoopCheckpoint,
                 )?
                 .unwrap();
@@ -682,6 +683,7 @@ fn scanned_provenance_follows_the_path_not_the_blob() {
                         record,
                         &CandidateRequest::new(None, false),
                         false,
+                        &crate::MaterializeOptions::full_cached(),
                         &NoopCheckpoint,
                     )?
                     .unwrap();

@@ -12,7 +12,8 @@ use std::sync::{Arc, OnceLock};
 
 pub(crate) mod bitmap;
 mod tables;
-#[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+pub(crate) use tables::assemble_from_bytes;
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
 pub(crate) use tables::assemble_from_pooled_file;
 #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
 pub(crate) use tables::check_path;
@@ -317,7 +318,6 @@ impl MaterializeOptions {
         self.with_bitmap_strike_filter(BitmapStrikeFilter::MaxPpem { max_ppem })
     }
 
-    #[allow(dead_code)]
     pub(crate) fn is_default_full(&self) -> bool {
         self.filter == TableSnapshotFilter::All && self.bitmap_strikes.is_all()
     }

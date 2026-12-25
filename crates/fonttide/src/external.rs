@@ -169,6 +169,26 @@ pub struct ExternalBitmapGlyph {
     pub data: Vec<u8>,
 }
 
+/// One OpenType `SVG ` color-glyph document read on demand from an [`ExternalGlyphReader`].
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalSvgDocument {
+    /// First glyph ID covered by this SVG document (inclusive).
+    pub start_glyph_id: u16,
+    /// Last glyph ID covered by this SVG document (inclusive).
+    pub end_glyph_id: u16,
+    /// Raw document bytes (UTF-8 SVG XML or RFC 1952 gzip-compressed SVGZ).
+    pub data: Vec<u8>,
+}
+
+impl ExternalSvgDocument {
+    /// Returns `true` when [`Self::data`] begins with the RFC 1952 gzip magic header
+    /// (`0x1F, 0x8B`), indicating a compressed SVGZ payload.
+    pub fn is_gzip_compressed(&self) -> bool {
+        self.data.starts_with(&[0x1F, 0x8B])
+    }
+}
+
 enum ReaderBacking {
     Memory {
         data: FontData,
@@ -470,8 +490,39 @@ struct BitmapMetadata {
     cbdt_len: u32,
 }
 
-/// On-demand reader for TrueType `glyf`, OpenType `CFF `/`CFF2`, `sbix`, and `CBLC`/`CBDT`
-/// glyph records backed by positional I/O without loading full outline/artwork tables into RAM.
+#[derive(Clone, Copy)]
+struct SvgDocumentEntry {
+    start_glyph_id: u16,
+    end_glyph_id: u16,
+    range: ExternalByteRange,
+}
+
+struct SvgMetadata {
+    entries: Vec<SvgDocumentEntry>,
+    sorted: bool,
+}
+
+impl SvgMetadata {
+    fn find(&self, glyph_id: u16) -> Option<SvgDocumentEntry> {
+        if self.sorted {
+            let pos = self
+                .entries
+                .partition_point(|entry| entry.start_glyph_id <= glyph_id);
+            let idx = pos.checked_sub(1)?;
+            let entry = self.entries[idx];
+            (glyph_id >= entry.start_glyph_id && glyph_id <= entry.end_glyph_id).then_some(entry)
+        } else {
+            self.entries
+                .iter()
+                .copied()
+                .find(|entry| glyph_id >= entry.start_glyph_id && glyph_id <= entry.end_glyph_id)
+        }
+    }
+}
+
+/// On-demand reader for TrueType `glyf`, OpenType `CFF `/`CFF2`, `sbix`, `CBLC`/`CBDT`, and
+/// OpenType `SVG ` glyph records backed by positional I/O without loading full outline/artwork
+/// tables into RAM.
 pub struct ExternalGlyphReader {
     backing: ReaderBacking,
     limits: ExternalGlyphLimits,
@@ -479,6 +530,7 @@ pub struct ExternalGlyphReader {
     loca: Option<LocaIndex>,
     cff: Option<CffMetadata>,
     bitmaps: Option<BitmapMetadata>,
+    svg: Option<SvgMetadata>,
 }
 
 impl std::fmt::Debug for ExternalGlyphReader {
@@ -488,6 +540,7 @@ impl std::fmt::Debug for ExternalGlyphReader {
             .field("has_glyf", &self.has_glyf())
             .field("cff_version", &self.cff_version())
             .field("bitmap_strikes", &self.bitmap_strikes().len())
+            .field("has_svg", &self.has_svg())
             .finish_non_exhaustive()
     }
 }
@@ -591,6 +644,9 @@ impl ExternalGlyphReader {
             control,
         )?;
 
+        // 4. Optional OpenType `SVG ` document index (streams header + document list only).
+        let svg = parse_svg_metadata(&backing, &limits, &mut index_budget_used, control)?;
+
         Ok(Self {
             backing,
             limits,
@@ -598,6 +654,7 @@ impl ExternalGlyphReader {
             loca,
             cff,
             bitmaps,
+            svg,
         })
     }
 
@@ -893,6 +950,54 @@ impl ExternalGlyphReader {
         self.bitmaps
             .as_ref()
             .map_or(&[], |meta| meta.strikes.as_slice())
+    }
+
+    /// Returns `true` when this face exposes an OpenType `SVG ` color-glyph document table.
+    pub const fn has_svg(&self) -> bool {
+        self.svg.is_some()
+    }
+
+    /// Returns the byte range of the OpenType `SVG ` document covering `glyph_id` inside the
+    /// `SVG ` table without performing document payload I/O.
+    pub fn svg_document_range(&self, glyph_id: u16) -> Option<ExternalByteRange> {
+        self.svg.as_ref()?.find(glyph_id).map(|entry| entry.range)
+    }
+
+    /// Reads the OpenType `SVG ` document (XML or gzip-compressed SVGZ) covering `glyph_id` on
+    /// demand without loading the enclosing `SVG ` table into RAM.
+    pub fn read_svg_document(
+        &self,
+        glyph_id: u16,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<ExternalSvgDocument>, Error> {
+        control.check(Stage::Load)?;
+        let Some(entry) = self.svg.as_ref().and_then(|meta| meta.find(glyph_id)) else {
+            return Ok(None);
+        };
+        if entry.range.is_empty() {
+            return Ok(Some(ExternalSvgDocument {
+                start_glyph_id: entry.start_glyph_id,
+                end_glyph_id: entry.end_glyph_id,
+                data: Vec::new(),
+            }));
+        }
+        let len = entry.range.len as usize;
+        check_limit(
+            ResourceKind::SystemTableBytes,
+            len,
+            self.limits.max_glyph_bytes,
+        )?;
+        let Some(data) =
+            self.backing
+                .read_table_exact(b"SVG ", entry.range.offset, len, control)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(ExternalSvgDocument {
+            start_glyph_id: entry.start_glyph_id,
+            end_glyph_id: entry.end_glyph_id,
+            data,
+        }))
     }
 
     /// Reads one color-bitmap glyph from strike `strike_index` on demand without loading the
@@ -2308,6 +2413,105 @@ fn parse_bitmap_metadata(
             cblc_data,
             cbdt_len,
         }))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Streaming OpenType `SVG ` document list parser
+// ---------------------------------------------------------------------------
+
+fn parse_svg_metadata(
+    backing: &ReaderBacking,
+    limits: &ExternalGlyphLimits,
+    index_budget_used: &mut usize,
+    control: &dyn Checkpoint,
+) -> Result<Option<SvgMetadata>, Error> {
+    let Some(raw_svg_len) = backing.table_len(b"SVG ") else {
+        return Ok(None);
+    };
+    let svg_len = resolve_table_len(backing, b"SVG ", raw_svg_len, control)?;
+    if svg_len < 10 {
+        return Ok(None);
+    }
+    let Some(header) = backing.read_table_exact(b"SVG ", 0, 10, control)? else {
+        return Ok(None);
+    };
+    let version = u16::from_be_bytes([header[0], header[1]]);
+    let list_offset = u32::from_be_bytes([header[2], header[3], header[4], header[5]]);
+    if version != 0 || list_offset < 10 || list_offset.saturating_add(2) > svg_len {
+        return Ok(None);
+    }
+    let Some(count_bytes) = backing.read_table_exact(b"SVG ", list_offset, 2, control)? else {
+        return Ok(None);
+    };
+    let num_entries = usize::from(u16::from_be_bytes([count_bytes[0], count_bytes[1]]));
+    if num_entries == 0 {
+        return Ok(None);
+    }
+    let records_len = num_entries
+        .checked_mul(12)
+        .ok_or_else(|| invalid("SVGDocumentList size overflow"))?;
+    let records_offset = list_offset
+        .checked_add(2)
+        .ok_or_else(|| invalid("SVGDocumentList offset overflow"))?;
+    let records_end = records_offset
+        .checked_add(
+            u32::try_from(records_len).map_err(|_| invalid("SVGDocumentList size overflow"))?,
+        )
+        .ok_or_else(|| invalid("SVGDocumentList end overflow"))?;
+    if records_end > svg_len {
+        return Err(invalid("truncated SVGDocumentList"));
+    }
+    charge_index_budget(index_budget_used, records_len, limits)?;
+    let Some(raw_records) =
+        backing.read_table_exact(b"SVG ", records_offset, records_len, control)?
+    else {
+        return Ok(None);
+    };
+
+    let mut entries = Vec::new();
+    entries
+        .try_reserve_exact(num_entries)
+        .map_err(|_| invalid("failed to allocate SVG document index"))?;
+    let mut sorted = true;
+    let mut prev_end: Option<u16> = None;
+    for (idx, chunk) in raw_records.as_chunks::<12>().0.iter().enumerate() {
+        if idx.is_multiple_of(256) {
+            control.check(Stage::Load)?;
+        }
+        let start_glyph_id = u16::from_be_bytes([chunk[0], chunk[1]]);
+        let end_glyph_id = u16::from_be_bytes([chunk[2], chunk[3]]);
+        let doc_rel_offset = u32::from_be_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        let doc_len = u32::from_be_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]);
+        if end_glyph_id < start_glyph_id || doc_rel_offset == 0 {
+            continue;
+        }
+        let Some(doc_offset) = list_offset.checked_add(doc_rel_offset) else {
+            continue;
+        };
+        if doc_offset
+            .checked_add(doc_len)
+            .is_none_or(|end| end > svg_len)
+        {
+            continue;
+        }
+        if prev_end.is_some_and(|prev| start_glyph_id <= prev) {
+            sorted = false;
+        }
+        prev_end = Some(end_glyph_id);
+        entries.push(SvgDocumentEntry {
+            start_glyph_id,
+            end_glyph_id,
+            range: ExternalByteRange {
+                offset: doc_offset,
+                len: doc_len,
+            },
+        });
+    }
+    if entries.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(SvgMetadata { entries, sorted }))
     }
 }
 

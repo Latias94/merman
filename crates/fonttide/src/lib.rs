@@ -43,6 +43,7 @@ pub use error::{Error, ErrorKind};
 pub use external::{
     ExternalBitmapFormat, ExternalBitmapGlyph, ExternalBitmapMetrics, ExternalBitmapStrike,
     ExternalByteRange, ExternalCffVersion, ExternalGlyphLimits, ExternalGlyphReader,
+    ExternalSvgDocument,
 };
 pub use face::{
     ColorTableFlags, ContentDigest, FaceKey, FaceMetadata, FaceProvenance, FamilyNameKind,

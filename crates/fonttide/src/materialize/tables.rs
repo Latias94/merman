@@ -279,7 +279,7 @@ pub(crate) fn try_coretext_disk_directory(
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-#[allow(clippy::too_many_arguments, dead_code)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn assemble_from_pooled_file(
     file: Arc<PooledFile>,
     directory: Directory,
@@ -302,7 +302,6 @@ pub(crate) fn assemble_from_pooled_file(
     tables.assemble(filter, bitmap_strikes, budget)
 }
 
-#[allow(dead_code)]
 pub(crate) fn assemble_from_bytes(
     bytes: &[u8],
     index: u32,

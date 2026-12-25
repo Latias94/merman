@@ -790,6 +790,7 @@ impl NativeFace {
     }
 
     /// Repackages this selection at index zero, preferring pooled disk `pread` when readable.
+    #[cfg(test)]
     pub(crate) fn snapshot(
         &self,
         budget: FontByteBudget,
@@ -851,6 +852,51 @@ impl NativeFace {
         control: &dyn Checkpoint,
     ) -> Result<bool, Error> {
         self.matches_data_at(data, index, control, Stage::Admission)
+    }
+
+    /// Lightweight identity proof for pruned or bitmap-strike-compacted standalone snapshots:
+    /// checks only compact core tables (`head`, `hhea`, `maxp`, `name`, `OS/2`, `cmap`, `hmtx`)
+    /// so reusing a cached pruned face never triggers `CTFontCopyTable` on giant artwork/outline
+    /// tables such as `sbix` or `glyf`.
+    pub(crate) fn matches_pruned_data(
+        &self,
+        data: &[u8],
+        index: u32,
+        control: &dyn Checkpoint,
+    ) -> Result<bool, Error> {
+        let stage = Stage::Admission;
+        control.check(stage)?;
+        let Ok(source) = crate::sfnt::RawFace::parse(data, index) else {
+            return Ok(false);
+        };
+        if !source
+            .table(&NAME.to_be_bytes())
+            .is_some_and(|table| has_post_script_name(table, &self.post_script_name))
+        {
+            return Ok(false);
+        }
+        let path = self.diagnostic_path();
+        const IDENTITY_TAGS: [u32; 7] = [
+            u32::from_be_bytes(*b"head"),
+            u32::from_be_bytes(*b"hhea"),
+            u32::from_be_bytes(*b"maxp"),
+            NAME,
+            u32::from_be_bytes(*b"OS/2"),
+            u32::from_be_bytes(*b"cmap"),
+            u32::from_be_bytes(*b"hmtx"),
+        ];
+        for tag in IDENTITY_TAGS {
+            let Some(source_table) = source.table(&tag.to_be_bytes()) else {
+                continue;
+            };
+            let native_table = read_table(&self.font, tag, Some(control), stage)?
+                .ok_or_else(|| source_error(path, "Core Text omitted an advertised font table"))?;
+            if !table_matches_snapshot(tag, table_bytes(&native_table), source_table) {
+                return Ok(false);
+            }
+        }
+        control.check(stage)?;
+        Ok(true)
     }
 
     fn matches_data_at(

@@ -10,11 +10,12 @@ use std::sync::{Arc, Mutex};
 #[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
 use std::time::Duration;
 
-use crate::budget::{FontLimits, ResourceKind, check_limit};
+use crate::budget::{FontByteBudget, FontLimits, ResourceKind, check_limit};
 use crate::catalog::{Catalog, CatalogFace};
 use crate::control::{Checkpoint, NoopCheckpoint, Stage};
 use crate::error::Error;
 use crate::face::{FaceKey, InstanceKey, ResolvedFace};
+use crate::materialize::{MaterializeOptions, TableSnapshotFilter};
 use crate::query::{
     ClusterQuery, FamilyName, FontMatch, FontQuery, MatchSource, TextDirection, choose_family,
     ranked_style, visit_family,
@@ -285,6 +286,7 @@ impl Drop for OperationGuard<'_> {
 /// selection, admission, or snapshot fork on the same registry.
 pub struct FontRegistry {
     catalog: Catalog,
+    default_materialize_options: MaterializeOptions,
     operation: OperationLock,
     state: Mutex<PublishedState>,
 }
@@ -344,6 +346,7 @@ struct State {
     ))]
     platform: Option<PlatformCatalog>,
     location_owner: Arc<()>,
+    pruned_explicit: HashMap<FaceKey, ResolvedFace>,
     sources: admission::Sources,
 }
 
@@ -508,6 +511,7 @@ struct ControlCleanup {
     sources: Vec<admission::Sources>,
     selections: Vec<HashMap<SelectionKey, SelectionRecord>>,
     misses: Vec<HashMap<SelectionKey, MissRecord>>,
+    pruned_explicit: Vec<HashMap<FaceKey, ResolvedFace>>,
     dropped_blobs: Vec<crate::FontData>,
     dropped_snapshots: Vec<Arc<[u8]>>,
     #[cfg(all(
@@ -578,6 +582,7 @@ impl ControlCleanup {
         }
         drop(self.selections);
         drop(self.misses);
+        drop(self.pruned_explicit);
         drop(self.dropped_blobs);
         drop(self.dropped_snapshots);
         drop(self.sources);
@@ -1054,6 +1059,7 @@ impl FontRegistry {
         let limits = catalog.limits().clone();
         Self {
             catalog,
+            default_materialize_options: MaterializeOptions::full_cached(),
             operation: OperationLock::new(),
             state: PublishedState::new(State {
                 limits,
@@ -1085,6 +1091,26 @@ impl FontRegistry {
 
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// Sets the default [`MaterializeOptions`] (table filter and [`crate::BitmapStrikeFilter`])
+    /// applied when resolving and admitting faces through [`Self::resolve`],
+    /// [`Self::resolve_with_policy`], [`Self::resolve_fallback`],
+    /// [`Self::resolve_fallback_with_policy`], [`Self::resolve_post_script_name`], and
+    /// [`Self::admit`].
+    ///
+    /// Defaults to [`MaterializeOptions::full_cached`]. When configured with a stripping filter
+    /// (such as [`TableSnapshotFilter::ExternalOutlines`]) or bitmap strike pruning (such as
+    /// [`MaterializeOptions::with_target_bitmap_ppem`]), oversized multi-strike bitmap fonts or
+    /// CJK collections are streamed and pruned before charging [`FontLimits::max_bytes`].
+    pub fn with_default_materialize_options(mut self, options: MaterializeOptions) -> Self {
+        self.default_materialize_options = options;
+        self
+    }
+
+    /// Returns the default [`MaterializeOptions`] applied to registry resolutions and admissions.
+    pub fn default_materialize_options(&self) -> &MaterializeOptions {
+        &self.default_materialize_options
     }
 
     /// Returns the effective runtime resource ceilings for this registry.
@@ -1260,7 +1286,8 @@ impl FontRegistry {
 
     /// Starts an independent operation with the same catalog and no lazy admissions.
     pub fn for_operation(&self) -> Self {
-        let registry = Self::new(self.catalog.clone());
+        let mut registry = Self::new(self.catalog.clone());
+        registry.default_materialize_options = self.default_materialize_options.clone();
         #[cfg(all(
             feature = "platform-query",
             not(target_family = "wasm"),
@@ -1349,6 +1376,7 @@ impl FontRegistry {
             control.check(Stage::Load)?;
             Ok(Self {
                 catalog: self.catalog.clone(),
+                default_materialize_options: self.default_materialize_options.clone(),
                 operation: OperationLock::new(),
                 state: PublishedState::new(state.clone()),
             })
@@ -1729,9 +1757,11 @@ impl FontRegistry {
                     .transpose()?;
             }
             control.check(Stage::Admission)?;
+            next.pruned_explicit.clear();
             next.bump_generation();
             Ok(Self {
                 catalog: catalog.clone(),
+                default_materialize_options: self.default_materialize_options.clone(),
                 operation: OperationLock::new(),
                 state: PublishedState::new(next),
             })
@@ -2585,6 +2615,7 @@ impl FontRegistry {
                         candidate,
                         &request,
                         false,
+                        &self.default_materialize_options,
                         control,
                     )
                 },
@@ -2647,6 +2678,7 @@ impl FontRegistry {
                         selection.candidate,
                         &_request.with_implicit(implicit),
                         _family_fallback_used || selection.family_fallback_used,
+                        &self.default_materialize_options,
                         _control,
                     );
                     maybe_defer_resident_limit(res, _first_resident_limit.as_deref_mut())
@@ -2839,6 +2871,7 @@ impl FontRegistry {
                             FontCandidate::Native(face),
                             request,
                             false,
+                            &self.default_materialize_options,
                             control,
                         )
                         .and_then(|prepared| offer(&mut pending, prepared));
@@ -2864,6 +2897,7 @@ impl FontRegistry {
                             candidate,
                             request,
                             false,
+                            &self.default_materialize_options,
                             control,
                         );
                         defer_resident_limit(res, first_resident_limit)
@@ -2879,7 +2913,7 @@ impl FontRegistry {
 
     fn prepare_static(
         &self,
-        _state: &mut State,
+        state: &mut State,
         candidate: CatalogFace<'_>,
         request: &CandidateRequest<'_>,
         family_fallback_used: bool,
@@ -2891,25 +2925,84 @@ impl FontRegistry {
             Stage::Query
         })?;
         if let Some(face) = candidate.initial_face() {
-            return Ok(if request.supports(face) {
-                Pending::matched(face.clone(), MatchSource::Explicit, family_fallback_used)
-                    .eligible(request)
-            } else {
-                None
-            });
+            if !request.supports(face) {
+                return Ok(None);
+            }
+            let face =
+                maybe_prune_explicit(state, face, &self.default_materialize_options, control)?;
+            return Ok(
+                Pending::matched(face, MatchSource::Explicit, family_fallback_used)
+                    .eligible(request),
+            );
         }
         #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
         if let Some(face) = candidate.scanned() {
-            return _state.prepare_scanned(
+            return state.prepare_scanned(
                 &self.catalog,
                 face,
                 request,
                 family_fallback_used,
+                &self.default_materialize_options,
                 control,
             );
         }
         Err(Error::State("font candidate is absent from its catalog"))
     }
+}
+
+fn maybe_prune_explicit(
+    state: &mut State,
+    face: &ResolvedFace,
+    opts: &MaterializeOptions,
+    control: &dyn Checkpoint,
+) -> Result<ResolvedFace, Error> {
+    if opts.is_default_full() {
+        return Ok(face.clone());
+    }
+    let key = face.face_key();
+    if let Some(cached) = state.pruned_explicit.get(&key) {
+        return cached.with_instance(face.variations(), face.scale());
+    }
+    let Ok(raw) = crate::sfnt::RawFace::parse(face.bytes(), face.face_index()) else {
+        return Ok(face.clone());
+    };
+    let filter_strips = opts.filter != TableSnapshotFilter::All
+        && raw
+            .table_records()
+            .iter()
+            .any(|rec| !opts.filter.retains(&rec.tag().to_be_bytes()));
+    let has_bitmap = !opts.bitmap_strikes.is_all()
+        && (raw.table(b"sbix").is_some()
+            || (raw.table(b"CBLC").is_some() && raw.table(b"CBDT").is_some())
+            || (raw.table(b"EBLC").is_some() && raw.table(b"EBDT").is_some()));
+    if !filter_strips && !has_bitmap {
+        return Ok(face.clone());
+    }
+    let path = face
+        .provenance()
+        .path()
+        .unwrap_or_else(|| std::path::Path::new("font"));
+    let budget = FontByteBudget::new(ResourceKind::ResidentBytes, 0, state.limits.max_bytes);
+    let bytes = crate::materialize::assemble_from_bytes(
+        face.bytes(),
+        face.face_index(),
+        path,
+        &opts.filter,
+        opts.bitmap_strikes,
+        budget,
+        control,
+    )?;
+    crate::materialize::validate_output(&bytes)?;
+    let hash = crate::face::digest(&bytes, control, Stage::Repackage)?;
+    let data = crate::face::FontData::new(bytes, hash);
+    let base = ResolvedFace::new(
+        data,
+        0,
+        Arc::new(face.metadata().clone()),
+        face.provenance().clone(),
+    );
+    state.pruned_explicit.insert(key, base.clone());
+    base.with_instance(face.variations(), face.scale())
 }
 
 fn is_resident_limit_error(error: &Error) -> bool {
@@ -3006,10 +3099,18 @@ fn prepare_native_synced(
     candidate: crate::platform::FontCandidate,
     request: &CandidateRequest<'_>,
     family_fallback_used: bool,
+    opts: &MaterializeOptions,
     control: &dyn Checkpoint,
 ) -> Result<Option<FontMatch>, Error> {
     state.stats.preflight_bytes = preflight.get();
-    let prepared = state.prepare_native(catalog, candidate, request, family_fallback_used, control);
+    let prepared = state.prepare_native(
+        catalog,
+        candidate,
+        request,
+        family_fallback_used,
+        opts,
+        control,
+    );
     // Always sync consumed preflight bytes back into the outer cell even when `prepare_native`
     // aborts, hits a limit, or detects `SourceChanged`, so the post-call restoration cannot
     // erase accounted discovery bytes.
@@ -3615,6 +3716,11 @@ impl State {
             cleanup
                 .selections
                 .push(std::mem::take(&mut self.selections));
+        }
+        if !self.pruned_explicit.is_empty() {
+            cleanup
+                .pruned_explicit
+                .push(std::mem::take(&mut self.pruned_explicit));
         }
         self.authored_stacks.clear();
         self.selection_stacks.clear();

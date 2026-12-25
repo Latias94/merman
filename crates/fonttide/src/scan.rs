@@ -833,6 +833,7 @@ impl Scan<'_> {
         mut file: fs::File,
         len: u64,
     ) -> Result<ScannedFileEntry, Error> {
+        const EAGER_STREAM_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024;
         let limits = self.limits;
         let stamp = FileStamp::of_file(&file);
         if len > limits.max_single_source_bytes as u64 {
@@ -849,6 +850,9 @@ impl Scan<'_> {
                 shadowed_descriptors: Vec::new(),
                 skipped_as_duplicate_digest: false,
             });
+        }
+        if len > EAGER_STREAM_THRESHOLD_BYTES {
+            return self.file_eager_streamed(path, file, len, stamp);
         }
         let max_scan_remaining = limits
             .max_system_scan_bytes
@@ -908,8 +912,492 @@ impl Scan<'_> {
         let hash = digest(&self.buffer, self.control, Stage::Discovery)?;
         let buffer = std::mem::take(&mut self.buffer);
         let result = self.index_bytes(path, &buffer, hash, stamp);
-        self.buffer = buffer;
+        if buffer.capacity() <= EAGER_STREAM_THRESHOLD_BYTES as usize {
+            self.buffer = buffer;
+        }
         result
+    }
+
+    /// Streams a large (`> 2 MiB`) font during eager scanning using a fixed 64 KiB SHA-256 buffer
+    /// plus bounded positional metadata/cmap table reads so multi-hundred-megabyte collections
+    /// (such as 183 MiB `Apple Color Emoji.ttc`) never spike peak RAM while producing bit-for-bit
+    /// identical full digests, face descriptors, and scan-byte accounting.
+    fn file_eager_streamed(
+        &mut self,
+        path: &Path,
+        mut file: fs::File,
+        len: u64,
+        stamp: Option<FileStamp>,
+    ) -> Result<ScannedFileEntry, Error> {
+        let limits = self.limits;
+        let max_scan_remaining = limits
+            .max_system_scan_bytes
+            .saturating_sub(self.stats.system_scan_bytes);
+        let single_capped = limits.max_single_source_bytes < max_scan_remaining;
+        if !single_capped && len > max_scan_remaining as u64 {
+            let actual = usize::try_from(len).map_or(usize::MAX, |bytes| {
+                self.stats.system_scan_bytes.saturating_add(bytes)
+            });
+            return Err(Error::Limit(crate::budget::LimitExceeded {
+                resource: ResourceKind::SystemScanBytes,
+                actual,
+                limit: limits.max_system_scan_bytes,
+            }));
+        }
+
+        // Stream full-file SHA-256 through a fixed 64 KiB stack buffer.
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| io_error(path, error))?;
+        let mut hasher = Sha256::new();
+        let mut chunk = [0u8; 64 * 1024];
+        let mut total_read = 0usize;
+        loop {
+            self.control.check(Stage::Discovery)?;
+            let read = file
+                .read(&mut chunk)
+                .map_err(|error| io_error(path, error))?;
+            if read == 0 {
+                break;
+            }
+            let next_total = total_read.saturating_add(read);
+            if next_total > limits.max_single_source_bytes {
+                if single_capped {
+                    self.stats.system_scan_bytes =
+                        self.stats.system_scan_bytes.saturating_add(total_read);
+                    self.stats.skipped_oversized_files =
+                        self.stats.skipped_oversized_files.saturating_add(1);
+                    return Ok(ScannedFileEntry {
+                        canonical_path: path.to_owned(),
+                        oversized: true,
+                        digest: None,
+                        digest_is_full: false,
+                        file_len: Some(len),
+                        stamp,
+                        published_faces: Vec::new(),
+                        shadowed_descriptors: Vec::new(),
+                        skipped_as_duplicate_digest: false,
+                    });
+                }
+                let actual = self.stats.system_scan_bytes.saturating_add(next_total);
+                return Err(Error::Limit(crate::budget::LimitExceeded {
+                    resource: ResourceKind::SystemScanBytes,
+                    actual,
+                    limit: limits.max_system_scan_bytes,
+                }));
+            }
+            let next_scan = self.stats.system_scan_bytes.saturating_add(next_total);
+            check_limit(
+                ResourceKind::SystemScanBytes,
+                next_scan,
+                limits.max_system_scan_bytes,
+            )?;
+            hasher.update(&chunk[..read]);
+            total_read = next_total;
+        }
+        self.stats.system_scan_bytes = self.stats.system_scan_bytes.saturating_add(total_read);
+        let actual_len = total_read as u64;
+        let hash: ContentDigest = hasher.finalize().into();
+
+        if stamp.is_none() || FileStamp::of_file(&file) != stamp {
+            return Err(source_changed(
+                path,
+                "font changed while hashing during discovery",
+            ));
+        }
+
+        if !self.hashes.insert_full(hash, Some(actual_len)) {
+            return Ok(ScannedFileEntry {
+                canonical_path: path.to_owned(),
+                oversized: false,
+                digest: Some(hash),
+                digest_is_full: true,
+                file_len: Some(actual_len),
+                stamp,
+                published_faces: Vec::new(),
+                shadowed_descriptors: Vec::new(),
+                skipped_as_duplicate_digest: true,
+            });
+        }
+
+        if actual_len < 12 {
+            return Ok(ScannedFileEntry {
+                canonical_path: path.to_owned(),
+                oversized: false,
+                digest: Some(hash),
+                digest_is_full: true,
+                file_len: Some(actual_len),
+                stamp,
+                published_faces: Vec::new(),
+                shadowed_descriptors: Vec::new(),
+                skipped_as_duplicate_digest: false,
+            });
+        }
+
+        // Probe only compact metadata and cmap tables using a local counter capped at the
+        // file's length (already charged to `system_scan_bytes` above).
+        let mut probed_bytes = 0usize;
+        let mut reader = LazyFileReader {
+            path,
+            file: &mut file,
+            len: actual_len,
+            scan_bytes: &mut probed_bytes,
+            max_scan_bytes: limits.max_single_source_bytes,
+            control: self.control,
+        };
+        let mut header = [0u8; 12];
+        reader.read_at(0, &mut header)?;
+        let face_offsets: Vec<u64> = if &header[..4] == b"ttcf" {
+            let info = match crate::sfnt::read_ttc_directory_header(&header, actual_len, |pos| {
+                let mut word = [0u8; 4];
+                reader.read_at(pos, &mut word)?;
+                Ok(be_u32(&word))
+            }) {
+                Ok(info) => info,
+                Err(crate::sfnt::TtcError::Invalid(_)) => {
+                    return Ok(ScannedFileEntry {
+                        canonical_path: path.to_owned(),
+                        oversized: false,
+                        digest: Some(hash),
+                        digest_is_full: true,
+                        file_len: Some(actual_len),
+                        stamp,
+                        published_faces: Vec::new(),
+                        shadowed_descriptors: Vec::new(),
+                        skipped_as_duplicate_digest: false,
+                    });
+                }
+                Err(crate::sfnt::TtcError::Reader(err)) => return Err(err),
+            };
+            check_limit(
+                ResourceKind::SystemFaces,
+                info.count as usize,
+                limits.max_system_faces,
+            )?;
+            let offsets_len = (info.count as usize).saturating_mul(4);
+            if info.count == 0 || info.offsets_start.saturating_add(offsets_len as u64) > actual_len
+            {
+                return Ok(ScannedFileEntry {
+                    canonical_path: path.to_owned(),
+                    oversized: false,
+                    digest: Some(hash),
+                    digest_is_full: true,
+                    file_len: Some(actual_len),
+                    stamp,
+                    published_faces: Vec::new(),
+                    shadowed_descriptors: Vec::new(),
+                    skipped_as_duplicate_digest: false,
+                });
+            }
+            let offset_bytes = reader.read_vec(info.offsets_start, offsets_len)?;
+            let mut offsets = Vec::new();
+            offsets
+                .try_reserve_exact(info.count as usize)
+                .map_err(|error| crate::error::source_error(path, error))?;
+            for word in offset_bytes.as_chunks::<4>().0 {
+                offsets.push(u64::from(u32::from_be_bytes(*word)));
+            }
+            offsets
+        } else if is_sfnt_tag(&header[..4]) {
+            check_limit(ResourceKind::SystemFaces, 1, limits.max_system_faces)?;
+            vec![0]
+        } else {
+            return Ok(ScannedFileEntry {
+                canonical_path: path.to_owned(),
+                oversized: false,
+                digest: Some(hash),
+                digest_is_full: true,
+                file_len: Some(actual_len),
+                stamp,
+                published_faces: Vec::new(),
+                shadowed_descriptors: Vec::new(),
+                skipped_as_duplicate_digest: false,
+            });
+        };
+
+        struct PendingEagerFace {
+            index: u32,
+            metadata: FaceMetadata,
+            extra_post_script_names: Arc<[String]>,
+            cmap: Arc<[u8]>,
+            glyph_count: u16,
+            #[cfg(feature = "cluster-fallback")]
+            os2: Option<[u8; 78]>,
+        }
+
+        let primary_names = self.primary_names;
+        let mut pending = Vec::new();
+        let mut pending_metadata_bytes = 0usize;
+        let mut fallback_to_full_buffer = false;
+        let mut shared_cmaps: HashMap<(u64, usize), Arc<[u8]>> = HashMap::new();
+
+        for (idx, face_offset) in face_offsets.into_iter().enumerate() {
+            self.control.check(Stage::Discovery)?;
+            let index = idx as u32;
+            if face_offset.saturating_add(12) > actual_len {
+                continue;
+            }
+            let mut sfnt_header = [0u8; 12];
+            reader.read_at(face_offset, &mut sfnt_header)?;
+            if !is_sfnt_tag(&sfnt_header[..4]) {
+                continue;
+            }
+            let num_tables = usize::from(u16::from_be_bytes([sfnt_header[4], sfnt_header[5]]));
+            let dir_len = num_tables.saturating_mul(16);
+            if face_offset
+                .saturating_add(12)
+                .saturating_add(dir_len as u64)
+                > actual_len
+            {
+                continue;
+            }
+            let dir = reader.read_vec(face_offset + 12, dir_len)?;
+            let cmap_loaded: Option<Arc<[u8]>> = match find_table(&dir, b"cmap") {
+                Some((_, table_len)) if table_len > MAX_PROBED_CMAP_BYTES => {
+                    fallback_to_full_buffer = true;
+                    break;
+                }
+                Some((offset, table_len))
+                    if table_len > 0 && offset.saturating_add(table_len as u64) <= actual_len =>
+                {
+                    if let Some(cached) = shared_cmaps.get(&(offset, table_len)) {
+                        Some(Arc::clone(cached))
+                    } else {
+                        let bytes: Arc<[u8]> = Arc::from(reader.read_vec(offset, table_len)?);
+                        shared_cmaps.insert((offset, table_len), Arc::clone(&bytes));
+                        Some(bytes)
+                    }
+                }
+                _ => None,
+            };
+            let head = reader.read_table_prefix(&dir, b"head", 54)?;
+            let hhea = reader.read_table_prefix(&dir, b"hhea", 36)?;
+            let maxp = reader.read_table_prefix(&dir, b"maxp", 32)?;
+            let hmtx = match reader.read_table_bounded(&dir, b"hmtx", MAX_PROBED_HMTX_BYTES)? {
+                ProbedTable::Absent => None,
+                ProbedTable::Present(t) => Some(t),
+                ProbedTable::TooLarge => {
+                    fallback_to_full_buffer = true;
+                    break;
+                }
+            };
+            let name = match reader.read_table_bounded(&dir, b"name", MAX_PROBED_NAME_BYTES)? {
+                ProbedTable::Absent => None,
+                ProbedTable::Present(t) => Some(t),
+                ProbedTable::TooLarge => {
+                    fallback_to_full_buffer = true;
+                    break;
+                }
+            };
+            let os2 = reader.read_table_prefix(&dir, b"OS/2", 100)?;
+            let post = reader.read_table_prefix(&dir, b"post", 32)?;
+            let fvar = match reader.read_table_bounded(&dir, b"fvar", MAX_PROBED_FVAR_BYTES)? {
+                ProbedTable::Absent => None,
+                ProbedTable::Present(t) => Some(t),
+                ProbedTable::TooLarge => {
+                    fallback_to_full_buffer = true;
+                    break;
+                }
+            };
+            let parsed = match (
+                head.as_ref().map(|(_, b)| b.as_slice()),
+                hhea.as_ref().map(|(_, b)| b.as_slice()),
+                maxp.as_ref().map(|(_, b)| b.as_slice()),
+            ) {
+                (Some(head), Some(hhea), Some(maxp)) => crate::sfnt::ParsedFace::from_raw_tables(
+                    head,
+                    hhea,
+                    maxp,
+                    hmtx.as_ref().map(|(_, b)| b.as_slice()),
+                    cmap_loaded.as_deref(),
+                    os2.as_ref().map(|(_, b)| b.as_slice()),
+                    post.as_ref().map(|(_, b)| b.as_slice()),
+                )
+                .ok(),
+                _ => None,
+            };
+            let Some(metadata) = FaceMetadata::parse_probed(
+                primary_names,
+                parsed.as_ref(),
+                head.as_ref().map(|(_, b)| b.as_slice()),
+                name.as_ref().map(|(_, b)| b.as_slice()),
+                os2.as_ref().map(|(_, b)| b.as_slice()),
+                post.as_ref().map(|(_, b)| b.as_slice()),
+                fvar.as_ref().map(|(_, b)| b.as_slice()),
+                crate::face::ColorTableFlags::from_raw_directory(&dir),
+                self.stats
+                    .metadata_bytes
+                    .saturating_add(pending_metadata_bytes),
+                limits.max_metadata_bytes,
+                self.control,
+                Stage::Discovery,
+            )?
+            else {
+                continue;
+            };
+            let mut meta_used = self
+                .stats
+                .metadata_bytes
+                .saturating_add(pending_metadata_bytes)
+                .saturating_add(size_of::<FaceMetadata>())
+                .saturating_add(metadata.heap_bytes());
+            check_limit(
+                ResourceKind::MetadataBytes,
+                meta_used,
+                limits.max_metadata_bytes,
+            )?;
+            let extra_post_script_names = name
+                .as_ref()
+                .and_then(|(_, bytes)| crate::names::Records::parse(bytes))
+                .map(|records| {
+                    records.extra_post_script_names(
+                        metadata.post_script_name.as_deref(),
+                        &mut meta_used,
+                        limits.max_metadata_bytes,
+                        self.control,
+                        Stage::Discovery,
+                    )
+                })
+                .transpose()?
+                .unwrap_or_default();
+            pending_metadata_bytes = meta_used.saturating_sub(self.stats.metadata_bytes);
+            let glyph_count = parsed
+                .as_ref()
+                .map_or(0, crate::sfnt::ParsedFace::number_of_glyphs);
+            let cmap = if parsed.is_some() {
+                cmap_loaded.unwrap_or_else(|| Arc::from(&[][..]))
+            } else {
+                Arc::from(&[][..])
+            };
+            #[cfg(feature = "cluster-fallback")]
+            let os2_prefix = os2
+                .as_ref()
+                .and_then(|(_, table)| table.first_chunk::<78>())
+                .copied();
+            pending.push(PendingEagerFace {
+                index,
+                metadata,
+                extra_post_script_names: Arc::from(extra_post_script_names),
+                cmap,
+                glyph_count,
+                #[cfg(feature = "cluster-fallback")]
+                os2: os2_prefix,
+            });
+        }
+
+        if fallback_to_full_buffer {
+            drop(pending);
+            drop(shared_cmaps);
+            file.seek(SeekFrom::Start(0))
+                .map_err(|error| io_error(path, error))?;
+            let mut full = Vec::new();
+            let full_budget = FontByteBudget::new(
+                ResourceKind::SystemScanBytes,
+                0,
+                limits.max_single_source_bytes,
+            );
+            read_bounded_file(
+                path,
+                &mut file,
+                actual_len,
+                full_budget,
+                self.control,
+                Stage::Discovery,
+                &mut full,
+            )?;
+            if FileStamp::of_file(&file) != stamp {
+                return Err(source_changed(
+                    path,
+                    "font changed while reading full fallback during discovery",
+                ));
+            }
+            return self.index_bytes_after_dedup(path, &full, hash, stamp);
+        }
+
+        if FileStamp::of_file(&file) != stamp {
+            return Err(source_changed(
+                path,
+                "font changed while probing tables during discovery",
+            ));
+        }
+
+        let mut published_faces = Vec::new();
+        let mut shadowed_descriptors = Vec::new();
+        let mut local_published: HashSet<DescriptorDigest> = HashSet::new();
+        for member in pending {
+            self.control.check(Stage::Discovery)?;
+            let desc = Descriptor::of(&member.metadata).digest();
+            if !self.descriptors.insert(desc) {
+                if !local_published.contains(&desc) && !shadowed_descriptors.contains(&desc) {
+                    self.stats.metadata_bytes = self
+                        .stats
+                        .metadata_bytes
+                        .saturating_add(size_of::<DescriptorDigest>());
+                    check_limit(
+                        ResourceKind::MetadataBytes,
+                        self.stats.metadata_bytes,
+                        limits.max_metadata_bytes,
+                    )?;
+                    shadowed_descriptors.push(desc);
+                }
+                continue;
+            }
+            local_published.insert(desc);
+            check_limit(
+                ResourceKind::SystemFaces,
+                self.stats
+                    .initial_faces
+                    .saturating_add(self.existing_scanned_faces)
+                    .saturating_add(self.faces.len())
+                    .saturating_add(1),
+                limits.max_system_faces,
+            )?;
+            self.stats.system_cmap_bytes = checked_cmap_bytes(
+                &member.cmap,
+                self.control,
+                Stage::Discovery,
+                self.stats.system_cmap_bytes,
+                limits,
+            )?;
+            self.stats.metadata_bytes = self
+                .stats
+                .metadata_bytes
+                .saturating_add(size_of::<FaceMetadata>())
+                .saturating_add(member.metadata.heap_bytes())
+                .saturating_add(extra_post_script_bytes(&member.extra_post_script_names));
+            check_limit(
+                ResourceKind::MetadataBytes,
+                self.stats.metadata_bytes,
+                limits.max_metadata_bytes,
+            )?;
+            let scanned_face = ScannedFace {
+                provenance: FaceProvenance::SystemScan(path.to_owned()),
+                face_index: member.index,
+                stamp,
+                probe: None,
+                digest: ScannedDigest::Full(hash),
+                metadata: Arc::new(member.metadata),
+                extra_post_script_names: member.extra_post_script_names,
+                cmap: member.cmap,
+                glyph_count: member.glyph_count,
+                #[cfg(feature = "cluster-fallback")]
+                os2: member.os2,
+            };
+            published_faces.push(scanned_face.clone());
+            self.faces.push(scanned_face);
+            self.fingerprint.update(hash);
+            self.fingerprint.update(member.index.to_be_bytes());
+        }
+        Ok(ScannedFileEntry {
+            canonical_path: path.to_owned(),
+            oversized: false,
+            digest: Some(hash),
+            digest_is_full: true,
+            file_len: Some(actual_len),
+            stamp,
+            published_faces,
+            shadowed_descriptors,
+            skipped_as_duplicate_digest: false,
+        })
     }
 
     fn index_bytes(
@@ -919,7 +1407,6 @@ impl Scan<'_> {
         hash: ContentDigest,
         stamp: Option<FileStamp>,
     ) -> Result<ScannedFileEntry, Error> {
-        let limits = self.limits;
         let actual_len = bytes.len() as u64;
         if !self.hashes.insert_full(hash, Some(actual_len)) {
             return Ok(ScannedFileEntry {
@@ -934,6 +1421,18 @@ impl Scan<'_> {
                 skipped_as_duplicate_digest: true,
             });
         }
+        self.index_bytes_after_dedup(path, bytes, hash, stamp)
+    }
+
+    fn index_bytes_after_dedup(
+        &mut self,
+        path: &Path,
+        bytes: &[u8],
+        hash: ContentDigest,
+        stamp: Option<FileStamp>,
+    ) -> Result<ScannedFileEntry, Error> {
+        let limits = self.limits;
+        let actual_len = bytes.len() as u64;
         let count = face_count(bytes);
         // Validate single-collection declared cardinality before iterating, and enforce the
         // cumulative `max_system_faces` ceiling per deduplicated face published below.
