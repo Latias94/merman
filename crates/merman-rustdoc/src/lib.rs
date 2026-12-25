@@ -133,7 +133,8 @@
 //!
 //! # Options
 //!
-//! Options use string literals, except `max_layout_work_units`, which uses a positive integer:
+//! Options use string literals, except `max_layout_work_units`, which uses a positive integer,
+//! and `prefer_shoal`, which uses a boolean literal (`true` or `false`):
 //!
 //! ```rust
 //! #[cfg_attr(
@@ -167,7 +168,10 @@
 //! | `id_prefix` | ASCII letters, digits, `-`, `_` | automatic | Adds an optional namespace to automatically isolated diagram IDs. |
 //! | `resource_profile` | `interactive`, `constrained`, `trusted-native`, `unbounded-for-trusted-input` | `trusted-native` | Select the input, model, layout, and SVG resource policy. |
 //! | `max_layout_work_units` | Positive integer literal | Selected profile's limit | Override only the layout work budget for each diagram and theme variant. |
-//! | `theme` | `rustdoc`, `mermaid`, or a supported Mermaid theme name | `rustdoc` | Controls whether diagrams follow rustdoc light/dark themes, use Mermaid source config, or use a fixed Mermaid theme. |
+//! | `theme` | `rustdoc`, `mermaid`, a Merman Theme v2 preset (`studio`, `monograph`, etc.), or a supported Mermaid theme name | `rustdoc` | Controls whether diagrams follow rustdoc light/dark themes, use a Merman Theme v2 preset (dual-appearance presets render light/dark variants), use Mermaid source config, or use a fixed Mermaid theme. |
+//! | `layout` | `shoal`, `dagre`, `elk`, `cose-bilkent`, `grid`, `layered`, `tala`, `tidy-tree` | family default | Sets an explicit site layout backend for diagrams in this item or tree. |
+//! | `prefer_shoal` | `true`, `false` | `true` (Mermaid 13), `false` (Mermaid 12) | Overrides whether Shoal is preferred where supported when no explicit layout is set. |
+//! | `compat` | `mermaid13` (`mermaid-13`), `mermaid12` (`mermaid-12`) | `mermaid-13` | Selects the input Mermaid compatibility policy. |
 //!
 //! `pipeline = "parity"` is the default processing mode. The default build emits
 //! `NativeCompact` SVG and validates inline content strictly through `svg-inline-contract`.

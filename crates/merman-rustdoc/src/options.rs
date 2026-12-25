@@ -1,8 +1,10 @@
 use std::num::NonZeroUsize;
 
 use merman::{
+    CompatibilityPolicy,
     model::resources::ResourceProfile,
     svg::{RenderResourcePolicy, ResourceLimitId},
+    theme::BuiltinPreset,
 };
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -52,6 +54,7 @@ pub(crate) enum SanitizeMode {
 pub(crate) enum ThemeMode {
     Rustdoc,
     Mermaid,
+    Preset(BuiltinPreset),
     Fixed(&'static str),
 }
 
@@ -63,6 +66,9 @@ pub(crate) struct Options {
     pub(crate) source: SourceMode,
     pub(crate) sanitize: SanitizeMode,
     pub(crate) theme: ThemeMode,
+    pub(crate) layout: Option<String>,
+    pub(crate) prefer_shoal: Option<bool>,
+    pub(crate) compat: CompatibilityPolicy,
     pub(crate) resource_profile: ResourceProfile,
     pub(crate) max_layout_work_units: Option<NonZeroUsize>,
     pub(crate) background: String,
@@ -83,6 +89,9 @@ impl Default for Options {
             source: SourceMode::Hide,
             sanitize: SanitizeMode::Strict,
             theme: ThemeMode::Rustdoc,
+            layout: None,
+            prefer_shoal: None,
+            compat: CompatibilityPolicy::default(),
             // Documentation is an offline native build, like the CLI's trusted local workflow.
             resource_profile: ResourceProfile::TrustedNative,
             max_layout_work_units: None,
@@ -109,7 +118,7 @@ impl Options {
         for pair in pairs {
             let Some(ident) = pair.path.get_ident() else {
                 return Err(Error::new(
-                    "unsupported merman_rustdoc option path; expected scope, pipeline, fail, source, sanitize, theme, resource_profile, max_layout_work_units, background, id_prefix, crate_path, or inherit",
+                    "unsupported merman_rustdoc option path; expected scope, pipeline, fail, source, sanitize, theme, layout, prefer_shoal, compat, resource_profile, max_layout_work_units, background, id_prefix, crate_path, or inherit",
                 ));
             };
             let key = ident.to_string();
@@ -120,6 +129,10 @@ impl Options {
             }
             if key == "max_layout_work_units" {
                 options.max_layout_work_units = Some(layout_work_limit(&pair.value)?);
+                continue;
+            }
+            if key == "prefer_shoal" {
+                options.prefer_shoal = Some(literal_bool(&pair.value)?);
                 continue;
             }
             let value = literal_string(&pair.value)?;
@@ -134,6 +147,11 @@ impl Options {
                 "source" => options.source = SourceMode::parse(&value)?,
                 "sanitize" => options.sanitize = SanitizeMode::parse(&value)?,
                 "theme" => options.theme = ThemeMode::parse(&value)?,
+                "layout" => options.layout = Some(parse_layout_backend(&value)?.to_string()),
+                "compat" => {
+                    options.compat = CompatibilityPolicy::parse(&value)
+                        .map_err(|err| Error::new(err.to_string()))?;
+                }
                 "resource_profile" => {
                     options.resource_profile = value.parse().map_err(Error::new)?;
                 }
@@ -164,7 +182,7 @@ impl Options {
                 }
                 other => {
                     return Err(Error::new(format!(
-                        "unsupported merman_rustdoc option `{other}`; expected scope, pipeline, fail, source, sanitize, theme, resource_profile, max_layout_work_units, background, id_prefix, crate_path, or inherit"
+                        "unsupported merman_rustdoc option `{other}`; expected scope, pipeline, fail, source, sanitize, theme, layout, prefer_shoal, compat, resource_profile, max_layout_work_units, background, id_prefix, crate_path, or inherit"
                     )));
                 }
             }
@@ -198,6 +216,15 @@ impl Options {
         }
         if self.explicit.contains("theme") {
             merged.theme = self.theme;
+        }
+        if self.explicit.contains("layout") {
+            merged.layout.clone_from(&self.layout);
+        }
+        if self.explicit.contains("prefer_shoal") {
+            merged.prefer_shoal = self.prefer_shoal;
+        }
+        if self.explicit.contains("compat") {
+            merged.compat = self.compat;
         }
         if self.explicit.contains("resource_profile") {
             merged.resource_profile = self.resource_profile;
@@ -249,8 +276,17 @@ impl Options {
         let theme = match self.theme {
             ThemeMode::Rustdoc => "rustdoc",
             ThemeMode::Mermaid => "mermaid",
+            ThemeMode::Preset(preset) => preset.as_str(),
             ThemeMode::Fixed(theme) => theme,
         };
+        let layout = self
+            .layout
+            .as_ref()
+            .map(|layout| quote! { layout = #layout, });
+        let prefer_shoal = self
+            .prefer_shoal
+            .map(|prefer| quote! { prefer_shoal = #prefer, });
+        let compat = self.compat.as_str();
         let crate_path = self
             .crate_path
             .as_ref()
@@ -266,8 +302,9 @@ impl Options {
             .as_ref()
             .map(|id| quote! { id_prefix = #id, });
         quote! { scope = #scope, pipeline = #pipeline, fail = #fail, source = #source,
-        sanitize = #sanitize, theme = #theme, resource_profile = #resource_profile,
-        #max_layout_work_units background = #background, #id_prefix #crate_path }
+        sanitize = #sanitize, theme = #theme, #layout #prefer_shoal compat = #compat,
+        resource_profile = #resource_profile, #max_layout_work_units background = #background,
+        #id_prefix #crate_path }
     }
 }
 
@@ -339,11 +376,19 @@ impl ThemeMode {
             "mermaid" => return Ok(Self::Mermaid),
             _ => {}
         }
+        if let Some(preset) = BuiltinPreset::from_id(value) {
+            return Ok(Self::Preset(preset));
+        }
         if let Some(theme) = supported_mermaid_theme(value) {
             return Ok(Self::Fixed(theme));
         }
+        let presets = BuiltinPreset::ALL
+            .iter()
+            .map(|preset| preset.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
         Err(Error::new(format!(
-            "unsupported merman_rustdoc theme `{value}`; expected rustdoc, mermaid, or one of: {}",
+            "unsupported merman_rustdoc theme `{value}`; expected rustdoc, mermaid, a Merman Theme v2 preset ({presets}), or one of: {}",
             merman::supported_themes().join(", ")
         )))
     }
@@ -354,6 +399,35 @@ fn supported_mermaid_theme(value: &str) -> Option<&'static str> {
         .iter()
         .copied()
         .find(|theme| *theme == value)
+}
+
+fn parse_layout_backend(value: &str) -> Result<&'static str> {
+    match value {
+        "shoal" => Ok("shoal"),
+        "dagre" => Ok("dagre"),
+        "elk" => Ok("elk"),
+        "cose-bilkent" => Ok("cose-bilkent"),
+        "grid" => Ok("grid"),
+        "layered" => Ok("layered"),
+        "tala" => Ok("tala"),
+        "tidy-tree" => Ok("tidy-tree"),
+        other => Err(Error::new(format!(
+            "unsupported merman_rustdoc layout `{other}`; expected shoal, dagre, elk, cose-bilkent, grid, layered, tala, or tidy-tree"
+        ))),
+    }
+}
+
+fn literal_bool(expr: &Expr) -> Result<bool> {
+    let Expr::Lit(ExprLit {
+        lit: Lit::Bool(value),
+        ..
+    }) = expr
+    else {
+        return Err(Error::new(
+            "merman_rustdoc prefer_shoal must be a boolean literal (`true` or `false`)",
+        ));
+    };
+    Ok(value.value)
 }
 
 fn layout_work_limit(expr: &Expr) -> Result<NonZeroUsize> {
@@ -421,12 +495,78 @@ mod tests {
 
     #[test]
     fn rejects_unknown_options() {
-        let err = Options::parse(quote! { layout = "elk" }).unwrap_err();
+        let err = Options::parse(quote! { unknown_option = "value" }).unwrap_err();
 
         assert!(
             err.to_string()
                 .contains("unsupported merman_rustdoc option")
         );
+    }
+
+    #[test]
+    fn parses_theme_v2_presets_layout_prefer_shoal_and_compat() {
+        let options = Options::parse(quote! {
+            theme = "studio",
+            layout = "shoal",
+            prefer_shoal = false,
+            compat = "mermaid12"
+        })
+        .unwrap();
+
+        assert_eq!(options.theme, ThemeMode::Preset(BuiltinPreset::Studio));
+        assert_eq!(options.layout.as_deref(), Some("shoal"));
+        assert_eq!(options.prefer_shoal, Some(false));
+        assert_eq!(options.compat, CompatibilityPolicy::Mermaid12);
+        assert_eq!(
+            Options::parse(options.tokens())
+                .unwrap()
+                .tokens()
+                .to_string(),
+            options.tokens().to_string()
+        );
+
+        let monograph = Options::parse(quote! {
+            theme = "monograph",
+            prefer_shoal = true,
+            compat = "mermaid-13"
+        })
+        .unwrap();
+        assert_eq!(monograph.theme, ThemeMode::Preset(BuiltinPreset::Monograph));
+        assert_eq!(monograph.prefer_shoal, Some(true));
+        assert_eq!(monograph.compat, CompatibilityPolicy::Mermaid13);
+
+        for invalid in [
+            quote! { layout = "graphviz" },
+            quote! { prefer_shoal = "true" },
+            quote! { compat = "mermaid11" },
+        ] {
+            assert!(Options::parse(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn inherits_and_overrides_layout_prefer_shoal_and_compat() {
+        let parent = Options::parse(quote! {
+            scope = "tree",
+            theme = "studio",
+            layout = "dagre",
+            prefer_shoal = false,
+            compat = "mermaid12"
+        })
+        .unwrap();
+        let child = Options::parse(quote! { compat = "mermaid13" }).unwrap();
+        let merged = child.with_parent(&parent);
+        assert_eq!(merged.theme, ThemeMode::Preset(BuiltinPreset::Studio));
+        assert_eq!(merged.layout.as_deref(), Some("dagre"));
+        assert_eq!(merged.prefer_shoal, Some(false));
+        assert_eq!(merged.compat, CompatibilityPolicy::Mermaid13);
+
+        let reset = Options::parse(quote! { inherit = "off" })
+            .unwrap()
+            .with_parent(&parent);
+        assert_eq!(reset.layout, None);
+        assert_eq!(reset.prefer_shoal, None);
+        assert_eq!(reset.compat, CompatibilityPolicy::Mermaid13);
     }
 
     #[test]
@@ -465,7 +605,7 @@ mod tests {
 
         assert!(
             err.to_string()
-                .contains("expected rustdoc, mermaid, or one of")
+                .contains("expected rustdoc, mermaid, a Merman Theme v2 preset")
         );
     }
 }
