@@ -5,16 +5,19 @@ use std::sync::Arc;
 
 use svgtypes::{Length, LengthUnit as Unit};
 
+use super::paint_server::convert_color_interpolation;
 use super::svgtree::{AId, EId, SvgNode};
 use super::{OptionLog, converter};
 use crate::{
-    Group, Mask, MaskType, Node, NonEmptyString, NonZeroRect, TextFontOmissions, Transform, Units,
+    ColorInterpolation, Group, Mask, MaskType, Node, NonEmptyString, NonZeroRect,
+    TextFontOmissions, Transform, Units,
 };
 
 pub(crate) fn convert(
     node: SvgNode,
     state: &converter::State,
     object_bbox: &dyn Fn() -> Option<NonZeroRect>,
+    mode: Option<MaskType>,
     cache: &mut converter::Cache,
     missing_bbox_text: &dyn Fn() -> TextFontOmissions,
     omissions: &mut TextFontOmissions,
@@ -26,6 +29,7 @@ pub(crate) fn convert(
         node,
         state,
         object_bbox,
+        mode,
         cache,
         missing_bbox_text,
         omissions,
@@ -34,10 +38,12 @@ pub(crate) fn convert(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn convert_guarded(
     node: SvgNode,
     state: &converter::State,
     object_bbox: &dyn Fn() -> Option<NonZeroRect>,
+    mode: Option<MaskType>,
     cache: &mut converter::Cache,
     missing_bbox_text: &dyn Fn() -> TextFontOmissions,
     omissions: &mut TextFontOmissions,
@@ -55,12 +61,21 @@ fn convert_guarded(
         .attribute(AId::MaskContentUnits)
         .unwrap_or(Units::UserSpaceOnUse);
 
+    let mask_type = if node.attribute(AId::MaskType) == Some("alpha") {
+        MaskType::Alpha
+    } else {
+        MaskType::Luminance
+    };
+    let kind = mode.unwrap_or(mask_type);
+
     // Check if this element was already converted.
     //
     // Only `userSpaceOnUse` masks can be shared,
     // because `objectBoundingBox` one will be converted into user one
     // and will become node-specific.
-    let cacheable = units == Units::UserSpaceOnUse && content_units == Units::UserSpaceOnUse;
+    let cacheable = kind == mask_type
+        && units == Units::UserSpaceOnUse
+        && content_units == Units::UserSpaceOnUse;
     if cacheable {
         if let Some(mask) = cache.masks.get(node.element_id()) {
             return Some(mask.clone());
@@ -91,8 +106,9 @@ fn convert_guarded(
     }
 
     let mut id = NonEmptyString::new(node.element_id().to_string())?;
-    // Generate ID only when we're parsing `objectBoundingBox` mask for the second time.
-    if !cacheable && cache.masks.contains_key(id.get()) {
+    // Generate ID only when we're parsing `objectBoundingBox` mask for the second time,
+    // or when `mask-mode` changes the type, so the variant isn't cached as the mask itself.
+    if kind != mask_type || (!cacheable && cache.masks.contains_key(id.get())) {
         id = cache.gen_mask_id();
     }
     let id_copy = id.get().to_string();
@@ -102,6 +118,7 @@ fn convert_guarded(
             id,
             rect,
             kind: MaskType::Luminance,
+            color_interpolation: ColorInterpolation::SRGB,
             mask: None,
             root: Group::empty(),
         });
@@ -119,6 +136,7 @@ fn convert_guarded(
             link,
             state,
             object_bbox,
+            mask_mode(node),
             cache,
             missing_bbox_text,
             omissions,
@@ -130,16 +148,11 @@ fn convert_guarded(
         }
     }
 
-    let kind = if node.attribute(AId::MaskType) == Some("alpha") {
-        MaskType::Alpha
-    } else {
-        MaskType::Luminance
-    };
-
     let mut mask = Mask {
         id,
         rect,
         kind,
+        color_interpolation: convert_color_interpolation(node),
         mask,
         root: Group::empty(),
     };
@@ -199,4 +212,18 @@ fn convert_guarded(
     let mask = Arc::new(mask);
     cache.masks.insert(id_copy, mask.clone());
     Some(mask)
+}
+
+pub(crate) fn mask_mode(node: SvgNode) -> Option<MaskType> {
+    let modes: Option<Vec<_>> = node
+        .attribute::<&str>(AId::MaskMode)?
+        .split(',')
+        .map(|mode| match mode.trim() {
+            "alpha" => Some(Some(MaskType::Alpha)),
+            "luminance" => Some(Some(MaskType::Luminance)),
+            "match-source" => Some(None),
+            _ => None,
+        })
+        .collect();
+    *modes?.first()?
 }

@@ -24,3 +24,11 @@ impl NormalizedF32 {
         self.0.get()
     }
 }
+
+impl std::ops::Mul for NormalizedF32 {
+    type Output = Self;
+
+    fn mul(self, rhs: Self) -> Self {
+        Self(self.0 * rhs.0)
+    }
+}

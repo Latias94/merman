@@ -122,10 +122,6 @@ pub enum TagKind {
     /// Non-structural element. A grouping element having no inherent structural significance;
     /// it serves solely for grouping purposes.
     NonStruct(Tag<kind::NonStruct>),
-    /// A date or time.
-    Datetime(Tag<kind::Datetime>),
-    /// A list of terms.
-    Terms(Tag<kind::Terms>),
     /// A title.
     Title(Tag<kind::Title>),
     /// Encloses content with strong importance, most commonly **bold** text.
@@ -172,8 +168,6 @@ impl TagKind {
             Self::Formula(tag) => tag.as_any(),
             Self::Form(tag) => tag.as_any(),
             Self::NonStruct(tag) => tag.as_any(),
-            Self::Datetime(tag) => tag.as_any(),
-            Self::Terms(tag) => tag.as_any(),
             Self::Title(tag) => tag.as_any(),
             Self::Strong(tag) => tag.as_any(),
             Self::Em(tag) => tag.as_any(),
@@ -218,8 +212,6 @@ impl TagKind {
             Self::Formula(tag) => tag.as_any_mut(),
             Self::Form(tag) => tag.as_any_mut(),
             Self::NonStruct(tag) => tag.as_any_mut(),
-            Self::Datetime(tag) => tag.as_any_mut(),
-            Self::Terms(tag) => tag.as_any_mut(),
             Self::Title(tag) => tag.as_any_mut(),
             Self::Strong(tag) => tag.as_any_mut(),
             Self::Em(tag) => tag.as_any_mut(),
@@ -1690,14 +1682,6 @@ pub mod kind {
     /// it serves solely for grouping purposes.
     #[derive(Clone, Debug, PartialEq)]
     pub struct NonStruct;
-
-    /// A date or time.
-    #[derive(Clone, Debug, PartialEq)]
-    pub struct Datetime;
-
-    /// A list of terms.
-    #[derive(Clone, Debug, PartialEq)]
-    pub struct Terms;
 
     /// A title.
     #[derive(Clone, Debug, PartialEq)]
@@ -4059,28 +4043,6 @@ impl Tag<kind::NonStruct> {
     /// it serves solely for grouping purposes.
     #[allow(non_upper_case_globals)]
     pub const NonStruct: Tag<kind::NonStruct> = Tag::new();
-}
-
-impl From<Tag<kind::Datetime>> for TagKind {
-    fn from(value: Tag<kind::Datetime>) -> Self {
-        Self::Datetime(value)
-    }
-}
-impl Tag<kind::Datetime> {
-    /// A date or time.
-    #[allow(non_upper_case_globals)]
-    pub const Datetime: Tag<kind::Datetime> = Tag::new();
-}
-
-impl From<Tag<kind::Terms>> for TagKind {
-    fn from(value: Tag<kind::Terms>) -> Self {
-        Self::Terms(value)
-    }
-}
-impl Tag<kind::Terms> {
-    /// A list of terms.
-    #[allow(non_upper_case_globals)]
-    pub const Terms: Tag<kind::Terms> = Tag::new();
 }
 
 impl From<Tag<kind::Title>> for TagKind {

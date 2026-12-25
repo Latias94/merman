@@ -9,10 +9,7 @@ use tiny_skia_path::Point;
 
 use super::converter;
 use super::svgtree::{AId, EId, SvgNode};
-use crate::{
-    ApproxEqUlps, ApproxZeroUlps, ClipPath, Fill, Group, Node, NonZeroRect, Path, Transform,
-    ViewBox,
-};
+use crate::{ApproxZeroUlps, ClipPath, Fill, Group, Node, NonZeroRect, Path, Transform, ViewBox};
 
 // Similar to `tiny_skia_path::PathSegment`, but without the `QuadTo`.
 #[derive(Copy, Clone, Debug)]
@@ -21,6 +18,10 @@ enum Segment {
     LineTo(Point),
     CubicTo(Point, Point, Point),
     Close,
+}
+
+fn same_point(a: Point, b: Point) -> bool {
+    a == b
 }
 
 pub(crate) fn is_valid(node: SvgNode) -> bool {
@@ -154,16 +155,23 @@ fn resolve_guarded(
     };
 
     let segments = marker_segments(path);
+    let orientation = convert_orientation(marker_node);
+    let vertex_angles = match orientation {
+        MarkerOrientation::Auto | MarkerOrientation::AutoStartReverse => {
+            calc_vertex_angles(&segments)
+        }
+        MarkerOrientation::Angle(_) => Vec::new(),
+    };
 
     let draw_marker = |p: tiny_skia_path::Point, idx: usize| {
         if cache.conversion_aborted() || !cache.charge_work(1) {
             return;
         }
         let ts = marker_transform(
-            &segments,
+            &vertex_angles,
             p,
             idx,
-            convert_orientation(marker_node),
+            orientation,
             view_box_ts,
             stroke_scale,
             [r.x(), r.y()],
@@ -203,6 +211,12 @@ pub(crate) fn endpoint_transform(
     reference: [f32; 2],
 ) -> Option<Transform> {
     let segments = marker_segments(path);
+    let vertex_angles = match orient {
+        MarkerOrientation::Auto | MarkerOrientation::AutoStartReverse => {
+            calc_vertex_angles(&segments)
+        }
+        MarkerOrientation::Angle(_) => Vec::new(),
+    };
     let mut transform = None;
     draw_markers(
         &segments,
@@ -213,7 +227,13 @@ pub(crate) fn endpoint_transform(
         },
         |point, index| {
             transform = Some(marker_transform(
-                &segments, point, index, orient, view_box, scale, reference,
+                &vertex_angles,
+                point,
+                index,
+                orient,
+                view_box,
+                scale,
+                reference,
             ));
         },
     );
@@ -221,7 +241,7 @@ pub(crate) fn endpoint_transform(
 }
 
 fn marker_transform(
-    segments: &[Segment],
+    vertex_angles: &[f32],
     point: Point,
     index: usize,
     orient: MarkerOrientation,
@@ -230,12 +250,8 @@ fn marker_transform(
     reference: [f32; 2],
 ) -> Transform {
     let angle = match orient {
-        MarkerOrientation::AutoStartReverse if index == 0 => {
-            (calc_vertex_angle(segments, index) + 180.0) % 360.0
-        }
-        MarkerOrientation::Auto | MarkerOrientation::AutoStartReverse => {
-            calc_vertex_angle(segments, index)
-        }
+        MarkerOrientation::AutoStartReverse if index == 0 => (vertex_angles[index] + 180.0) % 360.0,
+        MarkerOrientation::Auto | MarkerOrientation::AutoStartReverse => vertex_angles[index],
         MarkerOrientation::Angle(angle) => angle,
     };
     let mut transform = Transform::from_translate(point.x, point.y);
@@ -341,153 +357,104 @@ where
     }
 }
 
-fn cubic_outgoing_angle(start: Point, p1: Point, p2: Point, end: Point) -> f32 {
-    if start != p1 {
-        calc_line_angle(start.x, start.y, p1.x, p1.y)
-    } else if start != p2 {
-        calc_line_angle(start.x, start.y, p2.x, p2.y)
-    } else {
-        calc_line_angle(start.x, start.y, end.x, end.y)
-    }
-}
-
-fn cubic_incoming_angle(start: Point, p1: Point, p2: Point, end: Point) -> f32 {
-    if p2 != end {
-        calc_line_angle(p2.x, p2.y, end.x, end.y)
-    } else if p1 != end {
-        calc_line_angle(p1.x, p1.y, end.x, end.y)
-    } else {
-        calc_line_angle(start.x, start.y, end.x, end.y)
-    }
-}
-
-fn calc_vertex_angle(path: &[Segment], idx: usize) -> f32 {
-    if idx == 0 {
-        // First segment.
-
-        debug_assert!(path.len() > 1);
-
-        let seg1 = path[0];
-        let seg2 = path[1];
-
-        match (seg1, seg2) {
-            (Segment::MoveTo(pm), Segment::LineTo(p)) => calc_line_angle(pm.x, pm.y, p.x, p.y),
-            (Segment::MoveTo(pm), Segment::CubicTo(p1, p2, p)) => {
-                cubic_outgoing_angle(pm, p1, p2, p)
-            }
-            _ => 0.0,
+fn calc_vertex_angles(path: &[Segment]) -> Vec<f32> {
+    let mut preceding_end = vec![None; path.len()];
+    let mut last = None;
+    for idx in 0..path.len() {
+        if let Segment::MoveTo(_) = path[idx] {
+            last = None;
+            continue;
         }
-    } else if idx == path.len() - 1 {
-        // Last segment.
-
-        let seg1 = path[idx - 1];
-        let seg2 = path[idx];
-
-        match (seg1, seg2) {
-            (_, Segment::MoveTo(_)) => 0.0, // unreachable
-            (_, Segment::LineTo(p)) => {
-                let prev = get_prev_vertex(path, idx);
-                calc_line_angle(prev.x, prev.y, p.x, p.y)
-            }
-            (_, Segment::CubicTo(p1, p2, p)) => {
-                let prev = get_prev_vertex(path, idx);
-                cubic_incoming_angle(prev, p1, p2, p)
-            }
-            (Segment::LineTo(p), Segment::Close) => {
-                let next = get_subpath_start(path, idx);
-                calc_line_angle(p.x, p.y, next.x, next.y)
-            }
-            (Segment::CubicTo(_, p2, p), Segment::Close) => {
-                let prev = get_prev_vertex(path, idx);
-                let next = get_subpath_start(path, idx);
-                calc_curves_angle(
-                    prev.x, prev.y, p2.x, p2.y, p.x, p.y, next.x, next.y, next.x, next.y,
-                )
-            }
-            (_, Segment::Close) => 0.0,
-        }
-    } else {
-        // Middle segments.
-
-        let seg1 = path[idx];
-        let seg2 = path[idx + 1];
-
-        // TODO: Not sure if there is a better way.
-        match (seg1, seg2) {
-            (Segment::MoveTo(pm), Segment::LineTo(p)) => calc_line_angle(pm.x, pm.y, p.x, p.y),
-            (Segment::MoveTo(pm), Segment::CubicTo(p1, p2, p)) => {
-                cubic_outgoing_angle(pm, p1, p2, p)
-            }
-            (Segment::LineTo(p1), Segment::LineTo(p2)) => {
-                let prev = get_prev_vertex(path, idx);
-                calc_angle(prev.x, prev.y, p1.x, p1.y, p1.x, p1.y, p2.x, p2.y)
-            }
-            (Segment::CubicTo(_, c1_p2, c1_p), Segment::CubicTo(c2_p1, _, c2_p)) => {
-                let prev = get_prev_vertex(path, idx);
-                calc_curves_angle(
-                    prev.x, prev.y, c1_p2.x, c1_p2.y, c1_p.x, c1_p.y, c2_p1.x, c2_p1.y, c2_p.x,
-                    c2_p.y,
-                )
-            }
-            (Segment::LineTo(pl), Segment::CubicTo(p1, _, p)) => {
-                let prev = get_prev_vertex(path, idx);
-                calc_curves_angle(
-                    prev.x, prev.y, prev.x, prev.y, pl.x, pl.y, p1.x, p1.y, p.x, p.y,
-                )
-            }
-            (Segment::CubicTo(_, p2, p), Segment::LineTo(pl)) => {
-                let prev = get_prev_vertex(path, idx);
-                calc_curves_angle(prev.x, prev.y, p2.x, p2.y, p.x, p.y, pl.x, pl.y, pl.x, pl.y)
-            }
-            (Segment::LineTo(p), Segment::MoveTo(_)) => {
-                let prev = get_prev_vertex(path, idx);
-                calc_line_angle(prev.x, prev.y, p.x, p.y)
-            }
-            (Segment::CubicTo(p1, p2, p), Segment::MoveTo(_)) => {
-                let prev = get_prev_vertex(path, idx);
-                cubic_incoming_angle(prev, p1, p2, p)
-            }
-            (Segment::LineTo(p), Segment::Close) => {
-                let prev = get_prev_vertex(path, idx);
-                let next = get_subpath_start(path, idx);
-                calc_angle(prev.x, prev.y, p.x, p.y, p.x, p.y, next.x, next.y)
-            }
-            (_, Segment::Close) => {
-                let prev = get_prev_vertex(path, idx);
-                let next = get_subpath_start(path, idx);
-                calc_line_angle(prev.x, prev.y, next.x, next.y)
-            }
-            (_, Segment::MoveTo(_)) | (Segment::Close, _) => 0.0,
-        }
+        preceding_end[idx] = last;
+        last = end_tangent(path, idx).or(last);
     }
-}
 
-fn calc_line_angle(x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
-    calc_angle(x1, y1, x2, y2, x1, y1, x2, y2)
-}
-
-fn calc_curves_angle(
-    px: f32,
-    py: f32, // previous vertex
-    cx1: f32,
-    cy1: f32, // previous control point
-    x: f32,
-    y: f32, // current vertex
-    cx2: f32,
-    cy2: f32, // next control point
-    nx: f32,
-    ny: f32, // next vertex
-) -> f32 {
-    if cx1.approx_eq_ulps(&x, 4) && cy1.approx_eq_ulps(&y, 4) {
-        calc_angle(px, py, x, y, x, y, cx2, cy2)
-    } else if x.approx_eq_ulps(&cx2, 4) && y.approx_eq_ulps(&cy2, 4) {
-        calc_angle(cx1, cy1, x, y, x, y, nx, ny)
-    } else {
-        calc_angle(cx1, cy1, x, y, x, y, cx2, cy2)
+    let mut following_start = vec![None; path.len()];
+    let mut next = None;
+    for idx in (0..path.len()).rev() {
+        if let Segment::MoveTo(_) = path[idx] {
+            next = None;
+            continue;
+        }
+        following_start[idx] = next;
+        next = start_tangent(path, idx).or(next);
     }
+
+    let start_direction = |idx: usize| {
+        start_tangent(path, idx)
+            .or(preceding_end[idx])
+            .or(following_start[idx])
+    };
+    let end_direction = |idx: usize| {
+        end_tangent(path, idx)
+            .or(following_start[idx])
+            .or(preceding_end[idx])
+    };
+
+    let mut angles = vec![0.0; path.len()];
+    let mut start = 0;
+    while start < path.len() {
+        let end = (start + 1..path.len())
+            .find(|&idx| matches!(path[idx], Segment::MoveTo(_)))
+            .unwrap_or(path.len());
+        let closed = matches!(path[end - 1], Segment::Close);
+
+        for idx in start..end {
+            let (preceding, following) =
+                if closed && matches!(path[idx], Segment::MoveTo(_) | Segment::Close) {
+                    (Some(end - 1), Some(start + 1))
+                } else {
+                    (
+                        (idx > start).then_some(idx),
+                        (idx + 1 < end).then_some(idx + 1),
+                    )
+                };
+
+            let incoming = preceding.and_then(end_direction);
+            let outgoing = following.and_then(start_direction);
+            angles[idx] = match (incoming, outgoing) {
+                (Some(incoming), Some(outgoing)) => calc_angle(incoming, outgoing),
+                (Some(direction), None) | (None, Some(direction)) => {
+                    calc_angle(direction, direction)
+                }
+                (None, None) => 0.0,
+            };
+        }
+
+        start = end;
+    }
+
+    angles
 }
 
-fn calc_angle(x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, x4: f32, y4: f32) -> f32 {
+fn start_tangent(path: &[Segment], idx: usize) -> Option<(Point, Point)> {
+    let towards = match path[idx] {
+        Segment::MoveTo(_) => return None,
+        Segment::LineTo(p) => [p; 3],
+        Segment::CubicTo(p1, p2, p) => [p1, p2, p],
+        Segment::Close => [get_subpath_start(path, idx); 3],
+    };
+    let from = get_prev_vertex(path, idx);
+    towards
+        .into_iter()
+        .find(|&p| !same_point(from, p))
+        .map(|p| (from, p))
+}
+
+fn end_tangent(path: &[Segment], idx: usize) -> Option<(Point, Point)> {
+    let prev = || get_prev_vertex(path, idx);
+    let (to, from) = match path[idx] {
+        Segment::MoveTo(_) => return None,
+        Segment::LineTo(p) => (p, [prev(); 3]),
+        Segment::CubicTo(p1, p2, p) => (p, [p2, p1, prev()]),
+        Segment::Close => (get_subpath_start(path, idx), [prev(); 3]),
+    };
+    from.into_iter()
+        .find(|&p| !same_point(p, to))
+        .map(|p| (p, to))
+}
+
+fn calc_angle((a, b): (Point, Point), (c, d): (Point, Point)) -> f32 {
     use std::f32::consts::*;
 
     fn normalize(rad: f32) -> f32 {
@@ -500,8 +467,8 @@ fn calc_angle(x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32, x4: f32, y4:
         if rad.is_nan() { 0.0 } else { normalize(rad) }
     }
 
-    let in_a = vector_angle(x2 - x1, y2 - y1);
-    let out_a = vector_angle(x4 - x3, y4 - y3);
+    let in_a = vector_angle(b.x - a.x, b.y - a.y);
+    let out_a = vector_angle(d.x - c.x, d.y - c.y);
     let d = (out_a - in_a) * 0.5;
 
     let mut angle = in_a + d;
@@ -618,7 +585,7 @@ mod tests {
         // One-ULP offset control point preserves the exact nonzero tangent (180°), matching expand_markers.
         let mut pb = PathBuilder::new();
         pb.move_to(128.0, 4.0);
-        pb.cubic_to(128.0000152587890625, 24.0, 128.0, 24.0, 128.0, 24.0);
+        pb.cubic_to(128.0_f32.next_up(), 24.0, 128.0, 24.0, 128.0, 24.0);
         let one_ulp = pb.finish().unwrap();
         assert!((angle_deg(&one_ulp, false) - 180.0).abs() < 1e-3);
     }

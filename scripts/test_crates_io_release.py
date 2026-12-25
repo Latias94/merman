@@ -486,7 +486,6 @@ class CratesIoReceiptTests(unittest.TestCase):
     def test_independent_preflight_verifies_the_special_licenses_before_registry_access(self) -> None:
         for name, expression, extra in (
             ("merman-krilla", "MIT OR Apache-2.0", "icc/LICENSE"),
-            ("merman-resvg", "(MIT OR Apache-2.0) AND BSD-2-Clause", "LICENSE-BSD-2-Clause"),
         ):
             for corruption in ("missing", "truncated", "same length", "unchanged"):
                 with self.subTest(name=name, corruption=corruption), tempfile.TemporaryDirectory() as temporary:

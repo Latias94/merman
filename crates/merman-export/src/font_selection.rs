@@ -602,6 +602,95 @@ pub(crate) fn face_family_name(face: &FaceInfo) -> Option<String> {
         .map(|(family, _)| family.clone())
 }
 
+pub(crate) struct FontKeyStore {
+    database: std::sync::Arc<Database>,
+    ids: Vec<ID>,
+    keys: std::collections::HashMap<ID, usvg::FontKey>,
+}
+
+impl FontKeyStore {
+    pub(crate) fn new(database: std::sync::Arc<Database>) -> Self {
+        let ids: Vec<ID> = database.faces().map(|face| face.id).collect();
+        let keys = ids
+            .iter()
+            .enumerate()
+            .map(|(index, &id)| (id, usvg::FontKey(index as u64)))
+            .collect();
+        Self {
+            database,
+            ids,
+            keys,
+        }
+    }
+
+    pub(crate) fn database(&self) -> &Database {
+        self.database.as_ref()
+    }
+
+    #[cfg(all(
+        feature = "native-fonts",
+        feature = "system-fonts",
+        not(target_family = "wasm")
+    ))]
+    pub(crate) fn database_arc_mut(&mut self) -> &mut std::sync::Arc<Database> {
+        &mut self.database
+    }
+
+    pub(crate) fn key_of(&self, id: ID) -> Option<usvg::FontKey> {
+        self.keys.get(&id).copied()
+    }
+
+    #[cfg(all(
+        feature = "native-fonts",
+        feature = "system-fonts",
+        not(target_family = "wasm")
+    ))]
+    pub(crate) fn key_for(&mut self, id: ID) -> usvg::FontKey {
+        if let Some(&key) = self.keys.get(&id) {
+            return key;
+        }
+        let key = usvg::FontKey(self.ids.len() as u64);
+        self.ids.push(id);
+        self.keys.insert(id, key);
+        key
+    }
+
+    pub(crate) fn id(&self, key: usvg::FontKey) -> Option<ID> {
+        self.ids.get(usize::try_from(key.0).ok()?).copied()
+    }
+
+    #[cfg(any(
+        all(
+            feature = "system-fonts",
+            not(feature = "native-fonts"),
+            not(target_family = "wasm")
+        ),
+        test
+    ))]
+    pub(crate) fn all_keys(&self) -> std::collections::BTreeSet<usvg::FontKey> {
+        (0..self.ids.len())
+            .map(|index| usvg::FontKey(index as u64))
+            .collect()
+    }
+
+    pub(crate) fn load(&self, key: usvg::FontKey) -> Option<usvg::FontData> {
+        let id = self.id(key)?;
+        let face = self.database.face(id)?;
+        let data = usvg::load_shared_font_source(&face.source)?;
+        Some(usvg::FontData {
+            data,
+            index: face.index,
+        })
+    }
+
+    #[cfg(feature = "native-fonts")]
+    pub(crate) fn face_label(&self, key: usvg::FontKey) -> Option<String> {
+        let id = self.id(key)?;
+        let face = self.database.face(id)?;
+        Some(format!("{}#{}", face.post_script_name, face.index))
+    }
+}
+
 #[cfg(all(test, feature = "bundled-fonts"))]
 #[test]
 fn face_coverage_direct_lookup_matches_read_fonts_cmap() {

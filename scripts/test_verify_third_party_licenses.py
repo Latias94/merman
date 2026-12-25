@@ -28,7 +28,7 @@ class ReleaseScopeTests(unittest.TestCase):
         self.assertEqual(
             set(scopes["pdf-export"]["resolved_components"]),
             {
-                "krilla", "krilla-icc-profiles", "krilla-svg", "resvg", "resvg-iir-blur",
+                "krilla", "krilla-icc-profiles", "krilla-svg", "resvg",
                 "roxmltree-ego-tree", "usvg",
             },
         )

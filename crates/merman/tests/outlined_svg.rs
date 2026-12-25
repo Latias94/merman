@@ -33,8 +33,8 @@ fn cousine_context(control: &OperationControl) -> NativeFontContext {
 
 fn render_svg_with_empty_fontdb(svg: &str) -> resvg::tiny_skia::Pixmap {
     let options = resvg::usvg::Options::default();
-    assert_eq!(options.fontdb.faces().count(), 0);
-    let tree = resvg::usvg::Tree::from_str(svg, &options).unwrap();
+    let resolvers = resvg::usvg::Resolvers::default();
+    let tree = resvg::usvg::Tree::from_str(svg, &options, &resolvers).unwrap();
     let size = tree.size().to_int_size();
     let mut pixmap = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
     resvg::render(

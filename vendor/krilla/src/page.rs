@@ -8,11 +8,13 @@ use pdf_writer::types::TabOrder;
 use pdf_writer::writers::NumberTree;
 use pdf_writer::{Chunk, Finish, Ref, TextStr};
 
+use crate::annotation::AnnotationType;
 use crate::chunk_container::ChunkContainer;
 use crate::configure::validate::VersionedFeature;
 use crate::configure::ValidationError;
 use crate::content::ContentBuilder;
 use crate::error::KrillaResult;
+use crate::form::FormField;
 use crate::geom::{Rect, Size, Transform};
 use crate::interactive::annotation::Annotation;
 use crate::interchange::tagging::{Identifier, PageTagIdentifier};
@@ -27,11 +29,9 @@ use crate::util::Deferred;
 /// The settings of a page.
 pub struct PageSettings {
     /// The media box of the page, which defines the visible area of the surface.
-    media_box: Option<Rect>,
+    media_box: Rect,
     /// The page label of the page.
     page_label: PageLabel,
-    /// The size of the surface.
-    surface_size: Size,
     /// The crop box of the page
     crop_box: Option<Rect>,
     /// The bleed box of the page
@@ -43,34 +43,30 @@ pub struct PageSettings {
 }
 
 impl PageSettings {
-    /// Create new page settings and define the size of the page surface.
-    pub fn new(size: Size) -> Self {
+    /// Create new page settings with the given media box.
+    ///
+    /// The media box defines the visible area of the page in the coordinate system
+    /// of its surface. In the majority of cases, you want it to be aligned at the
+    /// origin of the coordinate system, which is what [`PageSettings::from_wh`] does.
+    pub fn new(media_box: Rect) -> Self {
         Self {
-            media_box: Some(Rect::from_xywh(0.0, 0.0, size.width(), size.height()).unwrap()),
-            surface_size: size,
+            media_box,
             ..Default::default()
         }
     }
 
-    /// Try to create new page settings with the specified width and height.
+    /// Try to create new page settings with the specified width and height and a
+    /// media box that is aligned at the origin.
     ///
     /// Returns `None` if either the width or the height is not > 0.
     pub fn from_wh(width: f32, height: f32) -> Option<Self> {
-        Some(Self::new(Size::from_wh(width, height)?))
-    }
-
-    /// Change the media box.
-    ///
-    /// The media box defines the visible area of the page when opening the PDF,
-    /// so it can be distinct from the size of the surface, but in the majority
-    /// of the cases you want them to match in size and align the media box
-    /// at the origin of the coordinate system.
-    ///
-    /// If set to `None`, the dimensions will be chosen in such a way that all
-    /// contents fit on the page.
-    pub fn with_media_box(mut self, media_box: Option<Rect>) -> PageSettings {
-        self.media_box = media_box;
-        self
+        let size = Size::from_wh(width, height)?;
+        Some(Self::new(Rect::from_xywh(
+            0.0,
+            0.0,
+            size.width(),
+            size.height(),
+        )?))
     }
 
     /// Change the page label.
@@ -80,13 +76,13 @@ impl PageSettings {
     }
 
     /// The current media box.
-    pub(crate) fn media_box(&self) -> Option<Rect> {
+    pub(crate) fn media_box(&self) -> Rect {
         self.media_box
     }
 
-    /// The current surface size.
-    pub(crate) fn surface_size(&self) -> Size {
-        self.surface_size
+    /// The height that is used to convert from surface coordinates to PDF coordinates.
+    pub(crate) fn surface_height(&self) -> f32 {
+        self.media_box.height()
     }
 
     /// The current page label.
@@ -167,8 +163,7 @@ impl Default for PageSettings {
         let height = 842.0;
 
         Self {
-            media_box: Some(Rect::from_xywh(0.0, 0.0, width, height).unwrap()),
-            surface_size: Size::from_wh(width, height).unwrap(),
+            media_box: Rect::from_xywh(0.0, 0.0, width, height).unwrap(),
             page_label: PageLabel::default(),
             crop_box: None,
             bleed_box: None,
@@ -216,7 +211,7 @@ impl<'a> Page<'a> {
     }
 
     pub(crate) fn root_transform(&self) -> Transform {
-        page_root_transform(self.page_settings.surface_size().height())
+        page_root_transform(self.page_settings.surface_height())
     }
 
     /// Add an annotation to the page.
@@ -238,14 +233,49 @@ impl<'a> Page<'a> {
         }
     }
 
+    /// Add a widget annotation to the page.
+    ///
+    /// The given field must be the same where annotation was created from.
+    /// Passing a different field is a logic error and may result in an invalid PDF.
+    ///
+    /// Passing a non-widget annotation will cause a panic.
+    pub fn add_widget_annotation<FT>(
+        &mut self,
+        field: &mut FormField<FT>,
+        mut annotation: Annotation,
+    ) -> Identifier {
+        let parent_ref = match field.identifier {
+            Some(ref_) => ref_,
+            None => {
+                let ref_ = self.sc.new_ref();
+                field.identifier = Some(ref_);
+                ref_
+            }
+        };
+
+        let AnnotationType::Widget(widget) = &mut annotation.annotation_type else {
+            panic!("Called add_widget_annotation with a non-widget annotation");
+        };
+        widget.set_parent(parent_ref);
+
+        let annot_index = self.annotations.len();
+        let ai = AnnotationIdentifier::new(self.page_index, annot_index);
+        let struct_parent = self.sc.register_annotation_parent(ai);
+        annotation.struct_parent = struct_parent;
+        self.add_annotation(annotation);
+
+        field.annotations.push(ai);
+
+        match struct_parent {
+            None => Identifier::dummy(),
+            Some(_) => Identifier::new_annotation(self.page_index, annot_index),
+        }
+    }
+
     /// Get the surface of the page to draw on. Calling this multiple times
     /// on the same page will reset any previous drawings.
     pub fn surface(&mut self) -> Surface<'_> {
-        let root_builder = ContentBuilder::new(
-            self.root_transform(),
-            self.page_settings.media_box.is_none(),
-            self.sc,
-        );
+        let root_builder = ContentBuilder::new(self.root_transform(), false, self.sc);
 
         let finish_fn = Box::new(|stream, num_mcids| {
             self.page_stream = stream;
@@ -262,6 +292,7 @@ impl<'a> Page<'a> {
             self.sc,
             self.chunk_container,
             root_builder,
+            Transform::identity(),
             page_identifier,
             finish_fn,
         )
@@ -333,7 +364,6 @@ pub(crate) struct InternalPage {
     pub page_settings: PageSettings,
     pub page_index: usize,
     pub struct_parent: Option<i32>,
-    pub bbox: Rect,
     pub annotations: Vec<Annotation>,
 }
 
@@ -372,7 +402,6 @@ impl InternalPage {
             stream_ref,
             stream_chunk,
             struct_parent,
-            bbox: stream.bbox,
             annotations,
             page_settings,
             page_index,
@@ -387,15 +416,16 @@ impl InternalPage {
     ) -> KrillaResult<()> {
         let mut annotation_refs = vec![];
 
-        if !self.annotations.is_empty() {
-            for annotation in &self.annotations {
+        let has_annotations = !self.annotations.is_empty();
+        if has_annotations {
+            for annotation in self.annotations {
                 let annot_ref = sc.new_ref();
 
                 annotation.serialize(
                     sc,
                     chunk_container,
                     annot_ref,
-                    self.page_settings.surface_size().height(),
+                    self.page_settings.surface_height(),
                 )?;
                 annotation_refs.push((annot_ref, OnceCell::new()));
             }
@@ -410,14 +440,11 @@ impl InternalPage {
         );
 
         let transform_rect = |rect: Rect| {
-            rect.transform(page_root_transform(
-                self.page_settings.surface_size().height(),
-            ))
-            .unwrap()
+            rect.transform(page_root_transform(self.page_settings.surface_height()))
+                .unwrap()
         };
 
-        // media box is mandatory, so we need to fall back to the default bbox
-        let media_box = transform_rect(self.page_settings.media_box().unwrap_or(self.bbox));
+        let media_box = transform_rect(self.page_settings.media_box());
         page.media_box(media_box.to_pdf_rect());
 
         // the remaining type of box are not mandatory, so we only set them if they are present
@@ -462,7 +489,7 @@ impl InternalPage {
         // check the target version.
         //
         // [1]: https://helpx.adobe.com/acrobat/using/create-verify-pdf-accessibility.html#TabOrder "Create and verify PDF accessibility (Acrobat Pro): Tab order"
-        if (!self.annotations.is_empty()
+        if (has_annotations
             || ((sc
                 .serialize_settings()
                 .validators()
@@ -548,11 +575,25 @@ impl PageLabel {
             label.prefix(TextStr(prefix));
         }
 
-        if let Some(offset) = self.offset.and_then(|o| i32::try_from(o.get()).ok()) {
+        if let Some(offset) = self.pdf_offset() {
             label.offset(offset);
         }
 
         label.finish();
+    }
+
+    fn pdf_offset(&self) -> Option<i32> {
+        self.offset.and_then(|o| i32::try_from(o.get()).ok())
+    }
+
+    fn start(&self) -> u64 {
+        self.pdf_offset().map_or(1, |n| n as u64)
+    }
+
+    fn continued_by(&self, next: &PageLabel, distance: usize) -> bool {
+        self.style == next.style
+            && self.prefix == next.prefix
+            && (self.style.is_none() || self.start() + distance as u64 == next.start())
     }
 }
 
@@ -578,21 +619,15 @@ impl<'a> PageLabelContainer<'a> {
     ) {
         // Will always contain at least one entry, since we ensured that a PageLabelContainer cannot
         // be empty
-        let mut filtered_entries = vec![];
-        let mut prev: Option<PageLabel> = None;
+        let mut ranges: Vec<(usize, &PageLabel)> = vec![];
 
         for (i, label) in self.labels.iter().enumerate() {
-            if let Some(n_prev) = &prev {
-                if n_prev.style != label.style
-                    || n_prev.prefix != label.prefix
-                    || n_prev.offset.map(|n| n.get()) != label.offset.map(|n| n.get() + 1)
-                {
-                    filtered_entries.push((i, label.clone()));
-                    prev = Some(label.clone());
-                }
-            } else {
-                filtered_entries.push((i, label.clone()));
-                prev = Some(label.clone());
+            let continues = ranges
+                .last()
+                .is_some_and(|&(start, first)| first.continued_by(label, i - start));
+
+            if !continues {
+                ranges.push((i, label));
             }
         }
 
@@ -600,8 +635,8 @@ impl<'a> PageLabelContainer<'a> {
         let mut num_tree = chunk.indirect(root_ref).start::<NumberTree<Ref>>();
         let mut nums = num_tree.nums();
 
-        for (page_num, label) in filtered_entries {
-            let label_ref = sc.register_page_label(chunk_container, label);
+        for (page_num, label) in ranges {
+            let label_ref = sc.register_page_label(chunk_container, label.clone());
             nums.insert(page_num as i32, label_ref);
         }
 

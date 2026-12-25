@@ -8,8 +8,7 @@ use crate::text::GlyphId;
 pub(crate) fn has_svg_data(font: &Font, glyph: GlyphId) -> bool {
     font.font_ref()
         .svg()
-        .map(|svg_table| svg_table.glyph_data(glyph.to_skrifa()).is_ok())
-        .is_ok()
+        .is_ok_and(|svg_table| svg_table.glyph_data(glyph.to_skrifa()).is_some())
 }
 
 /// Draw an SVG-based glyph on a surface.
@@ -19,16 +18,18 @@ pub(crate) fn draw_glyph(
     glyph: GlyphId,
     surface: &mut Surface,
 ) -> Option<()> {
-    let svg_data = font
-        .font_ref()
-        .svg()
-        .and_then(|svg_table| svg_table.glyph_data(glyph.to_skrifa()))
-        .ok()??;
+    let svg_data = font.font_ref().svg().ok()?.glyph_data(glyph.to_skrifa())?;
 
     let upem = font.units_per_em();
 
-    let fn_ = surface.sc.serialize_settings().render_svg_glyph_fn;
-    fn_(svg_data, context_color, glyph, (upem, upem), surface)?;
+    let old_fill = surface.get_fill().cloned();
+    let old_stroke = surface.get_stroke().cloned();
 
-    Some(())
+    let fn_ = surface.sc.serialize_settings().render_svg_glyph_fn;
+    let result = fn_(svg_data, context_color, glyph, (upem, upem), surface);
+
+    surface.set_fill(old_fill);
+    surface.set_stroke(old_stroke);
+
+    result
 }

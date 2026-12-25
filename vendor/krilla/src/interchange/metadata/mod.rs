@@ -1,16 +1,30 @@
 //! Setting document metadata.
 //!
 //! PDF allows for the inclusion of metadata in a PDF document. To do so in krilla,
-//! you can simply create a [`Metadata`] object, set the data, and then include it
+//! create a [`Metadata`] object, set the data, and then include it
 //! in the document via [`Document::set_metadata`].
 //!
 //! [`Document::set_metadata`]: crate::document::Document::set_metadata
-use pdf_writer::{Finish, Pdf, Ref, TextStr};
+mod custom;
+mod extension_schema;
+mod predefined;
+mod relax_ng;
+pub mod xmp;
+
+use pdf_writer::types::TrappingStatus;
+use pdf_writer::{Finish, Name, Pdf, Ref, TextStr};
+use std::borrow::Cow;
 use std::cell::LazyCell;
+use std::collections::BTreeMap;
 use xmp_writer::{LangId, Timezone, XmpWriter};
 
-use crate::configure::{Configuration, PdfVersion, ValidationError};
+use crate::configure::{Archival, Configuration, PdfVersion, ValidationError, Validators};
 use crate::serialize::SerializeContext;
+
+use self::custom::merge_schemas;
+pub(crate) use self::extension_schema::write_extension_schemas;
+use self::predefined::{is_predefined_pdfa_property, managed_schemas};
+use self::xmp::{Namespace, Property, PropertyDescription, Schema, XmpError};
 
 /// Metadata for a PDF document.
 #[derive(Default, Clone, Debug)]
@@ -22,10 +36,16 @@ pub struct Metadata {
     pub(crate) keywords: Option<Vec<String>>,
     pub(crate) authors: Option<Vec<String>>,
     pub(crate) document_id: Option<String>,
+    pub(crate) version_id: Option<String>,
     pub(crate) language: Option<String>,
     pub(crate) creation_date: Option<DateTime>,
     pub(crate) text_direction: Option<TextDirection>,
     pub(crate) page_layout: Option<PageLayout>,
+    pub(crate) display_doc_title: bool,
+    pub(crate) trapped: Option<bool>,
+    pub(crate) custom_xmp_properties: Vec<Property>,
+    pub(crate) custom_xmp_schemas: Vec<Schema>,
+    pub(crate) custom_fields: BTreeMap<String, String>,
 }
 
 impl Metadata {
@@ -67,7 +87,9 @@ impl Metadata {
     ///
     /// This property is required for some export modes, like for example PDF/A-3a.
     pub fn language(mut self, language: String) -> Self {
-        self.language = Some(language);
+        if !language.is_empty() {
+            self.language = Some(language);
+        }
         self
     }
 
@@ -110,6 +132,14 @@ impl Metadata {
         self
     }
 
+    /// A version ID.
+    ///
+    /// This attribute identifies a specific version of the document.
+    pub fn version_id(mut self, version_id: String) -> Self {
+        self.version_id = Some(version_id);
+        self
+    }
+
     /// The main text direction of the document.
     pub fn text_direction(mut self, text_direction: TextDirection) -> Self {
         self.text_direction = Some(text_direction);
@@ -122,6 +152,54 @@ impl Metadata {
         self
     }
 
+    /// Whether the viewer should show the title of the document in its title bar, rather
+    /// than the file name.
+    ///
+    /// Validators that require it set it regardless.
+    pub fn display_doc_title(mut self, display_doc_title: bool) -> Self {
+        self.display_doc_title = display_doc_title;
+        self
+    }
+
+    /// Whether the document has been trapped.
+    ///
+    /// If this is not set, the trapping status is unknown.
+    pub fn trapped(mut self, trapped: bool) -> Self {
+        self.trapped = Some(trapped);
+        self
+    }
+
+    /// Add a custom XMP property.
+    pub fn custom_xmp_property(mut self, property: Property) -> Self {
+        self.custom_xmp_properties.push(property);
+        self
+    }
+
+    /// Add a schema describing the properties of a custom XMP namespace.
+    pub fn custom_xmp_schema(mut self, schema: Schema) -> Self {
+        self.custom_xmp_schemas.push(schema);
+        self
+    }
+
+    /// Add a custom field to the document information dictionary.
+    ///
+    /// If a field with the same name was already added, its value will be
+    /// replaced. Returns `None` for empty names and names reserved for standard
+    /// document information fields.
+    ///
+    /// **Note**: Custom fields are ignored when exporting to PDF/A-2, PDF/A-3 and
+    /// PDF/A-4. PDF/A-2 and PDF/A-3 readers ignore the document information
+    /// dictionary, and in PDF/A-4 it may only contain `ModDate`.
+    #[must_use]
+    pub fn custom_field(mut self, name: String, value: String) -> Option<Self> {
+        if name.is_empty() || is_standard_document_info_field(&name) {
+            return None;
+        }
+
+        self.custom_fields.insert(name, value);
+        Some(self)
+    }
+
     pub(crate) fn has_document_info(&self) -> bool {
         self.title.is_some()
             || self.producer.is_some()
@@ -130,14 +208,16 @@ impl Metadata {
             || self.creator.is_some()
             || self.creation_date.is_some()
             || self.description.is_some()
+            || self.trapped.is_some()
+            || !self.custom_fields.is_empty()
     }
 
-    pub(crate) fn serialize_xmp_metadata(
-        &self,
-        xmp: &mut XmpWriter,
+    pub(crate) fn serialize_xmp_metadata<'n>(
+        &'n self,
+        xmp: &mut XmpWriter<'n>,
         sc: &mut SerializeContext,
         instance_id: &str,
-    ) {
+    ) -> Result<(), XmpError> {
         if let Some(title) = &self.title {
             xmp.title([(None, title.as_str())]);
         }
@@ -191,8 +271,16 @@ impl Metadata {
             xmp.producer(producer);
         }
 
+        if let Some(version_id) = &self.version_id {
+            xmp.version_id(version_id);
+        }
+
         if let Some(lang) = &self.language {
             xmp.language([LangId(lang)]);
+        }
+
+        if let Some(trapped) = self.trapped {
+            xmp.trapped(trapped);
         }
 
         if let Some(date) = self.creation_date.map(xmp_date) {
@@ -242,6 +330,53 @@ impl Metadata {
         } else {
             sc.register_validation_error(ValidationError::MissingDocumentDate);
         }
+
+        self.serialize_custom_xmp(xmp, sc)
+    }
+
+    /// A RELAX NG schema describing the XMP metadata of the document.
+    pub(crate) fn relax_ng_schema(&self) -> String {
+        let schemas = merge_schemas(
+            managed_schemas().iter().map(Cow::Borrowed),
+            self.custom_xmp_schemas.iter().map(Cow::Borrowed),
+        );
+        let mut undescribed: Vec<(&Namespace, &str)> = vec![];
+        for property in &self.custom_xmp_properties {
+            let uri = property.namespace.uri();
+            if !schemas
+                .iter()
+                .any(|s| s.namespace.uri() == uri && s.get(&property.name).is_some())
+                && !undescribed
+                    .iter()
+                    .any(|(ns, name)| ns.uri() == uri && *name == property.name)
+            {
+                undescribed.push((&property.namespace, &property.name));
+            }
+        }
+
+        relax_ng::relax_ng_schema(&schemas, &undescribed)
+    }
+
+    /// The attached schemas that need a PDF/A extension schema, without the
+    /// descriptions of predefined properties.
+    pub(crate) fn extension_schemas(&self, validators: Validators) -> Vec<Cow<'_, Schema>> {
+        let xmp_2005 = validators.uses_xmp_2005_predefined_schemas();
+        self.custom_xmp_schemas
+            .iter()
+            .filter_map(|schema| {
+                let uri = schema.namespace.uri();
+                let is_predefined = |desc: &PropertyDescription| {
+                    is_predefined_pdfa_property(uri, &desc.name, xmp_2005)
+                };
+                if !schema.properties.iter().any(is_predefined) {
+                    return Some(Cow::Borrowed(schema));
+                }
+
+                let mut schema = schema.clone();
+                schema.properties.retain(|desc| !is_predefined(desc));
+                (!schema.properties.is_empty()).then_some(Cow::Owned(schema))
+            })
+            .collect()
     }
 
     pub(crate) fn serialize_document_info(
@@ -286,14 +421,54 @@ impl Metadata {
                 if let Some(producer) = &self.producer {
                     document_info.producer(TextStr(producer));
                 }
+
+                if let Some(trapped) = self.trapped {
+                    document_info.trapped(if trapped {
+                        TrappingStatus::Trapped
+                    } else {
+                        TrappingStatus::NotTrapped
+                    });
+                }
             }
 
             if let Some(date_time) = self.creation_date {
                 document_info.modified_date(pdf_date(date_time));
                 document_info.creation_date(pdf_date(date_time));
             }
+
+            // See https://github.com/LaurenzV/krilla/pull/419#issuecomment-5142992957.
+            if !matches!(
+                config.validators().archival(),
+                Some(
+                    Archival::A2_A
+                        | Archival::A2_B
+                        | Archival::A2_U
+                        | Archival::A3_A
+                        | Archival::A3_B
+                        | Archival::A3_U
+                )
+            ) {
+                for (name, value) in &self.custom_fields {
+                    document_info.pair(Name(name.as_bytes()), TextStr(value));
+                }
+            }
         }
     }
+}
+
+fn is_standard_document_info_field(name: &str) -> bool {
+    matches!(
+        name,
+        "Title"
+            | "Author"
+            | "Subject"
+            | "Keywords"
+            | "Creator"
+            | "Producer"
+            | "CreationDate"
+            | "ModDate"
+            | "Trapped"
+    )
 }
 
 /// A datetime. Invalid values will be clamped.
@@ -473,5 +648,80 @@ impl PageLayout {
             PageLayout::TwoPageLeft => pdf_writer::types::PageLayout::TwoPageLeft,
             PageLayout::TwoPageRight => pdf_writer::types::PageLayout::TwoPageRight,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::xmp::{Namespace, PropertyDescription, Schema, SimpleType, Value};
+    use super::Metadata;
+
+    #[test]
+    fn relax_ng_prefixes_dont_collide_with_custom_prefixes() {
+        let rng = Metadata::new()
+            .custom_xmp_property(
+                Namespace::new("ui", "http://example.com/ui#").property("label", "Label"),
+            )
+            .custom_xmp_property(
+                Namespace::new("rng", "http://example.com/rng#").property("grammar", "Grammar"),
+            )
+            .relax_ng_schema();
+
+        assert!(rng.contains(r#"<grammar xmlns="http://relaxng.org/ns/structure/1.0""#));
+        assert!(rng.contains(r#"xmlns:ui="http://example.com/ui#""#));
+        assert!(rng.contains(r#"xmlns:rng="http://example.com/rng#""#));
+        assert!(rng.contains(r#"xmlns:ui1="http://ns.iso.org/iso-16684-2/xmp-schema-ui-info/1.0""#));
+        assert!(rng.contains("<ui1:label"));
+        assert!(!rng.contains("xmpmeta"));
+    }
+
+    #[test]
+    fn relax_ng_describes_trapped() {
+        let rng = Metadata::new()
+            .trapped(true)
+            .custom_xmp_property(
+                Namespace::new("ex", "http://example.com/ex#").property("kind", "private"),
+            )
+            .relax_ng_schema();
+
+        assert!(rng.contains(r#"<element name="pdf:Trapped">"#));
+    }
+
+    #[test]
+    fn relax_ng_expects_uris_as_resources() {
+        let ns = Namespace::new("ex", "http://example.com/ex#");
+        let rng = Metadata::new()
+            .custom_xmp_schema(Schema::new(ns.clone()).property(PropertyDescription::new(
+                "policy",
+                SimpleType::Uri,
+                "Policy",
+            )))
+            .custom_xmp_property(ns.property("policy", Value::uri("https://example.com/")))
+            .relax_ng_schema();
+
+        assert!(rng.contains(
+            r#"<define name="ISO16684-1.Types.Base.URI" combine="choice"><attribute name="rdf:resource"><text/></attribute></define>"#
+        ));
+    }
+
+    #[test]
+    fn custom_field_returns_none_for_ignored_names() {
+        assert!(Metadata::new()
+            .custom_field(String::new(), "value".to_string())
+            .is_none());
+        assert!(Metadata::new()
+            .custom_field("Title".to_string(), "value".to_string())
+            .is_none());
+
+        let metadata = Metadata::new()
+            .custom_field("CustomField".to_string(), "value".to_string())
+            .unwrap();
+        assert_eq!(
+            metadata
+                .custom_fields
+                .get("CustomField")
+                .map(String::as_str),
+            Some("value")
+        );
     }
 }

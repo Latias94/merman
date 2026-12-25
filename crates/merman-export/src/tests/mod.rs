@@ -213,7 +213,7 @@ fn exporter_backend_ignores_local_image_even_before_svg_sanitization() {
     );
     let options = usvg::Options::default();
     assert!(
-        !usvg::Tree::from_str(&source, &options)
+        !usvg::Tree::from_str(&source, &options, &usvg::Resolvers::default())
             .unwrap()
             .root()
             .children()
@@ -1625,17 +1625,17 @@ fn pdf_filter_plan_matches_isolated_content_stream_scale() {
     let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><defs><filter id="identity"><feGaussianBlur stdDeviation="0"/></filter></defs><g transform="scale(5)" opacity=".5"><rect width="16" height="16" fill="red" filter="url(#identity)"/></g></svg>"##;
     let prepared = prepare_pdf(svg, &fixture_pdf_options()).unwrap();
     let plan = prepared.filter_plan();
-    // 16px * the default 1.2 filter region * 4 sampling = 76.8, rounded to 77.
-    // The opacity content stream is isolated before the parent's scale is reapplied.
-    assert_eq!(plan.requested_image_pixels, 77 * 77);
+    // 16px * the default 1.2 filter region * 5 parent scale * 4 sampling = 384.
+    // krilla 0.9 propagates the parent CTM into isolated opacity content streams.
+    assert_eq!(plan.requested_image_pixels, 384 * 384);
     let pdf = prepared.encode().unwrap();
     let pdf = String::from_utf8_lossy(&pdf);
     assert!(
-        pdf.contains("/Width 77") || pdf.contains("/Width77"),
+        pdf.contains("/Width 384") || pdf.contains("/Width384"),
         "{pdf}"
     );
     assert!(
-        pdf.contains("/Height 77") || pdf.contains("/Height77"),
+        pdf.contains("/Height 384") || pdf.contains("/Height384"),
         "{pdf}"
     );
 }

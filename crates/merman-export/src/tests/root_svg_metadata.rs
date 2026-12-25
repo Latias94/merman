@@ -34,14 +34,18 @@ fn export_limits_interrupt_usvg_glyph_outlining_after_font_setup() {
         usvg::Tree::try_from_str_with_text_fonts_and_limits(
             &source,
             &usvg::Options::default(),
+            &usvg::Resolvers::default(),
             usvg::ImageHrefPolicy::DataOnly,
             &svg_usvg_limits(crate::EmbeddedImageLimit::default_safe(), control),
-            |options| {
-                Arc::make_mut(&mut options.fontdb).load_font_data(
-                    include_bytes!("../../tests/fonts/Cousine-Regular.ttf").to_vec(),
-                );
+            |_options| {
                 outlining.store(true, Ordering::Relaxed);
-                true
+                Some(Box::new(usvg::FontdbResolver::new(|| {
+                    let mut db = usvg::fontdb::Database::new();
+                    db.load_font_data(
+                        include_bytes!("../../tests/fonts/Cousine-Regular.ttf").to_vec(),
+                    );
+                    db
+                })) as Box<dyn usvg::FontResolver>)
             },
         )
     };

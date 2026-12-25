@@ -61,13 +61,83 @@ fn paint(context: &NativeFontContext, family: &str) -> usvg::Tree {
     paint_text(context, family, "AVA")
 }
 
+fn face_post_script_name(tree: &usvg::Tree, key: usvg::FontKey) -> String {
+    let data = tree.font(key).expect("used font data");
+    let face = skrifa::FontRef::from_index(data.as_bytes(), data.index).expect("valid font");
+    skrifa::MetadataProvider::localized_strings(&face, skrifa::string::StringId::POSTSCRIPT_NAME)
+        .next()
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+fn face_label(tree: &usvg::Tree, key: usvg::FontKey) -> String {
+    let data = tree.font(key).expect("paint font face");
+    format!("{}#{}", face_post_script_name(tree, key), data.index)
+}
+
+type FallbackScaleFn = Box<dyn Fn(&str, Option<&str>, bool) -> f32>;
+
+struct OverrideFallbackResolver {
+    inner: Box<dyn usvg::FontResolver>,
+    fallback_key: usvg::FontKey,
+    fallback_data: usvg::FontData,
+    fallback: FallbackScaleFn,
+}
+
+impl usvg::FontResolver for OverrideFallbackResolver {
+    fn select_font(&self, font: &usvg::Font) -> Option<usvg::FontKey> {
+        self.inner.select_font(font)
+    }
+
+    fn select_fallback(
+        &self,
+        c: char,
+        font: &usvg::Font,
+        used: &[usvg::FontKey],
+    ) -> Option<usvg::FontKey> {
+        self.inner.select_fallback(c, font, used)
+    }
+
+    fn load(&self, key: usvg::FontKey) -> Option<usvg::FontData> {
+        if key == self.fallback_key {
+            Some(self.fallback_data.clone())
+        } else {
+            self.inner.load(key)
+        }
+    }
+
+    fn default_language(&self) -> Option<&str> {
+        self.inner.default_language()
+    }
+
+    fn select_cluster_fallback(
+        &self,
+        _font: &usvg::Font,
+        text: &str,
+        language: Option<&str>,
+        rtl: bool,
+        _used: &[usvg::FontInstance],
+    ) -> Option<usvg::FontInstance> {
+        let scale = (self.fallback)(text, language, rtl);
+        Some((self.fallback_key, scale, Vec::new()))
+    }
+
+    fn uses_cluster_fallback(&self) -> bool {
+        true
+    }
+}
+
 fn paint_text(context: &NativeFontContext, family: &str, text: &str) -> usvg::Tree {
     let source = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="512" height="100"><g font-family="{family}" font-size="22"><text id="left" x="200" y="50" text-anchor="start">{text}</text><text id="right" x="200" y="50" text-anchor="end">{text}</text></g></svg>"#,
     );
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
-    usvg::Tree::from_str(&source, &options).expect("export shapes covered text")
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
+    usvg::Tree::from_str(&source, &options, &resolvers).expect("export shapes covered text")
 }
 
 fn painted_text<'a>(tree: &'a usvg::Tree, id: &str) -> &'a usvg::Text {
@@ -77,18 +147,14 @@ fn painted_text<'a>(tree: &'a usvg::Tree, id: &str) -> &'a usvg::Text {
     text
 }
 
-fn painted_faces<'a>(tree: &'a usvg::Tree, id: &str) -> Vec<&'a str> {
+fn painted_faces(tree: &usvg::Tree, id: &str) -> Vec<String> {
     painted_text(tree, id)
         .layouted()
         .iter()
         .flat_map(|span| &span.positioned_glyphs)
         .map(|glyph| {
             assert_ne!(glyph.id.0, 0);
-            tree.fontdb()
-                .face(glyph.font)
-                .unwrap()
-                .post_script_name
-                .as_str()
+            face_post_script_name(tree, glyph.font)
         })
         .collect()
 }
@@ -114,8 +180,7 @@ fn assert_text_advance_and_faces(context: &NativeFontContext, family: &str, text
         .flat_map(|span| &span.positioned_glyphs)
         .map(|glyph| {
             assert_ne!(glyph.id.0, 0, "missing painted glyph for {text:?}");
-            let face = tree.fontdb().face(glyph.font).expect("paint font face");
-            format!("{}#{}", face.post_script_name, face.index)
+            face_label(&tree, glyph.font)
         })
         .collect();
     assert!(!painted_faces.is_empty());
@@ -283,25 +348,27 @@ fn fallback_scale_reaches_metrics_outlines_and_pdf_spans() {
         .load(&OperationControl::new())
         .unwrap();
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
-    let fallback = options
-        .fontdb
-        .faces()
-        .find(|face| face.post_script_name == "MermanProbeFull")
-        .unwrap()
-        .id;
-    options.set_text_fallback(
-        None,
-        Some(Box::new(move |_, text, _, _, _, _| {
+    let inner = context.apply_to_usvg_options(&mut options);
+    let fallback_bytes = std::fs::read(root.join("MermanProbeFull.ttf")).unwrap();
+    let font_resolver = OverrideFallbackResolver {
+        inner,
+        fallback_key: usvg::FontKey(u64::MAX),
+        fallback_data: usvg::FontData::new(fallback_bytes, 0),
+        fallback: Box::new(|text, _, _| {
             assert_eq!(text, "中");
-            Some((fallback, 1.5))
-        })),
-    );
+            1.5
+        }),
+    };
+    let resolvers = usvg::Resolvers {
+        font: &font_resolver,
+        ..Default::default()
+    };
     let tree = usvg::Tree::from_str(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60">
             <text id="probe" x="5" y="35" font-family="MermanProbeBase" font-size="20" text-decoration="underline">fi中</text>
         </svg>"#,
         &options,
+        &resolvers,
     ).unwrap();
     let text = painted_text(&tree, "probe");
     assert_eq!(
@@ -329,21 +396,50 @@ mod variable_pdf {
     const WEIGHT: [u8; 4] = *b"wght";
 
     fn export_instances() -> Vec<u8> {
-        let mut options = usvg::Options::default();
-        options.fontdb_mut().load_font_data(FIXTURE.to_vec());
-        let font_id = options.fontdb.faces().next().expect("fixture face").id;
-        options.set_font_instances(
-            Some(Box::new(move |font, _| {
+        struct VariableInstanceResolver {
+            key: usvg::FontKey,
+            data: usvg::FontData,
+        }
+
+        impl usvg::FontResolver for VariableInstanceResolver {
+            fn select_font(&self, _font: &usvg::Font) -> Option<usvg::FontKey> {
+                Some(self.key)
+            }
+
+            fn select_fallback(
+                &self,
+                _c: char,
+                _font: &usvg::Font,
+                _used: &[usvg::FontKey],
+            ) -> Option<usvg::FontKey> {
+                None
+            }
+
+            fn load(&self, key: usvg::FontKey) -> Option<usvg::FontData> {
+                (key == self.key).then(|| self.data.clone())
+            }
+
+            fn select_font_instance(&self, font: &usvg::Font) -> Option<usvg::FontInstance> {
                 let language = font.selection_language()?;
                 let (_, weight) = INSTANCES.iter().find(|(tag, _)| *tag == language)?;
                 Some((
-                    font_id,
+                    self.key,
                     1.0,
                     vec![usvg::FontVariation::new(WEIGHT, *weight)],
                 ))
-            })),
-            None,
-        );
+            }
+        }
+
+        let font_id = usvg::FontKey(0);
+        let font_resolver = VariableInstanceResolver {
+            key: font_id,
+            data: usvg::FontData::new(FIXTURE, 0),
+        };
+        let options = usvg::Options::default();
+        let resolvers = usvg::Resolvers {
+            font: &font_resolver,
+            ..Default::default()
+        };
         let tree = usvg::Tree::from_str(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100">
                 <g font-family="Merman Variable Weight" font-size="32">
@@ -352,6 +448,7 @@ mod variable_pdf {
                 </g>
             </svg>"#,
             &options,
+            &resolvers,
         )
         .expect("shape both variable instances");
         use read_fonts::{FontRef, TableProvider};
@@ -378,7 +475,9 @@ mod variable_pdf {
             ascii_compatible: true,
             ..SerializeSettings::default()
         });
-        let mut page = document.start_page_with(krilla::page::PageSettings::new(size));
+        let mut page = document.start_page_with(
+            krilla::page::PageSettings::from_wh(size.width(), size.height()).unwrap(),
+        );
         let mut surface = page.surface();
         surface
             .draw_svg(&tree, size, SvgSettings::default())
@@ -540,27 +639,29 @@ fn fallback_receives_and_repairs_a_complete_combining_cluster() {
         .load(&OperationControl::new())
         .unwrap();
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
-    let fallback = options
-        .fontdb
-        .faces()
-        .find(|face| face.post_script_name == "Cousine-Regular")
-        .unwrap()
-        .id;
-    options.set_text_fallback(
-        None,
-        Some(Box::new(move |_, text, language, rtl, _, _| {
+    let inner = context.apply_to_usvg_options(&mut options);
+    let fallback_bytes = std::fs::read(root.join("Cousine-Regular.ttf")).unwrap();
+    let font_resolver = OverrideFallbackResolver {
+        inner,
+        fallback_key: usvg::FontKey(u64::MAX),
+        fallback_data: usvg::FontData::new(fallback_bytes, 0),
+        fallback: Box::new(|text, language, rtl| {
             assert_eq!(text, "f\u{301}");
             assert_eq!(language, Some("en-US"));
             assert!(!rtl);
-            Some((fallback, 1.0))
-        })),
-    );
+            1.0
+        }),
+    };
+    let resolvers = usvg::Resolvers {
+        font: &font_resolver,
+        ..Default::default()
+    };
     let tree = usvg::Tree::from_str(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
           <text xml:lang="en-US" id="probe" y="35" font-family="MermanProbeBase" font-size="20">f&#x301;i</text>
         </svg>"#,
         &options,
+        &resolvers,
     ).unwrap();
     assert_eq!(
         painted_faces(&tree, "probe"),
@@ -633,13 +734,18 @@ fn core_text_inherits_svg_language_in_platform_fallback() {
         .load_platform(&OperationControl::new())
         .unwrap();
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
     let tree = usvg::Tree::from_str(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="100">
         <g font-family="Cousine" font-size="22" xml:lang="zh-Hans">
           <text id="regions" x="10" y="50">骨<tspan xml:lang="zh-Hant">骨</tspan><tspan xml:lang="ja">骨</tspan><tspan xml:lang="ko">骨</tspan></text>
         </g></svg>"#,
         &options,
+        &resolvers,
     ).unwrap();
     context.check().unwrap();
     let regional = painted_faces(&tree, "regions");
@@ -847,15 +953,18 @@ fn macos_heiti_sc_and_tc_share_outline_bytes_through_export() {
     assert_eq!(context.face_count(), 2);
     let export = context.for_export(&OperationControl::new()).unwrap();
     let mut options = usvg::Options::default();
-    export.apply_to_usvg_options(&mut options);
-    let tree = usvg::Tree::from_str(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60" font-weight="300"><text id="sc" y="20" font-family="Heiti SC">漢字</text><text id="tc" y="50" font-family="Heiti TC">漢字</text></svg>"#, &options).unwrap();
+    let font_resolver = export.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60" font-weight="300"><text id="sc" y="20" font-family="Heiti SC">漢字</text><text id="tc" y="50" font-family="Heiti TC">漢字</text></svg>"#, &options, &resolvers).unwrap();
     let mut painted = BTreeSet::new();
     for id in ["sc", "tc"] {
         for span in painted_text(&tree, id).layouted() {
             for glyph in &span.positioned_glyphs {
                 assert_ne!(glyph.id.0, 0);
-                let face = tree.fontdb().face(glyph.font).unwrap();
-                painted.insert(format!("{}#{}", face.post_script_name, face.index));
+                painted.insert(face_label(&tree, glyph.font));
             }
         }
     }
@@ -880,7 +989,11 @@ fn macos_variations_share_one_primary_selection_per_css_weight() {
         .load_platform(&OperationControl::new())
         .unwrap();
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
     let ink_width = |css_weight: u16, axis_weight: u16| -> Result<f32, NativeFontError> {
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60">
@@ -888,7 +1001,7 @@ fn macos_variations_share_one_primary_selection_per_css_weight() {
                       font-weight="{css_weight}" font-variation-settings="'wght' {axis_weight}">AV</text>
             </svg>"#
         );
-        let tree = usvg::Tree::from_str(&svg, &options).unwrap();
+        let tree = usvg::Tree::from_str(&svg, &options, &resolvers).unwrap();
         context.check()?;
         let sample = painted_text(&tree, "sample");
         Ok(sample.flattened().bounding_box().unwrap().width())
@@ -1288,14 +1401,23 @@ fn windows_platform_query_honors_weight_and_generic_family_matching() {
         .layouted()
         .iter()
         .flat_map(|span| &span.positioned_glyphs)
-        .filter_map(|glyph| monospace_tree.fontdb().face(glyph.font))
+        .filter_map(|glyph| {
+            let data = monospace_tree.font(glyph.font)?;
+            let face = skrifa::FontRef::from_index(data.as_bytes(), data.index).ok()?;
+            let monospaced =
+                read_fonts::TableProvider::post(&face).is_ok_and(|post| post.is_fixed_pitch() != 0);
+            Some((
+                monospaced,
+                face_post_script_name(&monospace_tree, glyph.font),
+            ))
+        })
         .collect();
     assert!(!faces.is_empty());
-    assert!(faces.iter().all(|face| face.monospaced));
+    assert!(faces.iter().all(|(monospaced, _)| *monospaced));
     assert!(
         faces
             .iter()
-            .all(|face| { !face.post_script_name.to_ascii_lowercase().contains("arial") })
+            .all(|(_, ps_name)| !ps_name.to_ascii_lowercase().contains("arial"))
     );
     context.check().unwrap();
 }

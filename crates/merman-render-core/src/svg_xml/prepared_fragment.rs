@@ -7,9 +7,9 @@ use super::{
 use crate::xml_namespace::{Namespace, NamespaceScopes, XML_NAMESPACE, XMLNS_NAMESPACE};
 use crate::{Error, Result};
 use quick_xml::errors::IllFormedError;
-use quick_xml::escape::{EscapeError, ParseCharRefError, resolve_xml_entity};
+use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::{
-    BytesEnd, BytesRef, Event,
+    BytesEnd, Event,
     attributes::{Attribute, Attributes},
 };
 use quick_xml::name::{PrefixDeclaration, QName};
@@ -285,18 +285,7 @@ fn visit_impl<'xml>(
                         "XML reference outside the prepared root",
                     ));
                 }
-                let value = match resolve_xml_reference_value(reference) {
-                    Ok(value) => value,
-                    Err(_)
-                        if purpose == FragmentPurpose::Prepared
-                            && reference
-                                .resolve_char_ref()
-                                .is_err_and(|error| replaces_non_scalar(&error)) =>
-                    {
-                        '\u{fffd}'
-                    }
-                    Err(message) => return Err(xml_validation_error(message)),
-                };
+                let value = resolve_xml_reference_value(reference).map_err(xml_validation_error)?;
                 if let Some(decoded) = decoded.as_deref_mut().and_then(DecodedText::active) {
                     decoded.reference(value)?;
                 }
@@ -428,14 +417,6 @@ fn visit_impl<'xml>(
                 validate_prepared_instruction(instruction.target(), instruction.as_ref(), purpose)?;
                 observe(depth, FragmentEvent::Other)?;
             }
-            Event::Decl(declaration)
-                if purpose == FragmentPurpose::Prepared
-                    && depth != 0
-                    && !declaration.as_ref().starts_with("xml ") =>
-            {
-                validate_prepared_instruction("xml", declaration.as_ref(), purpose)?;
-                observe(depth, FragmentEvent::Other)?;
-            }
             Event::Eof if root_seen && depth == 0 => return Ok(()),
             Event::Eof => {
                 return Err(xml_validation_error(
@@ -485,7 +466,7 @@ fn read_attributes<'xml>(
             return Err(xml_validation_error("invalid prepared XML attribute"));
         }
         previous_end = value_end + 1;
-        let value = normalize_attribute(&attribute, purpose)?;
+        let value = normalize_attribute(&attribute)?;
         validate_xml_characters(&value, &mut || Ok(()))?;
 
         match key.as_namespace_binding() {
@@ -594,13 +575,18 @@ fn prepared_qname(raw: &str, purpose: FragmentPurpose) -> Result<QName<'_>> {
 }
 
 fn validate_prepared_instruction(target: &str, body: &str, purpose: FragmentPurpose) -> Result<()> {
-    let mut name = target.chars();
-    if !name
+    let mut chars = target.char_indices();
+    if !chars
         .next()
-        .is_some_and(|ch| ch == ':' || is_xml_name_start_char(ch))
-        || (purpose == FragmentPurpose::RawXhtml
-            && (target.eq_ignore_ascii_case("xml")
-                || !name.all(|ch| ch == ':' || is_xml_name_char(ch))))
+        .is_some_and(|(_, ch)| ch == ':' || is_xml_name_start_char(ch))
+    {
+        return Err(xml_validation_error("invalid XML instruction target"));
+    }
+    let name_end = chars
+        .find(|&(_, ch)| !(ch == ':' || is_xml_name_char(ch)))
+        .map_or(target.len(), |(index, _)| index);
+    if target[..name_end].eq_ignore_ascii_case("xml")
+        || (purpose == FragmentPurpose::RawXhtml && name_end != target.len())
     {
         return Err(xml_validation_error("invalid XML instruction target"));
     }
@@ -611,49 +597,10 @@ fn is_xml_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\r' | b'\n' | b'\t')
 }
 
-fn replaces_non_scalar(error: &quick_xml::Error) -> bool {
-    matches!(
-        error,
-        quick_xml::Error::Escape(EscapeError::InvalidCharRef(
-            ParseCharRefError::InvalidCodepoint(_)
-        ))
-    )
-}
-
-fn normalize_attribute<'xml>(
-    attribute: &Attribute<'xml>,
-    purpose: FragmentPurpose,
-) -> Result<Cow<'xml, str>> {
-    match attribute.normalized_value_with(XmlVersion::Implicit1_0, 1, resolve_xml_entity) {
-        Ok(value) => Ok(value),
-        Err(error) if purpose == FragmentPurpose::Prepared && replaces_non_scalar(&error) => {
-            let mut input = String::new();
-            input
-                .try_reserve_exact(attribute.value.len())
-                .map_err(allocation_error)?;
-            for chunk in attribute.value.split_inclusive(';') {
-                if let Some((literal, reference)) = chunk
-                    .strip_suffix(';')
-                    .and_then(|body| body.rsplit_once('&'))
-                    && BytesRef::new(reference)
-                        .resolve_char_ref()
-                        .is_err_and(|error| replaces_non_scalar(&error))
-                {
-                    input.push_str(literal);
-                    input.push('\u{fffd}');
-                } else {
-                    input.push_str(chunk);
-                }
-            }
-            Attribute {
-                key: attribute.key,
-                value: Cow::Owned(input),
-            }
-            .normalized_value_with(XmlVersion::Implicit1_0, 1, resolve_xml_entity)
-            .map_err(|error| xml_validation_error(error.to_string()))
-        }
-        Err(error) => Err(xml_validation_error(error.to_string())),
-    }
+fn normalize_attribute<'xml>(attribute: &Attribute<'xml>) -> Result<Cow<'xml, str>> {
+    attribute
+        .normalized_value_with(XmlVersion::Implicit1_0, 1, resolve_xml_entity)
+        .map_err(|error| xml_validation_error(error.to_string()))
 }
 
 #[cfg(test)]
@@ -718,7 +665,7 @@ mod tests {
             "\u{feff}<g xmlns='urn:outer' xmlns:x='urn:&#x78;'>",
             "<x:p x:style \t= '\r\né&amp;&#9;' style='other' xmlns:y='urn:y'>",
             "é&amp;文<![CDATA[tail]]>tail<!--gap-->before<?probe test?>",
-            "<x:span style=''/><span style='&#xD800;&amp;&#1114112;'>&#xD800;</span><![CDATA[]]>after",
+            "<x:span style=''/><span style='&#x1F600;&amp;&#65;'>&#x1F600;</span><![CDATA[]]>after",
             "</x:p><p xmlns:x=''><x:span x:style='empty namespace'/></p>",
             "<x:span x:style='restored namespace'/><span :style='local style'/>",
             "</g>",
@@ -791,6 +738,9 @@ mod tests {
             "<g><p>ok&</p></g>",
             "<g><p>ok]]></p></g>",
             "<g><p>ok&#0;</p></g>",
+            "<g><p style='&#xD800;'/></g>",
+            "<g><p style='&#1114112;'/></g>",
+            "<g><p>&#xD800;</p></g>",
             "<g><p style='&#xD800;&nbsp;'/></g>",
             "<g><p style='&#xFFFE;'/></g>",
             "<g><p>ok\u{1}</p></g>",

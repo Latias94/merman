@@ -2,7 +2,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, path::Path};
 
 use super::super::*;
-use usvg::fontdb::Source;
 
 struct Root(PathBuf);
 impl Root {
@@ -373,8 +372,12 @@ fn bounded_discovery_keeps_symbol_classification_after_releasing_source_bytes() 
         );
         assert_eq!(context.resident_font_bytes(), 0);
         let mut options = usvg::Options::default();
-        context.apply_to_usvg_options(&mut options);
-        let tree = usvg::Tree::from_str(r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="80"><text id="probe" x="0" y="40" font-family="serif">amA</text></svg>"#, &options).unwrap();
+        let font_resolver = context.apply_to_usvg_options(&mut options);
+        let resolvers = usvg::Resolvers {
+            font: font_resolver.as_ref(),
+            ..Default::default()
+        };
+        let tree = usvg::Tree::from_str(r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="80"><text id="probe" x="0" y="40" font-family="serif">amA</text></svg>"#, &options, &resolvers).unwrap();
         let Some(usvg::Node::Text(text)) = tree.node_by_id("probe") else {
             panic!("ordinary text must be painted");
         };
@@ -382,15 +385,9 @@ fn bounded_discovery_keeps_symbol_classification_after_releasing_source_bytes() 
             .layouted()
             .iter()
             .flat_map(|span| &span.positioned_glyphs)
-            .map(|glyph| {
-                tree.fontdb()
-                    .face(glyph.font)
-                    .unwrap()
-                    .post_script_name
-                    .as_str()
-            })
+            .map(|glyph| super::super::tests::face_post_script_name(&tree, glyph.font))
             .collect();
-        assert_eq!(selected, BTreeSet::from(["Cousine-Regular"]));
+        assert_eq!(selected, BTreeSet::from(["Cousine-Regular".to_owned()]));
         assert_eq!(context.0.registry.stats().snapshot_files, 1);
     }
 }
@@ -415,10 +412,15 @@ fn bounded_glyph_fallback_skips_symbolic_faces_before_snapshot_admission() {
             )
             .unwrap();
             let mut options = usvg::Options::default();
-            context.apply_to_usvg_options(&mut options);
+            let font_resolver = context.apply_to_usvg_options(&mut options);
+            let resolvers = usvg::Resolvers {
+                font: font_resolver.as_ref(),
+                ..Default::default()
+            };
             let tree = usvg::Tree::from_str(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="80"><text id="probe" x="0" y="40" font-family="Noto Sans">Aam</text></svg>"#,
                 &options,
+                &resolvers,
             ).unwrap();
             let Some(usvg::Node::Text(text)) = tree.node_by_id("probe") else {
                 panic!("partial text must still be painted");
@@ -427,17 +429,11 @@ fn bounded_glyph_fallback_skips_symbolic_faces_before_snapshot_admission() {
                 .layouted()
                 .iter()
                 .flat_map(|span| &span.positioned_glyphs)
-                .map(|glyph| {
-                    tree.fontdb()
-                        .face(glyph.font)
-                        .unwrap()
-                        .post_script_name
-                        .as_str()
-                })
+                .map(|glyph| super::super::tests::face_post_script_name(&tree, glyph.font))
                 .collect();
-            let mut expected = BTreeSet::from(["NotoSans-Regular"]);
+            let mut expected = BTreeSet::from(["NotoSans-Regular".to_owned()]);
             if include_text_fallback {
-                expected.insert("Cousine-Regular");
+                expected.insert("Cousine-Regular".to_owned());
             }
             assert_eq!(selected, expected);
             assert_eq!(
@@ -488,15 +484,27 @@ fn snapshot_stays_stable_after_source_is_changed_or_removed() {
     };
     assert_eq!(after, before);
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
-    let tree = usvg::Tree::from_str(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="30"><text x="0" y="20" font-family="Cousine">Paint</text></svg>"#, &options).unwrap();
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="30"><text x="0" y="20" font-family="Cousine">Paint</text></svg>"#, &options, &resolvers).unwrap();
     assert!(!tree.root().children().is_empty());
-    assert_eq!(tree.fontdb().faces().count(), 1);
-    assert!(
-        tree.fontdb()
-            .faces()
-            .all(|face| matches!(face.source, Source::Binary(_)))
-    );
+    let used_fonts: BTreeSet<_> = tree
+        .root()
+        .children()
+        .iter()
+        .filter_map(|node| match node {
+            usvg::Node::Text(text) => Some(text),
+            _ => None,
+        })
+        .flat_map(|text| text.layouted().iter())
+        .flat_map(|span| span.positioned_glyphs.iter())
+        .map(|glyph| glyph.font)
+        .collect();
+    assert_eq!(used_fonts.len(), 1);
+    assert!(used_fonts.iter().all(|&key| tree.font(key).is_some()));
     assert!(context.check().is_ok());
 }
 
@@ -687,10 +695,15 @@ fn export_resolver_observes_active_control_without_resetting_shared_snapshots() 
     let active = OperationControl::new();
     active.cancel();
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options_controlled(&mut options, &active);
+    let font_resolver = context.apply_to_usvg_options_controlled(&mut options, &active);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
     let _ = usvg::Tree::from_str(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="30"><text x="0" y="20" font-family="Cousine">Paint</text></svg>"#,
         &options,
+        &resolvers,
     );
     assert!(context.check().is_err());
     assert_eq!(context.resident_font_bytes(), resident);
@@ -754,8 +767,12 @@ fn fallback_selection_matches_measurement_independently_of_paint_order() {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="60" font-size="20">{before}<text id="left" font-family="Noto Sans SC" x="100" y="40">A</text><text id="right" font-family="Noto Sans SC" text-anchor="end" x="100" y="40">A</text>{after}</svg>"#,
         );
         let mut options = usvg::Options::default();
-        active.apply_to_usvg_options(&mut options);
-        let tree = usvg::Tree::from_str(&source, &options).unwrap();
+        let font_resolver = active.apply_to_usvg_options(&mut options);
+        let resolvers = usvg::Resolvers {
+            font: font_resolver.as_ref(),
+            ..Default::default()
+        };
+        let tree = usvg::Tree::from_str(&source, &options, &resolvers).unwrap();
         let Some(usvg::Node::Text(left)) = tree.node_by_id("left") else {
             panic!("missing left text");
         };
@@ -773,8 +790,10 @@ fn fallback_selection_matches_measurement_independently_of_paint_order() {
                 .iter()
                 .flat_map(|span| &span.positioned_glyphs)
             {
-                let face = tree.fontdb().face(glyph.font).unwrap();
-                assert_eq!(face.post_script_name, "Cousine-Regular");
+                assert_eq!(
+                    super::super::tests::face_post_script_name(&tree, glyph.font),
+                    "Cousine-Regular"
+                );
             }
         }
         active.check().unwrap();
@@ -803,14 +822,18 @@ fn discovery_export_reports_family_glyph_and_unresolved_fallbacks() {
     let context = context(&root, NativeFontLimits::default(), &control).unwrap();
     let source = r#"<svg xmlns="http://www.w3.org/2000/svg" width="500" height="100"><text x="0" y="20" font-family="__missing__">AVA</text><text x="0" y="40" font-family="Cousine">中文&#x10ffff;</text></svg>"#;
     let mut options = usvg::Options::default();
-    let observer = context.apply_to_usvg_options_for_export(&mut options, &control);
+    let (font_resolver, observer) =
+        context.apply_to_usvg_options_for_export(&mut options, &control);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     let seed = crate::font_environment::ExportFontPlanSeed::from_context(
-        &context,
         observer.clone(),
         crate::ExportFontMode::NativeContext,
     );
-    let tree = usvg::Tree::from_str(source, &options).unwrap();
+    let tree = usvg::Tree::from_str(source, &options, &resolvers).unwrap();
     context.check().unwrap();
     assert!(!tree.root().children().is_empty());
     assert!(observer.family_fallback_used());
@@ -838,8 +861,13 @@ fn discovery_export_failure_retains_omission_without_admitting_candidate() {
     let context = context(&root, NativeFontLimits::default(), &control).unwrap();
     fs::remove_file(font_path).unwrap();
     let mut options = usvg::Options::default();
-    let observer = context.apply_to_usvg_options_for_export(&mut options, &control);
-    let tree = usvg::Tree::from_str(r#"<svg xmlns="http://www.w3.org/2000/svg"><text x="0" y="20" font-family="Cousine">AVA</text></svg>"#, &options).unwrap();
+    let (font_resolver, observer) =
+        context.apply_to_usvg_options_for_export(&mut options, &control);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(r#"<svg xmlns="http://www.w3.org/2000/svg"><text x="0" y="20" font-family="Cousine">AVA</text></svg>"#, &options, &resolvers).unwrap();
     assert!(
         context.check().is_err(),
         "a discovered source failure must remain terminal"
@@ -858,14 +886,18 @@ fn export_observer_classifies_dynamically_admitted_system_glyphs() {
     let context = context(&root, NativeFontLimits::default(), &control).unwrap();
     let source = r#"<svg xmlns="http://www.w3.org/2000/svg"><text x="0" y="20" font-family="Cousine">AVA</text></svg>"#;
     let mut options = usvg::Options::default();
-    let observer = context.apply_to_usvg_options_for_export(&mut options, &control);
+    let (font_resolver, observer) =
+        context.apply_to_usvg_options_for_export(&mut options, &control);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     let seed = crate::font_environment::ExportFontPlanSeed::from_context(
-        &context,
         observer.clone(),
         crate::ExportFontMode::NativeContext,
     );
-    let tree = usvg::Tree::from_str(source, &options)
+    let tree = usvg::Tree::from_str(source, &options, &resolvers)
         .expect("bounded system fixture parses through export resolver");
     let glyphs = tree
         .root()
@@ -906,14 +938,18 @@ fn export_observer_keeps_explicit_faces_caller_owned_with_discovery_enabled() {
         context_from_roots(std::slice::from_ref(&root.0), limits, [&explicit], &control).unwrap();
     let source = r#"<svg xmlns="http://www.w3.org/2000/svg"><text x="0" y="20" font-family="Cousine">AVA</text></svg>"#;
     let mut options = usvg::Options::default();
-    let observer = context.apply_to_usvg_options_for_export(&mut options, &control);
+    let (font_resolver, observer) =
+        context.apply_to_usvg_options_for_export(&mut options, &control);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     let seed = crate::font_environment::ExportFontPlanSeed::from_context(
-        &context,
         observer.clone(),
         crate::ExportFontMode::NativeContext,
     );
-    let tree = usvg::Tree::from_str(source, &options)
+    let tree = usvg::Tree::from_str(source, &options, &resolvers)
         .expect("explicit fixture parses through discovery resolver");
     let glyphs = tree
         .root()

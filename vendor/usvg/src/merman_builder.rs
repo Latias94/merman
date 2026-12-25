@@ -18,8 +18,8 @@ use crate::{
 };
 use crate::{
     ClipPath, Color, Fill, FillRule, Group, LineCap, LineJoin, Node, NonEmptyString, NonZeroRect,
-    Opacity, Options, Paint, PaintOrder, ParseLimits, Path, Rect, Size, Stroke, StrokeMiterlimit,
-    StrokeWidth, Transform, Tree, ViewBox,
+    Opacity, Options, Paint, PaintOrder, ParseLimits, Path, Rect, Resolvers, Size, Stroke,
+    StrokeMiterlimit, StrokeWidth, Transform, Tree, ViewBox,
 };
 
 /// Failure to construct a typed paint tree.
@@ -245,12 +245,13 @@ pub struct TextStyle<'a> {
 
 /// Constructs a tree with one bounded visit in paint order.
 ///
-/// `options` also supplies the font database and native resolvers. `parse_limits` carries glyph
-/// and embedded font-image expansion ceilings and the operation progress hook. Font-provided
-/// glyphs use usvg's existing glyph resource policy.
+/// `options` and `resolvers` supply rendering defaults and native font resolvers. `parse_limits`
+/// carries glyph and embedded font-image expansion ceilings and the operation progress hook.
+/// Font-provided glyphs use usvg's existing glyph resource policy.
 pub fn build<E: From<BuildError>>(
     viewport: Viewport,
-    options: &Options<'_>,
+    options: &Options,
+    resolvers: &Resolvers<'_>,
     parse_limits: &ParseLimits,
     limits: Limits,
     paint: impl FnOnce(&mut Builder<'_>) -> std::result::Result<(), E>,
@@ -270,6 +271,8 @@ pub fn build<E: From<BuildError>>(
     };
     let mut builder = Builder {
         options,
+        #[cfg(feature = "text")]
+        resolvers,
         budget: ParseBudget::new(parse_limits),
         remaining: limits,
         exhausted: false,
@@ -277,8 +280,10 @@ pub fn build<E: From<BuildError>>(
         depth: 0,
         next_clip: 0,
         #[cfg(feature = "text")]
-        fonts: text::cache::FontCache::new(options.fontdb.clone()),
+        fonts: text::cache::FontCache::default(),
     };
+    #[cfg(not(feature = "text"))]
+    let _ = resolvers;
     builder.charge(1, 0, 0)?;
     let visit = |builder: &mut Builder<'_>| {
         if let Some(fill) = viewport.canvas {
@@ -317,7 +322,7 @@ pub fn build<E: From<BuildError>>(
         masks: Vec::new(),
         filters: Vec::new(),
         #[cfg(feature = "text")]
-        fontdb: builder.fonts.fontdb,
+        fonts: builder.fonts.into_used_fonts(),
     };
     tree.collect_paint_servers();
     tree.root.collect_clip_paths(&mut tree.clip_paths);
@@ -331,7 +336,9 @@ pub fn build<E: From<BuildError>>(
 
 /// Scoped writer for resolved paint. Children are emitted in call order.
 pub struct Builder<'a> {
-    options: &'a Options<'a>,
+    options: &'a Options,
+    #[cfg(feature = "text")]
+    resolvers: &'a Resolvers<'a>,
     budget: Rc<ParseBudget>,
     remaining: Limits,
     exhausted: bool,
@@ -811,10 +818,9 @@ impl Builder<'_> {
                     style.families.to_vec()
                 },
                 language: self
-                    .options
-                    .text_fallback
-                    .language
-                    .as_deref()
+                    .resolvers
+                    .font
+                    .default_language()
                     .filter(|tag| text::is_language_tag(tag))
                     .map(str::to_ascii_lowercase),
                 style: Some(style.style),
@@ -831,6 +837,7 @@ impl Builder<'_> {
             font_size,
             small_caps: false,
             apply_kerning: true,
+            font_features: Vec::new(),
             font_optical_sizing: FontOpticalSizing::Auto,
             decoration: TextDecoration {
                 underline: None,
@@ -910,8 +917,9 @@ impl Builder<'_> {
         let omissions = &mut self.group.text_font_omissions;
         if text::convert(
             &mut node,
+            self.resolvers.font,
             self.options,
-            self.options,
+            self.resolvers,
             &self.budget,
             &mut self.exhausted,
             &mut self.fonts,

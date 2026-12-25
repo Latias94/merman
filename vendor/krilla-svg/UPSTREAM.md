@@ -1,16 +1,22 @@
-# merman-krilla-svg 0.8.2
+# merman-krilla-svg 0.9.0
 
-The library source comes from the crates.io `krilla-svg` 0.8.1 archive with SHA-256
-`1237d7c37b16ca9fbc2e72dde13a10d321f9a44aceee35c062bc0a43bfc7ce16`.
-The source revision is [Krilla `3ffdf0588cf98050aad6edba51ca70162e1fb5b5`](https://github.com/LaurenzV/krilla/tree/3ffdf0588cf98050aad6edba51ca70162e1fb5b5/crates/krilla-svg).
-The license files come from that revision's repository root.
+Vendored from [Krilla `8b288fdbc79a672290dbe133789a09bb86d6a87e`](https://github.com/LaurenzV/krilla/tree/8b288fdbc79a672290dbe133789a09bb86d6a87e/crates/krilla-svg)
+(pre-0.9 `main`). The license files come from upstream Krilla's repository root.
 
-The Cargo manifest uses `merman-usvg`, `merman-resvg` and `merman-krilla` in place of their
-upstream counterparts. This keeps SVG, raster filter, and PDF font types consistent.
+The Cargo manifest uses `merman-usvg`, `merman-resvg`, and `merman-krilla` in place of their
+upstream counterparts. This keeps SVG, raster filter, and PDF font types consistent without
+enabling `usvg/system-fonts` or `usvg/memmap-fonts`.
 
-The PDF adapter uses the fontdb 0.24 database of each SVG tree and the coordinates and
-size resolved during layout. Krilla handles PDF font embedding and color glyph drawing.
-Filter rasterization follows the optional bounds in usvg 0.50. For vector PDF groups,
-the SVG `plus-lighter` blend mode is approximated with PDF `Screen`.
+Version `0.9.0` adopts upstream `krilla-svg` support for `usvg 0.51` (`Tree::font`, `FontKey`,
+`FontData`), glyph run batching, single-path native clip admission, `FilterSettings`, and
+radial gradient focal radius (`fr`). Merman retains three fork adjustments:
 
-`0.8.2` updates the `merman-krilla` requirement to `0.8.5` and drops the unused `simple-text` feature from the adapter's `krilla` dependency.
+- `src/util.rs`: for vector PDF groups, the SVG `plus-lighter` blend mode is approximated with
+  PDF `Screen` rather than `Normal`.
+- `src/filter.rs`: filter rasterization composes `surface.ctm().to_usvg().pre_concat(group.transform())`
+  before transforming the layer bounding box (preventing double-AABB inflation on cancelling
+  rotations), propagates `resvg::render_node` failure, and consumes `pixmap.take_demultiplied()`.
+- `src/text.rs`: glyph run continuation checks `prev.font_size().to_bits() == glyph.font_size().to_bits()`
+  and draws each run with `first.font_size()` rather than `span.font_size.get()`, preserving
+  per-glyph relative scaling from native font instances (`#515` guard). Unit coverage also
+  verifies zero-copy `Arc` sharing from `usvg::FontData` into `krilla::Data`.

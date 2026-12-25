@@ -20,10 +20,10 @@ from scripts.release_registry_dependents import (
 
 # Compatibility floors for the published series, documented in RELEASING.md.
 FORK_REQUIREMENTS = {
-    "merman-krilla": "^0.8.2",
-    "merman-krilla-svg": "^0.8.1",
-    "merman-resvg": "^0.50.0",
-    "merman-usvg": "^0.50.0",
+    "merman-krilla": "^0.9.0",
+    "merman-krilla-svg": "^0.9.0",
+    "merman-resvg": "^0.51.0",
+    "merman-usvg": "^0.51.0",
 }
 CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 CONSUMER = '''\
@@ -36,6 +36,7 @@ fn main() {
             <rect width="16" height="16"/>
         </svg>"#,
         &usvg::Options::default(),
+        &usvg::Resolvers::default(),
     )
     .expect("valid smoke SVG");
     let mut pixmap = Pixmap::new(16, 16).expect("valid raster size");
@@ -43,7 +44,9 @@ fn main() {
 
     let mut document = krilla::Document::new();
     let size = krilla::geom::Size::from_wh(16.0, 16.0).expect("valid page size");
-    let mut page = document.start_page_with(krilla::page::PageSettings::new(size));
+    let page_settings =
+        krilla::page::PageSettings::from_wh(size.width(), size.height()).expect("valid page size");
+    let mut page = document.start_page_with(page_settings);
     let mut surface = page.surface();
     surface
         .draw_svg(&tree, size, krilla_svg::SvgSettings::default())

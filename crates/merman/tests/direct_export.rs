@@ -140,8 +140,12 @@ fn assert_direct_exports(source: &str) {
     let xml = roxmltree::Document::parse(outlined.svg()).unwrap();
     assert!(xml.descendants().any(|node| node.has_tag_name("path")));
     assert!(!xml.descendants().any(|node| node.has_tag_name("text")));
-    let tree =
-        resvg::usvg::Tree::from_str(outlined.svg(), &resvg::usvg::Options::default()).unwrap();
+    let tree = resvg::usvg::Tree::from_str(
+        outlined.svg(),
+        &resvg::usvg::Options::default(),
+        &resvg::usvg::Resolvers::default(),
+    )
+    .unwrap();
     let mut pixmap = Pixmap::new(painted.width(), painted.height()).unwrap();
     resvg::render(
         &tree,

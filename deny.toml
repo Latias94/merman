@@ -2,9 +2,7 @@
 features = ["xtask/render-parity", "merman-cli/network-icons"]
 
 [advisories]
-ignore = [
-  { id = "RUSTSEC-2026-0192", reason = "Optional math rendering still uses ttf-parser 0.25.1 for KaTeX glyph outlining in merman-render-core. Fonttide, Merman export, Merman usvg, and Merman Krilla now use read-fonts, Skrifa, and HarfRust." },
-]
+ignore = []
 
 [licenses]
 confidence-threshold = 0.93

@@ -1,9 +1,8 @@
 use skrifa::color::{Brush, ColorPainter, ColorStop, CompositeMode};
 use skrifa::outline::DrawSettings;
 use skrifa::raw::types::BoundingBox;
-use skrifa::raw::TableProvider;
 use skrifa::MetadataProvider;
-use tiny_skia_path::{Path, PathBuilder};
+use tiny_skia_path::{Path, PathBuilder, Rect};
 
 use crate::geom::Transform;
 use crate::graphics::blend::BlendMode;
@@ -17,6 +16,7 @@ use crate::surface::Surface;
 use crate::text::outline::OutlineBuilder;
 use crate::text::Font;
 use crate::text::GlyphId;
+use crate::text::Palette;
 
 pub(crate) fn has_colr_data(font: &Font, glyph: GlyphId) -> bool {
     font.font_ref()
@@ -41,28 +41,32 @@ pub(crate) fn draw_glyph(
     let colr_glyphs = font.font_ref().color_glyphs();
     let colr_glyph = colr_glyphs.get(glyph.to_skrifa())?;
 
-    let mut colr_canvas = ColrBuilder::new(font.clone(), context_color);
+    let mut colr_canvas = ColrBuilder::new(font.clone(), context_color, surface.get_font_palette());
     colr_glyph
         .paint(font.location_ref(), &mut colr_canvas)
         .ok()?;
-    let instructions = colr_canvas.finish()?;
+    let (instructions, bounds) = colr_canvas.finish()?;
+    let Some(bounds) = bounds.filter(|rect| !rect.is_empty()) else {
+        return Some(());
+    };
+    let bounds = PathBuilder::from_rect(bounds);
 
     surface.push_transform(&Transform::from_scale(1.0, -1.0));
-    interpret(instructions, surface);
+    interpret(instructions, &bounds, surface);
     surface.pop();
 
     Some(())
 }
 
 // Interpret the glyph bytecode
-fn interpret(instructions: Vec<Instruction>, surface: &mut Surface) {
+fn interpret(instructions: Vec<Instruction>, bounds: &Path, surface: &mut Surface) {
     for instruction in instructions {
         match instruction {
             Instruction::Layer(mode, instructions) => {
                 let blend = mode.to_blend_mode().unwrap_or(BlendMode::Normal);
                 surface.push_blend_mode(blend);
                 surface.push_isolated();
-                interpret(instructions, surface);
+                interpret(instructions, bounds, surface);
                 surface.pop();
                 surface.pop();
             }
@@ -70,9 +74,9 @@ fn interpret(instructions: Vec<Instruction>, surface: &mut Surface) {
                 source,
                 mode,
                 backdrop,
-            } => interpret_composite(source, mode, backdrop, surface),
+            } => interpret_composite(source, mode, backdrop, bounds, surface),
             Instruction::Filled(fill, mut clips) => {
-                let filled = clips.split_off(clips.len() - 1);
+                let filled = clips.pop().unwrap_or_else(|| bounds.clone());
 
                 let num_clips = clips.len();
                 for path in clips {
@@ -85,7 +89,7 @@ fn interpret(instructions: Vec<Instruction>, surface: &mut Surface) {
                 surface.set_fill(Some(*fill));
                 surface.set_stroke(None);
 
-                surface.draw_path(&crate::geom::Path(filled[0].clone()));
+                surface.draw_path(&crate::geom::Path(filled));
 
                 surface.set_fill(old_fill);
                 surface.set_stroke(old_stroke);
@@ -102,48 +106,49 @@ fn interpret_composite(
     source: Vec<Instruction>,
     mode: CompositeMode,
     backdrop: Vec<Instruction>,
+    bounds: &Path,
     surface: &mut Surface,
 ) {
     match mode {
         CompositeMode::Clear => {}
         CompositeMode::Src => {
             surface.push_isolated();
-            interpret(source, surface);
+            interpret(source, bounds, surface);
             surface.pop();
         }
         CompositeMode::Dest => {
             surface.push_isolated();
-            interpret(backdrop, surface);
+            interpret(backdrop, bounds, surface);
             surface.pop();
         }
         CompositeMode::SrcOver => {
             surface.push_isolated();
-            interpret(backdrop, surface);
-            interpret(source, surface);
+            interpret(backdrop, bounds, surface);
+            interpret(source, bounds, surface);
             surface.pop();
         }
         CompositeMode::DestOver => {
             surface.push_isolated();
-            interpret(source, surface);
-            interpret(backdrop, surface);
+            interpret(source, bounds, surface);
+            interpret(backdrop, bounds, surface);
             surface.pop();
         }
-        CompositeMode::SrcIn => interpret_masked(source, backdrop, surface),
-        CompositeMode::DestIn => interpret_masked(backdrop, source, surface),
+        CompositeMode::SrcIn => interpret_masked(source, backdrop, bounds, surface),
+        CompositeMode::DestIn => interpret_masked(backdrop, source, bounds, surface),
         _ => {
             let Some(blend) = mode.to_blend_mode() else {
                 surface.push_isolated();
-                interpret(backdrop, surface);
-                interpret(source, surface);
+                interpret(backdrop, bounds, surface);
+                interpret(source, bounds, surface);
                 surface.pop();
                 return;
             };
 
             surface.push_isolated();
-            interpret(backdrop, surface);
+            interpret(backdrop, bounds, surface);
             surface.push_blend_mode(blend);
             surface.push_isolated();
-            interpret(source, surface);
+            interpret(source, bounds, surface);
             surface.pop();
             surface.pop();
             surface.pop();
@@ -151,17 +156,22 @@ fn interpret_composite(
     }
 }
 
-fn interpret_masked(visible: Vec<Instruction>, mask: Vec<Instruction>, surface: &mut Surface) {
+fn interpret_masked(
+    visible: Vec<Instruction>,
+    mask: Vec<Instruction>,
+    bounds: &Path,
+    surface: &mut Surface,
+) {
     let mask_stream = {
         let mut builder = surface.stream_builder();
         let mut mask_surface = builder.surface();
-        interpret(mask, &mut mask_surface);
+        interpret(mask, bounds, &mut mask_surface);
         mask_surface.finish();
         builder.finish()
     };
 
     surface.push_mask(Mask::new(mask_stream, MaskType::Alpha));
-    interpret(visible, surface);
+    interpret(visible, bounds, surface);
     surface.pop();
 }
 
@@ -169,8 +179,10 @@ fn interpret_masked(visible: Vec<Instruction>, mask: Vec<Instruction>, surface: 
 struct ColrBuilder {
     font: Font,
     context_color: rgb::Color,
+    font_palette: Palette,
     clips: Vec<Vec<Path>>,
-    stack: Vec<Vec<Instruction>>,
+    stack: Vec<(Vec<Instruction>, bool)>,
+    bounds: Option<Rect>,
     layers: Vec<CompositeMode>,
     transforms: Vec<Transform>,
     error: bool,
@@ -216,11 +228,13 @@ impl CompositeModeExt for CompositeMode {
 }
 
 impl ColrBuilder {
-    pub fn new(font: Font, context_color: rgb::Color) -> Self {
+    pub fn new(font: Font, context_color: rgb::Color, font_palette: Option<&Palette>) -> Self {
         Self {
             font,
             context_color,
-            stack: vec![vec![]],
+            font_palette: font_palette.cloned().unwrap_or_else(|| Palette::new(0)),
+            stack: vec![(vec![], true)],
+            bounds: None,
             transforms: vec![Transform::identity()],
             clips: vec![vec![]],
             layers: vec![],
@@ -228,14 +242,31 @@ impl ColrBuilder {
         }
     }
 
-    pub fn finish(mut self) -> Option<Vec<Instruction>> {
+    pub fn finish(mut self) -> Option<(Vec<Instruction>, Option<Rect>)> {
         if self.error {
             return None;
-        } else if let Some(instructions) = self.stack.pop() {
-            return Some(instructions);
         }
 
-        None
+        let (instructions, bounded) = self.stack.pop()?;
+        // A color glyph needs to be bounded to be considered valid.
+        bounded.then_some((instructions, self.bounds))
+    }
+
+    fn push_clip(&mut self, path: Path) {
+        let Some(mut clips) = self.clips.last().cloned() else {
+            self.error = true;
+            return;
+        };
+        self.bounds = match self.bounds {
+            Some(bounds) => bounds.join(&path.bounds()),
+            None => Some(path.bounds()),
+        };
+        if self.bounds.is_none() {
+            self.error = true;
+            return;
+        }
+        clips.push(path);
+        self.clips.push(clips);
     }
 }
 
@@ -245,19 +276,12 @@ impl ColrBuilder {
         palette_index: u16,
         alpha: f32,
     ) -> Option<(rgb::Color, NormalizedF32)> {
-        if palette_index != u16::MAX {
-            let color = self
-                .font
-                .font_ref()
-                .cpal()
-                .ok()?
-                .color_records_array()?
-                .ok()?[palette_index as usize];
+        let alpha = alpha.clamp(0.0, 1.0);
 
-            Some((
-                rgb::Color::new(color.red, color.green, color.blue),
-                NormalizedF32::new(alpha * color.alpha as f32 / 255.0)?,
-            ))
+        if palette_index != u16::MAX {
+            let (color, opacity) = self.font_palette.color(&self.font, palette_index)?;
+
+            Some((color, NormalizedF32::new(alpha * opacity.get())?))
         } else {
             Some((self.context_color, NormalizedF32::new(alpha)?))
         }
@@ -321,11 +345,6 @@ impl ColorPainter for ColrBuilder {
     }
 
     fn push_clip_glyph(&mut self, glyph_id: skrifa::GlyphId) {
-        let Some(mut old) = self.clips.last().cloned() else {
-            self.error = true;
-            return;
-        };
-
         let mut glyph_builder = OutlineBuilder::new();
         let outline_glyphs = self.font.outline_glyphs();
         let Some(outline_glyph) = outline_glyphs.get(glyph_id) else {
@@ -349,17 +368,10 @@ impl ColorPainter for ColrBuilder {
             return;
         };
 
-        old.push(path);
-
-        self.clips.push(old);
+        self.push_clip(path);
     }
 
     fn push_clip_box(&mut self, clip_box: BoundingBox<f32>) {
-        let Some(mut old) = self.clips.last().cloned() else {
-            self.error = true;
-            return;
-        };
-
         let mut path_builder = PathBuilder::new();
         path_builder.move_to(clip_box.x_min, clip_box.y_min);
         path_builder.line_to(clip_box.x_min, clip_box.y_max);
@@ -374,9 +386,7 @@ impl ColorPainter for ColrBuilder {
             self.error = true;
             return;
         };
-        old.push(path);
-
-        self.clips.push(old);
+        self.push_clip(path);
     }
 
     fn pop_clip(&mut self) {
@@ -533,28 +543,30 @@ impl ColorPainter for ColrBuilder {
                 return;
             };
 
-            let Some(stack) = self.stack.last_mut() else {
+            let Some((stack, bounded)) = self.stack.last_mut() else {
                 self.error = true;
                 return;
             };
 
+            *bounded &= !clips.is_empty();
             stack.push(Instruction::Filled(Box::new(fill), clips));
         }
     }
 
     fn push_layer(&mut self, composite_mode: CompositeMode) {
         self.layers.push(composite_mode);
-        self.stack.push(vec![]);
+        self.stack.push((vec![], true));
     }
 
     fn pop_layer(&mut self) {
-        let (Some(composite), Some(mut instructions)) = (self.layers.pop(), self.stack.pop())
+        let (Some(composite), Some((mut instructions, bounded))) =
+            (self.layers.pop(), self.stack.pop())
         else {
             self.error = true;
             return;
         };
 
-        let Some(stack) = self.stack.last_mut() else {
+        let Some((stack, parent_bounded)) = self.stack.last_mut() else {
             self.error = true;
             return;
         };
@@ -562,6 +574,13 @@ impl ColorPainter for ColrBuilder {
         // See the skrifa code to see how it handles composite operations.
         // https://github.com/googlefonts/fontations/blob/fd0178ce4ea48301a7f06b35a6fce9879c102292/skrifa/src/color/traversal.rs#L566-L593
         // Everything is wrapped in a `SrcOver` base layer.
+        *parent_bounded = match composite {
+            CompositeMode::Clear => true,
+            CompositeMode::Src | CompositeMode::SrcOut => bounded,
+            CompositeMode::Dest | CompositeMode::DestOut => *parent_bounded,
+            CompositeMode::SrcIn | CompositeMode::DestIn => bounded || *parent_bounded,
+            _ => bounded && *parent_bounded,
+        };
         if composite == CompositeMode::SrcOver {
             if let Some(Instruction::Layer(_, _)) = instructions.last() {
                 let Some(Instruction::Layer(mode, source)) = instructions.pop() else {

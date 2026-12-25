@@ -611,7 +611,10 @@ fn svg_tree_to_pdf(
         metadata = metadata.title(title);
     }
     document.set_metadata(metadata);
-    let mut page = document.start_page_with(krilla::page::PageSettings::new(layout.page_size));
+    let page_settings =
+        krilla::page::PageSettings::from_wh(layout.page_size.width(), layout.page_size.height())
+            .ok_or(ExportError::SvgDocSize)?;
+    let mut page = document.start_page_with(page_settings);
     let mut surface = page.surface();
     draw_pdf_page_paint(&mut surface, layout.page_size, page_paint);
     if layout.offset.0 != 0.0 || layout.offset.1 != 0.0 {
@@ -627,7 +630,10 @@ fn svg_tree_to_pdf(
         svg_tree,
         layout.drawing_size,
         krilla_svg::SvgSettings {
-            filter_scale,
+            filter: krilla_svg::FilterSettings {
+                dpi: filter_scale * 72.0,
+                max_size: Some(5000),
+            },
             ..krilla_svg::SvgSettings::default()
         },
     );

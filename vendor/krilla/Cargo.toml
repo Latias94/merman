@@ -2,7 +2,7 @@
 edition = "2021"
 rust-version = "1.92"
 name = "merman-krilla"
-version = "0.8.6"
+version = "0.9.0"
 authors = ["Laurenz Stampfl <laurenz.stampfl@gmail.com>"]
 description = "Merman's PDF writer, based on Krilla."
 documentation = "https://docs.rs/merman-krilla"
@@ -33,6 +33,7 @@ raster-images = [
     "dep:zune-jpeg",
     "dep:gif",
     "dep:image-webp",
+    "dep:crc32fast",
 ]
 rayon = ["dep:rayon"]
 simple-text = ["dep:harfrust"]
@@ -53,6 +54,10 @@ version = "3.16.0"
 version = "0.5.0"
 optional = true
 
+[dependencies.crc32fast]
+version = "1.4.2"
+optional = true
+
 [dependencies.flate2]
 version = "1.1.0"
 
@@ -63,8 +68,12 @@ version = "0.9.0"
 version = "0.14.2"
 optional = true
 
+[dependencies.harfrust]
+version = "0.16.2"
+optional = true
+
 [dependencies.hayro-write]
-version = "0.7.0"
+version = "0.11.0"
 optional = true
 
 [dependencies.image-webp]
@@ -75,7 +84,7 @@ optional = true
 version = "2.10.0"
 
 [dependencies.pdf-writer]
-version = "0.15.0"
+version = "0.16.0"
 
 [dependencies.png]
 version = "0.18.1"
@@ -88,15 +97,11 @@ optional = true
 [dependencies.rustc-hash]
 version = "2.1.1"
 
-[dependencies.harfrust]
-version = "0.15.0"
-optional = true
-
 [dependencies.siphasher]
 version = "1.0.1"
 
 [dependencies.skrifa]
-version = "0.42.0"
+version = "0.50.0"
 
 [dependencies.smallvec]
 version = "1.15.1"
@@ -113,8 +118,11 @@ features = ["variable-fonts"]
 [dependencies.tiny-skia-path]
 version = "0.12.0"
 
+[dependencies.xmlwriter]
+version = "0.1.0"
+
 [dependencies.xmp-writer]
-version = "0.3.3"
+version = "0.3.4"
 
 [dependencies.yoke]
 version = "0.8.0"

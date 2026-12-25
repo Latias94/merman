@@ -78,6 +78,7 @@ fn convert_linear(node: SvgNode, state: &converter::State) -> Option<ServerOrCol
             units,
             transform,
             spread_method: convert_spread_method(node),
+            color_interpolation: convert_color_interpolation(node),
             stops,
         },
     };
@@ -144,6 +145,7 @@ fn convert_radial(node: SvgNode, state: &converter::State) -> Option<ServerOrCol
             units,
             transform,
             spread_method,
+            color_interpolation: convert_color_interpolation(node),
             stops,
         },
     };
@@ -261,6 +263,13 @@ fn convert_pattern_guarded(
     Some(ServerOrColor::Server(Paint::Pattern(Arc::new(patt))))
 }
 
+pub(crate) fn convert_color_interpolation(node: SvgNode) -> ColorInterpolation {
+    match node.find_attribute(AId::ColorInterpolation) {
+        Some("linearRGB") => ColorInterpolation::LinearRGB,
+        _ => ColorInterpolation::SRGB,
+    }
+}
+
 fn convert_spread_method(node: SvgNode) -> SpreadMethod {
     let node = resolve_attr::<SpreadMethod>(node, AId::SpreadMethod);
     node.attribute(AId::SpreadMethod).unwrap_or_default()
@@ -332,7 +341,7 @@ fn convert_stops(grad: SvgNode) -> Vec<Stop> {
                 _ => prev_offset.number,
             };
             prev_offset = Length::new_number(offset);
-            let offset = crate::f32_bound(0.0, offset as f32, 1.0);
+            let offset = f32::clamp(offset as f32, 0.0, 1.0);
 
             let (color, opacity) = stop
                 .attribute(AId::StopColor)
@@ -723,7 +732,7 @@ fn node_to_user_coordinates(
             // By the SVG spec, `tspan` doesn't have a bbox and uses the parent `text` bbox.
             // Therefore we have to use text's bbox when converting tspan and flatted text
             // paint servers.
-            let bbox = Some(text.bounding_box);
+            let bbox = cfg!(feature = "text").then_some(text.bounding_box);
 
             // We need to update three things:
             // 1. The fills/strokes of the original elements in the usvg tree.
@@ -907,6 +916,7 @@ fn process_context_paint(
                     units: lg.units,
                     transform,
                     spread_method: lg.spread_method,
+                    color_interpolation: lg.color_interpolation,
                     stops: lg.stops.clone(),
                 },
             }));
@@ -925,6 +935,7 @@ fn process_context_paint(
                     units: rg.units,
                     transform,
                     spread_method: rg.spread_method,
+                    color_interpolation: rg.color_interpolation,
                     stops: rg.stops.clone(),
                 },
             }));
@@ -1036,6 +1047,7 @@ impl Paint {
                             units: Units::UserSpaceOnUse,
                             transform,
                             spread_method: lg.spread_method,
+                            color_interpolation: lg.color_interpolation,
                             stops: lg.stops.clone(),
                         },
                     });
@@ -1059,6 +1071,7 @@ impl Paint {
                             units: Units::UserSpaceOnUse,
                             transform,
                             spread_method: rg.spread_method,
+                            color_interpolation: rg.color_interpolation,
                             stops: rg.stops.clone(),
                         },
                     });
@@ -1137,9 +1150,9 @@ fn charge_group_clone_work(root: &Group, cache: &mut Cache) -> bool {
             stack.push(mask.root());
         }
         for filter in group.filters() {
-            for primitive in filter.primitives() {
-                if let filter::Kind::Image(image) = primitive.kind() {
-                    stack.push(image.root());
+            for node in filter.nodes() {
+                if let filtra_types::Primitive::Image(root) = &node.primitive {
+                    stack.push(root);
                 }
             }
         }

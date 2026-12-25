@@ -103,7 +103,7 @@ fn plan_svg_conversion_group(
         }
         for filter in group.filters() {
             export_checkpoint(control)?;
-            let primitives = filter.primitives().len();
+            let primitives = filter.nodes().len();
             check_svg_conversion_limit(
                 "max_filter_primitives_per_filter",
                 primitives,
@@ -115,11 +115,11 @@ fn plan_svg_conversion_group(
                 plan.filter_primitives,
                 limits.max_total_filter_primitives,
             )?;
-            for primitive in filter.primitives() {
+            for node in filter.nodes() {
                 export_checkpoint(control)?;
-                if let usvg::filter::Kind::Image(image) = primitive.kind() {
+                if let usvg::filtra_types::Primitive::Image(root) = &node.primitive {
                     charge_svg_conversion_subroot(
-                        image.root(),
+                        root,
                         isolation_depth.saturating_add(1),
                         tree_depth.saturating_add(1),
                         limits,
@@ -274,16 +274,14 @@ pub(super) fn directional_filter_transforms_supported(
             && transform.sx.abs() <= transform.ky.abs() * f32::EPSILON
             && transform.sy.abs() <= transform.kx.abs() * f32::EPSILON;
         if !(keeps_axes || swaps_axes) {
-            for primitive in group
-                .filters()
-                .iter()
-                .flat_map(|filter| filter.primitives())
-            {
+            for node in group.filters().iter().flat_map(|filter| filter.nodes()) {
                 export_checkpoint(control)?;
-                let directional = match primitive.kind() {
-                    usvg::filter::Kind::Offset(offset) => offset.dx() != 0.0 || offset.dy() != 0.0,
-                    usvg::filter::Kind::DropShadow(shadow) => {
-                        shadow.dx() != 0.0 || shadow.dy() != 0.0
+                let directional = match &node.primitive {
+                    usvg::filtra_types::Primitive::Offset(offset) => {
+                        offset.dx != 0.0 || offset.dy != 0.0
+                    }
+                    usvg::filtra_types::Primitive::DropShadow(shadow) => {
+                        shadow.dx != 0.0 || shadow.dy != 0.0
                     }
                     _ => false,
                 };
@@ -300,10 +298,10 @@ pub(super) fn directional_filter_transforms_supported(
             mask = current.mask();
         }
         for filter in group.filters() {
-            for primitive in filter.primitives() {
+            for node in filter.nodes() {
                 export_checkpoint(control)?;
-                if let usvg::filter::Kind::Image(image) = primitive.kind() {
-                    stack.push((image.root(), transform));
+                if let usvg::filtra_types::Primitive::Image(root) = &node.primitive {
+                    stack.push((root, transform));
                 }
             }
         }
@@ -449,7 +447,6 @@ fn pdf_filtered_group_bounds(
             let directional_transform_residual =
                 !directional_filter_transforms_supported(group, control)?;
             // Match krilla-svg's composed transform before its f32 side cap and pixel rounding.
-            // Absolute bounds are insufficient: isolated PDF streams reset their current CTM.
             let local = bbox
                 .transform(group.transform())
                 .ok_or(ExportError::SvgDocSize)?;
@@ -468,33 +465,22 @@ fn pdf_filtered_group_bounds(
             continue;
         }
 
-        let mut transform = parent_transform.pre_concat(group.transform());
-        if let Some(clip) = group.clip_path()
-            && pdf_clip_path_uses_mask(clip, control)?
-        {
-            let mut clip = Some(clip);
-            while let Some(current) = clip {
-                export_checkpoint(control)?;
-                if pdf_clip_path_uses_mask(current, control)? {
-                    stack.push((current.root(), current.transform()));
-                }
-                clip = current.clip_path();
+        // krilla 0.9 propagates the parent CTM via `Surface::ctm()` across isolated, opacity,
+        // blend-mode, mask, clip-mask, and `stream_builder` sub-streams.
+        let transform = parent_transform.pre_concat(group.transform());
+        let mut clip = group.clip_path();
+        while let Some(current) = clip {
+            export_checkpoint(control)?;
+            if pdf_clip_path_uses_mask(current, control)? {
+                stack.push((current.root(), transform.pre_concat(current.transform())));
             }
-            transform = usvg::Transform::identity();
+            clip = current.clip_path();
         }
         let mut mask = group.mask();
         while let Some(current) = mask {
             export_checkpoint(control)?;
-            stack.push((current.root(), usvg::Transform::identity()));
+            stack.push((current.root(), transform));
             mask = current.mask();
-        }
-        // These operations start new krilla content streams with an identity CTM.
-        if group.isolate()
-            || group.opacity() != usvg::Opacity::ONE
-            || group.mask().is_some()
-            || group.blend_mode() != usvg::BlendMode::Normal
-        {
-            transform = usvg::Transform::identity();
         }
         for node in group.children() {
             export_checkpoint(control)?;
@@ -505,7 +491,6 @@ fn pdf_filtered_group_bounds(
                         stack.push((nested.root(), transform));
                     }
                 }
-                // Pattern paints use separate streams, independent of the consuming path CTM.
                 // Keep tree-owner borrows instead of escaping Node::subroots callback borrows.
                 usvg::Node::Path(path) => {
                     for paint in [
@@ -516,12 +501,12 @@ fn pdf_filtered_group_bounds(
                     .flatten()
                     {
                         if let usvg::Paint::Pattern(pattern) = paint {
-                            stack.push((pattern.root(), usvg::Transform::identity()));
+                            stack.push((pattern.root(), transform));
                         }
                     }
                 }
                 usvg::Node::Text(text) => {
-                    stack.push((text.flattened(), usvg::Transform::identity()));
+                    stack.push((text.flattened(), transform));
                 }
             }
         }
@@ -531,33 +516,37 @@ fn pdf_filtered_group_bounds(
 
 #[cfg(feature = "pdf")]
 fn pdf_clip_path_uses_mask(clip: &usvg::ClipPath, control: &OperationControl) -> Result<bool> {
-    // Match krilla-svg's native-clip admission; complex clips use a new masked content stream.
+    // Match krilla-svg's single-path native-clip admission; complex clips use a masked stream.
     let mut stack = vec![clip.root()];
-    let mut rules = 0_usize;
-    let mut nonzero = 0_usize;
+    let mut visible_filled_paths = 0_usize;
     while let Some(group) = stack.pop() {
         export_checkpoint(control)?;
         for node in group.children() {
             export_checkpoint(control)?;
             match node {
                 usvg::Node::Group(child) => {
-                    if child.clip_path().is_some() {
+                    if child.clip_path().is_some()
+                        || child.mask().is_some()
+                        || !child.filters().is_empty()
+                    {
                         return Ok(true);
                     }
                     stack.push(child);
                 }
                 usvg::Node::Text(text) => stack.push(text.flattened()),
                 usvg::Node::Path(path) => {
-                    if let Some(fill) = path.fill() {
-                        rules += 1;
-                        nonzero += usize::from(fill.rule() == usvg::FillRule::NonZero);
+                    if path.is_visible() && path.fill().is_some() {
+                        visible_filled_paths += 1;
+                        if visible_filled_paths > 1 {
+                            return Ok(true);
+                        }
                     }
                 }
                 usvg::Node::Image(_) => {}
             }
         }
     }
-    Ok(nonzero != rules && !(nonzero == 0 && rules == 1))
+    Ok(false)
 }
 
 #[cfg(feature = "pdf")]
@@ -742,10 +731,10 @@ fn plan_embedded_images_in_group(
             stack.push((mask.root(), from_text));
         }
         for filter in group.filters() {
-            for primitive in filter.primitives() {
+            for node in filter.nodes() {
                 export_checkpoint(control)?;
-                if let usvg::filter::Kind::Image(image) = primitive.kind() {
-                    stack.push((image.root(), from_text));
+                if let usvg::filtra_types::Primitive::Image(root) = &node.primitive {
+                    stack.push((root, from_text));
                 }
             }
         }
@@ -1046,7 +1035,12 @@ mod tests {
     fn gif_preflight_checks_first_frame_and_charges_canvas_pixels() {
         let control = OperationControl::new();
         assert_eq!(gif_first_frame_pixels(TINY_GIF, &control).unwrap(), 1);
-        let tree = usvg::Tree::from_str(&tiny_gif_svg(), &usvg::Options::default()).unwrap();
+        let tree = usvg::Tree::from_str(
+            &tiny_gif_svg(),
+            &usvg::Options::default(),
+            &usvg::Resolvers::default(),
+        )
+        .unwrap();
         let data = EmbeddedDataPlan::default();
         let exact = EmbeddedImageLimit::new(None, None, Some(6), Some(12));
         let plan = plan_embedded_images(&tree, exact, data, &control).unwrap();
@@ -1083,7 +1077,12 @@ mod tests {
     #[cfg(any(feature = "png", feature = "jpeg"))]
     #[test]
     fn gif_raster_preserves_the_first_frame_color() {
-        let tree = usvg::Tree::from_str(&tiny_gif_svg(), &usvg::Options::default()).unwrap();
+        let tree = usvg::Tree::from_str(
+            &tiny_gif_svg(),
+            &usvg::Options::default(),
+            &usvg::Resolvers::default(),
+        )
+        .unwrap();
         let mut pixmap = resvg::tiny_skia::Pixmap::new(6, 2).unwrap();
         resvg::render(
             &tree,

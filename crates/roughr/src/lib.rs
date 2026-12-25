@@ -172,6 +172,8 @@ pub mod renderer;
 pub mod work;
 
 pub use euclid::Point2D;
+pub use euclid::Trig;
+pub use num_traits::{Float, FromPrimitive};
 pub use palette::Srgba;
 pub use path_segment::SvgPathSegment;
 pub use svgtypes::*;

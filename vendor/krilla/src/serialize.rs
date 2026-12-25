@@ -8,32 +8,35 @@ use std::sync::Arc;
 use indexmap::IndexMap;
 use pdf_writer::types::{StructRole, StructRole2};
 use pdf_writer::writers::{OutputIntent, StructTreeRoot};
-use pdf_writer::{Chunk, Content, Finish, Limits, Name, Pdf, Ref, Settings, Str, TextStr};
+use pdf_writer::{Chunk, Content, Finish, Limits, Name, Obj, Pdf, Ref, Settings, Str, TextStr};
 
 use crate::chunk_container::ChunkContainer;
 use crate::color::{CieBasedColorSpace, DeviceColorSpace, SpecialColorSpace};
 use crate::configure::validate::ValidationStore;
-use crate::configure::{Configuration, PdfVersion, ValidationError, Validators};
+use crate::configure::{Configuration, PdfVersion, ValidationError, ValidationReport, Validators};
 use crate::error::{KrillaError, KrillaResult, LimitError};
+use crate::form::{AcroForm, FieldTree};
 use crate::geom::Size;
-use crate::graphics::color::{rgb, ColorSpace};
+use crate::graphics::color::{rgb, ColorSpace, DEVICE_CMYK, DEVICE_GRAY, DEVICE_RGB};
 use crate::graphics::icc::{ICCBasedColorSpace, ICCProfile};
 #[cfg(feature = "raster-images")]
 use crate::graphics::image::Image;
 use crate::graphics::separation::SeparationColorSpace;
 use crate::interactive::destination::{NamedDestination, XyzDestination};
-use crate::interchange::embed::EmbeddedFile;
+use crate::interchange::embed::{AssociationKind, EmbeddedFile, MimeType};
 use crate::interchange::outline::Outline;
-use crate::interchange::tagging::{AnnotationIdentifier, PageTagIdentifier, TagTree};
+use crate::interchange::tagging::{
+    AnnotationIdentifier, IdentifierType, PageTagIdentifier, TagTree, XObjectTagIdentifier,
+    XObjectTags,
+};
 use crate::page::{InternalPage, PageLabel, PageLabelContainer};
 #[cfg(feature = "pdf")]
 use crate::pdf::{PdfDocument, PdfSerializerContext};
 use crate::resource;
 use crate::resource::{Resource, Resourceable};
 use crate::surface::{Location, Surface};
-use crate::text::GlyphId;
-use crate::text::{Font, FontContainer, FontIdentifier};
-use crate::util::SipHashable;
+use crate::text::{Font, FontContainer, FontIdentifier, GlyphId, StandardFont};
+use crate::util::{NameExt, SipHashable};
 
 const STR_LEN: usize = 32767;
 const NAME_LEN: usize = 127;
@@ -42,6 +45,54 @@ const NAME_LEN: usize = 127;
 const MAX_FLOAT: f32 = 32767.0;
 const DICT_LEN: usize = 4095;
 const ARRAY_LEN: usize = 8191;
+
+#[derive(Default)]
+struct ValidationState {
+    errors: ValidationReport,
+    sealed: bool,
+}
+
+impl ValidationState {
+    fn register(&mut self, error: ValidationError, validators: Validators) {
+        assert!(!self.sealed, "validation has already been sealed");
+
+        if let Some(validators) = validators.prohibits(&error) {
+            self.errors.push((error, validators));
+        }
+    }
+
+    fn seal(&mut self, validators: Validators) -> Validators {
+        assert!(!self.sealed, "validation has already been sealed");
+        self.sealed = true;
+
+        let mut conforming = validators;
+        for (_, validators) in &self.errors {
+            conforming.remove(*validators);
+        }
+
+        conforming
+    }
+
+    fn into_report(self) -> ValidationReport {
+        assert!(self.sealed, "validation has not been sealed");
+
+        let mut errors = vec![];
+        #[allow(
+            clippy::mutable_key_type,
+            reason = "HarfRust's shaper cache uses atomics, but Font's hash and equality only depend on its immutable, prehashed FontInfo"
+        )]
+        let mut seen = HashSet::new();
+
+        for error in self.errors {
+            if !seen.contains(&error) {
+                seen.insert(error.clone());
+                errors.push(error);
+            }
+        }
+
+        errors
+    }
+}
 
 /// Settings that should be applied when creating a PDF document.
 #[derive(Clone, Debug)]
@@ -82,8 +133,9 @@ pub struct SerializeSettings {
     pub cmyk_profile: Option<ICCProfile<4>>,
     /// A validator and PDF version used for export.
     ///
-    /// In case validation fails, export will fail, and a list of validation errors that
-    /// occurred will be returned instead of the PDF.
+    /// When using [`Document::finish`], validation errors cause export to fail.
+    /// [`Document::finish_relaxed`] instead returns the PDF together with those errors and omits
+    /// the conformance metadata for validators that failed.
     ///
     /// **Important**: Make sure to carefully read the documentation of the [`validate`] module
     /// before using this feature! Just setting a validator might not be enough to ensure that
@@ -95,6 +147,8 @@ pub struct SerializeSettings {
     /// is a bug).
     ///
     /// [`validate`]: crate::configure::validate
+    /// [`Document::finish`]: crate::Document::finish
+    /// [`Document::finish_relaxed`]: crate::Document::finish_relaxed
     pub configuration: Configuration,
     /// Whether to enable the creation of tagged documents. See the module documentation
     /// of [`tagging`] for more information about tagged PDF documents.
@@ -157,9 +211,9 @@ pub(crate) enum PageInfo {
     Krilla {
         /// The reference of the page in the chunk.
         ref_: Ref,
-        /// The page size, necessary so that we can convert from PDF coordinates to
+        /// The page height, necessary so that we can convert from PDF coordinates to
         /// krilla coordinates.
-        surface_size: Size,
+        surface_height: f32,
         /// The refs of the annotations that are used by that page, and optionally
         /// a ref to their struct parent in the tag tree.
         ///
@@ -187,10 +241,10 @@ impl PageInfo {
         }
     }
 
-    pub(crate) fn size(&self) -> Size {
+    pub(crate) fn height(&self) -> f32 {
         match self {
-            PageInfo::Krilla { surface_size, .. } => *surface_size,
-            PageInfo::Pdf { size, .. } => *size,
+            PageInfo::Krilla { surface_height, .. } => *surface_height,
+            PageInfo::Pdf { size, .. } => size.height(),
         }
     }
 
@@ -222,6 +276,9 @@ enum StructParentElement {
     /// The index of the page where the annotation is present, as well as the index of the
     /// annotation within that one page.
     Annotation(AnnotationIdentifier),
+    /// An XObject containing marked-content sequences, with the `mcid` being the number of
+    /// marked content IDs present in it.
+    XObject(XObjectTagIdentifier),
 }
 
 #[derive(Debug)]
@@ -230,6 +287,17 @@ pub(crate) enum MaybeDeviceColorSpace {
     DeviceGray,
     DeviceCMYK,
     ColorSpace(resource::ColorSpace),
+}
+
+impl MaybeDeviceColorSpace {
+    pub(crate) fn write(&self, target: Obj<'_>) {
+        match self {
+            Self::DeviceRgb => target.primitive(Name(DEVICE_RGB.as_bytes())),
+            Self::DeviceGray => target.primitive(Name(DEVICE_GRAY.as_bytes())),
+            Self::DeviceCMYK => target.primitive(Name(DEVICE_CMYK.as_bytes())),
+            Self::ColorSpace(cs) => target.primitive(cs.get_ref()),
+        }
+    }
 }
 
 pub(crate) const CID_SUBSET_TAG_LEN: usize = 6;
@@ -258,9 +326,7 @@ pub(crate) struct SerializeContext {
     /// is based on this field) to generate a new Ref, instead of creating one manually with
     /// `Ref::new`.
     pub(crate) cur_ref: Ref,
-    /// All validation errors that are collected as part of the export process
-    /// alongside the validators that raised the error.
-    validation_errors: Vec<(ValidationError, Validators)>,
+    validation: ValidationState,
     /// Settings used for serialization.
     serialize_settings: Arc<SerializeSettings>,
     /// Settings used for all PDF object chunks.
@@ -276,6 +342,7 @@ pub(crate) struct SerializeContext {
     validation_store: ValidationStore,
     /// The current location, if set.
     pub(crate) location: Option<Location>,
+    pub(crate) xobject_tags: XObjectTags,
 }
 
 impl SerializeContext {
@@ -289,7 +356,6 @@ impl SerializeContext {
         let page_tree_ref = cur_ref.bump();
         let pdf2_ns = Pdf2Namespaces {
             ssn_ref: cur_ref.bump(),
-            krilla_ref: cur_ref.bump(),
         };
 
         let chunk_settings = Settings {
@@ -305,10 +371,11 @@ impl SerializeContext {
             page_tree_ref,
             page_infos: vec![],
             location: None,
-            validation_errors: vec![],
+            validation: ValidationState::default(),
             serialize_settings: Arc::new(serialize_settings),
             chunk_settings,
             limits: Limits::new(),
+            xobject_tags: XObjectTags::default(),
             validation_store: ValidationStore::new(),
         }
     }
@@ -381,6 +448,10 @@ impl SerializeContext {
         } else {
             Some(())
         }
+    }
+
+    pub(crate) fn set_field_tree(&mut self, root: FieldTree) {
+        self.global_objects.forms.field_tree = Some(root);
     }
 
     pub(crate) fn set_tag_tree(&mut self, root: TagTree) {
@@ -471,7 +542,11 @@ impl SerializeContext {
         &mut self.validation_store
     }
 
-    pub(crate) fn finish(mut self, mut chunk_container: ChunkContainer) -> KrillaResult<Pdf> {
+    pub(crate) fn finish(
+        mut self,
+        mut chunk_container: ChunkContainer,
+        relaxed: bool,
+    ) -> KrillaResult<(Pdf, ValidationReport)> {
         // We need to be careful here that we serialize the objects in the right order,
         // as in some cases we use MaybeTake::take to remove an object, which means that
         // no object that is serialized afterwards must depend on it.
@@ -480,9 +555,12 @@ impl SerializeContext {
         self.serialize_destination_profiles(&mut chunk_container);
         self.serialize_page_label_tree(&mut chunk_container);
         self.serialize_outline(&mut chunk_container);
-        self.serialize_fonts(&mut chunk_container)?;
         self.serialize_pages(&mut chunk_container)?;
         self.serialize_page_tree(&mut chunk_container);
+        self.serialize_forms(&mut chunk_container);
+        // Forms register fonts for variable text /DA strings,
+        // so it's important we serialize fonts afterwards!
+        self.serialize_fonts(&mut chunk_container)?;
         #[cfg(feature = "pdf")]
         self.serialize_embedded_pdfs(&mut chunk_container)?;
         self.serialize_xyz_destinations(&mut chunk_container)?;
@@ -490,45 +568,39 @@ impl SerializeContext {
         // because page serialization will update the annotation refs of the page infos,
         // and when serializing the parent tree map we need to know the refs of the annotations
         self.serialize_tag_tree(&mut chunk_container)?;
+        self.serialize_xmp_schema(&mut chunk_container);
 
         // Create the final PDF.
         let pdf = chunk_container.finish(&mut self)?;
-        self.register_limits(pdf.limits());
+        let limit_error = self.check_version_limits();
+        let errors = self.validation.into_report();
 
-        self.check_validator_limits();
-
-        if !self.validation_errors.is_empty() {
-            // Deduplicate errors, while still preserving order.
-            let mut errors = vec![];
-            let mut seen = HashSet::new();
-
-            for error in self.validation_errors {
-                if !seen.contains(&error) {
-                    seen.insert(error.clone());
-                    errors.push(error);
-                }
-            }
-
+        if !relaxed && !errors.is_empty() {
             return Err(KrillaError::Validation(errors));
         }
 
-        if let Some(limit_error) = self.check_version_limits() {
+        if let Some(limit_error) = limit_error {
             return Err(KrillaError::Limit(limit_error));
         }
 
         // Just a sanity check that we've actually processed all items.
         self.global_objects.assert_all_taken();
 
-        Ok(pdf)
+        Ok((pdf, errors))
     }
 }
 
 /// Various registration methods.
 impl SerializeContext {
     pub(crate) fn register_validation_error(&mut self, error: ValidationError) {
-        if let Some(validators) = self.serialize_settings().validators().prohibits(&error) {
-            self.validation_errors.push((error, validators))
-        }
+        self.validation
+            .register(error, self.serialize_settings().validators());
+    }
+
+    pub(crate) fn seal_validation(&mut self, limits: &Limits, next_ref: Ref) -> Validators {
+        self.register_limits(limits);
+        self.check_validator_limits(next_ref);
+        self.validation.seal(self.serialize_settings().validators())
     }
 
     pub(crate) fn register_limits(&mut self, limits: &Limits) {
@@ -569,6 +641,22 @@ impl SerializeContext {
         }
     }
 
+    /// Register the struct parent integer of an XObject whose content stream contains
+    /// marked-content sequences. The `mcid` of `xi` is the number of sequences.
+    pub(crate) fn register_xobject_struct_parent(
+        &mut self,
+        xi: XObjectTagIdentifier,
+        xobject_ref: Ref,
+    ) -> i32 {
+        self.xobject_tags.insert_ref(xi.xobject_tag_id, xobject_ref);
+
+        let id = self.global_objects.struct_parents.len();
+        self.global_objects
+            .struct_parents
+            .push(StructParentElement::XObject(xi));
+        i32::try_from(id).unwrap()
+    }
+
     pub(crate) fn register_named_destination(&mut self, nd: NamedDestination) -> Option<Ref> {
         if let Some((dest_ref, existing)) =
             self.global_objects.named_destinations.get(nd.name.as_ref())
@@ -587,7 +675,7 @@ impl SerializeContext {
         let ref_ = self.new_ref();
         self.page_infos.push(PageInfo::Krilla {
             ref_,
-            surface_size: page.page_settings.surface_size(),
+            surface_height: page.page_settings.surface_height(),
             // Will be populated when the page is serialized.
             annotations: vec![],
             page_label: page.page_settings.page_label().clone(),
@@ -720,6 +808,8 @@ impl SerializeContext {
                 let mut oi = chunk.indirect(oi_ref).start::<OutputIntent>();
                 let icc_profile = self.serialize_settings.pdf_version().rgb_icc();
 
+                // NOTE: when support for CMYK or custom RBG output intents is added, revisit
+                // `ContentBuilder::get_color_space`.
                 oi.dest_output_profile(
                     self.register_cacheable(chunk_container, icc_profile.clone()),
                 )
@@ -798,6 +888,21 @@ impl SerializeContext {
             }
         }
 
+        for font in StandardFont::ALL {
+            let identifier = FontIdentifier::Standard(font);
+            if let Some(&ref_) = self.cached_mappings.get(&identifier.sip_hash()) {
+                if self.serialize_settings.pdf_version() >= PdfVersion::Pdf20 {
+                    return Err(KrillaError::StandardFont(font));
+                }
+
+                let mut font_writer = chunk_container.non_stream.fonts.type1_font(ref_);
+                font_writer.base_font(font.base_font().to_pdf_name());
+                if let Some(encoding) = font.encoding() {
+                    font_writer.encoding_predefined(encoding.to_pdf_name());
+                }
+            }
+        }
+
         Ok(())
     }
 
@@ -819,6 +924,15 @@ impl SerializeContext {
         chunk_container.non_stream.page_tree = Some((self.page_tree_ref, page_tree_chunk));
     }
 
+    fn serialize_forms(&mut self, chunk_container: &mut ChunkContainer) {
+        if self.global_objects.forms.field_tree.is_some() {
+            let mut acroform = self.global_objects.forms.take();
+            acroform.prepare_for_serialization(self, chunk_container);
+            let acroform_ref = self.new_ref();
+            acroform.serialize(self, chunk_container, acroform_ref);
+        }
+    }
+
     fn serialize_xyz_destinations(
         &mut self,
         chunk_container: &mut ChunkContainer,
@@ -829,6 +943,63 @@ impl SerializeContext {
         }
 
         Ok(())
+    }
+
+    fn serialize_xmp_schema(&mut self, chunk_container: &mut ChunkContainer) {
+        const PATH: &str = "xmp-metadata.rng";
+
+        let Some(metadata) = &chunk_container.metadata else {
+            return;
+        };
+
+        if !self
+            .serialize_settings
+            .validators()
+            .recommends_xmp_relax_ng_schema()
+            || metadata.custom_xmp_properties.is_empty()
+            // The schema is only recommended, so a file the user embedded
+            // under the same name takes precedence.
+            || self.global_objects.embedded_files.contains_key(PATH)
+        {
+            return;
+        }
+
+        let file = EmbeddedFile {
+            path: PATH.to_string(),
+            mime_type: MimeType::new("application/xml"),
+            description: Some("RELAX NG schema of the XMP metadata".to_string()),
+            association_kind: AssociationKind::Schema,
+            data: metadata.relax_ng_schema().into_bytes().into(),
+            modification_date: metadata.creation_date,
+            compress: None,
+            location: None,
+        };
+
+        self.embed_file(chunk_container, file);
+        chunk_container.xmp_schema = self.global_objects.embedded_files.get(PATH).copied();
+    }
+
+    fn write_mcid_parents(
+        &mut self,
+        identifiers: impl Iterator<Item = IdentifierType>,
+        parent_tree_map: &HashMap<IdentifierType, Ref>,
+        sub_chunks: &mut Vec<Chunk>,
+    ) -> Ref {
+        let mut list_chunk = self.new_chunk();
+        let list_ref = self.new_ref();
+
+        let mut refs = list_chunk.indirect(list_ref).array();
+
+        for identifier in identifiers {
+            refs.item(parent_tree_map.get(&identifier).unwrap_or_else(|| {
+                panic!("identifier {identifier:?} doesn't appear in the tag tree")
+            }));
+        }
+
+        refs.finish();
+
+        sub_chunks.push(list_chunk);
+        list_ref
     }
 
     fn serialize_tag_tree(&mut self, chunk_container: &mut ChunkContainer) -> KrillaResult<()> {
@@ -857,10 +1028,6 @@ impl SerializeContext {
 
             if self.serialize_settings.pdf_version() < PdfVersion::Pdf20 {
                 let mut role_map = tree.role_map();
-                // Custom structure elements.
-                role_map.insert(Name(b"Datetime"), StructRole::Span);
-                role_map.insert(Name(b"Terms"), StructRole::Part);
-
                 // PDF 2.0 exclusive structure elements.
                 role_map.insert(Name(b"Title"), StructRole::P);
                 role_map.insert(Name(b"Strong"), StructRole::Span);
@@ -877,20 +1044,6 @@ impl SerializeContext {
                 let mut ns_chunk = self.new_chunk();
                 ns_chunk.namespace(self.pdf2_ns.ssn_ref).pdf_2_ns();
                 sub_chunks.push(ns_chunk);
-
-                // Custom krilla namspace
-                namespaces.item(self.pdf2_ns.krilla_ref);
-                let mut ns_chunk = self.new_chunk();
-                let mut ns = ns_chunk.namespace(self.pdf2_ns.krilla_ref);
-                ns.ns(TextStr("https://github.com/LaurenzV/krilla"));
-
-                // Custom structure elements.
-                ns.role_map_ns()
-                    .to_pdf_2_0(Name(b"Datetime"), StructRole2::Span, self.pdf2_ns.ssn_ref)
-                    .to_pdf_2_0(Name(b"Terms"), StructRole2::Part, self.pdf2_ns.ssn_ref);
-
-                ns.finish();
-                sub_chunks.push(ns_chunk);
             }
             tree.children().item(document_ref);
 
@@ -899,27 +1052,19 @@ impl SerializeContext {
                 let mut tree_nums = parent_tree.nums();
 
                 for (index, struct_parent) in struct_parents.iter().enumerate() {
-                    match *struct_parent {
-                        StructParentElement::Page(page_index, num_mcids) => {
-                            let mut list_chunk = self.new_chunk();
-                            let list_ref = self.new_ref();
-
-                            let mut refs = list_chunk.indirect(list_ref).array();
-
-                            for mcid in 0..num_mcids {
-                                let rci = PageTagIdentifier::new(page_index, mcid);
-                                refs.item(parent_tree_map.get(&rci.into()).unwrap_or_else(|| {
-                                    panic!(
-                                        "page tag identifier {rci:?} doesn't appear in the tag tree"
-                                    )
-                                }));
-                            }
-
-                            refs.finish();
-
-                            sub_chunks.push(list_chunk);
-                            tree_nums.insert(index as i32, list_ref);
-                        }
+                    let value = match *struct_parent {
+                        StructParentElement::Page(page_index, num_mcids) => self
+                            .write_mcid_parents(
+                                (0..num_mcids)
+                                    .map(|mcid| PageTagIdentifier::new(page_index, mcid).into()),
+                                &parent_tree_map,
+                                &mut sub_chunks,
+                            ),
+                        StructParentElement::XObject(xi) => self.write_mcid_parents(
+                            (0..xi.mcid).map(|mcid| XObjectTagIdentifier { mcid, ..xi }.into()),
+                            &parent_tree_map,
+                            &mut sub_chunks,
+                        ),
                         StructParentElement::Annotation(ai) => {
                             // Write a reference to the parent structure element.
                             // From the PDF 1.7 spec (14.7.5.4 Finding structure elements from content items):
@@ -927,13 +1072,15 @@ impl SerializeContext {
                             // > (see 14.7.5.3, "PDF objects as content items"), the value shall be an
                             // > indirect reference to the parent structure element.
                             let page_annotations = &self.page_infos[ai.page_index].annotations();
-                            let parent_ref =
-                                *page_annotations[ai.annot_index].1.get().unwrap_or_else(|| {
-                                    panic!("annotation identifier {ai:?} doesn't appear in the tag tree")
-                                });
-                            tree_nums.insert(index as i32, parent_ref);
+                            *page_annotations[ai.annot_index].1.get().unwrap_or_else(|| {
+                                panic!(
+                                    "annotation identifier {ai:?} doesn't appear in the tag tree"
+                                )
+                            })
                         }
-                    }
+                    };
+
+                    tree_nums.insert(index as i32, value);
                 }
 
                 tree_nums.finish();
@@ -966,8 +1113,8 @@ impl SerializeContext {
         Ok(())
     }
 
-    fn check_validator_limits(&mut self) {
-        if self.cur_ref > Ref::new(8388607) {
+    fn check_validator_limits(&mut self, next_ref: Ref) {
+        if next_ref > Ref::new(8388607) {
             self.register_validation_error(ValidationError::TooManyIndirectObjects)
         }
 
@@ -1064,8 +1211,6 @@ impl<T> DerefMut for MaybeTaken<T> {
 pub(crate) struct Pdf2Namespaces {
     /// The ref of the PDF 2.0 standard structure namspace (`https://www.iso.org/pdf2/ssn`).
     pub(crate) ssn_ref: Ref,
-    /// The ref of the custom krilla namespace used for role mapping.
-    pub(crate) krilla_ref: Ref,
 }
 
 #[derive(Default)]
@@ -1091,6 +1236,8 @@ pub(crate) struct GlobalObjects {
     outline: MaybeTaken<Option<Outline>>,
     /// Stores the tag tree.
     tag_tree: MaybeTaken<Option<TagTree>>,
+    /// Stores the form fields.
+    pub(crate) forms: MaybeTaken<AcroForm>,
     /// Stores the association of the names of embedded files to their refs,
     /// for the catalog dictionary.
     pub(crate) embedded_files: MaybeTaken<BTreeMap<String, Ref>>,

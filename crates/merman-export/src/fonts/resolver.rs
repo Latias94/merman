@@ -1,15 +1,16 @@
-//! Bridges usvg callbacks to fonttide and records the faces installed in each parse.
+//! Bridges usvg FontResolver calls to fonttide and records the faces installed in each parse.
 
-use std::sync::Arc;
+use std::sync::Mutex;
 
 use fonttide::{FontMatch, MatchSource};
 use merman_model::{OperationControl, OperationPhase};
-use usvg::fontdb::{Database, ID};
+use usvg::FontKey;
 
 use super::{
     NativeExportFontObserver, NativeExportFontSource, NativeFontContext, NativeFontError, face,
     system,
 };
+use crate::font_selection::FontKeyStore;
 use crate::font_source::checkpoint;
 
 #[cfg(feature = "platform-font-query")]
@@ -18,7 +19,8 @@ use {
         ClusterQuery, FamilyName, FontQuery, FontWeight, GenericFamily, ResolvedFace,
         TextDirection, Variation,
     },
-    std::{collections::HashMap, sync::Mutex},
+    std::collections::HashMap,
+    std::sync::Arc,
     usvg::fontdb::{FaceInfo, Source},
 };
 
@@ -27,140 +29,127 @@ mod policy;
 #[cfg(feature = "platform-font-query")]
 use policy::PlatformPolicy;
 
-pub(super) fn install_resolver(
-    options: &mut usvg::Options<'_>,
+pub(super) struct DiscoveryFontResolver {
     context: NativeFontContext,
     control: OperationControl,
     observer: Option<NativeExportFontObserver>,
-) {
-    options.set_text_fallback(context.0.language.clone(), None);
-    let select_context = context.clone();
-    let select_control = control.clone();
-    let select_observer = observer.clone();
-
+    store: Mutex<FontKeyStore>,
     #[cfg(feature = "platform-font-query")]
-    if context.uses_platform_discovery() {
-        let faces = Arc::new(InstalledFaces::default());
-        let selected_faces = faces.clone();
-        options.set_font_instances(
-            Some(Box::new(move |font, database| {
-                let query = font_query(font);
-                resolve(
-                    &select_context,
-                    &select_control,
-                    select_observer.as_ref(),
-                    |check| {
-                        let selected = select_context.0.registry.resolve_with_policy(
-                            &query,
-                            check,
-                            &PlatformPolicy(&select_context),
-                        )?;
-                        install_instance(
-                            &select_context,
-                            selected,
-                            database,
-                            &selected_faces,
-                            select_observer.as_ref(),
-                            false,
-                            check,
-                        )
-                    },
-                )
-            })),
-            Some(Box::new(
-                move |font, text, language, rtl, excluded, database| {
-                    let query = font_query(font);
-                    resolve(&context, &control, observer.as_ref(), |check| {
-                        let tried = faces.tried(database, excluded)?;
-                        let Some(base) = tried.first() else {
-                            return Ok(None);
-                        };
-                        let excluded: Vec<_> = tried
-                            .iter()
-                            .map(|face| face.instance_key().clone())
-                            .collect();
-                        let selected = context.0.registry.resolve_fallback_with_policy(
-                            &ClusterQuery {
-                                text,
-                                font: Some(&query),
-                                base: Some(base),
-                                excluded: &excluded,
-                                language,
-                                direction: if rtl {
-                                    TextDirection::RightToLeft
-                                } else {
-                                    TextDirection::LeftToRight
-                                },
-                            },
-                            check,
-                            &PlatformPolicy(&context),
-                        )?;
-                        install_instance(
-                            &context,
-                            selected,
-                            database,
-                            &faces,
-                            observer.as_ref(),
-                            true,
-                            check,
-                        )
-                    })
-                },
-            )),
-        );
-        return;
+    faces: InstalledFaces,
+    #[cfg(feature = "platform-font-query")]
+    use_platform: bool,
+}
+
+impl DiscoveryFontResolver {
+    pub(super) fn new(
+        context: NativeFontContext,
+        control: OperationControl,
+        observer: Option<NativeExportFontObserver>,
+    ) -> Self {
+        let store = Mutex::new(FontKeyStore::new(std::sync::Arc::clone(
+            &context.0.database,
+        )));
+        #[cfg(feature = "platform-font-query")]
+        let use_platform = context.uses_platform_discovery();
+        Self {
+            context,
+            control,
+            observer,
+            store,
+            #[cfg(feature = "platform-font-query")]
+            faces: InstalledFaces::default(),
+            #[cfg(feature = "platform-font-query")]
+            use_platform,
+        }
     }
 
-    options.set_font_instances(None, None);
-    options.font_resolver = usvg::FontResolver {
-        select_font: Box::new(move |font, database| {
-            resolve(
-                &select_context,
-                &select_control,
-                select_observer.as_ref(),
-                |check| {
-                    let registry = &select_context.0.registry;
-                    let Some((candidate, family_fallback)) = select_context
-                        .0
-                        .system_selection
-                        .as_ref()
-                        .and_then(|selection| selection.select(registry.catalog(), font))
-                    else {
-                        return Ok(None);
-                    };
-                    let source = if candidate.initial_face().is_some() {
-                        MatchSource::Explicit
-                    } else {
-                        MatchSource::SystemScan
-                    };
-                    let selected = FontMatch {
-                        face: registry.admit(candidate, check)?,
-                        source,
-                        family_fallback_used: family_fallback,
-                        variation_match: None,
-                    };
-                    install(
-                        &select_context,
-                        &selected,
-                        database,
-                        select_observer.as_ref(),
-                        false,
-                        check,
-                    )
-                    .map(Some)
-                },
-            )
-        }),
-        select_fallback: Box::new(move |character, excluded, database| {
-            resolve(&context, &control, observer.as_ref(), |check| {
-                let tried: Vec<_> = excluded
-                    .iter()
-                    .filter_map(|id| database.face(*id).cloned())
-                    .collect();
+    pub(super) fn face_label(&self, key: FontKey) -> Option<String> {
+        self.store.lock().ok()?.face_label(key)
+    }
+
+    fn lock_store(&self) -> Result<std::sync::MutexGuard<'_, FontKeyStore>, NativeFontError> {
+        self.store
+            .lock()
+            .map_err(|_| NativeFontError::Measurement("font key store is poisoned".to_owned()))
+    }
+}
+
+impl usvg::FontResolver for DiscoveryFontResolver {
+    fn select_font(&self, font: &usvg::Font) -> Option<FontKey> {
+        #[cfg(feature = "platform-font-query")]
+        if self.use_platform {
+            return self.select_font_instance(font).map(|(key, _, _)| key);
+        }
+
+        resolve(
+            &self.context,
+            &self.control,
+            self.observer.as_ref(),
+            |check| {
+                let registry = &self.context.0.registry;
+                let Some((candidate, family_fallback)) = self
+                    .context
+                    .0
+                    .system_selection
+                    .as_ref()
+                    .and_then(|selection| selection.select(registry.catalog(), font))
+                else {
+                    return Ok(None);
+                };
+                let source = if candidate.initial_face().is_some() {
+                    MatchSource::Explicit
+                } else {
+                    MatchSource::SystemScan
+                };
+                let selected = FontMatch {
+                    face: registry.admit(candidate, check)?,
+                    source,
+                    family_fallback_used: family_fallback,
+                    variation_match: None,
+                };
+                let mut store = self.lock_store()?;
+                install(
+                    &self.context,
+                    &selected,
+                    &mut store,
+                    self.observer.as_ref(),
+                    false,
+                    check,
+                )
+                .map(Some)
+            },
+        )
+    }
+
+    fn select_fallback(
+        &self,
+        character: char,
+        _font: &usvg::Font,
+        used: &[FontKey],
+    ) -> Option<FontKey> {
+        #[cfg(feature = "platform-font-query")]
+        if self.use_platform {
+            return None;
+        }
+
+        resolve(
+            &self.context,
+            &self.control,
+            self.observer.as_ref(),
+            |check| {
+                let tried: Vec<_> = {
+                    let store = self.lock_store()?;
+                    used.iter()
+                        .filter_map(|&key| {
+                            let id = store.id(key)?;
+                            store.database().face(id).cloned()
+                        })
+                        .collect()
+                };
                 let Some(base) = tried.first() else {
                     return Ok(None);
                 };
-                let registry = &context.0.registry;
+                let registry = &self.context.0.registry;
                 for candidate in registry.catalog().faces() {
                     check
                         .check(fonttide::Stage::Fallback)
@@ -195,45 +184,161 @@ pub(super) fn install_resolver(
                             variation_match: None,
                         }
                     };
+                    let mut store = self.lock_store()?;
                     return install(
-                        &context,
+                        &self.context,
                         &selected,
-                        database,
-                        observer.as_ref(),
+                        &mut store,
+                        self.observer.as_ref(),
                         true,
                         check,
                     )
                     .map(Some);
                 }
                 Ok(None)
-            })
-        }),
-    };
+            },
+        )
+    }
+
+    fn load(&self, key: FontKey) -> Option<usvg::FontData> {
+        self.store.lock().ok()?.load(key)
+    }
+
+    fn default_language(&self) -> Option<&str> {
+        self.context.0.language.as_deref()
+    }
+
+    fn select_font_instance(&self, font: &usvg::Font) -> Option<usvg::FontInstance> {
+        #[cfg(feature = "platform-font-query")]
+        if self.use_platform {
+            let query = font_query(font);
+            return resolve(
+                &self.context,
+                &self.control,
+                self.observer.as_ref(),
+                |check| {
+                    let selected = self.context.0.registry.resolve_with_policy(
+                        &query,
+                        check,
+                        &PlatformPolicy(&self.context),
+                    )?;
+                    let mut store = self.lock_store()?;
+                    install_instance(
+                        &self.context,
+                        selected,
+                        &mut store,
+                        &self.faces,
+                        self.observer.as_ref(),
+                        false,
+                        check,
+                    )
+                },
+            );
+        }
+
+        self.select_font(font).map(|key| (key, 1.0, Vec::new()))
+    }
+
+    fn select_cluster_fallback(
+        &self,
+        font: &usvg::Font,
+        text: &str,
+        language: Option<&str>,
+        rtl: bool,
+        used: &[usvg::FontInstance],
+    ) -> Option<usvg::FontInstance> {
+        #[cfg(feature = "platform-font-query")]
+        if self.use_platform {
+            let query = font_query(font);
+            return resolve(
+                &self.context,
+                &self.control,
+                self.observer.as_ref(),
+                |check| {
+                    let tried = {
+                        let store = self.lock_store()?;
+                        self.faces.tried(&store, used)?
+                    };
+                    let Some(base) = tried.first() else {
+                        return Ok(None);
+                    };
+                    let excluded: Vec<_> = tried
+                        .iter()
+                        .map(|face| face.instance_key().clone())
+                        .collect();
+                    let selected = self.context.0.registry.resolve_fallback_with_policy(
+                        &ClusterQuery {
+                            text,
+                            font: Some(&query),
+                            base: Some(base),
+                            excluded: &excluded,
+                            language,
+                            direction: if rtl {
+                                TextDirection::RightToLeft
+                            } else {
+                                TextDirection::LeftToRight
+                            },
+                        },
+                        check,
+                        &PlatformPolicy(&self.context),
+                    )?;
+                    let mut store = self.lock_store()?;
+                    install_instance(
+                        &self.context,
+                        selected,
+                        &mut store,
+                        &self.faces,
+                        self.observer.as_ref(),
+                        true,
+                        check,
+                    )
+                },
+            );
+        }
+
+        let ch = text.chars().next()?;
+        let keys: Vec<FontKey> = used.iter().map(|(key, _, _)| *key).collect();
+        self.select_fallback(ch, font, &keys)
+            .filter(|key| !keys.contains(key))
+            .map(|key| (key, 1.0, Vec::new()))
+    }
+
+    fn uses_cluster_fallback(&self) -> bool {
+        #[cfg(feature = "platform-font-query")]
+        {
+            self.use_platform
+        }
+        #[cfg(not(feature = "platform-font-query"))]
+        {
+            false
+        }
+    }
 }
 
 fn install(
     context: &NativeFontContext,
     selected: &FontMatch,
-    database: &mut Arc<Database>,
+    store: &mut FontKeyStore,
     observer: Option<&NativeExportFontObserver>,
     glyph_fallback: bool,
     check: &dyn fonttide::Checkpoint,
-) -> Result<ID, NativeFontError> {
-    let id = face::install(context, selected, database, check)?;
+) -> Result<FontKey, NativeFontError> {
+    let id = face::install(context, selected, store.database_arc_mut(), check)?;
+    let key = store.key_for(id);
     if let Some(observer) = observer {
         let source = if selected.source == MatchSource::Explicit {
             NativeExportFontSource::Caller
         } else {
             NativeExportFontSource::System
         };
-        observer.admit(id, source)?;
+        observer.admit(key, source)?;
         if glyph_fallback {
             observer.mark_glyph_fallback();
         } else if selected.family_fallback_used {
             observer.mark_family_fallback();
         }
     }
-    Ok(id)
+    Ok(key)
 }
 
 pub(super) fn resolve<T>(
@@ -289,13 +394,9 @@ fn font_query(font: &usvg::Font) -> FontQuery {
 }
 
 #[cfg(feature = "platform-font-query")]
-type UsvgInstance = (ID, f32, Vec<usvg::FontVariation>);
-
-#[cfg(feature = "platform-font-query")]
 type InstalledFaceMap = HashMap<(usize, u32), ResolvedFace>;
 
-// usvg can clone a database and assign the same ID to different later insertions. The shared
-// allocation and collection index identify an installed face across those copies.
+// The shared allocation and collection index identify an installed face across copies.
 #[cfg(feature = "platform-font-query")]
 #[derive(Default)]
 struct InstalledFaces(Mutex<InstalledFaceMap>);
@@ -317,14 +418,15 @@ impl InstalledFaces {
 
     fn tried(
         &self,
-        database: &Database,
-        excluded: &[UsvgInstance],
+        store: &FontKeyStore,
+        excluded: &[usvg::FontInstance],
     ) -> Result<Vec<ResolvedFace>, NativeFontError> {
         let installed = self.lock()?;
         excluded
             .iter()
-            .filter_map(|(id, scale, variations)| {
-                let face = installed.get(&Self::key(database.face(*id)?)?)?;
+            .filter_map(|(key, scale, variations)| {
+                let id = store.id(*key)?;
+                let face = installed.get(&Self::key(store.database().face(id)?)?)?;
                 let variations: Vec<_> = variations
                     .iter()
                     .map(|axis| Variation::new(axis.tag, axis.value))
@@ -342,23 +444,16 @@ impl InstalledFaces {
 fn install_instance(
     context: &NativeFontContext,
     selected: Option<FontMatch>,
-    database: &mut Arc<Database>,
+    store: &mut FontKeyStore,
     installed: &InstalledFaces,
     observer: Option<&NativeExportFontObserver>,
     glyph_fallback: bool,
     check: &dyn fonttide::Checkpoint,
-) -> Result<Option<UsvgInstance>, NativeFontError> {
+) -> Result<Option<usvg::FontInstance>, NativeFontError> {
     let Some(selected) = selected else {
         return Ok(None);
     };
-    let id = install(
-        context,
-        &selected,
-        database,
-        observer,
-        glyph_fallback,
-        check,
-    )?;
+    let key = install(context, &selected, store, observer, glyph_fallback, check)?;
     let variations = selected
         .face
         .variations()
@@ -369,8 +464,10 @@ fn install_instance(
         })
         .collect();
     let scale = selected.face.scale();
-    if let Some(key) = database.face(id).and_then(InstalledFaces::key) {
-        installed.lock()?.entry(key).or_insert(selected.face);
+    if let Some(id) = store.id(key)
+        && let Some(face_key) = store.database().face(id).and_then(InstalledFaces::key)
+    {
+        installed.lock()?.entry(face_key).or_insert(selected.face);
     }
-    Ok(Some((id, scale, variations)))
+    Ok(Some((key, scale, variations)))
 }

@@ -54,8 +54,16 @@ impl DirectPaintScene<'_> {
     ) -> Result<ParsedExportSvg> {
         export_checkpoint(control)?;
         let mut options = svg_usvg_options(&RootSvgMetadata::default());
-        let configured = fonts.configure(self.has_text, &mut options, control)?;
-        let tree = usvg::merman_builder::build(self.viewport, &options, limits, self.limits, paint);
+        let (configured, resolver) = fonts.configure(self.has_text, &mut options, control)?;
+        let resolvers = crate::viewport::svg_usvg_resolvers(resolver.as_ref());
+        let tree = usvg::merman_builder::build(
+            self.viewport,
+            &options,
+            &resolvers,
+            limits,
+            self.limits,
+            paint,
+        );
         #[cfg(feature = "native-fonts")]
         if let Some(context) = &configured.context {
             context.check()?;
@@ -204,9 +212,11 @@ mod tests {
             Command::CubicTo([0.0, 0.0], [0.0, 10.0], [10.0, 10.0]),
         ];
         let options = usvg::Options::default();
+        let resolvers = usvg::Resolvers::default();
         let direct_tree = build(
             viewport,
             &options,
+            &resolvers,
             &usvg::ParseLimits::default(),
             Limits::default(),
             |builder| {
@@ -246,7 +256,7 @@ mod tests {
             </defs>
             <path d="M 0 0 C 0 0 0 10 10 10" fill="none" stroke="#000000" stroke-width="1" marker-start="url(#arr)"/>
         </svg>"##;
-        let svg_tree = usvg::Tree::from_str(svg, &options).unwrap();
+        let svg_tree = usvg::Tree::from_str(svg, &options, &resolvers).unwrap();
         let mut svg_pixmap = tiny_skia::Pixmap::new(60, 60).unwrap();
         resvg::render(
             &svg_tree,

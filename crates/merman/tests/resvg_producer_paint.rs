@@ -189,7 +189,12 @@ mod palette {
                 let renderer = renderer("shoal", theme, look);
                 let svg = resvg_svg(&renderer, source, SvgRequest::default());
                 let doc = roxmltree::Document::parse(&svg).unwrap();
-                let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+                let tree = usvg::Tree::from_str(
+                    &svg,
+                    &usvg::Options::default(),
+                    &usvg::Resolvers::default(),
+                )
+                .unwrap();
                 for (id, stroke, fill) in [
                     ("Outer", [196, 36, 87], [106, 242, 163]),
                     ("Closed", [51, 136, 235], [239, 179, 146]),
@@ -263,7 +268,9 @@ mod palette {
                     && node.attribute("data-id") == Some("Lane")
             })
             .unwrap();
-        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+        let tree =
+            usvg::Tree::from_str(&svg, &usvg::Options::default(), &usvg::Resolvers::default())
+                .unwrap();
         let paths = paths_in(&tree, lane.attribute("id").unwrap());
         assert_eq!(paths.len(), 3, "body outline, title hachure, title outline");
         assert!(paths.iter().all(|path| path.fill().is_none()));
@@ -336,14 +343,20 @@ fn tree_view_native_weight_reaches_file_and_description_without_changing_directo
     };
     let bold = weight_request(700);
     let svg = resvg_svg(&renderer, source, bold.clone());
-    let mut options = usvg::Options::default();
-    options.fontdb_mut().load_font_data(
+    let options = usvg::Options::default();
+    let mut fontdb = usvg::fontdb::Database::new();
+    fontdb.load_font_data(
         include_bytes!("../../merman-export/tests/fonts/Cousine-Regular.ttf").to_vec(),
     );
-    options.fontdb_mut().load_font_data(
+    fontdb.load_font_data(
         include_bytes!("../../merman-export/tests/fonts/Cousine-Bold.ttf").to_vec(),
     );
-    let tree = usvg::Tree::from_str(&svg, &options).unwrap();
+    let font_resolver = usvg::FontdbResolver::new(move || fontdb);
+    let resolvers = usvg::Resolvers {
+        font: &font_resolver,
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(&svg, &options, &resolvers).unwrap();
     let mut actual = Default::default();
     weights(tree.root(), &mut actual);
     assert_eq!(actual["Folder"], 400);
@@ -379,7 +392,8 @@ fn zenuml_database_gets_a_theme_outline_and_actor_keeps_its_asset_stroke() {
     for (position, kind) in icons {
         svg.insert_str(position, &format!(r#" id="{kind}-icon""#));
     }
-    let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+    let tree =
+        usvg::Tree::from_str(&svg, &usvg::Options::default(), &usvg::Resolvers::default()).unwrap();
     let database = paths_in(&tree, "database-icon");
     assert_eq!(database.len(), 1);
     let ink = usvg::Paint::Color(usvg::Color::new_rgb(32, 64, 128));

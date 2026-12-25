@@ -606,13 +606,9 @@ fn requested_raster_dim_px(value: f64) -> Result<f64> {
     Ok(value.ceil().max(1.0))
 }
 
-pub(super) fn svg_usvg_options(metadata: &RootSvgMetadata) -> usvg::Options<'static> {
+pub(super) fn svg_usvg_options(metadata: &RootSvgMetadata) -> usvg::Options {
     let mut opt = usvg::Options {
         resources_dir: None,
-        image_href_resolver: usvg::ImageHrefResolver {
-            resolve_string: Box::new(|_, _| None),
-            ..Default::default()
-        },
         ..Default::default()
     };
     if !metadata.has_view_box
@@ -625,6 +621,26 @@ pub(super) fn svg_usvg_options(metadata: &RootSvgMetadata) -> usvg::Options<'sta
     }
 
     opt
+}
+
+pub(super) fn svg_usvg_resolvers<'a>(font: &'a dyn usvg::FontResolver) -> usvg::Resolvers<'a> {
+    usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _, _| None),
+            ..Default::default()
+        },
+        font,
+    }
+}
+
+pub(super) fn svg_usvg_resolvers_without_fonts() -> usvg::Resolvers<'static> {
+    usvg::Resolvers {
+        image_href: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _, _| None),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
 }
 
 pub(super) fn svg_usvg_limits(

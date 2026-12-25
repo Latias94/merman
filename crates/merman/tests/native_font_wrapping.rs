@@ -145,8 +145,12 @@ fn assert_drawn_text_inside_node(svg: &str, context: &NativeFontContext) {
     let mut annotated = svg.to_owned();
     annotated.insert_str(position, " id=\"native-wrapping-shape\"");
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
-    let tree = usvg::Tree::from_str(&annotated, &options).unwrap();
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(&annotated, &options, &resolvers).unwrap();
     let node = tree.node_by_id("native-wrapping-shape").unwrap();
     let bounds = node
         .abs_bounding_box()

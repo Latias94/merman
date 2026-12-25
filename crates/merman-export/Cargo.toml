@@ -112,7 +112,7 @@ svgtypes = { workspace = true, optional = true }
 thiserror = { workspace = true, optional = true }
 tiny-skia = { workspace = true, optional = true }
 unicase = { workspace = true, optional = true }
-usvg = { workspace = true, optional = true, features = ["text", "svgz"] }
+usvg = { workspace = true, optional = true, features = ["text", "fontdb", "svgz"] }
 
 [dev-dependencies]
 merman-render = { workspace = true, features = ["parity-svg"] }
@@ -121,5 +121,5 @@ harfrust.workspace = true
 merman-model = { workspace = true, features = ["test-support"] }
 png.workspace = true
 read-fonts.workspace = true
-skrifa = "0.49.0"
+skrifa.workspace = true
 tempfile = "3.27.0"

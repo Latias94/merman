@@ -11,6 +11,7 @@ use std::sync::{Arc, OnceLock};
 
 pub use strict_num::{self, ApproxEqUlps, NonZeroPositiveF32, NormalizedF32, PositiveF32};
 
+pub use filtra_types;
 pub use tiny_skia_path;
 
 pub use self::geom::*;
@@ -265,6 +266,17 @@ impl Display for BlendMode {
     }
 }
 
+/// A color interpolation mode.
+///
+/// The default is `ColorInterpolation::LinearRGB`.
+#[allow(missing_docs)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum ColorInterpolation {
+    SRGB,
+    #[default]
+    LinearRGB,
+}
+
 /// A spread method.
 ///
 /// `spreadMethod` attribute in the SVG.
@@ -289,6 +301,7 @@ pub struct BaseGradient {
     pub(crate) units: Units, // used only during parsing
     pub(crate) transform: Transform,
     pub(crate) spread_method: SpreadMethod,
+    pub(crate) color_interpolation: ColorInterpolation,
     pub(crate) stops: Vec<Stop>,
 }
 
@@ -313,6 +326,11 @@ impl BaseGradient {
     /// `spreadMethod` in SVG.
     pub fn spread_method(&self) -> SpreadMethod {
         self.spread_method
+    }
+
+    /// The color space stop colors are interpolated in.
+    pub fn color_interpolation(&self) -> ColorInterpolation {
+        self.color_interpolation
     }
 
     /// A list of `stop` elements.
@@ -861,6 +879,7 @@ pub struct Mask {
     pub(crate) id: NonEmptyString,
     pub(crate) rect: NonZeroRect,
     pub(crate) kind: MaskType,
+    pub(crate) color_interpolation: ColorInterpolation,
     pub(crate) mask: Option<Arc<Mask>>,
     pub(crate) root: Group,
 }
@@ -886,6 +905,11 @@ impl Mask {
     /// `mask-type` in SVG.
     pub fn kind(&self) -> MaskType {
         self.kind
+    }
+
+    /// The color space the luminance of a luminance mask is computed in.
+    pub fn color_interpolation(&self) -> ColorInterpolation {
+        self.color_interpolation
     }
 
     /// Additional mask.
@@ -942,7 +966,7 @@ impl Node {
             Node::Group(group) => group.bounding_box(),
             Node::Path(path) => path.bounding_box(),
             Node::Image(image) => Some(image.bounding_box()),
-            Node::Text(text) => Some(text.bounding_box()),
+            Node::Text(text) => cfg!(feature = "text").then_some(text.bounding_box),
         }
     }
 
@@ -952,7 +976,7 @@ impl Node {
             Node::Group(group) => group.abs_bounding_box(),
             Node::Path(path) => path.abs_bounding_box(),
             Node::Image(image) => Some(image.abs_bounding_box()),
-            Node::Text(text) => Some(text.abs_bounding_box()),
+            Node::Text(text) => cfg!(feature = "text").then_some(text.abs_bounding_box),
         }
     }
 
@@ -963,7 +987,7 @@ impl Node {
             Node::Path(path) => path.stroke_bounding_box(),
             // Image cannot be stroked.
             Node::Image(image) => Some(image.bounding_box()),
-            Node::Text(text) => Some(text.stroke_bounding_box()),
+            Node::Text(text) => cfg!(feature = "text").then_some(text.stroke_bounding_box),
         }
     }
 
@@ -974,7 +998,7 @@ impl Node {
             Node::Path(path) => path.abs_stroke_bounding_box(),
             // Image cannot be stroked.
             Node::Image(image) => Some(image.abs_bounding_box()),
-            Node::Text(text) => Some(text.abs_stroke_bounding_box()),
+            Node::Text(text) => cfg!(feature = "text").then_some(text.abs_stroke_bounding_box),
         }
     }
 
@@ -990,7 +1014,9 @@ impl Node {
             // Hor/ver path without stroke can return None. This is expected.
             Node::Path(path) => path.abs_bounding_box()?.to_non_zero_rect(),
             Node::Image(image) => image.abs_bounding_box().to_non_zero_rect(),
-            Node::Text(text) => text.abs_bounding_box().to_non_zero_rect(),
+            Node::Text(text) => cfg!(feature = "text")
+                .then_some(text.abs_bounding_box)?
+                .to_non_zero_rect(),
         }
     }
 
@@ -1169,6 +1195,7 @@ pub struct Group {
     pub(crate) clip_path: Option<Arc<ClipPath>>,
     /// Whether the group is a context element (i.e. a use node)
     pub(crate) is_context_element: bool,
+    pub(crate) is_marker_group: bool,
     pub(crate) mask: Option<Arc<Mask>>,
     pub(crate) filters: Vec<Arc<filter::Filter>>,
     // Calculated from `children` on first access and cached, so they must
@@ -1202,6 +1229,7 @@ impl Group {
             mask: None,
             filters: Vec::new(),
             is_context_element: false,
+            is_marker_group: false,
             bounding_boxes: OnceLock::new(),
             children: Vec::new(),
             text_font_omissions: Default::default(),
@@ -1278,7 +1306,9 @@ impl Group {
     /// Can be set to `None` in case of an empty group.
     pub fn bounding_box(&self) -> Option<Rect> {
         *self.bounding_boxes().bounding_box.get_or_init(|| {
-            self.union_of_children(|child| Some(child.to_parent_coordinates(child.bounding_box()?)))
+            self.union_of_children_without_markers(|child| {
+                Some(child.to_parent_coordinates(child.bounding_box()?))
+            })
         })
     }
 
@@ -1289,7 +1319,7 @@ impl Group {
         *self
             .bounding_boxes()
             .abs_bounding_box
-            .get_or_init(|| self.union_of_children(Node::abs_bounding_box))
+            .get_or_init(|| self.union_of_children_without_markers(Node::abs_bounding_box))
     }
 
     /// Element's object bounding box including stroke.
@@ -1297,7 +1327,7 @@ impl Group {
     /// Similar to `bounding_box`, but includes stroke.
     pub fn stroke_bounding_box(&self) -> Option<Rect> {
         *self.bounding_boxes().stroke_bounding_box.get_or_init(|| {
-            self.union_of_children(|child| {
+            self.union_of_children_without_markers(|child| {
                 Some(child.to_parent_coordinates(child.stroke_bounding_box()?))
             })
         })
@@ -1310,7 +1340,7 @@ impl Group {
         *self
             .bounding_boxes()
             .abs_stroke_bounding_box
-            .get_or_init(|| self.union_of_children(Node::abs_stroke_bounding_box))
+            .get_or_init(|| self.union_of_children_without_markers(Node::abs_stroke_bounding_box))
     }
 
     /// Element's "layer" bounding box in object units.
@@ -1397,7 +1427,7 @@ impl Group {
     pub fn filters_bounding_box(&self) -> Option<NonZeroRect> {
         let mut full_region = BBox::default();
         for filter in &self.filters {
-            full_region = full_region.expand(filter.rect);
+            full_region = full_region.expand(filter.rect());
         }
 
         full_region.to_non_zero_rect()
@@ -1413,9 +1443,9 @@ impl Group {
         }
 
         for filter in &self.filters {
-            for primitive in &filter.primitives {
-                if let filter::Kind::Image(ref image) = primitive.kind {
-                    f(image.root());
+            for node in filter.filter.nodes() {
+                if let filtra_types::Primitive::Image(ref root) = node.primitive {
+                    f(root);
                 }
             }
         }
@@ -1796,7 +1826,7 @@ pub struct Tree {
     pub(crate) masks: Vec<Arc<Mask>>,
     pub(crate) filters: Vec<Arc<filter::Filter>>,
     #[cfg(feature = "text")]
-    pub(crate) fontdb: Arc<fontdb::Database>,
+    pub(crate) fonts: std::collections::HashMap<crate::FontKey, crate::FontData>,
 }
 
 impl Tree {
@@ -1875,10 +1905,12 @@ impl Tree {
         &self.filters
     }
 
-    /// Returns the font database that applies to all text nodes in the tree.
+    /// Returns the data of a font that glyphs in this tree refer to.
+    ///
+    /// Fonts used by nested SVG images belong to the trees of those images.
     #[cfg(feature = "text")]
-    pub fn fontdb(&self) -> &Arc<fontdb::Database> {
-        &self.fontdb
+    pub fn font(&self, key: crate::FontKey) -> Option<&crate::FontData> {
+        self.fonts.get(&key)
     }
 
     pub(crate) fn collect_paint_servers(&mut self) {
@@ -1936,9 +1968,9 @@ fn push_group_subroots_rev<'a>(group: &'a Group, stack: &mut Vec<&'a Group>) {
         stack.push(mask.root());
     }
     for filter in &group.filters {
-        for primitive in &filter.primitives {
-            if let filter::Kind::Image(ref image) = primitive.kind {
-                stack.push(image.root());
+        for node in filter.filter.nodes() {
+            if let filtra_types::Primitive::Image(ref root) = node.primitive {
+                stack.push(root);
             }
         }
     }
@@ -2082,6 +2114,13 @@ impl Group {
         bbox.to_rect()
     }
 
+    fn union_of_children_without_markers(&self, f: impl Fn(&Node) -> Option<Rect>) -> Option<Rect> {
+        self.union_of_children(|child| match child {
+            Node::Group(group) if group.is_marker_group => None,
+            _ => f(child),
+        })
+    }
+
     fn calculate_layer_bounding_box(&self) -> Option<NonZeroRect> {
         // Filter bbox has a higher priority than layers bbox.
         self.filters_bounding_box().or_else(|| {
@@ -2126,7 +2165,12 @@ mod tests {
     }
 
     fn parse(svg: &str) -> Tree {
-        Tree::from_str(svg, &crate::Options::default()).unwrap()
+        Tree::from_str(
+            svg,
+            &crate::Options::default(),
+            &crate::Resolvers::default(),
+        )
+        .unwrap()
     }
 
     #[test]
@@ -2264,8 +2308,12 @@ mod tests {
             }
             svg.push_str(r#"</defs><rect width="100" height="100" fill="url(#p0)"/></svg>"#);
 
-            let err = Tree::from_str(&svg, &crate::Options::default())
-                .expect_err("deep pattern chain must be rejected cleanly");
+            let err = Tree::from_str(
+                &svg,
+                &crate::Options::default(),
+                &crate::Resolvers::default(),
+            )
+            .expect_err("deep pattern chain must be rejected cleanly");
             assert!(
                 matches!(err, crate::Error::ElementsLimitReached),
                 "depth={depth} units={units} returned unexpected error: {err:?}"
@@ -2291,13 +2339,21 @@ mod tests {
             svg
         };
 
-        let obb_err = Tree::from_str(&build_dag("objectBoundingBox"), &crate::Options::default())
-            .expect_err("objectBoundingBox binary mask DAG must hit conversion work limit");
+        let obb_err = Tree::from_str(
+            &build_dag("objectBoundingBox"),
+            &crate::Options::default(),
+            &crate::Resolvers::default(),
+        )
+        .expect_err("objectBoundingBox binary mask DAG must hit conversion work limit");
         assert!(matches!(obb_err, crate::Error::ElementsLimitReached));
 
         // Shared userSpaceOnUse masks reuse cached subtrees; post-parse collectors must stay O(N).
-        let tree = Tree::from_str(&build_dag("userSpaceOnUse"), &crate::Options::default())
-            .expect("userSpaceOnUse shared DAG should parse in bounded O(N) work");
+        let tree = Tree::from_str(
+            &build_dag("userSpaceOnUse"),
+            &crate::Options::default(),
+            &crate::Resolvers::default(),
+        )
+        .expect("userSpaceOnUse shared DAG should parse in bounded O(N) work");
         assert!(tree.masks().len() <= 26);
     }
 
@@ -2721,7 +2777,7 @@ mod tests {
             </g>
         </svg>"#;
         let opt = crate::Options::default();
-        let tree = Tree::from_str(svg, &opt).unwrap();
+        let tree = Tree::from_str(svg, &opt, &crate::Resolvers::default()).unwrap();
         assert!(
             tree.root.text_font_omissions().0,
             "missing-font omission must be preserved when default objectBoundingBox filter prunes empty text group"
@@ -2753,7 +2809,8 @@ mod tests {
             max_embedded_image_bytes: Some(128),
             ..Default::default()
         };
-        let result = Tree::from_str_with_limits(outer_svg, &options, &limits);
+        let result =
+            Tree::from_str_with_limits(outer_svg, &options, &crate::Resolvers::default(), &limits);
         let _ = std::fs::remove_file(&child_path);
         let _ = std::fs::remove_dir(&dir);
 

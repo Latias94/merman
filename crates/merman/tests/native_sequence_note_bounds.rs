@@ -111,8 +111,12 @@ fn assert_note_bounds(
         annotated.insert_str(position, &attribute);
     }
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
-    let tree = usvg::Tree::from_str(&annotated, &options)
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(&annotated, &options, &resolvers)
         .expect("the actual SVG shapes with the fixed font context");
     let bounds = tree
         .node_by_id("native-sequence-note-frame")
@@ -139,9 +143,17 @@ fn assert_note_bounds(
             .collect();
         assert!(!glyphs.is_empty(), "note row {index} must shape glyphs");
         for glyph in glyphs {
+            let font_data = tree.font(glyph.font).expect("used font data");
+            let mut db = usvg::fontdb::Database::new();
+            db.load_font_source(usvg::fontdb::Source::Binary(font_data.data.clone()));
+            let post_script_name = db
+                .faces()
+                .find(|face| face.index == font_data.index)
+                .expect("used font face")
+                .post_script_name
+                .as_str();
             assert_eq!(
-                tree.fontdb().face(glyph.font).unwrap().post_script_name,
-                "Cousine-Bold",
+                post_script_name, "Cousine-Bold",
                 "weight 600 must select the fixed bold face"
             );
         }

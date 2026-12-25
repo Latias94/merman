@@ -70,6 +70,15 @@ fn text(group: &usvg::Group) -> Option<&usvg::Text> {
     })
 }
 
+fn face_post_script_name(tree: &usvg::Tree, key: usvg::FontKey) -> String {
+    let data = tree.font(key).expect("used font data");
+    let face = skrifa::FontRef::from_index(data.as_bytes(), data.index).expect("valid font");
+    skrifa::MetadataProvider::localized_strings(&face, skrifa::string::StringId::POSTSCRIPT_NAME)
+        .next()
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
 fn probe(context: &NativeFontContext, label: &str, style: &TextStyle) -> usvg::Tree {
     let escaped = label
         .replace('&', "&amp;")
@@ -82,8 +91,12 @@ fn probe(context: &NativeFontContext, label: &str, style: &TextStyle) -> usvg::T
         escaped,
     );
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
-    usvg::Tree::from_str(&source, &options).expect("independent SVG probe parses")
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
+    usvg::Tree::from_str(&source, &options, &resolvers).expect("independent SVG probe parses")
 }
 
 #[test]
@@ -685,15 +698,9 @@ fn shared_export_selection_honors_bold_and_italic_faces() {
             .layouted()
             .iter()
             .flat_map(|span| &span.positioned_glyphs)
-            .map(|glyph| {
-                tree.fontdb()
-                    .face(glyph.font)
-                    .unwrap()
-                    .post_script_name
-                    .as_str()
-            })
+            .map(|glyph| face_post_script_name(&tree, glyph.font))
             .collect();
-        assert_eq!(selected, BTreeSet::from([expected]));
+        assert_eq!(selected, BTreeSet::from([expected.to_owned()]));
         assert!(
             measure(&context, "Font selection", &style(weight, face_style))
                 .unwrap()
@@ -1497,22 +1504,20 @@ fn symbolic_unicode_fixture_covers_ascii_without_using_latin_glyphs() {
 
 fn painted_families(context: &NativeFontContext, family: &str, label: &str) -> BTreeSet<String> {
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
     let source = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="80"><text x="0" y="40" font-family="{family}">{label}</text></svg>"#,
     );
-    let tree = usvg::Tree::from_str(&source, &options).unwrap();
+    let tree = usvg::Tree::from_str(&source, &options, &resolvers).unwrap();
     text(tree.root())
         .into_iter()
         .flat_map(|text| text.layouted())
         .flat_map(|span| &span.positioned_glyphs)
-        .map(|glyph| {
-            tree.fontdb()
-                .face(glyph.font)
-                .unwrap()
-                .post_script_name
-                .clone()
-        })
+        .map(|glyph| face_post_script_name(&tree, glyph.font))
         .collect()
 }
 
@@ -1802,18 +1807,9 @@ fn implicit_monospace_requires_complete_nonzero_uniform_latin_metrics() {
             &OperationControl::new(),
         )
         .unwrap();
-        let mut options = usvg::Options::default();
-        context.apply_to_usvg_options(&mut options);
-        let selected = options
-            .fontdb
-            .query(&usvg::fontdb::Query {
-                families: &[usvg::fontdb::Family::Monospace],
-                ..Default::default()
-            })
-            .unwrap();
         assert_eq!(
-            options.fontdb.face(selected).unwrap().post_script_name,
-            "NotoSans-Regular",
+            painted_families(&context, "monospace", "A"),
+            BTreeSet::from(["NotoSans-Regular".to_owned()]),
             "{invalid} must not establish monospace compatibility"
         );
     }

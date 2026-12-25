@@ -1,24 +1,9 @@
 use crate::text::Font;
 use crate::text::{GlyphId, KrillaGlyph};
-use harfrust::font::Variation;
-use harfrust::{Buffer, Direction, ShapeOptions, ShaperFont, Tag};
+use harfrust::{Buffer, Direction, ShapeOptions, ShaperFont};
 
 /// Naively shape some text with a single font.
 pub(crate) fn naive_shape(text: &str, font: Font, direction: TextDirection) -> Vec<KrillaGlyph> {
-    let data = font.font_data();
-    let base = harfrust::Font::new(data.0.clone(), font.index()).unwrap();
-    let variations = font.variation_coordinates();
-    let hf_font =
-        if variations.is_empty() {
-            base
-        } else {
-            base.instance_builder()
-                .variations(variations.iter().map(|variation| {
-                    Variation::new(Tag::new(variation.0.get()), variation.1.get())
-                }))
-                .build()
-        };
-
     let mut buffer = Buffer::new();
     buffer.push_str(text);
     buffer.guess_segment_properties();
@@ -33,14 +18,16 @@ pub(crate) fn naive_shape(text: &str, font: Font, direction: TextDirection) -> V
 
     let dir = buffer.direction();
 
-    harfrust::shape(&ShaperFont::new(&hf_font), &mut buffer, ShapeOptions::new()).unwrap();
+    let shaper_font = ShaperFont::new(font.shaping_font());
+    harfrust::shape(&shaper_font, &mut buffer, ShapeOptions::default())
+        .expect("fresh buffer with a direction and the OpenType shaper never fails");
 
     let positions = buffer.glyph_positions();
     let infos = buffer.glyph_infos();
 
     let mut glyphs = vec![];
 
-    for i in 0..infos.len() {
+    for i in 0..buffer.len() {
         let pos = positions[i];
         let start_info = infos[i];
 

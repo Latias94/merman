@@ -66,7 +66,12 @@ fn render_scene(source: &str, family: &str, request: SvgRequest) -> DrawList {
             .descendants()
             .any(|node| node.has_tag_name("foreignObject"))
     );
-    let tree = usvg::Tree::from_str(svg.svg(), &usvg::Options::default()).unwrap();
+    let tree = usvg::Tree::from_str(
+        svg.svg(),
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .unwrap();
     let size = tree.size().to_int_size();
     let mut pixmap = resvg::tiny_skia::Pixmap::new(size.width(), size.height()).unwrap();
     resvg::render(
@@ -526,7 +531,12 @@ fn state_dagre_compact_arrow_follows_the_vertical_edge_in_resvg() {
     let isolated = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="240" viewBox="{left} {top} 24 24"><defs>{marker}</defs><path d="{data}" fill="none" stroke="black" stroke-width="{width}" marker-end="{marker_ref}"/></svg>"#
     );
-    let tree = usvg::Tree::from_str(&isolated, &usvg::Options::default()).unwrap();
+    let tree = usvg::Tree::from_str(
+        &isolated,
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .unwrap();
     let mut pixels = resvg::tiny_skia::Pixmap::new(240, 240).unwrap();
     resvg::render(
         &tree,

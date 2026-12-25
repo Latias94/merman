@@ -2,11 +2,26 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 #[cfg(feature = "text")]
-use std::sync::Arc;
+use crate::{Font, FontData, FontKey, FontResolver};
+use crate::{ImageHrefResolver, ImageRendering, ShapeRendering, Size, TextRendering};
 
 #[cfg(feature = "text")]
-use crate::FontResolver;
-use crate::{ImageHrefResolver, ImageRendering, ShapeRendering, Size, TextRendering};
+struct NoFonts;
+
+#[cfg(feature = "text")]
+impl FontResolver for NoFonts {
+    fn select_font(&self, _: &Font) -> Option<FontKey> {
+        None
+    }
+
+    fn select_fallback(&self, _: char, _: &Font, _: &[FontKey]) -> Option<FontKey> {
+        None
+    }
+
+    fn load(&self, _: FontKey) -> Option<FontData> {
+        None
+    }
+}
 
 /// The default nesting limit when parsing.
 pub const DEFAULT_MAX_DEPTH: u32 = 1024;
@@ -21,8 +36,8 @@ pub const DEFAULT_MAX_EMBEDDED_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_MAX_TOTAL_EMBEDDED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Processing options.
-#[derive(Debug)]
-pub struct Options<'a> {
+#[derive(Clone, Debug)]
+pub struct Options {
     /// Directory that will be used during relative paths resolving.
     ///
     /// Expected to be the same as the directory that contains the SVG file,
@@ -88,29 +103,6 @@ pub struct Options<'a> {
     /// Default: `(100, 100)`
     pub default_size: Size,
 
-    /// Specifies the way `xlink:href` in `<image>` elements should be handled.
-    ///
-    /// Default: see type's documentation for details
-    pub image_href_resolver: ImageHrefResolver<'a>,
-
-    /// Specifies how fonts should be resolved and loaded.
-    #[cfg(feature = "text")]
-    pub font_resolver: FontResolver<'a>,
-
-    /// Optional shaping language and font instance or missing-cluster resolvers.
-    #[cfg(feature = "text")]
-    pub text_fallback: crate::TextFallback<'a>,
-
-    /// A database of fonts usable by text.
-    ///
-    /// This is a base database. If a custom `font_resolver` is specified,
-    /// additional fonts can be loaded during parsing. Those will be added to a
-    /// copy of this database. The full database containing all fonts referenced
-    /// in a `Tree` becomes available as [`Tree::fontdb`](crate::Tree::fontdb)
-    /// after parsing. If no fonts were loaded dynamically, that database will
-    /// be the same as this one.
-    #[cfg(feature = "text")]
-    pub fontdb: Arc<fontdb::Database>,
     /// A CSS stylesheet that should be injected into the SVG. Can be used to overwrite
     /// certain attributes.
     pub style_sheet: Option<String>,
@@ -141,6 +133,7 @@ pub struct ParseLimits {
     ///
     /// Default: `Some(DEFAULT_MAX_TOTAL_EMBEDDED_IMAGE_BYTES)` (32 MiB)
     pub max_total_embedded_image_bytes: Option<usize>,
+
     /// Maximum cumulative points and close commands expanded from font glyphs.
     pub max_glyph_outline_units: Option<usize>,
 
@@ -174,34 +167,8 @@ impl Default for ParseLimits {
     }
 }
 
-#[cfg(feature = "text")]
-impl<'a> Options<'a> {
-    /// Installs a missing-cluster selector and a default language for untagged text.
-    pub fn set_text_fallback(
-        &mut self,
-        language: Option<String>,
-        select: Option<crate::ClusterFallbackFn<'a>>,
-    ) {
-        self.text_fallback.language = language;
-        self.text_fallback.select = select;
-    }
-
-    /// Installs instance-aware primary and missing-cluster selectors.
-    ///
-    /// Each installed selector supersedes the legacy selector for that role.
-    /// The default language is still set by [`Self::set_text_fallback`].
-    pub fn set_font_instances(
-        &mut self,
-        select: Option<crate::FontInstanceSelectionFn<'a>>,
-        fallback: Option<crate::FontInstanceFallbackFn<'a>>,
-    ) {
-        self.text_fallback.select_instance = select;
-        self.text_fallback.fallback_instance = fallback;
-    }
-}
-
-impl Default for Options<'_> {
-    fn default() -> Options<'static> {
+impl Default for Options {
+    fn default() -> Options {
         Options {
             resources_dir: None,
             dpi: 96.0,
@@ -213,20 +180,13 @@ impl Default for Options<'_> {
             text_rendering: TextRendering::default(),
             image_rendering: ImageRendering::default(),
             default_size: Size::from_wh(100.0, 100.0).unwrap(),
-            image_href_resolver: ImageHrefResolver::default(),
-            #[cfg(feature = "text")]
-            font_resolver: FontResolver::default(),
-            #[cfg(feature = "text")]
-            text_fallback: crate::TextFallback::default(),
-            #[cfg(feature = "text")]
-            fontdb: Arc::new(fontdb::Database::new()),
             style_sheet: None,
             max_depth: DEFAULT_MAX_DEPTH,
         }
     }
 }
 
-impl Options<'_> {
+impl Options {
     /// Converts a relative path into absolute relative to the SVG file itself.
     ///
     /// If `Options::resources_dir` is not set, returns itself.
@@ -236,12 +196,29 @@ impl Options<'_> {
             None => rel_path.into(),
         }
     }
+}
 
-    /// Mutably acquires the database.
+/// Resolves the external resources a document refers to while it is parsed.
+#[derive(Debug)]
+pub struct Resolvers<'a> {
+    /// Specifies the way `xlink:href` in `<image>` elements should be handled.
     ///
-    /// This clones the database if it is currently shared.
+    /// Default: see type's documentation for details
+    pub image_href: ImageHrefResolver<'a>,
+
+    /// Selects and loads the fonts used by text.
+    ///
+    /// Default: a resolver without any fonts.
     #[cfg(feature = "text")]
-    pub fn fontdb_mut(&mut self) -> &mut fontdb::Database {
-        Arc::make_mut(&mut self.fontdb)
+    pub font: &'a dyn FontResolver,
+}
+
+impl Default for Resolvers<'_> {
+    fn default() -> Self {
+        Resolvers {
+            image_href: ImageHrefResolver::default(),
+            #[cfg(feature = "text")]
+            font: &NoFonts,
+        }
     }
 }

@@ -1,11 +1,17 @@
-# merman-usvg 0.50.4
+# merman-usvg 0.51.0
 
-The crates.io `usvg` 0.50.0 archive has SHA-256
-`bdb896f04730b97805bbc3191fc57e4bf03face0f14577dd42e783c4d8c98802` and was built from
-[resvg `5bdbae64eefadc4bf0caa56dcf91702037929086`](https://github.com/linebender/resvg/tree/5bdbae64eefadc4bf0caa56dcf91702037929086/crates/usvg).
-The library and both upstream license files come from the archive. The Cargo package uses
-Merman's name and keeps `usvg` as its Rust library name. It includes the Merman font instance
-regression tests and their generated fixture.
+Vendored from [resvg `d08bae066591076d8a77abf5b834ad19b91ea9c2`](https://github.com/linebender/resvg/tree/d08bae066591076d8a77abf5b834ad19b91ea9c2/crates/usvg)
+(`usvg` 0.51.0 plus post-0.51 fixes through `#1293`, intentionally excluding `#1294`
+`parley_engine`). The library and both upstream license files come from upstream `resvg`.
+The Cargo package uses Merman's name and keeps `usvg` as its Rust library name. It includes
+the Merman font instance regression tests and their generated fixture.
+
+Version `0.51.0` adopts upstream's lifetime-free `Options` + `Resolvers<'a>` split, the
+trait-based `FontResolver` + `FontKey` + `FontData` abstraction (with `fontdb` behind the
+optional `fontdb` feature), `filtra_types 0.1.0` filter graphs, `harfrust 0.16.2`,
+`skrifa 0.50.0`, `roxmltree 0.21.3`, CSS Fonts 4 fractional font weights, `font-feature-settings`,
+text decoration `paint-order`, gradient/mask `color-interpolation`, and SVG 2 marker vertex
+angles.
 
 The change in `src/text/layout.rs` shapes missing text in its original direction and
 surrounding context. Consecutive missing clusters with equivalent physical faces, effective
@@ -17,13 +23,14 @@ Decorations use the source ranges inside shared clusters so required ligatures r
 Shaping keeps the surrounding script context across span boundaries. Fallback uses each missing
 cluster's authored font request.
 `Font::selection_language` supplies the effective language to primary family matching.
-`Options::set_text_fallback` lets the font host consider the authored family stack,
-inherited `xml:lang`, and complete cluster text. `Options::set_font_instances` also
-carries native design coordinates and relative size in primary and fallback selections.
-The fallback callback receives the original selections in order, beginning with the primary
-instance. Layout deduplicates attempts by physical face, effective coordinates and size.
-Nested SVGs inherit the selectors and default language. The scalar and cluster selectors
-remain available for existing callers. Upstream
+Defaulted methods on `FontResolver` (`default_language`, `select_font_instance`,
+`select_cluster_fallback`, `uses_cluster_fallback`) let the font host consider the authored
+family stack, inherited `xml:lang`, complete cluster text, native design coordinates, and
+relative size in primary and fallback selections. The fallback callback receives the original
+selections in order, beginning with the primary instance. Layout deduplicates attempts by
+physical face, effective coordinates and size. Nested SVGs inherit the font resolver and
+default language. Existing `FontResolver` implementations without overrides continue to use
+the scalar fallback path. Upstream
 [resvg #1087](https://github.com/linebender/resvg/pull/1087) discusses cluster replacement.
 
 Effective coordinates are resolved against the physical face. Explicit variation settings
@@ -37,7 +44,7 @@ coordinates and size to PDF-facing spans, with default coordinates omitted. The 
 font cache stores shape plans and outlines per instance.
 
 `merman-export`, `merman-resvg` and `merman-krilla-svg` depend on this package. They share one
-SVG tree and font database across native measurement, raster, and vector PDF.
+SVG tree and used-font storage across native measurement, raster, and vector PDF.
 
 The native metric probe reuses a single text shape to obtain start- and end-anchor bounds.
 It retains the normal positioning and outline-conversion checks for both bounds.
@@ -48,7 +55,8 @@ at repeated curve endpoints.
 from the inside out. Resolved descendant ranges retain their rendered extents when the enclosing
 range reserves space for following text. Length calculations include CSS letter and word spacing.
 `spacingAndGlyphs` scales along the SVG inline axis, including for rotated characters.
-Text preserved by the writer carries variation settings and optical sizing as CSS declarations.
+Text preserved by the writer carries variation settings, optical sizing, and font features as
+CSS declarations.
 
 Text conversion records visible spans without a usable primary face and missing glyphs in
 text nodes that are dropped during conversion. The exporter combines these omissions with
@@ -76,9 +84,8 @@ for decode budgeting while preserving the strike metrics used to place them.
 `PaintScene` IR (sharing marker endpoint transform geometry with `parser::marker`), enabling
 direct PNG/JPEG/PDF/outlined-SVG export without intermediate SVG XML serialization or CSS parsing.
 
-Version `0.50.4` backports post-0.50 upstream `resvg` fixes (`#1226`, `#1249`, `#1269`, `#1275`,
-and `#1276`) and hardens CSS at-rule/comment parsing, `ParseLimits` propagation through
-`ImageHrefResolver::default_string_resolver`, filter/geometry finite math, linear-time iterative
-writer traversal on shared mask/clip DAGs, `<clipPath>` transform/text serialization, `textPath`
-arc-length bounds, single-paragraph bidi, vertical `dx`, color glyph visibility, OpenType `SVG `
-cache-hit byte budgeting, and COLR `ParseBudget` enforcement.
+Merman hardening retained on top of `0.51.0` includes CSS at-rule/comment parsing, `ParseLimits`
+propagation through `ImageHrefResolver::default_string_resolver`, filter/geometry finite math,
+linear-time iterative writer traversal on shared mask/clip DAGs, `<clipPath>` transform/text
+serialization, `textPath` arc-length bounds, single-paragraph bidi, vertical `dx`, color glyph
+visibility, OpenType `SVG ` cache-hit byte budgeting, and COLR `ParseBudget` enforcement.

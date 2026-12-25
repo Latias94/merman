@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
 use std::fmt::{Debug, Formatter};
 use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 use std::sync::Arc;
 
+#[cfg(feature = "raster-images")]
+use skrifa::bitmap::BitmapFormat;
 use skrifa::instance::{Location, LocationRef, Size};
 use skrifa::metrics::GlyphMetrics;
 use skrifa::raw::types::NameId;
@@ -11,10 +14,90 @@ use skrifa::{FontRef, MetadataProvider, OutlineGlyphCollection};
 use tiny_skia_path::FiniteF32;
 use yoke::{Yoke, Yokeable};
 
+use crate::color::rgb;
 use crate::geom::Rect;
+use crate::num::NormalizedF32;
 use crate::text::GlyphId;
 use crate::util::Prehashed;
 use crate::Data;
+
+/// One of the 14 standard type 1 fonts (PDF 1.0-1.7).
+#[derive(Copy, Clone, Debug, Hash, Eq, PartialEq)]
+pub enum StandardFont {
+    /// Courier.
+    Courier,
+    /// Courier-Bold.
+    CourierBold,
+    /// Courier-BoldOblique.
+    CourierBoldOblique,
+    /// Courier-Oblique.
+    CourierOblique,
+    /// Helvetica.
+    Helvetica,
+    /// Helvetica-Bold.
+    HelveticaBold,
+    /// Helvetica-BoldOblique.
+    HelveticaBoldOblique,
+    /// Helvetica-Oblique.
+    HelveticaOblique,
+    /// Symbol.
+    Symbol,
+    /// Times-Bold.
+    TimesBold,
+    /// Times-BoldItalic.
+    TimesBoldItalic,
+    /// Times-Italic.
+    TimesItalic,
+    /// Times-Roman.
+    TimesRoman,
+    /// ZapfDingbats.
+    ZapfDingbats,
+}
+
+impl StandardFont {
+    pub(crate) const ALL: [Self; 14] = [
+        Self::Courier,
+        Self::CourierBold,
+        Self::CourierBoldOblique,
+        Self::CourierOblique,
+        Self::Helvetica,
+        Self::HelveticaBold,
+        Self::HelveticaBoldOblique,
+        Self::HelveticaOblique,
+        Self::Symbol,
+        Self::TimesBold,
+        Self::TimesBoldItalic,
+        Self::TimesItalic,
+        Self::TimesRoman,
+        Self::ZapfDingbats,
+    ];
+
+    pub(crate) fn base_font(&self) -> &'static str {
+        match self {
+            Self::Courier => "Courier",
+            Self::CourierBold => "Courier-Bold",
+            Self::CourierBoldOblique => "Courier-BoldOblique",
+            Self::CourierOblique => "Courier-Oblique",
+            Self::Helvetica => "Helvetica",
+            Self::HelveticaBold => "Helvetica-Bold",
+            Self::HelveticaBoldOblique => "Helvetica-BoldOblique",
+            Self::HelveticaOblique => "Helvetica-Oblique",
+            Self::Symbol => "Symbol",
+            Self::TimesBold => "Times-Bold",
+            Self::TimesBoldItalic => "Times-BoldItalic",
+            Self::TimesItalic => "Times-Italic",
+            Self::TimesRoman => "Times-Roman",
+            Self::ZapfDingbats => "ZapfDingbats",
+        }
+    }
+
+    pub(crate) fn encoding(&self) -> Option<&'static str> {
+        match self {
+            StandardFont::Symbol | StandardFont::ZapfDingbats => None,
+            _ => Some("WinAnsiEncoding"),
+        }
+    }
+}
 
 /// An OpenType font. Can be a TrueType, OpenType font or a TrueType collection.
 /// It holds a reference to the underlying data as well as some basic information
@@ -32,7 +115,7 @@ impl Font {
     /// associated with this font for TrueType collections, otherwise this value should be
     /// set to 0.
     ///
-    /// Returns `None` if the index is invalid or the font couldn't be read.
+    /// Returns `None` if the index is invalid or the font couldn't be read or is invalid.
     pub fn new(data: Data, index: u32) -> Option<Self> {
         Self::new_variable(data, index, &[])
     }
@@ -40,12 +123,24 @@ impl Font {
     /// Like [`Font::new`], creates a new font from some data, but allows you to specify
     /// variation coordinates in case the font is variable.
     pub fn new_variable(data: Data, index: u32, variation_coords: &[(Tag, f32)]) -> Option<Self> {
-        let font_info = FontInfo::new(data.as_ref(), index, variation_coords)?;
+        let font_ref = FontRef::from_index(data.as_ref(), index).ok()?;
+        let font_info = FontInfo::new(&font_ref, variation_coords)?;
 
         Font::new_with_info(data.clone(), Arc::new(font_info))
     }
 
     pub(crate) fn new_with_info(data: Data, font_info: Arc<FontInfo>) -> Option<Self> {
+        #[cfg(feature = "simple-text")]
+        let shaping_font = harfrust::Font::new(data.0.clone(), font_info.index)?
+            .instance_builder()
+            .variations(
+                font_info
+                    .var_coords
+                    .iter()
+                    .map(|variation| (harfrust::Tag::new(variation.0.get()), variation.1.get())),
+            )
+            .build();
+
         let yoke_data = YokeData {
             data: data.0.clone(),
             location: font_info.location.clone(),
@@ -68,11 +163,18 @@ impl Font {
             font_data: data,
             font_ref_yoke,
             font_info,
+            #[cfg(feature = "simple-text")]
+            shaping_font,
         }))))
     }
 
     pub(crate) fn postscript_name(&self) -> Option<&str> {
         self.0.font_info.postscript_name.as_deref()
+    }
+
+    #[cfg(feature = "raster-images")]
+    pub(crate) fn is_apple_color_emoji(&self) -> bool {
+        self.0.font_info.is_apple_color_emoji
     }
 
     /// Return the index of the font.
@@ -137,6 +239,11 @@ impl Font {
         &self.0.font_ref_yoke.get().font_ref
     }
 
+    #[cfg(feature = "simple-text")]
+    pub(crate) fn shaping_font(&self) -> &harfrust::Font {
+        &self.0.shaping_font
+    }
+
     pub(crate) fn glyph_metrics(&self) -> &GlyphMetrics<'_> {
         &self.0.font_ref_yoke.get().glyph_metrics
     }
@@ -180,9 +287,78 @@ impl Tag {
     }
 }
 
+/// A font palette. For color glyph drawings.
+///
+/// Color glyphs from `COLR` table get colors from `CPAL` table palettes.
+/// By default, the first palette is used, and [`Surface::set_font_palette`] can
+/// be used to select different palette.
+///
+/// Cloning and hashing this type is cheap.
+///
+/// [`Surface::set_font_palette`]: crate::surface::Surface::set_font_palette
+#[derive(Debug, Clone, Hash, Eq, PartialEq)]
+pub struct Palette(Arc<Prehashed<PaletteRepr>>);
+
+#[derive(Debug, Hash)]
+struct PaletteRepr {
+    index: u16,
+    overrides: BTreeMap<u16, (rgb::Color, NormalizedF32)>,
+}
+
+impl Palette {
+    /// Create a palette with the given index.
+    pub fn new(index: u16) -> Self {
+        Self::new_with_overrides(index, &[])
+    }
+
+    /// Create a palette with the given index, and color overrides.
+    ///
+    /// Each override is the index of a palette color with its new color and
+    /// opacity. If there are duplicate color indices, the last wins. Out of
+    /// bounds color indices are ignored.
+    pub fn new_with_overrides(index: u16, overrides: &[(u16, rgb::Color, NormalizedF32)]) -> Self {
+        let mut repr = PaletteRepr {
+            index,
+            overrides: BTreeMap::new(),
+        };
+        for (color_index, color, opacity) in overrides {
+            repr.overrides.insert(*color_index, (*color, *opacity));
+        }
+
+        Self(Arc::new(Prehashed::new(repr)))
+    }
+
+    pub(crate) fn is_default(&self) -> bool {
+        self.0.index == 0 && self.0.overrides.is_empty()
+    }
+
+    /// Return the color at the given index.
+    pub(crate) fn color(
+        &self,
+        font: &Font,
+        color_index: u16,
+    ) -> Option<(rgb::Color, NormalizedF32)> {
+        let palettes = font.font_ref().color_palettes();
+        let palette = palettes.get(self.0.index).or_else(|| palettes.get(0))?;
+        let color = palette.colors().get(usize::from(color_index))?;
+
+        if let Some(color_override) = self.0.overrides.get(&color_index) {
+            return Some(*color_override);
+        }
+
+        Some((
+            rgb::Color::new(color.red, color.green, color.blue),
+            NormalizedF32::new(color.alpha as f32 / 255.0)?,
+        ))
+    }
+}
+
 impl Debug for Font {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Font {{..}}")
+        f.debug_struct("Font")
+            .field("postscript_name", &self.postscript_name())
+            .field("index", &self.index())
+            .finish_non_exhaustive()
     }
 }
 
@@ -220,6 +396,8 @@ pub(crate) struct FontInfo {
     global_bbox: Rect,
     num_glyphs: u32,
     postscript_name: Option<String>,
+    #[cfg(feature = "raster-images")]
+    is_apple_color_emoji: bool,
     ascent: FiniteF32,
     descent: FiniteF32,
     cap_height: Option<FiniteF32>,
@@ -236,6 +414,8 @@ struct Repr {
     font_info: Arc<FontInfo>,
     font_data: Data,
     font_ref_yoke: Yoke<FontRefYoke<'static>, Box<YokeData>>,
+    #[cfg(feature = "simple-text")]
+    shaping_font: harfrust::Font,
 }
 
 impl Hash for Repr {
@@ -250,14 +430,14 @@ impl Hash for Repr {
 }
 
 impl FontInfo {
-    pub(crate) fn new(data: &[u8], index: u32, var_coords: &[(Tag, f32)]) -> Option<Self> {
-        let font_ref = FontRef::from_index(data, index).ok()?;
+    pub(crate) fn new(font_ref: &FontRef<'_>, var_coords: &[(Tag, f32)]) -> Option<Self> {
+        let index = font_ref.ttc_index().unwrap_or_default();
         let location = font_ref.axes().location(
             var_coords
                 .iter()
                 .map(|i| (skrifa::Tag::new(i.0.get()), i.1)),
         );
-        let data_len = data.len();
+        let data_len = font_ref.data().len();
         let checksum = font_ref.head().ok()?.checksum_adjustment();
         let num_glyphs = font_ref.glyph_names().num_glyphs();
 
@@ -279,6 +459,10 @@ impl FontInfo {
         let weight = FiniteF32::new(font_ref.attributes().weight.value())?;
         let stretch = FiniteF32::new(font_ref.attributes().stretch.ratio())?;
         let units_per_em = metrics.units_per_em;
+
+        if units_per_em == 0 {
+            return None;
+        }
 
         let global_bbox = metrics
             .bounds
@@ -305,6 +489,11 @@ impl FontInfo {
                 None
             }
         };
+        #[cfg(feature = "raster-images")]
+        let is_apple_color_emoji = font_ref.bitmap_strikes().format() == Some(BitmapFormat::Sbix)
+            && font_ref
+                .localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
+                .any(|name| name.chars().eq("AppleColorEmoji".chars()));
 
         let has_glyf = font_ref.glyf().is_ok();
         let has_cff = font_ref.cff().is_ok();
@@ -322,6 +511,8 @@ impl FontInfo {
             num_glyphs,
             units_per_em,
             postscript_name,
+            #[cfg(feature = "raster-images")]
+            is_apple_color_emoji,
             ascent,
             cap_height,
             has_glyf,

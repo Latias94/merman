@@ -3,11 +3,10 @@
 
 use std::sync::Arc;
 
-use kurbo::{ParamCurve, ParamCurveArclen};
 use svgtypes::{FontFamily, Length, LengthUnit, parse_font_families};
 
 use super::svgtree::{AId, EId, FromValue, SvgNode};
-use super::{OptionLog, converter, style};
+use super::{OptionLog, converter, shapes, style};
 use crate::*;
 
 impl<'a, 'input: 'a> FromValue<'a, 'input> for TextAnchor {
@@ -133,7 +132,7 @@ pub(crate) fn convert(
 
     let dummy = Rect::from_xywh(0.0, 0.0, 0.0, 0.0).unwrap();
 
-    let mut text = Text {
+    let text = Text {
         id,
         rendering_mode,
         dx: pos_list.iter().map(|v| v.dx.unwrap_or(0.0)).collect(),
@@ -151,42 +150,50 @@ pub(crate) fn convert(
         stroke_bounding_box: dummy,
         abs_stroke_bounding_box: dummy,
         flattened: Box::new(Group::empty()),
+        #[cfg(feature = "text")]
         layouted: vec![],
     };
 
-    let report_anchor = cache
-        .text_anchor_probe
-        .as_ref()
-        .is_some_and(|probe| probe.id.as_ref() == text.id());
-    let probe_end_anchor = report_anchor && text::layout::can_probe_end_anchor(&text);
-    let Some(end_x) = text::convert(
-        &mut text,
-        cache.text_font_options.unwrap_or(state.opt),
-        state.opt,
-        &cache.budget,
-        &mut cache.limit_exceeded,
-        &mut cache.fonts,
-        probe_end_anchor,
-        &mut parent.text_font_omissions,
-    ) else {
-        // A missing glyph may have no outline. Retain the final visible layout evidence
-        // when the entire text node is dropped during conversion.
-        for span in text.layouted.iter().filter(|span| span.has_visible_paint()) {
-            for glyph in &span.positioned_glyphs {
-                if glyph.id.0 == 0 {
-                    parent.text_font_omissions.dropped_notdef = true;
-                    parent
-                        .text_font_omissions
-                        .samples_mut()
-                        .record_characters(&glyph.text);
+    #[cfg(feature = "text")]
+    let mut text = text;
+    #[cfg(feature = "text")]
+    {
+        let report_anchor = cache
+            .text_anchor_probe
+            .as_ref()
+            .is_some_and(|probe| probe.id.as_ref() == text.id());
+        let probe_end_anchor = report_anchor && text::layout::can_probe_end_anchor(&text);
+        let resolver = cache.text_font_resolver(state);
+        let Some(end_x) = text::convert(
+            &mut text,
+            resolver,
+            state.opt,
+            state.resolvers,
+            &cache.budget,
+            &mut cache.limit_exceeded,
+            &mut cache.fonts,
+            probe_end_anchor,
+            &mut parent.text_font_omissions,
+        ) else {
+            // A missing glyph may have no outline. Retain the final visible layout evidence
+            // when the entire text node is dropped during conversion.
+            for span in text.layouted.iter().filter(|span| span.has_visible_paint()) {
+                for glyph in &span.positioned_glyphs {
+                    if glyph.id.0 == 0 {
+                        parent.text_font_omissions.dropped_notdef = true;
+                        parent
+                            .text_font_omissions
+                            .samples_mut()
+                            .record_characters(&glyph.text);
+                    }
                 }
             }
+            return;
+        };
+        if let Some(probe) = cache.text_anchor_probe.as_mut().filter(|_| report_anchor) {
+            probe.supported = probe_end_anchor;
+            probe.end_x = end_x;
         }
-        return;
-    };
-    if let Some(probe) = cache.text_anchor_probe.as_mut().filter(|_| report_anchor) {
-        probe.supported = probe_end_anchor;
-        probe.end_x = end_x;
     }
 
     parent.children.push(Node::Text(Box::new(text)));
@@ -329,10 +336,18 @@ fn collect_text_chunks_impl(
             }
         };
 
+        #[cfg(feature = "text")]
         if !cache.ensure_text_fonts() {
             return;
         }
-        let font = convert_font(parent, cache.text_font_options.unwrap_or(state.opt));
+        #[cfg(feature = "text")]
+        let (font_options, default_language) = (
+            cache.text_font_options(state),
+            cache.text_font_resolver(state).default_language(),
+        );
+        #[cfg(not(feature = "text"))]
+        let (font_options, default_language): (&Options, Option<&str>) = (state.opt, None);
+        let font = convert_font(parent, font_options, default_language);
 
         let raw_paint_order: svgtypes::PaintOrder =
             parent.find_attribute(AId::PaintOrder).unwrap_or_default();
@@ -374,12 +389,14 @@ fn collect_text_chunks_impl(
             stroke: style::resolve_stroke(parent, true, state, cache, &mut paint_omissions),
             paint_order,
             font,
+            #[cfg(any(feature = "text", feature = "writer"))]
             language: parent
                 .find_attribute::<&str>(AId::XmlLang)
                 .map(str::to_owned),
             font_size,
             small_caps: parent.find_attribute::<&str>(AId::FontVariant) == Some("small-caps"),
             apply_kerning,
+            font_features: resolve_font_features(parent),
             font_optical_sizing,
             decoration: resolve_decoration(parent, state, cache, &mut paint_omissions),
             visible: visibility == Visibility::Visible,
@@ -424,6 +441,7 @@ fn collect_text_chunks_impl(
                     x: pos_list[iter_state.chars_count].x,
                     y: pos_list[iter_state.chars_count].y,
                     anchor,
+                    #[cfg(feature = "writer")]
                     right_to_left,
                     spans: vec![span2],
                     text_flow: iter_state.text_flow.clone(),
@@ -474,16 +492,24 @@ fn resolve_text_flow(
     state: &converter::State,
     cache: &mut converter::Cache,
 ) -> Option<TextFlow> {
-    let (id, path) = resolve_text_flow_path(node, state, cache)?;
+    let (id, path, author_length) = resolve_text_flow_path(node, state, cache)?;
 
     let start_offset: Length = node.attribute(AId::StartOffset).unwrap_or_default();
     let start_offset = if start_offset.unit == LengthUnit::Percent {
         // 'If a percentage is given, then the `startOffset` represents
         // a percentage distance along the entire path.'
-        let path_len = path_length(&path);
+        let path_len = shapes::path_length(&path);
         (path_len * (start_offset.number / 100.0)) as f32
     } else {
-        node.resolve_length(AId::StartOffset, state, 0.0)
+        let offset = node.resolve_length(AId::StartOffset, state, 0.0);
+        match author_length {
+            Some(author_length) if author_length > 0.0 => {
+                (f64::from(offset) * shapes::path_length(&path) / f64::from(author_length)) as f32
+            }
+            // A zero `pathLength` makes any non-zero offset infinite.
+            Some(_) if offset != 0.0 => f32::MAX.copysign(offset),
+            _ => offset,
+        }
     };
 
     Some(TextFlow::Path(Arc::new(TextPath {
@@ -497,14 +523,14 @@ fn resolve_text_flow_path(
     node: SvgNode,
     state: &converter::State,
     cache: &mut converter::Cache,
-) -> Option<(NonEmptyString, Arc<tiny_skia_path::Path>)> {
+) -> Option<(NonEmptyString, Arc<tiny_skia_path::Path>, Option<f32>)> {
     // `path` takes precedence over `href`, unless it yields no path data.
     if let Some(path_data) = node.attribute::<&str>(AId::Path) {
         if let Some(path) = super::shapes::convert_path_data(path_data) {
             // The writer references text paths by ID, so an inline path needs one too.
             let id = NonEmptyString::new(node.element_id().to_string())
                 .unwrap_or_else(|| cache.gen_text_path_id());
-            return Some((id, path));
+            return Some((id, path, None));
         }
     }
 
@@ -514,7 +540,7 @@ fn resolve_text_flow_path(
 fn resolve_text_flow_href(
     node: SvgNode,
     state: &converter::State,
-) -> Option<(NonEmptyString, Arc<tiny_skia_path::Path>)> {
+) -> Option<(NonEmptyString, Arc<tiny_skia_path::Path>, Option<f32>)> {
     let linked_node = node.attribute::<SvgNode>(AId::Href)?;
     let path = super::shapes::convert(linked_node, state)?;
 
@@ -529,10 +555,10 @@ fn resolve_text_flow_href(
     };
 
     let id = NonEmptyString::new(linked_node.element_id().to_string())?;
-    Some((id, path))
+    Some((id, path, shapes::author_path_length(linked_node)))
 }
 
-fn convert_font(node: SvgNode, options: &Options) -> Font {
+fn convert_font(node: SvgNode, options: &Options, default_language: Option<&str>) -> Font {
     let style: Option<FontStyle> = node.find_attribute(AId::FontStyle);
     let stretch = conv_font_stretch(node);
     let authored_weight = resolve_font_weight(node);
@@ -547,7 +573,7 @@ fn convert_font(node: SvgNode, options: &Options) -> Font {
             variations.push(FontVariation::new(tag, value));
         }
     };
-    add_axis(*b"wght", authored_weight.unwrap_or(400) as f32);
+    add_axis(*b"wght", authored_weight.unwrap_or(400.0));
 
     if let Some(stretch) = stretch {
         let wdth = match stretch {
@@ -597,19 +623,163 @@ fn convert_font(node: SvgNode, options: &Options) -> Font {
         families.push(FontFamily::Named(options.font_family.clone()));
     }
 
+    #[cfg(feature = "text")]
+    let language = node
+        .find_attribute::<&str>(AId::XmlLang)
+        .or(default_language)
+        .filter(|tag| crate::text::is_language_tag(tag))
+        .map(str::to_ascii_lowercase);
+    #[cfg(not(feature = "text"))]
+    let language = {
+        let _ = default_language;
+        node.find_attribute::<&str>(AId::XmlLang)
+            .map(str::to_ascii_lowercase)
+    };
+
     Font {
         families,
-        language: node
-            .find_attribute::<&str>(AId::XmlLang)
-            .or(options.text_fallback.language.as_deref())
-            .filter(|tag| crate::text::is_language_tag(tag))
-            .map(str::to_ascii_lowercase),
+        language,
         style,
         stretch,
-        weight: authored_weight,
+        weight: authored_weight.map(|w| w.round() as u16),
         variations,
         explicit_axis_count,
     }
+}
+
+fn parse_font_feature_settings(text: &str) -> Option<Vec<FontFeature>> {
+    if text.trim() == "normal" {
+        return Some(Vec::new());
+    }
+
+    let bytes = text.as_bytes();
+    let mut pos = 0;
+    let skip_spaces = |pos: &mut usize| {
+        while *pos < bytes.len() && bytes[*pos].is_ascii_whitespace() {
+            *pos += 1;
+        }
+    };
+
+    let mut features = Vec::new();
+    loop {
+        skip_spaces(&mut pos);
+        let quote = *bytes.get(pos)?;
+        if quote != b'\'' && quote != b'"' {
+            return None;
+        }
+        pos += 1;
+        let tag_start = pos;
+        let mut prev = quote;
+        while pos < bytes.len() {
+            let curr = bytes[pos];
+            if curr == quote && prev != b'\\' {
+                break;
+            }
+            prev = curr;
+            pos += 1;
+        }
+        if bytes.get(pos) != Some(&quote) {
+            return None;
+        }
+        let tag_bytes = &bytes[tag_start..pos];
+        pos += 1;
+        let tag: [u8; 4] = tag_bytes.try_into().ok()?;
+        if !tag.iter().all(|b| (0x20..=0x7E).contains(b)) {
+            return None;
+        }
+
+        skip_spaces(&mut pos);
+        let value = match bytes.get(pos) {
+            None | Some(b',') => 1,
+            Some(b'+' | b'0'..=b'9') => {
+                let num_start = pos;
+                while pos < bytes.len() && (bytes[pos] == b'+' || bytes[pos].is_ascii_digit()) {
+                    pos += 1;
+                }
+                std::str::from_utf8(&bytes[num_start..pos])
+                    .ok()?
+                    .parse::<u32>()
+                    .ok()?
+            }
+            _ => {
+                let ident_start = pos;
+                while pos < bytes.len()
+                    && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'-')
+                {
+                    pos += 1;
+                }
+                match std::str::from_utf8(&bytes[ident_start..pos]).ok()? {
+                    "on" => 1,
+                    "off" => 0,
+                    _ => return None,
+                }
+            }
+        };
+        features.push(FontFeature { tag, value });
+
+        skip_spaces(&mut pos);
+        if pos == bytes.len() {
+            return Some(features);
+        }
+        if bytes[pos] != b',' {
+            return None;
+        }
+        pos += 1;
+    }
+}
+
+fn parse_font_variant_numeric(text: &str) -> Option<Vec<FontFeature>> {
+    if text.trim() == "normal" {
+        return Some(Vec::new());
+    }
+
+    let mut groups = [None; 5];
+    for keyword in text.split_ascii_whitespace() {
+        let (group, tag) = match keyword {
+            "lining-nums" => (0, b"lnum"),
+            "oldstyle-nums" => (0, b"onum"),
+            "proportional-nums" => (1, b"pnum"),
+            "tabular-nums" => (1, b"tnum"),
+            "diagonal-fractions" => (2, b"frac"),
+            "stacked-fractions" => (2, b"afrc"),
+            "ordinal" => (3, b"ordn"),
+            "slashed-zero" => (4, b"zero"),
+            _ => return None,
+        };
+        if groups[group].replace(*tag).is_some() {
+            return None;
+        }
+    }
+
+    let features: Vec<_> = groups
+        .into_iter()
+        .flatten()
+        .map(|tag| FontFeature { tag, value: 1 })
+        .collect();
+    if features.is_empty() {
+        return None;
+    }
+    Some(features)
+}
+
+fn resolve_font_features(node: SvgNode) -> Vec<FontFeature> {
+    let numeric = node
+        .find_attribute(AId::FontVariantNumeric)
+        .and_then(parse_font_variant_numeric);
+    let settings = node
+        .find_attribute(AId::FontFeatureSettings)
+        .and_then(parse_font_feature_settings);
+
+    let features: std::collections::BTreeMap<_, _> = numeric
+        .into_iter()
+        .chain(settings)
+        .flatten()
+        .map(|f| (f.tag, f.value))
+        .collect();
+    features
+        .into_iter()
+        .map(|(tag, value)| FontFeature { tag, value })
+        .collect()
 }
 
 /// Parses the `font-variation-settings` CSS property.
@@ -707,37 +877,28 @@ fn conv_font_stretch(node: SvgNode) -> Option<FontStretch> {
     Some(stretch)
 }
 
-fn resolve_font_weight(node: SvgNode) -> Option<u16> {
+fn resolve_font_weight(node: SvgNode) -> Option<f32> {
     let nodes: Vec<_> = node.ancestors().collect();
-    let mut weight = 400u16;
+    let mut weight = 400.0f32;
     let mut authored = false;
     for n in nodes.iter().rev().skip(1) {
         // skip Root
         weight = match n.attribute(AId::FontWeight).unwrap_or("") {
-            "normal" => 400,
-            "bold" => 700,
-            "bolder" => {
-                // By the CSS2 spec the default value should be 400
-                // so `bolder` will result in 500.
-                // But Chrome and Inkscape will give us 700.
-                // Have no idea is it a bug or something, but
-                // we will follow such behavior for now.
-                let step = if weight == 400 { 300 } else { 100 };
-
-                (weight + step).clamp(100, 900)
-            }
-            "lighter" => {
-                // By the CSS2 spec the default value should be 400
-                // so `lighter` will result in 300.
-                // But Chrome and Inkscape will give us 200.
-                // Have no idea is it a bug or something, but
-                // we will follow such behavior for now.
-                let step = if weight == 400 { 200 } else { 100 };
-
-                weight.saturating_sub(step).clamp(100, 900)
-            }
-            value => match value.parse::<u16>() {
-                Ok(value) if (1..=1000).contains(&value) => value,
+            "normal" => 400.0,
+            "bold" => 700.0,
+            "bolder" => match weight {
+                w if w < 350.0 => 400.0,
+                w if w < 550.0 => 700.0,
+                w if w < 900.0 => 900.0,
+                w => w,
+            },
+            "lighter" => match weight {
+                w if w < 550.0 => w.min(100.0),
+                w if w < 750.0 => 400.0,
+                _ => 700.0,
+            },
+            value => match value.parse::<svgtypes::Number>() {
+                Ok(svgtypes::Number(number)) if (1.0..=1000.0).contains(&number) => number as f32,
                 _ => continue,
             },
         };
@@ -750,62 +911,6 @@ fn resolve_font_weight(node: SvgNode) -> Option<u16> {
 /// Resolves text's character positions.
 ///
 /// This includes: x, y, dx, dy.
-///
-/// # The character
-///
-/// The first problem with this task is that the *character* itself
-/// is basically undefined in the SVG spec. Sometimes it's an *XML character*,
-/// sometimes a *glyph*, and sometimes just a *character*.
-///
-/// There is an ongoing [discussion](https://github.com/w3c/svgwg/issues/537)
-/// on the SVG working group that addresses this by stating that a character
-/// is a Unicode code point. But it's not final.
-///
-/// Also, according to the SVG 2 spec, *character* is *a Unicode code point*.
-///
-/// Anyway, we treat a character as a Unicode code point.
-///
-/// # Algorithm
-///
-/// To resolve positions, we have to iterate over descendant nodes and
-/// if the current node is a `tspan` and has x/y/dx/dy attribute,
-/// than the positions from this attribute should be assigned to the characters
-/// of this `tspan` and it's descendants.
-///
-/// Positions list can have more values than characters in the `tspan`,
-/// so we have to clamp it, because values should not overlap, e.g.:
-///
-/// (we ignore whitespaces for example purposes,
-/// so the `text` content is `Text` and not `T ex t`)
-///
-/// ```text
-/// <text>
-///   a
-///   <tspan x="10 20 30">
-///     bc
-///   </tspan>
-///   d
-/// </text>
-/// ```
-///
-/// In this example, the `d` position should not be set to `30`.
-/// And the result should be: `[None, 10, 20, None]`
-///
-/// Another example:
-///
-/// ```text
-/// <text>
-///   <tspan x="100 110 120 130">
-///     a
-///     <tspan x="50">
-///       bc
-///     </tspan>
-///   </tspan>
-///   d
-/// </text>
-/// ```
-///
-/// The result should be: `[100, 50, 120, None]`
 fn resolve_positions_list(text_node: SvgNode, state: &converter::State) -> Vec<CharacterPosition> {
     // Allocate a list that has all characters positions set to `None`.
     let total_chars = count_chars(text_node);
@@ -855,13 +960,6 @@ fn resolve_positions_list(text_node: SvgNode, state: &converter::State) -> Vec<C
 }
 
 /// Resolves characters rotation.
-///
-/// The algorithm is well explained
-/// [in the SVG spec](https://www.w3.org/TR/SVG11/text.html#TSpanElement) (scroll down a bit).
-///
-/// ![](https://www.w3.org/TR/SVG11/images/text/tspan05-diagram.png)
-///
-/// Note: this algorithm differs from the position resolving one.
 fn resolve_rotate_list(text_node: SvgNode) -> Vec<f32> {
     // Allocate a list that has all characters angles set to `0.0`.
     let mut list = vec![0.0; count_chars(text_node)];
@@ -906,12 +1004,6 @@ fn resolve_decoration(
         }
     }
 
-    // The algorithm is as follows: First, we check whether the given text decoration appears in ANY
-    // ancestor, i.e. it can also appear in ancestors outside of the <text> element. If the text
-    // decoration is declared somewhere, it means that this tspan will have it. However, we still
-    // need to find the corresponding fill/stroke for it. To do this, we iterate through all
-    // ancestors (i.e. tspans) until we find the text decoration declared. If not, we will
-    // stop at latest at the text node, and use its fill/stroke.
     let mut gen_style = |text_decoration: &str| {
         if !tspan
             .ancestors()
@@ -920,22 +1012,16 @@ fn resolve_decoration(
             return None;
         }
 
-        let mut fill_node = None;
-        let mut stroke_node = None;
-
-        for node in tspan.ancestors() {
-            if find_decoration(node, text_decoration) || node.tag_name() == Some(EId::Text) {
-                fill_node = fill_node.map_or(Some(node), Some);
-                stroke_node = stroke_node.map_or(Some(node), Some);
-                break;
-            }
-        }
+        let node = tspan
+            .ancestors()
+            .find(|n| find_decoration(*n, text_decoration) || n.tag_name() == Some(EId::Text))?;
 
         Some(TextDecorationStyle {
-            fill: fill_node
-                .and_then(|node| style::resolve_fill(node, true, state, cache, omissions)),
-            stroke: stroke_node
-                .and_then(|node| style::resolve_stroke(node, true, state, cache, omissions)),
+            fill: style::resolve_fill(node, true, state, cache, omissions),
+            stroke: style::resolve_stroke(node, true, state, cache, omissions),
+            paint_order: super::converter::svg_paint_order_to_usvg(
+                node.find_attribute(AId::PaintOrder).unwrap_or_default(),
+            ),
         })
     };
 
@@ -1008,28 +1094,6 @@ fn text_direction(node: SvgNode) -> Option<bool> {
 }
 
 /// Converts the writing mode.
-///
-/// [SVG 2] references [CSS Writing Modes Level 3] for the definition of the
-/// 'writing-mode' property, there are only two writing modes:
-/// horizontal left-to-right and vertical right-to-left.
-///
-/// That specification introduces new values for the property. The SVG 1.1
-/// values are obsolete but must still be supported by converting the specified
-/// values to computed values as follows:
-///
-/// - `lr`, `lr-tb`, `rl`, `rl-tb` => `horizontal-tb`
-/// - `tb`, `tb-rl` => `vertical-rl`
-///
-/// The current `vertical-lr` behaves exactly the same as `vertical-rl`.
-///
-/// Also, looks like no one really supports the `rl` and `rl-tb`, except `Batik`.
-/// And I'm not sure if its behaviour is correct.
-///
-/// So we will ignore it as well, mainly because I have no idea how exactly
-/// it should affect the rendering.
-///
-/// [SVG 2]: https://www.w3.org/TR/SVG2/text.html#WritingModeProperty
-/// [CSS Writing Modes Level 3]: https://www.w3.org/TR/css-writing-modes-3/#svg-writing-mode-css
 fn convert_writing_mode(text_node: SvgNode) -> WritingMode {
     if let Some(n) = text_node
         .ancestors()
@@ -1042,65 +1106,4 @@ fn convert_writing_mode(text_node: SvgNode) -> WritingMode {
     } else {
         WritingMode::LeftToRight
     }
-}
-
-fn path_length(path: &tiny_skia_path::Path) -> f64 {
-    let mut prev_mx = path.points()[0].x;
-    let mut prev_my = path.points()[0].y;
-    let mut prev_x = prev_mx;
-    let mut prev_y = prev_my;
-
-    fn create_curve_from_line(px: f32, py: f32, x: f32, y: f32) -> kurbo::CubicBez {
-        let line = kurbo::Line::new(
-            kurbo::Point::new(px as f64, py as f64),
-            kurbo::Point::new(x as f64, y as f64),
-        );
-        let p1 = line.eval(0.33);
-        let p2 = line.eval(0.66);
-        kurbo::CubicBez::new(line.p0, p1, p2, line.p1)
-    }
-
-    let mut length = 0.0;
-    for seg in path.segments() {
-        let curve = match seg {
-            tiny_skia_path::PathSegment::MoveTo(p) => {
-                prev_mx = p.x;
-                prev_my = p.y;
-                prev_x = p.x;
-                prev_y = p.y;
-                continue;
-            }
-            tiny_skia_path::PathSegment::LineTo(p) => {
-                create_curve_from_line(prev_x, prev_y, p.x, p.y)
-            }
-            tiny_skia_path::PathSegment::QuadTo(p1, p) => kurbo::QuadBez::new(
-                kurbo::Point::new(prev_x as f64, prev_y as f64),
-                kurbo::Point::new(p1.x as f64, p1.y as f64),
-                kurbo::Point::new(p.x as f64, p.y as f64),
-            )
-            .raise(),
-            tiny_skia_path::PathSegment::CubicTo(p1, p2, p) => kurbo::CubicBez::new(
-                kurbo::Point::new(prev_x as f64, prev_y as f64),
-                kurbo::Point::new(p1.x as f64, p1.y as f64),
-                kurbo::Point::new(p2.x as f64, p2.y as f64),
-                kurbo::Point::new(p.x as f64, p.y as f64),
-            ),
-            tiny_skia_path::PathSegment::Close => {
-                create_curve_from_line(prev_x, prev_y, prev_mx, prev_my)
-            }
-        };
-
-        let poly_len =
-            curve.p0.distance(curve.p1) + curve.p1.distance(curve.p2) + curve.p2.distance(curve.p3);
-        if poly_len.is_finite() && poly_len > 0.0 {
-            let seg_len = curve.arclen(0.5_f64.max(poly_len * 1e-9));
-            if seg_len.is_finite() {
-                length += seg_len;
-            }
-        }
-        prev_x = curve.p3.x as f32;
-        prev_y = curve.p3.y as f32;
-    }
-
-    length
 }

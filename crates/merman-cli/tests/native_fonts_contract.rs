@@ -603,8 +603,12 @@ fn title_overflow(svg: &str, text: &str) -> f64 {
         .load(&merman::OperationControl::new())
         .unwrap();
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
-    let tree = usvg::Tree::from_str(svg, &options).unwrap();
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(svg, &options, &resolvers).unwrap();
     let text = title(tree.root(), text).expect("rendered title");
     let metric = text.bounding_box().transform(text.abs_transform()).unwrap();
     let ink = text
@@ -741,8 +745,12 @@ fn native_cli_sizes_node_text_without_a_title() {
         .load(&merman::OperationControl::new())
         .unwrap();
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
-    let tree = usvg::Tree::from_str(&native, &options).unwrap();
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(&native, &options, &resolvers).unwrap();
     let text = title(tree.root(), label).expect("rendered node text");
     assert!(node_width(&native) >= f64::from(text.bounding_box().width()));
 }

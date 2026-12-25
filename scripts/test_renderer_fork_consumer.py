@@ -15,10 +15,10 @@ from scripts import renderer_fork_consumer as consumer
 
 
 REGISTRY_VERSIONS = {
-    "merman-krilla": "0.8.2",
-    "merman-krilla-svg": "0.8.1",
-    "merman-resvg": "0.50.0",
-    "merman-usvg": "0.50.0",
+    "merman-krilla": "0.9.0",
+    "merman-krilla-svg": "0.9.0",
+    "merman-resvg": "0.51.0",
+    "merman-usvg": "0.51.0",
 }
 
 
@@ -38,7 +38,7 @@ class RendererForkConsumerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "stable"\n', encoding="utf-8")
-            candidate_versions = REGISTRY_VERSIONS | {"merman-usvg": "0.50.1"}
+            candidate_versions = REGISTRY_VERSIONS | {"merman-usvg": "0.51.1"}
             for candidate, version in candidate_versions.items():
                 with self.subTest(candidate=candidate):
                     archive = root / f"{candidate}-{version}.crate"
@@ -85,12 +85,12 @@ class RendererForkConsumerTests(unittest.TestCase):
 
     def test_resolution_rejects_duplicate_forks_and_wrong_sources(self) -> None:
         candidate, sibling = "merman-usvg", "merman-resvg"
-        spec = consumer.PackageSpec(candidate, "0.50.1")
+        spec = consumer.PackageSpec(candidate, "0.51.1")
         path = Path(__file__).resolve().parent
         for name, change in (
             (candidate, {"manifest_path": str(path / "elsewhere/Cargo.toml")}),
             (candidate, {"source": consumer.CRATES_IO_SOURCE}),
-            (candidate, {"version": "0.50.0"}),
+            (candidate, {"version": "0.51.0"}),
             (sibling, {"source": None}),
         ):
             with self.subTest(name=name, change=change):
@@ -102,23 +102,23 @@ class RendererForkConsumerTests(unittest.TestCase):
             with self.subTest(duplicate=name):
                 metadata = resolution(spec, path)
                 metadata["packages"].append({
-                    "id": "second", "name": name, "version": "0.50.2", "source": consumer.CRATES_IO_SOURCE
+                    "id": "second", "name": name, "version": "0.51.2", "source": consumer.CRATES_IO_SOURCE
                 })
                 metadata["resolve"]["nodes"].append({"id": "second"})
                 with self.assertRaisesRegex(consumer.RegistryDependentError, f"expected exactly one {name}"):
                     consumer._verify_resolution(metadata, spec, path)
 
     def test_published_candidate_is_exact_and_all_forks_are_registry_sourced(self) -> None:
-        spec = consumer.PackageSpec("merman-usvg", "0.50.1")
+        spec = consumer.PackageSpec("merman-usvg", "0.51.1")
         manifest = tomllib.loads(consumer._manifest(spec, None))
         self.assertNotIn("patch", manifest)
-        self.assertEqual(manifest["dependencies"]["usvg"]["version"], "=0.50.1")
+        self.assertEqual(manifest["dependencies"]["usvg"]["version"], "=0.51.1")
         metadata = resolution(spec, Path.cwd())
         selected = next(p for p in metadata["packages"] if p["name"] == spec.name)
         with self.assertRaisesRegex(consumer.RegistryDependentError, spec.name):
             consumer._verify_resolution(metadata, spec, None)
         selected["source"] = consumer.CRATES_IO_SOURCE
         self.assertEqual(consumer._verify_resolution(metadata, spec, None)[spec.name], spec.version)
-        selected["version"] = "0.50.0"
+        selected["version"] = "0.51.0"
         with self.assertRaisesRegex(consumer.RegistryDependentError, spec.name):
             consumer._verify_resolution(metadata, spec, None)

@@ -82,6 +82,7 @@ FAMILY_RENDER_PACKAGES = (
     "merman-render-sequence", "merman-render-structured",
 )
 UPSTREAM_RENDERER_PACKAGES = frozenset({"krilla", "krilla-svg", "resvg", "usvg"})
+UNIVERSALLY_FORBIDDEN_PACKAGES = frozenset({"ttf-parser"})
 SVG_FONT_BACKEND = "merman-usvg"
 RASTER_BACKEND_PACKAGES = frozenset({"merman-resvg", SVG_FONT_BACKEND})
 PDF_BACKEND_PACKAGES = RASTER_BACKEND_PACKAGES | {"merman-krilla", "merman-krilla-svg"}
@@ -1244,7 +1245,7 @@ def check_case(
         raise ClosureVerificationError("case has no normal/build claim")
     failures: list[str] = []
     required = set(claim.required_packages)
-    forbidden = set(claim.forbidden_packages)
+    forbidden = set(claim.forbidden_packages) | UNIVERSALLY_FORBIDDEN_PACKAGES
     recipe_features = set(case.recipe.features)
     renderer_packages = frozenset()
     if "pdf" in recipe_features:

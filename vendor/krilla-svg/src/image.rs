@@ -5,7 +5,7 @@ use krilla::surface::Surface;
 use usvg::ImageKind;
 
 use crate::util::RectExt;
-use crate::{render_tree, ProcessContext};
+use crate::ProcessContext;
 
 /// Render an image into a surface.
 ///
@@ -21,31 +21,22 @@ pub(crate) fn render(
 
     let size = Size::from_wh(image.size().width(), image.size().height()).unwrap();
 
-    match image.kind() {
-        ImageKind::JPEG(d) => {
-            let image = Image::from_jpeg(d.clone().into(), false).ok()?;
-            surface.draw_image(image, size);
-        }
-        ImageKind::PNG(d) => {
-            let image = Image::from_png(d.clone().into(), false).ok()?;
-            surface.draw_image(image, size);
-        }
-        ImageKind::GIF(d) => {
-            let image = Image::from_gif(d.clone().into(), false).ok()?;
-            surface.draw_image(image, size);
-        }
-        ImageKind::WEBP(d) => {
-            let image = Image::from_webp(d.clone().into(), false).ok()?;
-            surface.draw_image(image, size);
-        }
+    let image = match image.kind() {
+        ImageKind::JPEG(d) => Image::from_jpeg(d.clone().into(), false),
+        ImageKind::PNG(d) => Image::from_png(d.clone().into(), false),
+        ImageKind::GIF(d) => Image::from_gif(d.clone().into(), false),
+        ImageKind::WEBP(d) => Image::from_webp(d.clone().into(), false),
         ImageKind::SVG(t) => {
             let clip_path =
                 Rect::from_xywh(0.0, 0.0, t.size().width(), t.size().height())?.to_clip_path();
             surface.push_clip_path(&clip_path, &FillRule::NonZero);
-            render_tree(t, process_context.svg_settings, surface);
+            crate::render_tree(t, process_context.svg_settings, surface);
             surface.pop();
+            return Some(());
         }
-    }
+    };
+
+    surface.draw_image(image.ok()?, size);
 
     Some(())
 }

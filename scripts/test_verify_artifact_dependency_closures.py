@@ -527,7 +527,7 @@ class VerificationCaseTests(unittest.TestCase):
                     root_package=current.recipe.package,
                 )
                 self.assertEqual(check_case(current, closure)[0], [])
-                forbidden = []
+                forbidden = ["ttf-parser"]
                 if not profile_id.endswith("full"):
                     forbidden.extend(["merman-layout-elk", "merman-elk-layered"])
                 if profile_id.endswith("standard"):
