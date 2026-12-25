@@ -215,6 +215,7 @@ mod tests {
             "<p>legacy</:p>",
             "<p><![CDATA[]]></p>",
             "<p>A\r\nB\rC&#13;\nD\r&amp;\r</p>",
+            "<p>A\r&amp;\r\r<![CDATA[C\r\n<&\r]]>D&#x1F600;</p>",
             "<p>A\r&amp;\r\r<![CDATA[C\r\n<&\r]]>D&#x1F600;&#xD800;</p>",
             "<p>one<![CDATA[<&]]>two&#xD;three</p>",
             "<p>one<!-- gap -->two<?ordinary?x?>three</p>",
