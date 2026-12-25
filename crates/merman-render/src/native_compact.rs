@@ -953,3 +953,32 @@ pub fn render_lean_draw_list(
         },
     )
 }
+
+#[cfg(feature = "lean-draw-list")]
+#[doc(hidden)]
+pub fn render_lean_draw_list_binary(
+    parsed: &PresentationDiagram,
+    layout: &LayoutOptions,
+    options: &SceneOptions,
+    draw_list_options: &crate::draw_list::DrawListOptions,
+    session: RenderSession,
+) -> Result<Vec<u8>> {
+    let family = parsed
+        .family_id()
+        .ok_or_else(|| unsupported_compact("diagram-family"))?;
+    with_lean_family_scene(
+        parsed,
+        layout,
+        options,
+        session,
+        |scene, layers, _, session| {
+            crate::draw_list::encode_paint_scene_binary(
+                family.as_str(),
+                scene,
+                layers,
+                draw_list_options,
+                session.work_meter(),
+            )
+        },
+    )
+}

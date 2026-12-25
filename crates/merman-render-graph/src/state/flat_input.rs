@@ -46,7 +46,7 @@ pub(super) fn state_input<'a>(
     let mut slots = FxHashMap::default();
     slots
         .try_reserve(model.nodes.len())
-        .map_err(|_| allocation_error(backend))?;
+        .map_err(|_| Error::layout_allocation_failed(backend))?;
     let mut nodes = buffer(model.nodes.len(), backend)?;
     for (ordinal, node) in model.nodes.iter().enumerate() {
         work.charge(node.id.len().max(1))?;
@@ -58,7 +58,7 @@ pub(super) fn state_input<'a>(
         if let Some(alias) = _placement_id {
             aliases
                 .try_reserve(1)
-                .map_err(|_| allocation_error(backend))?;
+                .map_err(|_| Error::layout_allocation_failed(backend))?;
             aliases.insert(alias, model.nodes[canonical].id.as_str());
         }
         let node = &model.nodes[canonical];
@@ -121,7 +121,7 @@ pub(super) fn resolve_directions(
             }
             trail
                 .try_reserve(1)
-                .map_err(|_| allocation_error(backend))?;
+                .map_err(|_| Error::layout_allocation_failed(backend))?;
             trail.push(current);
             current = parent;
         };
@@ -185,10 +185,6 @@ pub(super) fn buffer<T>(capacity: usize, backend: &'static str) -> Result<Vec<T>
     let mut output = Vec::new();
     output
         .try_reserve_exact(capacity)
-        .map_err(|_| allocation_error(backend))?;
+        .map_err(|_| Error::layout_allocation_failed(backend))?;
     Ok(output)
-}
-
-fn allocation_error(backend: &'static str) -> Error {
-    Error::LayoutAllocationFailed { backend }
 }

@@ -991,7 +991,7 @@ fn admit(
     trusted_theme_css: bool,
 ) -> Result<()> {
     let work = context.work_meter;
-    crate::require_rough_svg(
+    merman_render_core::require_rough_svg(
         "c4",
         c4.look().is_hand_drawn()
             || artifact

@@ -8,10 +8,7 @@ use merman_render_core::{
     svg_edge_parity::{layered_route, line_hops::LineHopEdge},
 };
 
-use crate::state::{
-    flat_input::buffer,
-    layered::{StateLayeredRoutes, allocation_error, invalid_projection},
-};
+use crate::state::{flat_input::buffer, layered::StateLayeredRoutes};
 
 use super::*;
 
@@ -38,11 +35,14 @@ pub(super) fn prepare_edges<'a>(
     let work = ctx.work_meter;
     work.charge_emit_work(routes.edges.len())?;
     if layout.edges.len() != routes.edges.len() {
-        return Err(invalid_projection("route and paint slots differ"));
+        return Err(merman_render_core::Error::invalid_projection(
+            "State Layered",
+            "route and paint slots differ",
+        ));
     }
     painted
         .try_reserve(routes.edges.len())
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| merman_render_core::Error::layout_allocation_failed("layered"))?;
     let mut knots = Vec::new();
     for (edge, route) in layout.edges.iter().zip(&routes.edges) {
         work.charge_emit_work(edge.id.len().max(1))?;
@@ -50,15 +50,23 @@ pub(super) fn prepare_edges<'a>(
             .edges
             .get(route.source_slot)
             .filter(|owner| owner.id == edge.id)
-            .ok_or_else(|| invalid_projection("route lost its source transition"))?;
+            .ok_or_else(|| {
+                merman_render_core::Error::invalid_projection(
+                    "State Layered",
+                    "route lost its source transition",
+                )
+            })?;
         if route.axes.len() != edge.points.len() || edge.points.len() < 2 {
-            return Err(invalid_projection("route lost its axis points"));
+            return Err(merman_render_core::Error::invalid_projection(
+                "State Layered",
+                "route lost its axis points",
+            ));
         }
         work.charge_emit_work(edge.points.len())?;
         knots.clear();
         knots
             .try_reserve(edge.points.len())
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| merman_render_core::Error::layout_allocation_failed("layered"))?;
         knots.extend(
             edge.points
                 .iter()

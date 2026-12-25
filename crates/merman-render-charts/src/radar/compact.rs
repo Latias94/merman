@@ -47,7 +47,9 @@ pub fn with_radar_compact_scene<T>(
     let viewport = viewport(
         rect(0.0, 0.0, layout.svg_width, layout.svg_height)?,
         root_viewport,
-        canvas.map(checked_color).transpose()?,
+        canvas
+            .map(|color| checked_svg_color(color, "Radar color channels"))
+            .transpose()?,
     )
     .map_err(|_| unsupported("Radar viewport geometry"))?;
     if ![viewport.width, viewport.height]
@@ -151,10 +153,13 @@ pub fn with_radar_compact_scene<T>(
             family,
             size: font_size(theme.axis_label_font_size.css(), root_size)?,
             weight: label_weight,
-            fill: checked_color(ink(theme
-                .axis_label_color
-                .as_deref()
-                .unwrap_or(&theme.text_color))?)?,
+            fill: checked_svg_color(
+                ink(theme
+                    .axis_label_color
+                    .as_deref()
+                    .unwrap_or(&theme.text_color))?,
+                "Radar color channels",
+            )?,
         };
         for (index, axis) in layout.axes.iter().enumerate() {
             work_meter.charge_emit_work(1 + axis.label.len().div_ceil(32))?;
@@ -278,7 +283,7 @@ pub fn with_radar_compact_scene<T>(
             family,
             size: font_size(theme.legend_font_size.css(), root_size)?,
             weight: label_weight,
-            fill: checked_color(ink(&theme.text_color)?)?,
+            fill: checked_svg_color(ink(&theme.text_color)?, "Radar color channels")?,
         };
         for item in &layout.legend_items {
             let text = legend_label(model, item.class_index);
@@ -333,7 +338,7 @@ pub fn with_radar_compact_scene<T>(
             family: title_family,
             size: font_size(root_size_css, root_size)?,
             weight: title_weight,
-            fill: checked_color(ink(&theme.title_color)?)?,
+            fill: checked_svg_color(ink(&theme.title_color)?, "Radar color channels")?,
         };
         let [x, y] = checked_point([0.0, layout.title_y], center)?;
         ensure_point_in_viewport([x, y], center, 0.0, viewport.view_box)?;
@@ -403,17 +408,6 @@ fn ensure_point_in_viewport(
     )
 }
 
-fn checked_color(color: SceneColor) -> Result<SceneColor> {
-    if ![color.red, color.green, color.blue]
-        .into_iter()
-        .all(|value| (0.0..=255.0).contains(&value))
-        || !(0.0..=1.0).contains(&color.alpha)
-    {
-        return Err(unsupported("Radar color channels"));
-    }
-    Ok(color)
-}
-
 fn fill_opacity_paint(fill: &str, stroke: &str, width: f64, opacity: f64) -> Result<ScenePaint> {
     if !(0.0..=1.0).contains(&opacity) || !nonnegative_svg_number(width) {
         return Err(unsupported("Radar paint opacity or stroke width"));
@@ -421,10 +415,10 @@ fn fill_opacity_paint(fill: &str, stroke: &str, width: f64, opacity: f64) -> Res
     let mut paint = paint(fill, stroke, width)?;
     paint.fill = paint
         .fill
-        .map(|color| opacity_color(checked_color(color)?, opacity))
+        .map(|color| opacity_color(checked_svg_color(color, "Radar color channels")?, opacity))
         .transpose()?;
     if let Some(stroke) = paint.stroke {
-        checked_color(stroke.color)?;
+        checked_svg_color(stroke.color, "Radar color channels")?;
     }
     Ok(paint)
 }

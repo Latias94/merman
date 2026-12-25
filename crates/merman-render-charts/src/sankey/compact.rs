@@ -83,7 +83,10 @@ pub fn with_sankey_compact_scene<T>(
         label_font_size > 0.0 && label_texts.iter().any(|item| !item.text().is_empty());
     let text_fill = if has_visible_labels {
         validate_font_stack(font_family, work_meter)?;
-        Some(checked_color(ink(style.common_css.text_color())?)?)
+        Some(checked_svg_color(
+            ink(style.common_css.text_color())?,
+            "sankey color channels",
+        )?)
     } else {
         None
     };
@@ -194,7 +197,9 @@ pub fn with_sankey_compact_scene<T>(
         view_box: scene_box(view),
         width: view_box.width,
         height: view_box.height,
-        canvas: canvas.map(checked_color).transpose()?,
+        canvas: canvas
+            .map(|color| checked_svg_color(color, "sankey color channels"))
+            .transpose()?,
     };
 
     let mut groups = Vec::with_capacity(
@@ -268,7 +273,10 @@ fn push_links(
         };
         // PaintScene has no CSS `mix-blend-mode` primitive; solid default-theme links
         // approximate Parity SVG's `mix-blend-mode: multiply` using `source-over` alpha.
-        let color = opacity_color(checked_color(base_color)?, link_opacity)?;
+        let color = opacity_color(
+            checked_svg_color(base_color, "sankey color channels")?,
+            link_opacity,
+        )?;
         let sx = source.x1;
         let tx = target.x0;
         let mx = (sx + tx) / 2.0;
@@ -319,7 +327,7 @@ fn push_nodes(
         let Some(fill_color) = fill(fill_css)? else {
             continue;
         };
-        let fill_color = checked_color(fill_color)?;
+        let fill_color = checked_svg_color(fill_color, "sankey color channels")?;
         let mut group = PositionedGroup::new(format!("node-{node_index}"), SceneRole::Node);
         group.push(SceneItem::Rect(SceneRect {
             bounds,
@@ -410,8 +418,4 @@ fn validate_font_stack(family: &str, work_meter: &OperationWorkMeter) -> Result<
         return Err(unsupported("sankey font stack"));
     }
     Ok(())
-}
-
-fn checked_color(color: SceneColor) -> Result<SceneColor> {
-    checked_svg_color(color, "sankey color channels")
 }

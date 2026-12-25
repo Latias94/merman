@@ -221,6 +221,18 @@ impl From<OperationWorkError> for Error {
 }
 
 impl Error {
+    #[doc(hidden)]
+    pub const fn layout_allocation_failed(backend: &'static str) -> Self {
+        Self::LayoutAllocationFailed { backend }
+    }
+
+    #[doc(hidden)]
+    pub fn invalid_projection(context: &str, detail: impl std::fmt::Display) -> Self {
+        Self::InvalidModel {
+            message: format!("Invalid {context} projection: {detail}"),
+        }
+    }
+
     pub fn svg_postprocess(pass: impl Into<String>, message: impl Into<String>) -> Self {
         Self::SvgPostprocess {
             pass: pass.into(),

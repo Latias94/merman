@@ -110,7 +110,7 @@ pub fn with_native_compact_scene<T>(
 ) -> Result<T> {
     let meter = context.work_meter;
     meter.checkpoint(OperationPhase::Emit)?;
-    crate::require_rough_svg(
+    merman_render_core::require_rough_svg(
         "mindmap",
         merman_render_core::config::config_diagram_look(config).is_hand_drawn(),
     )?;

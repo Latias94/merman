@@ -184,10 +184,7 @@ pub(crate) fn binding_diagnostic_details(
     }
 }
 
-#[cfg_attr(
-    not(any(feature = "svg-slim", feature = "compat-json")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(feature = "compat-json"), allow(dead_code))]
 pub(crate) fn input_resource_limit_error(
     error: merman::model::resources::InputResourceLimitExceeded,
 ) -> BindingError {
@@ -202,10 +199,7 @@ pub(crate) fn input_resource_limit_error(
     )
 }
 
-#[cfg_attr(
-    not(any(feature = "svg-slim", feature = "compat-json")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(feature = "compat-json"), allow(dead_code))]
 pub(crate) fn core_error(
     error: merman::Error,
     profile: merman::model::resources::ResourceProfile,

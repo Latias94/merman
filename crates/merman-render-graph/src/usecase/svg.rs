@@ -67,7 +67,7 @@ mod layered;
 mod paint;
 mod shapes;
 #[cfg(feature = "native-compact")]
-pub use compact::with_native_compact_scene;
+pub use compact::{UsecaseCompactRequest, with_native_compact_scene};
 #[cfg(feature = "rough-svg")]
 use merman_render_core::rough_svg::constrained_rough_edge_path;
 #[cfg(feature = "rough-svg")]
@@ -819,7 +819,7 @@ pub fn render_usecase_diagram_svg_model(
     let diagram_id = options.diagram_id;
     let cfg = config;
     let css_binding = &prepared.measured.css;
-    crate::require_rough_svg(
+    merman_render_core::require_rough_svg(
         "usecase",
         css_binding.look == "handDrawn"
             || css_binding.edge_look == "handDrawn"

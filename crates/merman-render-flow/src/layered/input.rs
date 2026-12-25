@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::{
     FlowLayeredError, FlowLayeredRouting, FlowchartMeasurement, FlowchartRenderModelRef,
-    OperationWorkMeter, PresentationConfig, allocation_error, owned, reserve,
+    OperationWorkMeter, PresentationConfig, owned, reserve,
 };
 use crate::layout_config::{finite_title_margins, scale_density_dimension};
 use crate::measured::MeasuredLabel;
@@ -85,11 +85,11 @@ impl<'a> Visible<'a> {
         work.charge(capacity)?;
         endpoints
             .try_reserve(if dense { 0 } else { capacity })
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("layered"))?;
         work.charge(capacity)?;
         parents
             .try_reserve(capacity)
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("layered"))?;
 
         // FlowDB inserts subgraphs in reverse close order, then visits its vertex map.
         for (index, group) in view.semantic.subgraphs.iter().enumerate().rev() {
@@ -424,7 +424,7 @@ fn check_edge_ids(
     let mut ids = HashSet::new();
     work.charge(edges.len())?;
     ids.try_reserve(edges.len())
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     for edge in edges {
         let id = edge.edge.semantic.id.as_str();
         work.charge(id.len().max(1))?;

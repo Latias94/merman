@@ -133,7 +133,7 @@ fn prepare_measured(
     .map_err(|error| match error {
         LayeredError::Work(error) => error.into(),
         LayeredError::ArithmeticOverflow => work.arithmetic_overflow().into(),
-        LayeredError::AllocationFailed => allocation_error().into(),
+        LayeredError::AllocationFailed => Error::layout_allocation_failed("layered").into(),
         error => UsecaseLayeredError::Provider(error),
     })?
     .graph;
@@ -141,7 +141,11 @@ fn prepare_measured(
         || solved.groups.len() != graph.groups.len()
         || solved.edges.len() != measured.edges.len()
     {
-        return Err(invalid_projection("solver slots differ from measured slots").into());
+        return Err(Error::invalid_projection(
+            "Usecase Layered",
+            "solver slots differ from measured slots",
+        )
+        .into());
     }
 
     work.charge(measured.nodes.len())?;
@@ -155,7 +159,7 @@ fn prepare_measured(
         } else {
             leaf_slots.next()
         }
-        .ok_or_else(|| invalid_projection("no box for measured node"))?;
+        .ok_or_else(|| Error::invalid_projection("Usecase Layered", "no box for measured node"))?;
         let center = rect.center();
         nodes.push(layout::node(
             plan,
@@ -182,7 +186,11 @@ fn prepare_measured(
             }),
             (_, None) => None,
             (None, Some(_)) => {
-                return Err(invalid_projection("unmeasured relationship label").into());
+                return Err(Error::invalid_projection(
+                    "Usecase Layered",
+                    "unmeasured relationship label",
+                )
+                .into());
             }
         };
         edges.push(layout::edge(plan, points, label));
@@ -253,7 +261,7 @@ fn measured_graph(
     let mut endpoints = HashMap::new();
     endpoints
         .try_reserve(measured.nodes.len())
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     let (mut node_count, mut group_count) = (0, 0);
     for plan in &measured.nodes {
         work.charge(plan.id.len().max(1))?;
@@ -338,21 +346,21 @@ fn measured_graph(
     let mut edge_ids = HashSet::new();
     edge_ids
         .try_reserve(measured.edges.len())
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     for plan in &measured.edges {
         work.charge(plan.id.len().max(1))?;
         work.charge(plan.source.len())?;
         work.charge(plan.target.len())?;
-        let source = *endpoints
-            .get(plan.source.as_str())
-            .ok_or_else(|| invalid_projection("missing relationship source"))?;
-        let target = *endpoints
-            .get(plan.target.as_str())
-            .ok_or_else(|| invalid_projection("missing relationship target"))?;
+        let source = *endpoints.get(plan.source.as_str()).ok_or_else(|| {
+            Error::invalid_projection("Usecase Layered", "missing relationship source")
+        })?;
+        let target = *endpoints.get(plan.target.as_str()).ok_or_else(|| {
+            Error::invalid_projection("Usecase Layered", "missing relationship target")
+        })?;
         if !edge_ids.insert(plan.id.as_str()) {
             let mut id = String::new();
             id.try_reserve_exact(plan.id.len())
-                .map_err(|_| allocation_error())?;
+                .map_err(|_| Error::layout_allocation_failed("layered"))?;
             id.push_str(&plan.id);
             return Err(UsecaseLayeredError::DuplicateEdgeId(id));
         }
@@ -416,18 +424,8 @@ pub(super) fn buffer<T>(len: usize) -> Result<Vec<T>> {
     let mut items = Vec::new();
     items
         .try_reserve_exact(len)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     Ok(items)
-}
-
-pub(super) fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "layered" }
-}
-
-pub(super) fn invalid_projection(detail: &str) -> Error {
-    Error::InvalidModel {
-        message: format!("Invalid Usecase Layered projection: {detail}"),
-    }
 }
 
 #[cfg(test)]

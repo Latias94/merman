@@ -217,15 +217,17 @@ pub(crate) fn with_native_compact_scene<T>(
         context
     };
     graph::with_native_compact_scene(
-        &prepared.prepared,
-        model,
-        paint_theme,
-        config,
-        metadata.title.as_deref(),
+        graph::RequirementCompactRequest {
+            prepared: &prepared.prepared,
+            model,
+            paint_theme,
+            config,
+            diagram_title: metadata.title.as_deref(),
+            canvas,
+            trusted_theme_css: session.allows_trusted_theme_css(),
+        },
         options.text_measurer(),
         &context,
-        canvas,
-        session.allows_trusted_theme_css(),
         visit,
     )
 }

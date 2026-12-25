@@ -30,7 +30,7 @@ use merman_render_core::number_format::canonical_number as fmt_display;
 mod compact;
 mod composite_paint;
 #[cfg(feature = "native-compact")]
-pub use compact::with_native_compact_scene;
+pub use compact::{StateCompactRequest, with_native_compact_scene};
 mod context;
 mod edge;
 mod effect;

@@ -6,8 +6,7 @@ use super::{
 };
 use super::{
     C4BoundaryLayout, C4DiagramLayout, C4ImageLayout, C4RelLayout, C4ShapeLayout,
-    C4TextBlockLayout,
-    boundary_tree::{allocation_error, try_vec_with_capacity},
+    C4TextBlockLayout, boundary_tree::try_vec_with_capacity,
 };
 use euclid::{
     default::{Point2D, Size2D},
@@ -1019,7 +1018,9 @@ fn layout_inside_boundary(
             work.charge(1)?;
             frame.pending = Some((idx, pending));
             let child_parent_bounds = frame.current_bounds.clone();
-            stack.try_reserve(1).map_err(allocation_error)?;
+            stack
+                .try_reserve(1)
+                .map_err(|_| Error::layout_allocation_failed("c4"))?;
             stack.push(C4BoundaryFrame::new(
                 next_boundaries,
                 child_parent_bounds,
@@ -1235,7 +1236,7 @@ fn layout_c4_relations(
     let mut endpoint_rects: HashMap<&str, (Rect, Option<C4NodeShape>)> = HashMap::new();
     endpoint_rects
         .try_reserve(shapes.len().saturating_add(boundaries.len()))
-        .map_err(allocation_error)?;
+        .map_err(|_| Error::layout_allocation_failed("c4"))?;
     for (shape, placed) in model.shapes.iter().zip(shapes) {
         work.charge(
             shape

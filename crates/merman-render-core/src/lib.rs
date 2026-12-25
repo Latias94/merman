@@ -162,3 +162,12 @@ pub fn missing_rough_svg_capability(diagram_type: &str) -> Error {
         diagram_type: diagram_type.to_owned(),
     }
 }
+
+#[cfg(feature = "resources")]
+#[doc(hidden)]
+pub fn require_rough_svg(diagram_type: &str, requested: bool) -> Result<()> {
+    if requested && !rough_svg_available() {
+        return Err(missing_rough_svg_capability(diagram_type));
+    }
+    Ok(())
+}

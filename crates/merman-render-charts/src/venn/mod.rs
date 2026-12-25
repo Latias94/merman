@@ -36,11 +36,6 @@ pub use solver::{
 pub use svg::{VennSvgContext, render_venn_svg};
 pub use theme::VennStyle;
 
-#[cfg(not(feature = "rough-svg"))]
-fn missing_rough_svg() -> merman_render_core::Error {
-    merman_render_core::missing_rough_svg_capability("venn")
-}
-
 /// Prepares Venn geometry and presentation using the same operation work meter.
 pub fn prepare_venn_diagram(
     model: &VennDiagramModel,

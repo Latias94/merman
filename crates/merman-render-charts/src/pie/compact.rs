@@ -93,7 +93,9 @@ pub fn with_pie_compact_scene_with_native_context<T>(
     {
         return Err(unsupported("Pie viewport geometry"));
     }
-    let canvas = canvas.map(checked_color).transpose()?;
+    let canvas = canvas
+        .map(|color| checked_svg_color(color, "Pie color channels"))
+        .transpose()?;
     let viewport = SceneViewport {
         view_box: SceneBox {
             x: view_box.min_x,
@@ -441,17 +443,6 @@ fn pie_opacity(value: &str) -> Result<Option<f64>> {
     Ok((opacity != 1.0).then_some(opacity))
 }
 
-fn checked_color(color: SceneColor) -> Result<SceneColor> {
-    if ![color.red, color.green, color.blue]
-        .into_iter()
-        .all(|value| (0.0..=255.0).contains(&value))
-        || !(0.0..=1.0).contains(&color.alpha)
-    {
-        return Err(unsupported("Pie color channels"));
-    }
-    Ok(color)
-}
-
 fn rgba(color: Color) -> SceneColor {
     let [red, green, blue, alpha] = color.channels().map(f64::from);
     SceneColor {
@@ -463,7 +454,9 @@ fn rgba(color: Color) -> SceneColor {
 }
 
 fn solid_fill(value: &str) -> Result<Option<SceneColor>> {
-    fill(value)?.map(checked_color).transpose()
+    fill(value)?
+        .map(|color| checked_svg_color(color, "Pie color channels"))
+        .transpose()
 }
 
 fn pie_stroke(color: &str, width: &str) -> Result<Option<SceneStroke>> {
@@ -488,7 +481,7 @@ fn classic_label_style(plan: &PieThemePlan, role: PieTextRole) -> Result<LabelSt
             .compact_text_size(role)
             .ok_or_else(|| unsupported("Pie font size"))?,
         weight: None,
-        fill: checked_color(ink(css.text_fill(role))?)?,
+        fill: checked_svg_color(ink(css.text_fill(role))?, "Pie color channels")?,
     })
 }
 

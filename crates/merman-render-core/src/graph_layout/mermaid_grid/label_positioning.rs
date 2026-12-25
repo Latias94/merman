@@ -3,7 +3,7 @@
 use super::forest::GridItemKind;
 use super::geometry::reserve;
 use super::prepared::{GridEdgeLabel, GridRoutedEdge, PreparedGrid};
-use super::route_plan::{allocation_error, code_units};
+use super::route_plan::code_units;
 use super::routing::GridSegment;
 use super::routing::labels::detour::ShortDetour;
 use super::routing::labels::foreign::{ProtectedGeometry, crosses_label, reroute_around_label};
@@ -108,7 +108,9 @@ impl PreparedGrid<'_> {
                     work,
                 )?;
             } else {
-                pending.try_reserve(1).map_err(|_| allocation_error())?;
+                pending
+                    .try_reserve(1)
+                    .map_err(|_| Error::layout_allocation_failed("grid"))?;
                 pending.push(PendingLabel { slot, label });
             }
         }
@@ -130,7 +132,9 @@ impl PreparedGrid<'_> {
                 };
                 for (bounds, obstacles) in [(solid, &mut solids), (border, &mut group_borders)] {
                     if let Some(bounds) = bounds {
-                        obstacles.try_reserve(1).map_err(|_| allocation_error())?;
+                        obstacles
+                            .try_reserve(1)
+                            .map_err(|_| Error::layout_allocation_failed("grid"))?;
                         obstacles.push(Rect::new(
                             bounds.x,
                             bounds.y,
@@ -256,7 +260,9 @@ impl LabelPass<'_, '_> {
         let Some((center, route)) = detour.propose(owner.markers(), obstacles, work)? else {
             return Ok(LabelPassOutcome::ExistingSegmentsExhausted);
         };
-        self.edits.try_reserve(1).map_err(|_| allocation_error())?;
+        self.edits
+            .try_reserve(1)
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         self.edits.insert(owner.slot, route);
         slots[owner.slot].center = Some(center);
         Ok(LabelPassOutcome::OwnerDetour)
@@ -328,7 +334,7 @@ impl LabelPass<'_, '_> {
                     work.charge(segments.len())?;
                     foreign
                         .try_reserve(segments.len())
-                        .map_err(|_| allocation_error())?;
+                        .map_err(|_| Error::layout_allocation_failed("grid"))?;
                     foreign.extend_from_slice(segments);
                 }
             }
@@ -374,7 +380,7 @@ impl LabelPass<'_, '_> {
         )?;
         self.edits
             .try_reserve(accepted.len())
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         self.edits.extend(accepted);
         Ok(anchor)
     }
@@ -391,7 +397,9 @@ impl LabelPass<'_, '_> {
         for (slot, geometry) in slots.iter().enumerate() {
             work.charge(1)?;
             if slot != owner && crosses_label(self.segments(slot, geometry), rect, work)? {
-                blockers.try_reserve(1).map_err(|_| allocation_error())?;
+                blockers
+                    .try_reserve(1)
+                    .map_err(|_| Error::layout_allocation_failed("grid"))?;
                 let id = self.grid.edges[slot].id;
                 max_id_bytes = max_id_bytes.max(id.len());
                 blockers.push((slot, id));
@@ -425,7 +433,9 @@ impl LabelPass<'_, '_> {
             else {
                 return Ok(None);
             };
-            proposals.try_reserve(1).map_err(|_| allocation_error())?;
+            proposals
+                .try_reserve(1)
+                .map_err(|_| Error::layout_allocation_failed("grid"))?;
             proposals.push((slot, edit));
         }
         Ok(Some(proposals))
@@ -441,7 +451,7 @@ fn append_segments(
     work.charge(route_segments.len())?;
     segments
         .try_reserve(route_segments.len())
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     let start = segments.len();
     segments.extend(route_segments);
     Ok(start..segments.len())
@@ -454,7 +464,9 @@ fn reserve_label(solids: &mut Vec<Rect>, label: GridEdgeLabel, anchor: Point) ->
             message: "Grid label reservation exceeds the finite coordinate range".to_owned(),
         });
     }
-    solids.try_reserve(1).map_err(|_| allocation_error())?;
+    solids
+        .try_reserve(1)
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     let index = solids.len();
     solids.push(rect);
     Ok(index)

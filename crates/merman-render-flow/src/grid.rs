@@ -77,10 +77,6 @@ pub fn layout(
     input.project_layout(view, &prepared, routes, &measurement.settings, work)
 }
 
-fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "grid" }
-}
-
 struct VisibleFlow<'a> {
     parents: HashMap<&'a str, &'a str>,
     groups: HashMap<&'a str, usize>,
@@ -96,7 +92,7 @@ impl<'a> VisibleFlow<'a> {
         work.charge(subgraphs.len())?;
         groups
             .try_reserve(subgraphs.len())
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         for (slot, group) in subgraphs.iter().enumerate() {
             work.charge(group.id.len().max(1))?;
             if view.collapsed_replacement(&group.id).is_none() {
@@ -105,13 +101,15 @@ impl<'a> VisibleFlow<'a> {
         }
         for (id, parent) in view.visible_memberships() {
             work.charge(id.len().max(1))?;
-            parents.try_reserve(1).map_err(|_| allocation_error())?;
+            parents
+                .try_reserve(1)
+                .map_err(|_| Error::layout_allocation_failed("grid"))?;
             parents.insert(id, parent);
         }
         let entries = view.render_context.grid_placements().entries();
         placements
             .try_reserve(entries.len())
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         for entry in entries {
             work.charge(1)?;
             placements.insert(entry.owner, entry.placement);
@@ -185,19 +183,19 @@ impl<'a> FlowGridInput<'a> {
         work.charge(view.edges.len())?;
         items
             .try_reserve_exact(item_count)
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         item_paint
             .try_reserve_exact(item_count)
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         edges
             .try_reserve_exact(view.edges.len())
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         edge_keys
             .try_reserve_exact(view.edges.len())
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         slots
             .try_reserve(item_count)
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
 
         let source = view.semantic;
         let root_direction = source.direction.as_deref().unwrap_or("TB");

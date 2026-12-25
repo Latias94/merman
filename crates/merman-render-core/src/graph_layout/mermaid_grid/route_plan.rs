@@ -125,10 +125,6 @@ pub(super) fn parent(forest: &GridForest<'_>, slot: usize) -> Option<usize> {
     forest.parents.get(slot).copied().flatten()
 }
 
-pub(super) fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "grid" }
-}
-
 fn container_error() -> Error {
     Error::InvalidModel {
         message: "GRID_INVALID_CONTAINMENT: A Grid endpoint has no measured parent group"
@@ -167,7 +163,7 @@ fn common_container(
         }
         target_chain
             .try_reserve(1)
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         target_chain.insert(current);
         cursor = parent(forest, current);
     }
@@ -232,7 +228,9 @@ fn endpoint(
         } else {
             vertical
         };
-        chain.try_reserve(1).map_err(|_| allocation_error())?;
+        chain
+            .try_reserve(1)
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         chain.push(GridEndpoint {
             owner: current,
             side,
@@ -334,7 +332,9 @@ pub(super) fn plan_grid_edges<'a>(
             (index, true, format!("{directed}|{}|target", edge.id)),
         ]);
         let entries = pairs.entry(pair).or_default();
-        entries.try_reserve(1).map_err(|_| allocation_error())?;
+        entries
+            .try_reserve(1)
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         entries.push((index, directed));
         let container = common_container(forest, edge, work)?;
         plans.push(GridRoutePlan {

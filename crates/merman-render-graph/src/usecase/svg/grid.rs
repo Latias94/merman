@@ -2,7 +2,7 @@
 
 use super::super::{
     UsecaseEdgePlan, UsecasePrepared,
-    grid::{UsecaseGridPaint, allocation_error, buffer, invalid_projection},
+    grid::{UsecaseGridPaint, buffer},
 };
 use super::*;
 use kurbo::Point;
@@ -51,7 +51,7 @@ pub(super) fn paint_edges(
         original.clear();
         original
             .try_reserve(edge.points.len())
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| merman_render_core::Error::layout_allocation_failed("grid"))?;
         original.extend(edge.points.iter().map(|point| Point::new(point.x, point.y)));
         let source = nodes[edge.from.as_str()];
         let target = nodes[edge.to.as_str()];
@@ -246,7 +246,8 @@ pub(super) fn write_labels(
         .ok_or_else(|| work.arithmetic_overflow())?;
     work.charge_emit_work(count)?;
     let mut used = HashSet::new();
-    used.try_reserve(count).map_err(|_| allocation_error())?;
+    used.try_reserve(count)
+        .map_err(|_| merman_render_core::Error::layout_allocation_failed("grid"))?;
     used.insert(Cow::Borrowed(diagram_id.semantic_str()));
     for node in &layout.nodes {
         work.charge_emit_work(node.id.len())?;
@@ -254,10 +255,9 @@ pub(super) fn write_labels(
     }
     for label in &grid.labels {
         let edge = &layout.edges[label.edge_slot];
-        let placement = edge
-            .label
-            .as_ref()
-            .ok_or_else(|| invalid_projection("missing label box"))?;
+        let placement = edge.label.as_ref().ok_or_else(|| {
+            merman_render_core::Error::invalid_projection("Usecase Grid", "missing label box")
+        })?;
         work.charge_emit_work(edge.from.len())?;
         work.charge_emit_work(edge.to.len())?;
         work.charge_emit_work(edge.id.len())?;

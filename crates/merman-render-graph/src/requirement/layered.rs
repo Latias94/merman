@@ -14,11 +14,7 @@ use merman_render_core::{
         mermaid_layered::{self, EdgeRouting, LayeredError, Options},
     },
     resources::OperationWorkMeter,
-    svg_edge_parity::{
-        layered_route::{self, Curve},
-        line_hops::LineHopEdge,
-        path_numbers::json_stringify_axis_points_into,
-    },
+    svg_edge_parity::path_numbers::json_stringify_axis_points_into,
     text::TextMeasurer,
 };
 use serde_json::Value;
@@ -114,7 +110,9 @@ pub fn layout(
         Ok(layout) => layout.graph,
         Err(LayeredError::Work(error)) => return Err(error.into()),
         Err(LayeredError::ArithmeticOverflow) => return Err(work.arithmetic_overflow().into()),
-        Err(LayeredError::AllocationFailed) => return Err(allocation_error()),
+        Err(LayeredError::AllocationFailed) => {
+            return Err(Error::layout_allocation_failed("layered"));
+        }
         Err(error) if error.is_recoverable() => {
             drop((input, relations, measured));
             work.checkpoint(OperationPhase::Layout)?;
@@ -161,7 +159,7 @@ pub fn layout(
     let mut node_plans = HashMap::new();
     node_plans
         .try_reserve(solved.nodes.len())
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     for ((id, measured), rect) in measured.nodes.into_iter().zip(solved.nodes) {
         work.charge(id.len().max(1))?;
         let center = rect.center();
@@ -178,7 +176,7 @@ pub fn layout(
     let mut edge_plans = RequirementEdgeLabels::new();
     edge_plans
         .try_reserve(solved.edges.len())
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     for (measured, route) in relations.into_iter().zip(&solved.edges) {
         let identity = measured.identity();
         work.charge(identity.name.len().max(1))?;
@@ -250,46 +248,10 @@ pub(super) fn axis_points_json(
     Ok(out)
 }
 
-pub(super) fn line_hop_paths<'a>(
-    edges: &'a [LayoutEdge],
-    curve: impl Fn(&LayoutEdge) -> Result<Option<Curve>>,
-    setting: Option<&Value>,
-    work: &OperationWorkMeter,
-) -> Result<HashMap<&'a str, String>> {
-    let Some(style) = layered_route::line_hop_style(setting) else {
-        return Ok(HashMap::new());
-    };
-    work.charge_emit_work(edges.len())?;
-    let mut inputs = buffer(edges.len())?;
-    for edge in edges {
-        inputs.push(LineHopEdge {
-            id: &edge.id,
-            points: &edge.points,
-            curve: curve(edge)?.map(Curve::as_str),
-            arrow_type_start: None,
-            arrow_type_end: None,
-        });
-    }
-    let overrides = layered_route::line_hops(&inputs, style, work)?;
-    let mut paths = HashMap::new();
-    paths
-        .try_reserve(overrides.len())
-        .map_err(|_| allocation_error())?;
-    for (index, path) in overrides {
-        work.charge_emit_work(path.len())?;
-        paths.insert(inputs[index].id, path);
-    }
-    Ok(paths)
-}
-
 fn buffer<T>(len: usize) -> Result<Vec<T>> {
     let mut values = Vec::new();
     values
         .try_reserve_exact(len)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     Ok(values)
-}
-
-fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "layered" }
 }

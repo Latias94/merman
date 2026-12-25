@@ -128,7 +128,16 @@ mod tests {
             paint_edges: &painter,
         });
         with_native_compact_scene(
-            &prepared, &model, &config, None, &measurer, &context, false, visit,
+            UsecaseCompactRequest {
+                prepared: &prepared,
+                model: &model,
+                config: &config,
+                diagram_title: None,
+                trusted_theme_css: false,
+            },
+            &measurer,
+            &context,
+            visit,
         )
     }
 
@@ -174,18 +183,28 @@ mod tests {
     }
 }
 
+pub struct UsecaseCompactRequest<'a> {
+    pub prepared: &'a UsecasePrepared,
+    pub model: &'a UsecaseDiagramModel,
+    pub config: &'a PresentationConfig,
+    pub diagram_title: Option<&'a str>,
+    pub trusted_theme_css: bool,
+}
+
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn with_native_compact_scene<T>(
-    prepared: &UsecasePrepared,
-    model: &UsecaseDiagramModel,
-    config: &PresentationConfig,
-    diagram_title: Option<&str>,
+    request: UsecaseCompactRequest<'_>,
     measurer: &dyn TextMeasurer,
     context: &UsecaseSvgContext<'_>,
-    trusted_theme_css: bool,
     visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgId<'_>) -> Result<T>,
 ) -> Result<T> {
+    let UsecaseCompactRequest {
+        prepared,
+        model,
+        config,
+        diagram_title,
+        trusted_theme_css,
+    } = request;
     let meter = context.work_meter;
     meter.checkpoint(OperationPhase::Emit)?;
     let binding = &prepared.measured.css;
@@ -196,7 +215,7 @@ pub fn with_native_compact_scene<T>(
         "usecase-authored-css",
     )?;
     if binding.look == "handDrawn" || binding.edge_look == "handDrawn" || binding.sketches_edges() {
-        crate::require_rough_svg("usecase", true)?;
+        merman_render_core::require_rough_svg("usecase", true)?;
         return Err(unsupported("usecase-hand-drawn"));
     }
     if binding

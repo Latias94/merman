@@ -47,10 +47,10 @@ pub use marker::UsecaseMarker;
 #[cfg(any(feature = "layout-elk", feature = "layout-shoal"))]
 pub use measure::spacing as configured_usecase_spacing;
 pub use preparation::UsecasePreparation;
-#[cfg(feature = "native-compact")]
-pub use svg::with_native_compact_scene;
 #[cfg(feature = "layout-shoal")]
 pub use svg::{UsecaseCanonicalSvg, UsecaseEdgePainter, UsecasePaintedEdge};
+#[cfg(feature = "native-compact")]
+pub use svg::{UsecaseCompactRequest, with_native_compact_scene};
 pub use svg::{UsecaseSvgContext, render_usecase_diagram_svg_model};
 use theme::UsecaseCssBinding;
 

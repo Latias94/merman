@@ -735,7 +735,7 @@ pub fn render_mindmap_diagram_svg_for_target(
     diagram_title: Option<&str>,
     mermaid_parity: bool,
 ) -> Result<root_svg::RootedSvg> {
-    crate::require_rough_svg(
+    merman_render_core::require_rough_svg(
         "mindmap",
         merman_render_core::config::config_diagram_look(config).is_hand_drawn(),
     )?;
@@ -1139,17 +1139,20 @@ pub fn render_mindmap_diagram_svg_for_target(
         let (d, data_points) = match backend {
             #[cfg(feature = "layout-layered")]
             MindmapEdgeRouting::Layered(_) => {
-                let geometry = layered_edges
-                    .as_mut()
-                    .and_then(Iterator::next)
-                    .ok_or_else(|| super::layered::invalid_projection("missing painted edge"))?;
+                let geometry =
+                    layered_edges
+                        .as_mut()
+                        .and_then(Iterator::next)
+                        .ok_or_else(|| {
+                            Error::invalid_projection("Mindmap Layered", "missing painted edge")
+                        })?;
                 (geometry.path, geometry.data_points)
             }
             #[cfg(feature = "layout-grid")]
             MindmapEdgeRouting::Grid(_) => {
-                let geometry = grid_edges
-                    .next()
-                    .ok_or_else(|| super::grid::invalid_projection("missing painted edge"))?;
+                let geometry = grid_edges.next().ok_or_else(|| {
+                    Error::invalid_projection("Mindmap Grid", "missing painted edge")
+                })?;
                 (
                     geometry.path,
                     base64::engine::general_purpose::STANDARD

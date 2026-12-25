@@ -64,6 +64,22 @@ fn assert_draw_list(source: &str, family: &str, expected_text: &[&str]) {
     }
     let json = renderer.render_draw_list_json(source).unwrap();
     assert_eq!(merman::DrawList::from_json(&json).unwrap(), draw);
+    let binary = renderer.render_draw_list_binary(source).unwrap();
+    assert_eq!(binary, draw.to_binary().unwrap());
+    assert_eq!(merman::DrawList::from_binary(&binary).unwrap(), draw);
+    let expanded_request = renderer
+        .default_draw_list_request()
+        .with_expand_markers(true);
+    let expanded_binary = renderer
+        .render_draw_list_binary_with(source, expanded_request.clone(), OperationControl::new())
+        .unwrap();
+    let expanded_json = renderer
+        .render_draw_list_json_with(source, expanded_request, OperationControl::new())
+        .unwrap();
+    assert_eq!(
+        merman::DrawList::from_binary(&expanded_binary).unwrap(),
+        merman::DrawList::from_json(&expanded_json).unwrap()
+    );
 
     let resource_policy = RenderResourcePolicy::interactive()
         .with_limit(ResourceLimitId::MaxLayoutJsonBytes, 32)
@@ -71,7 +87,11 @@ fn assert_draw_list(source: &str, family: &str, expected_text: &[&str]) {
     let mut request = renderer.default_draw_list_request();
     request.environment = request.environment.with_resource_policy(resource_policy);
     assert!(matches!(
-        renderer.render_draw_list_json_with(source, request, OperationControl::new()),
+        renderer.render_draw_list_json_with(source, request.clone(), OperationControl::new()),
+        Err(RenderError::ResourceLimitExceeded(_))
+    ));
+    assert!(matches!(
+        renderer.render_draw_list_binary_with(source, request, OperationControl::new()),
         Err(RenderError::ResourceLimitExceeded(_))
     ));
 }

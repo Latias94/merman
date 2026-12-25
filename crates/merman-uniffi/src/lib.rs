@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 // UniFFI exports one structured error by value across every generated method. Boxing it would
 // change the foreign-language API without reducing the serialized error payload.
-#![allow(clippy::result_large_err)]
+#![allow(
+    clippy::result_large_err,
+    reason = "UniFFI exports MermanError by value across every generated method"
+)]
 
 //! UniFFI bindings for `merman`.
 //!

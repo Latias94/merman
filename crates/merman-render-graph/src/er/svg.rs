@@ -505,8 +505,7 @@ fn render_er_subgraph_cluster(
 
 fn render_er_subgraph_clusters(
     out: &mut impl SvgOutput,
-    clusters: &[LayoutCluster],
-    dom_ids: &[String],
+    (clusters, dom_ids): (&[LayoutCluster], &[String]),
     model: &ErDiagramModel,
     swimlane: Option<&ErSwimlanePaintLayout>,
     context: ErSubgraphRenderContext<'_>,
@@ -915,7 +914,7 @@ fn paint_er(
     let native = binding.native.as_ref();
     let sketch = native.is_some_and(|style| style.edge_style == EdgeStyle::Sketch);
     let er_render_settings = &binding.render_settings;
-    crate::require_rough_svg(
+    merman_render_core::require_rough_svg(
         diagram_type,
         er_render_settings.diagram_look == "handDrawn" || sketch,
     )?;
@@ -1057,7 +1056,8 @@ fn paint_er(
     if let Some(routes) = layered
         && routes.edges.len() != edges.len()
     {
-        return Err(super::layered::invalid_projection(
+        return Err(Error::invalid_projection(
+            "ER Layered",
             "route count does not match SVG edges",
         ));
     }
@@ -1280,8 +1280,7 @@ fn paint_er(
             out.push_str(r#"<g class="clusters">"#);
             render_er_subgraph_clusters(
                 &mut out,
-                clusters,
-                &cluster_ids,
+                (clusters, &cluster_ids),
                 model,
                 swimlane,
                 subgraph_context,
@@ -1350,7 +1349,25 @@ fn paint_er(
             })
             .collect();
         if is_swimlane_layout {
-            swimlane::line_hop_paths(effective_config, &hop_edges, options.work_meter)?
+            let style = if merman_render_core::config::value_at(
+                effective_config,
+                &["swimlane", "lineHops"],
+            )
+            .and_then(serde_json::Value::as_str)
+                == Some("gap")
+            {
+                line_hops::LineHopStyle::Gap
+            } else {
+                line_hops::LineHopStyle::Arc
+            };
+            crate::line_hops::line_hop_paths(
+                crate::line_hops::LineHopPass::Swimlane {
+                    edges: hop_edges,
+                    style,
+                },
+                |_| Ok(crate::line_hops::EdgeHopSpec::default()),
+                options.work_meter,
+            )?
         } else {
             line_hops::elk_line_hop_paths(effective_config, &hop_edges, options.work_meter)?
         }
@@ -1359,13 +1376,29 @@ fn paint_er(
     };
     #[cfg(feature = "layout-grid")]
     let hop_paths = if let Some(settings) = grid.filter(|_| options.include_edges && !sketch) {
-        grid::line_hop_paths(edges, settings, options.work_meter)?
+        crate::line_hops::line_hop_paths(
+            crate::line_hops::LineHopPass::Grid { edges, settings },
+            |_| Ok(crate::line_hops::EdgeHopSpec::default()),
+            options.work_meter,
+        )?
     } else {
         hop_paths
     };
     #[cfg(feature = "layout-layered")]
     let hop_paths = if let Some(routes) = layered.filter(|_| options.include_edges && !sketch) {
-        layered::line_hop_paths(edges, routes, effective_config, options.work_meter)?
+        let style = merman_render_core::svg_edge_parity::layered_route::line_hop_style(
+            merman_render_core::config::value_at(effective_config, &["layered", "lineHops"]),
+        );
+        crate::line_hops::line_hop_paths(
+            crate::line_hops::LineHopPass::Layered { edges, style },
+            |_| {
+                Ok(crate::line_hops::EdgeHopSpec {
+                    curve: Some(routes.curve.as_str()),
+                    ..Default::default()
+                })
+            },
+            options.work_meter,
+        )?
     } else {
         hop_paths
     };

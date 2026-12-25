@@ -622,7 +622,7 @@ pub(super) fn prepare_state_paint<'a>(
     options.work_meter.checkpoint(OperationPhase::Emit)?;
     let style_plan = svg_style_plan;
     let compatibility = style_plan.compatibility();
-    crate::require_rough_svg(
+    merman_render_core::require_rough_svg(
         "stateDiagram",
         compatibility.is_hand_drawn()
             || compatibility.native_edge_style()
@@ -1407,8 +1407,7 @@ fn open_state_root<'bucket, 'model>(
             out,
             ctx,
             root_id,
-            origin_x,
-            origin_y,
+            (origin_x, origin_y),
             pass,
             viewport,
             &mut struck_titles,
@@ -1427,8 +1426,7 @@ fn open_state_root<'bucket, 'model>(
                 out,
                 ctx,
                 cluster_id,
-                origin_x,
-                origin_y,
+                (origin_x, origin_y),
                 pass,
                 viewport,
                 &mut struck_titles,
@@ -1736,8 +1734,7 @@ fn render_state_cluster(
     out: &mut impl SvgOutput,
     ctx: &StateRenderCtx<'_>,
     cluster_id: &str,
-    origin_x: f64,
-    origin_y: f64,
+    (origin_x, origin_y): (f64, f64),
     pass: StateRenderPass,
     viewport: &mut StateViewport<'_>,
     struck_titles: &mut String,

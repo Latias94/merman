@@ -256,8 +256,10 @@ impl CompareAllFailures {
             }
         };
         match error {
-            XtaskError::SvgCompareFailed(msg) if self.should_skip_unmatched_filter(&msg) => {
-                println!("(skipped: {msg})");
+            err @ XtaskError::UnmatchedFixtureFilter { .. }
+                if self.should_skip_unmatched_filter(&err) =>
+            {
+                println!("(skipped: {err})");
             }
             XtaskError::SvgCompareFailed(msg) => {
                 self.record_svg_compare_failure(diagram, &msg, report_path);
@@ -292,8 +294,9 @@ impl CompareAllFailures {
         ));
     }
 
-    fn should_skip_unmatched_filter(&self, msg: &str) -> bool {
-        self.skip_unmatched_filter_messages && msg.contains("no .mmd fixtures matched under ")
+    fn should_skip_unmatched_filter(&self, error: &XtaskError) -> bool {
+        self.skip_unmatched_filter_messages
+            && matches!(error, XtaskError::UnmatchedFixtureFilter { .. })
     }
 
     fn browser_text_layout_receipt_coverage_failure(&self) -> Option<String> {
@@ -755,13 +758,17 @@ mod tests {
 
     #[test]
     fn compare_all_failures_skip_unmatched_filter_only_for_global_filtered_runs() {
-        let msg = "no .mmd fixtures matched under fixtures";
+        let unmatched = XtaskError::UnmatchedFixtureFilter {
+            fixtures_dir: "fixtures".to_string(),
+        };
+        let other = XtaskError::SvgCompareFailed("no .mmd fixtures matched under fixtures".into());
         let global_options = CompareAllOptions {
             filter: Some("missing".to_string()),
             ..Default::default()
         };
         let global = CompareAllFailures::new(&global_options, None);
-        assert!(global.should_skip_unmatched_filter(msg));
+        assert!(global.should_skip_unmatched_filter(&unmatched));
+        assert!(!global.should_skip_unmatched_filter(&other));
 
         let targeted_options = CompareAllOptions {
             filter: Some("missing".to_string()),
@@ -769,7 +776,7 @@ mod tests {
             ..Default::default()
         };
         let targeted = CompareAllFailures::new(&targeted_options, None);
-        assert!(!targeted.should_skip_unmatched_filter(msg));
+        assert!(!targeted.should_skip_unmatched_filter(&unmatched));
     }
 
     #[test]

@@ -294,7 +294,8 @@ impl Measurements<'_> {
         let work = self.work;
         let routes = grid.route_edges(work)?;
         if routes.len() != source_edges.len() {
-            return Err(invalid_projection(
+            return Err(Error::invalid_projection(
+                "State Grid",
                 "route count differs from transition count",
             ));
         }
@@ -307,7 +308,7 @@ impl Measurements<'_> {
             work.charge(node.id.len().max(1))?;
             let rect = grid
                 .item_bounds(slot)
-                .ok_or_else(|| invalid_projection("missing item geometry"))?;
+                .ok_or_else(|| Error::invalid_projection("State Grid", "missing item geometry"))?;
             let center = rect.center();
             let is_cluster = matches!(item.kind, GridItemKind::Group(_));
             nodes.push(LayoutNode {
@@ -329,7 +330,9 @@ impl Measurements<'_> {
                     rect.width.max(metrics.width + group.padding)
                 };
                 work.checkpoint(OperationPhase::Layout)?;
-                clusters.try_reserve(1).map_err(|_| allocation_error())?;
+                clusters
+                    .try_reserve(1)
+                    .map_err(|_| Error::layout_allocation_failed("grid"))?;
                 clusters.push(LayoutCluster {
                     id: node.id.clone(),
                     x: center.x,
@@ -378,7 +381,8 @@ impl Measurements<'_> {
                 }),
                 (None, None) => None,
                 _ => {
-                    return Err(invalid_projection(
+                    return Err(Error::invalid_projection(
+                        "State Grid",
                         "label anchor differs from transition measurement",
                     ));
                 }
@@ -441,18 +445,8 @@ pub(super) fn buffer<T>(capacity: usize) -> Result<Vec<T>> {
     let mut output = Vec::new();
     output
         .try_reserve_exact(capacity)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     Ok(output)
-}
-
-pub(super) fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "grid" }
-}
-
-fn invalid_projection(detail: &str) -> Error {
-    Error::InvalidModel {
-        message: format!("Invalid State Grid projection: {detail}"),
-    }
 }
 
 #[cfg(test)]

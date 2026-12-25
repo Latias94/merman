@@ -3,11 +3,16 @@
 //! The generated source is included exactly once so operation, artifact, and metadata APIs use
 //! the same nominal Rust key types.
 
-#![allow(dead_code)]
-
 use crate::key_set::KeySet;
 
-include!("generated/capability_surface.rs");
+#[allow(
+    dead_code,
+    reason = "Generated descriptor tables expose the full binding surface across feature slices."
+)]
+mod generated_surface {
+    include!("generated/capability_surface.rs");
+}
+pub use generated_surface::*;
 
 /// Adds the Mermaid layout engines selected by the artifact owner's Cargo features.
 ///

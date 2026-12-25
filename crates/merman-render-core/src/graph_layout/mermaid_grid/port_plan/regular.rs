@@ -3,12 +3,11 @@ use super::super::route_plan::{
 };
 use super::{
     End, EndpointRef, GridEndpointCandidate, GridRoutePorts, MIN_PORT_SEPARATION, OwnerEndpoint,
-    PortPlanner, allocation_error, clamp, compare_numbers, reserve, separate_coordinates,
-    sort_charge,
+    PortPlanner, clamp, compare_numbers, reserve, separate_coordinates, sort_charge,
 };
-use crate::Result;
 use crate::graph_layout::{Axis, Point, Rect, Side};
 use crate::resources::OperationWorkMeter;
+use crate::{Error, Result};
 
 const EDGE_CLEARANCE: f64 = 24.0;
 const TERMINAL_APPROACH: f64 = 20.0;
@@ -80,7 +79,7 @@ impl SideSlots {
     fn record_fixed(&mut self, demand: usize) -> Result<()> {
         self.fixed_demands
             .try_reserve(1)
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         self.fixed_demands.push(demand);
         self.count += 1;
         Ok(())
@@ -296,7 +295,7 @@ impl PortPlanner<'_> {
                 {
                     slot.occupied
                         .try_reserve(1)
-                        .map_err(|_| allocation_error())?;
+                        .map_err(|_| Error::layout_allocation_failed("grid"))?;
                     slot.occupied.push(coordinate);
                     slot.count += 1;
                     demand.slot = Some(Slot { side, coordinate });

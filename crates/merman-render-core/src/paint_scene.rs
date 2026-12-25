@@ -17,7 +17,6 @@ use crate::number_format::{CanonicalNumber, canonical_number};
 use crate::resources::OperationWorkMeter;
 use crate::svg_css::SvgId;
 use crate::text::{FontStyle, GenericFontFamily};
-#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 use crate::{Error, Result};
 #[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 use merman_model::text::is_xml_1_0_char;
@@ -537,19 +536,30 @@ fn normalize_zero(value: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }
 }
 
+/// Returns `true` when RGB channels are in `0..=255` and alpha is in `0..=1` (all finite).
+pub fn color_channels_valid(color: SceneColor) -> bool {
+    [color.red, color.green, color.blue]
+        .into_iter()
+        .all(|channel| (0.0..=255.0).contains(&channel))
+        && (0.0..=1.0).contains(&color.alpha)
+}
+
+/// Validates RGBA channels, returning an invalid-model error when out of range or non-finite.
 #[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
-fn checked_color(color: SceneColor) -> Result<SceneColor> {
+pub fn checked_color(color: SceneColor) -> Result<SceneColor> {
     color_channels_valid(color)
         .then_some(color)
         .ok_or_else(|| invalid("invalid resolved color"))
 }
 
-#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
-fn color_channels_valid(color: SceneColor) -> bool {
-    [color.red, color.green, color.blue]
-        .into_iter()
-        .all(|channel| (0.0..=255.0).contains(&channel))
-        && (0.0..=1.0).contains(&color.alpha)
+/// Validates RGBA channels for compact projection, returning an unsupported-profile error on failure.
+pub fn checked_compact_color(color: SceneColor, reason: &'static str) -> Result<SceneColor> {
+    color_channels_valid(color)
+        .then_some(color)
+        .ok_or(Error::UnsupportedSvgOutputProfile {
+            profile: crate::svg_output::SvgOutputProfile::NativeCompact,
+            reason,
+        })
 }
 
 #[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]

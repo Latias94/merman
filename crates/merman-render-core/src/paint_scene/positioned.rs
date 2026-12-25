@@ -21,9 +21,7 @@ pub fn unsupported(reason: &'static str) -> Error {
 }
 
 pub fn checked_svg_color(color: SceneColor, reason: &'static str) -> Result<SceneColor> {
-    color_channels_valid(color)
-        .then_some(color)
-        .ok_or_else(|| unsupported(reason))
+    checked_compact_color(color, reason)
 }
 
 pub fn svg_number(value: f64) -> bool {

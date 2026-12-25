@@ -19,7 +19,14 @@ pub(super) fn check_rough_svg(request: FlowchartSvgModelRequest<'_>) -> Result<(
         || theme.native.as_ref().is_some_and(|native| {
             merman_render_core::config::is_sketch_edge(native.form.edge_style)
         });
-    crate::check_rough_config(request.effective_config, request.diagram_type, rough)
+    merman_render_core::require_rough_svg(
+        request.diagram_type,
+        merman_render_core::config::requests_rough_rendering(
+            request.effective_config.get_str("look"),
+            request.effective_config.get_str("theme"),
+            rough,
+        ),
+    )
 }
 
 pub fn with_flowchart_paint_context<T>(

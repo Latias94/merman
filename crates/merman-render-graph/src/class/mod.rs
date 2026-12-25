@@ -68,7 +68,7 @@ pub use svg::{
     ClassCanonicalEdge, ClassCanonicalRoutes, class_canonical_marker, class_native_canonical_marker,
 };
 #[cfg(feature = "native-compact")]
-pub use svg::{ClassCompactOptions, with_native_compact_scene};
+pub use svg::{ClassCompactOptions, ClassCompactRequest, with_native_compact_scene};
 pub use svg::{ClassSvgContext, ClassSvgRoute, render_class_diagram_svg_model_with_config};
 mod theme;
 use theme::ClassCssThemeBinding;

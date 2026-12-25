@@ -1276,3 +1276,225 @@ fn rejects_unadmitted_families_and_flowchart_constructs() {
         ));
     }
 }
+
+#[cfg(all(feature = "all-diagrams", feature = "layout-shoal"))]
+#[test]
+fn direct_binary_draw_list_matches_intermediate_and_honors_limits_and_cancellation() {
+    use merman::svg::{RenderResourcePolicy, ResourceLimitId};
+    use merman::{
+        DrawList, OperationControl, OperationPhase, PrepareSourceRequest, RenderError, Renderer,
+    };
+    use merman_render::draw_list::DrawListOptions;
+    use merman_render::environment::RenderEnvironment;
+    use merman_render::resources::OperationWorkMeter;
+    use merman_render::svg::SvgRenderOptions;
+
+    let renderer = Renderer::new();
+    let graph = "---\nconfig:\n  layout: shoal\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\n";
+    let families: &[(&str, &str)] = &[
+        (
+            "flowchart",
+            "flowchart LR\nsubgraph Bay[Bay]\nA[Start] -->|ok| B{Done}\nend",
+        ),
+        ("sequence", "sequenceDiagram\nAlice->>Bob: Ready"),
+        ("class", "classDiagram\nAlpha --> Beta : uses"),
+        ("state", "stateDiagram-v2\nIdle --> Running : start"),
+        ("er", "erDiagram\nCUSTOMER ||--o{ ORDER : places"),
+        ("pie", "pie title Release\n\"Done\" : 7\n\"Left\" : 3"),
+        (
+            "gantt",
+            "gantt\n  title Plan\n  dateFormat YYYY-MM-DD\n  section Build\n  Ship :a1, 2026-01-01, 2d",
+        ),
+        (
+            "mindmap",
+            "mindmap\n  root((Merman))\n    Direct\n    Binary",
+        ),
+    ];
+
+    let unbounded_meter =
+        OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+
+    for &(family_name, body) in families {
+        let source = match family_name {
+            "flowchart" | "class" | "state" | "er" => format!("{graph}{body}\n"),
+            "sequence" => format!("{SEQUENCE_CONFIG}{body}\n"),
+            _ => format!("{body}\n"),
+        };
+        let prepared = renderer
+            .prepare_source(PrepareSourceRequest::new(&source, OperationControl::new()))
+            .unwrap()
+            .unwrap();
+        let parsed = merman::MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(&source, merman::ParseOptions::strict())
+            .unwrap()
+            .unwrap();
+
+        for expand in [false, true] {
+            let request = renderer
+                .default_draw_list_request()
+                .with_expand_markers(expand);
+            let direct_bytes = renderer
+                .render_draw_list_binary_with(&source, request.clone(), OperationControl::new())
+                .unwrap_or_else(|err| panic!("{family_name} (expand={expand}): {err:?}"));
+            let prepared_bytes = renderer
+                .render_prepared_draw_list_binary(
+                    &prepared,
+                    request.clone(),
+                    OperationControl::new(),
+                )
+                .unwrap();
+            let json = renderer
+                .render_draw_list_json_with(&source, request.clone(), OperationControl::new())
+                .unwrap();
+            let from_json_bytes = DrawList::from_json(&json)
+                .unwrap()
+                .to_binary_bounded(&unbounded_meter)
+                .unwrap();
+
+            assert_eq!(
+                direct_bytes, prepared_bytes,
+                "{family_name} (expand={expand}) prepared parity"
+            );
+            assert_eq!(
+                direct_bytes, from_json_bytes,
+                "{family_name} (expand={expand}) JSON-roundtrip parity"
+            );
+            assert_eq!(
+                DrawList::from_binary(&direct_bytes).unwrap(),
+                DrawList::from_json(&json).unwrap(),
+                "{family_name} (expand={expand}) decoded equality"
+            );
+
+            // Verify PreparedFamily::render_draw_list_binary_with_options matches
+            // PreparedFamily::render_draw_list_with_options -> to_binary_bounded byte-for-byte.
+            let session = RenderEnvironment::deterministic().begin_session().unwrap();
+            let meter = session.work_meter().clone();
+            let family_artifact = merman_render::family::prepare(
+                parsed.presentation(),
+                &merman_render::LayoutOptions::default(),
+                session,
+            )
+            .unwrap();
+            let direct_family_bytes = family_artifact
+                .render_draw_list_binary_with_options(
+                    &SvgRenderOptions::default(),
+                    &DrawListOptions {
+                        expand_markers: expand,
+                    },
+                )
+                .unwrap();
+            let via_draw_list = family_artifact
+                .render_draw_list_with_options(
+                    &SvgRenderOptions::default(),
+                    &DrawListOptions {
+                        expand_markers: false,
+                    },
+                )
+                .unwrap();
+            let via_draw_list_bytes = if expand {
+                via_draw_list
+                    .into_expanded_markers_for_binary(&meter)
+                    .unwrap()
+                    .to_binary_bounded(&meter)
+                    .unwrap()
+            } else {
+                via_draw_list.to_binary_bounded(&meter).unwrap()
+            };
+            assert_eq!(
+                direct_family_bytes, via_draw_list_bytes,
+                "{family_name} (expand={expand}) PreparedFamily direct vs intermediate parity"
+            );
+            assert_eq!(
+                direct_family_bytes, direct_bytes,
+                "{family_name} (expand={expand}) PreparedFamily vs Renderer parity"
+            );
+        }
+    }
+
+    // Verify exact byte-budget enforcement and Emit-phase cancellation on both direct and expanded paths.
+    let source = format!("{graph}flowchart LR\nA[Start] -->|ok| B[End]\n");
+    let prepared = renderer
+        .prepare_source(PrepareSourceRequest::new(&source, OperationControl::new()))
+        .unwrap()
+        .unwrap();
+    let parsed = merman::MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(&source, merman::ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+
+    for expand in [false, true] {
+        let base_request = renderer
+            .default_draw_list_request()
+            .with_expand_markers(expand);
+        let bytes = renderer
+            .render_draw_list_binary_with(&source, base_request.clone(), OperationControl::new())
+            .unwrap();
+
+        for limit in [bytes.len(), bytes.len() - 1] {
+            let mut capped = base_request.clone();
+            capped.environment = capped.environment.with_resource_policy(
+                RenderResourcePolicy::default()
+                    .with_limit(ResourceLimitId::MaxLayoutJsonBytes, limit)
+                    .unwrap(),
+            );
+            for result in [
+                renderer.render_draw_list_binary_with(
+                    &source,
+                    capped.clone(),
+                    OperationControl::new(),
+                ),
+                renderer.render_prepared_draw_list_binary(
+                    &prepared,
+                    capped,
+                    OperationControl::new(),
+                ),
+            ] {
+                if limit == bytes.len() {
+                    assert_eq!(result.unwrap(), bytes);
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(RenderError::ResourceLimitExceeded(details))
+                            if details.id == "max_layout_json_bytes"
+                    ));
+                }
+            }
+        }
+
+        // Pre-cancelled Renderer request must fail cleanly without emitting.
+        let cancelled = OperationControl::new();
+        cancelled.cancel();
+        assert!(matches!(
+            renderer.render_prepared_draw_list_binary(&prepared, base_request.clone(), cancelled),
+            Err(RenderError::Cancelled(_))
+        ));
+
+        // Cancelling after prepare() must fail at OperationPhase::Emit inside PreparedFamily.
+        let control = OperationControl::new();
+        let session = RenderEnvironment::deterministic()
+            .begin_session_with_control(control.clone())
+            .unwrap();
+        let family_artifact = merman_render::family::prepare(
+            parsed.presentation(),
+            &merman_render::LayoutOptions::default(),
+            session,
+        )
+        .unwrap();
+        control.cancel();
+        let err = family_artifact
+            .render_draw_list_binary_with_options(
+                &SvgRenderOptions::default(),
+                &DrawListOptions {
+                    expand_markers: expand,
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                merman_render::Error::Cancelled(c) if c.phase == OperationPhase::Emit
+            ),
+            "expected Emit cancellation (expand={expand}), got {err:?}"
+        );
+    }
+}

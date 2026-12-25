@@ -1,4 +1,4 @@
-use std::collections::{HashMap, TryReserveError};
+use std::collections::HashMap;
 
 use merman_model::{families::c4::C4DiagramModel, resources::ModelComplexity};
 use merman_render_core::{Error, Result, resources::OperationWorkMeter};
@@ -18,7 +18,9 @@ impl C4BoundaryTree {
         work.charge(count.saturating_add(model.shapes.len()))?;
         let invalid = |message: String| Error::InvalidModel { message };
         let mut by_alias = HashMap::new();
-        by_alias.try_reserve(count).map_err(allocation_error)?;
+        by_alias
+            .try_reserve(count)
+            .map_err(|_| Error::layout_allocation_failed("c4"))?;
         let mut root = None;
         for (index, boundary) in model.boundaries.iter().enumerate() {
             work.charge(boundary.alias.len())?;
@@ -68,7 +70,9 @@ impl C4BoundaryTree {
                 }
                 tree.parents[index] = Some(parent);
                 let children = &mut tree.boundaries[parent];
-                children.try_reserve(1).map_err(allocation_error)?;
+                children
+                    .try_reserve(1)
+                    .map_err(|_| Error::layout_allocation_failed("c4"))?;
                 children.push(index);
             }
         }
@@ -76,7 +80,9 @@ impl C4BoundaryTree {
             let parent = resolve(&shape.parent_boundary, "shape", index)?;
             tree.shape_parents.push(parent);
             let children = &mut tree.shapes[parent];
-            children.try_reserve(1).map_err(allocation_error)?;
+            children
+                .try_reserve(1)
+                .map_err(|_| Error::layout_allocation_failed("c4"))?;
             children.push(index);
         }
 
@@ -92,7 +98,7 @@ impl C4BoundaryTree {
             let children = &tree.boundaries[index];
             stack
                 .try_reserve(children.len())
-                .map_err(allocation_error)?;
+                .map_err(|_| Error::layout_allocation_failed("c4"))?;
             stack.extend(children.iter().map(|&child| (child, level + 1)));
         }
         if reached != count {
@@ -118,12 +124,10 @@ impl C4BoundaryTree {
 
 pub(super) fn try_vec_with_capacity<T>(count: usize) -> Result<Vec<T>> {
     let mut items = Vec::new();
-    items.try_reserve_exact(count).map_err(allocation_error)?;
+    items
+        .try_reserve_exact(count)
+        .map_err(|_| Error::layout_allocation_failed("c4"))?;
     Ok(items)
-}
-
-pub(super) fn allocation_error(_: TryReserveError) -> Error {
-    Error::LayoutAllocationFailed { backend: "c4" }
 }
 
 #[cfg(test)]

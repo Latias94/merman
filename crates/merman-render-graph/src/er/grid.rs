@@ -53,7 +53,7 @@ pub fn layout(
     let mut slots = FxHashMap::default();
     slots
         .try_reserve(item_count)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     let mut parent_forest = merman_model::ContainmentForest::new();
 
     // ErDB.getData fills parentDB and emits groups in reverse DB order. Membership is keyed by
@@ -153,7 +153,9 @@ pub fn layout(
         } else {
             let (width, height) = prepared_labels
                 .relationship(index)
-                .ok_or_else(|| invalid_projection("missing relationship measurement"))?
+                .ok_or_else(|| {
+                    Error::invalid_projection("ER Grid", "missing relationship measurement")
+                })?
                 .dimensions();
             (width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0).then(|| {
                 GridEdgeLabel {
@@ -184,7 +186,8 @@ fn project(
 ) -> Result<ErGridLayout> {
     let routes = prepared.route_edges(work)?;
     if routes.len() != edges.len() {
-        return Err(invalid_projection(
+        return Err(Error::invalid_projection(
+            "ER Grid",
             "route count differs from relationship count",
         ));
     }
@@ -204,7 +207,7 @@ fn project(
         work.charge(id.len().max(1))?;
         let bounds = prepared
             .item_bounds(slot)
-            .ok_or_else(|| invalid_projection("missing item geometry"))?;
+            .ok_or_else(|| Error::invalid_projection("ER Grid", "missing item geometry"))?;
         let center = bounds.center();
         nodes.push(LayoutNode {
             id: id.to_owned(),
@@ -219,7 +222,7 @@ fn project(
         if let GridItemKind::Group(measured) = item.kind {
             let group = groups
                 .next()
-                .ok_or_else(|| invalid_projection("missing subgraph owner"))?;
+                .ok_or_else(|| Error::invalid_projection("ER Grid", "missing subgraph owner"))?;
             work.charge(group.title.len().max(1))?;
             let title = measured.title.unwrap_or_default();
             let paint_width = bounds.width.max(title.width + GROUP_PADDING);
@@ -270,7 +273,8 @@ fn project(
             }),
             (None, None) => None,
             _ => {
-                return Err(invalid_projection(
+                return Err(Error::invalid_projection(
+                    "ER Grid",
                     "label geometry does not match its relationship",
                 ));
             }
@@ -308,16 +312,6 @@ fn buffer<T>(capacity: usize) -> Result<Vec<T>> {
     let mut output = Vec::new();
     output
         .try_reserve_exact(capacity)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     Ok(output)
-}
-
-fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "grid" }
-}
-
-fn invalid_projection(detail: &str) -> Error {
-    Error::InvalidModel {
-        message: format!("Invalid ER Grid projection: {detail}"),
-    }
 }

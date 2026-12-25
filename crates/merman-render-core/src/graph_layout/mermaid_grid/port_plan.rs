@@ -5,9 +5,7 @@ mod regular;
 
 use super::forest::{GridForest, GridForestGeometry, GridItemKind};
 use super::geometry::reserve;
-use super::route_plan::{
-    GridEndpointPlan, GridRoutePlan, allocation_error, code_units, parent, sort_charge,
-};
+use super::route_plan::{GridEndpointPlan, GridRoutePlan, code_units, parent, sort_charge};
 use crate::graph_layout::{Point, Rect, Side};
 use crate::resources::OperationWorkMeter;
 use crate::{Error, Result};
@@ -220,7 +218,7 @@ pub(super) fn prepare_grid_ports(
             work.charge(2)?;
             owner_endpoints
                 .try_reserve(2)
-                .map_err(|_| allocation_error())?;
+                .map_err(|_| Error::layout_allocation_failed("grid"))?;
             owner_endpoints.extend([
                 OwnerEndpoint {
                     owner: edge.source,

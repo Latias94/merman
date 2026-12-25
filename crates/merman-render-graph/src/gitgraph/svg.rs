@@ -350,7 +350,7 @@ pub fn render_gitgraph_diagram_svg_model(
     measurer: &dyn TextMeasurer,
     context: &GitGraphSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
-    crate::require_rough_svg(
+    merman_render_core::require_rough_svg(
         "gitGraph",
         merman_render_core::config::config_diagram_look(effective_config).is_hand_drawn(),
     )?;

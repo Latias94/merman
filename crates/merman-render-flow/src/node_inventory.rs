@@ -1142,6 +1142,15 @@ impl FlowchartPreparedNodes {
         }
         self.terminals.get(id)
     }
+    #[cfg(all(
+        feature = "native-compact",
+        any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
+        any(
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal-flat"
+        )
+    ))]
     pub(crate) fn node_at(&self, slot: usize, id: &str) -> Option<&PreparedNodeTerminal> {
         if !self.dense_terminals.is_empty()
             && self

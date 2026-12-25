@@ -532,10 +532,10 @@ pub fn render_block_diagram_svg_model_with_route_paint(
     let palette_size = typography_theme.css_binding().palette.len();
     let look = DiagramLook::from_raw(Some(&typography_theme.css_binding().look));
     let edge_style = native.map(|style| style.form.edge_style);
-    #[cfg(not(feature = "rough-svg"))]
-    if look.is_hand_drawn() || edge_style == Some(EdgeStyle::Sketch) {
-        return Err(super::missing_rough_svg());
-    }
+    merman_render_core::require_rough_svg(
+        "block",
+        look.is_hand_drawn() || edge_style == Some(EdgeStyle::Sketch),
+    )?;
     #[cfg(feature = "rough-svg")]
     let hand_drawn_shapes = native_paint && look.is_hand_drawn();
     #[cfg(feature = "rough-svg")]
@@ -1056,7 +1056,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                     false
                 } else {
                     #[cfg(not(feature = "rough-svg"))]
-                    return Err(super::missing_rough_svg());
+                    return Err(merman_render_core::missing_rough_svg_capability("block"));
                     #[cfg(feature = "rough-svg")]
                     {
                         let points = block_stadium_points(*width, *height);
@@ -1122,7 +1122,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                 charge_polygon(geometry, 1 + usize::from(odd_shape), options.work_meter)?;
                 let rough_emitted = if odd_shape {
                     #[cfg(not(feature = "rough-svg"))]
-                    return Err(super::missing_rough_svg());
+                    return Err(merman_render_core::missing_rough_svg_capability("block"));
                     #[cfg(feature = "rough-svg")]
                     {
                         let mut points_as_tuples = super::super::try_vec(points.len())?;

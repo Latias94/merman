@@ -215,10 +215,10 @@ pub use merman_render_core::paint_scene::draw_list;
 mod native_compact;
 #[cfg(feature = "lean-compact-svg")]
 pub use native_compact::render_lean_compact_svg;
-#[cfg(feature = "lean-draw-list")]
-pub use native_compact::render_lean_draw_list;
 #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
 pub use native_compact::with_lean_family_scene;
+#[cfg(feature = "lean-draw-list")]
+pub use native_compact::{render_lean_draw_list, render_lean_draw_list_binary};
 #[cfg(any(
     feature = "svg-runtime",
     feature = "lean-draw-list",

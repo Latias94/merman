@@ -1,10 +1,7 @@
 //! Paint the selected provider's prepared lanes and label waypoints.
 
 use super::*;
-use line_hops::{LineHopConfig, LineHopEdge, LineHopStyle};
-use merman_render_core::config::{ConfigLookup, value_at};
 use merman_render_core::{LayoutLabel, SwimlaneDirection, SwimlaneLaneLayout};
-use std::collections::HashMap;
 
 use crate::label_rect::LabelRect;
 
@@ -384,31 +381,4 @@ pub(super) fn write_relationship_label_rect(
 
 pub(super) fn relationship_label_dom_id(edge: &LayoutEdge, dom_id: &str) -> String {
     format!("edge-label-{}-{}-{dom_id}", edge.from, edge.to)
-}
-
-pub(super) fn line_hop_paths<'a>(
-    config: &(impl ConfigLookup + ?Sized),
-    edges: &[LineHopEdge<'a>],
-    work_meter: &OperationWorkMeter,
-) -> Result<HashMap<&'a str, String>> {
-    let paths = line_hops::line_hop_overrides(
-        edges,
-        LineHopConfig {
-            jump_radius: 6.0,
-            jump_style: if value_at(config, &["swimlane", "lineHops"])
-                .and_then(serde_json::Value::as_str)
-                == Some("gap")
-            {
-                LineHopStyle::Gap
-            } else {
-                LineHopStyle::Arc
-            },
-        },
-        |_| true,
-        work_meter,
-    )?;
-    Ok(paths
-        .into_iter()
-        .map(|(index, path)| (edges[index].id, path))
-        .collect())
 }

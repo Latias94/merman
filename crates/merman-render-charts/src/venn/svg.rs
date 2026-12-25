@@ -249,10 +249,7 @@ pub fn render_venn_svg(
     context: &VennSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
     let theme = style.css_binding();
-    #[cfg(not(feature = "rough-svg"))]
-    if theme.is_hand_drawn {
-        return Err(super::missing_rough_svg());
-    }
+    merman_render_core::require_rough_svg("venn", theme.is_hand_drawn)?;
     let diagram_id = context.diagram_id;
     let title = model
         .title

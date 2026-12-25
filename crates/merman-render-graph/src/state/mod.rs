@@ -57,10 +57,10 @@ pub use svg::render_state_diagram_svg_model_with_title_cutouts;
 #[cfg(feature = "layout-shoal")]
 #[doc(hidden)]
 pub use svg::render_state_diagram_svg_model_with_title_overlays;
-#[cfg(feature = "native-compact")]
-pub use svg::with_native_compact_scene;
 #[cfg(feature = "layout-shoal")]
 pub use svg::{StateCanonicalEdge, StateCanonicalEdgePainter, state_canonical_marker};
+#[cfg(feature = "native-compact")]
+pub use svg::{StateCompactRequest, with_native_compact_scene};
 pub use svg::{StateSvgContext, StateSvgRoute, render_state_diagram_svg_model};
 
 #[doc(hidden)]

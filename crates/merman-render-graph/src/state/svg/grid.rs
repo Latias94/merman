@@ -1,7 +1,7 @@
 //! Grid transition paint over the original route and its prepared label anchor.
 
 use super::*;
-use crate::state::grid::{allocation_error, buffer};
+use crate::state::grid::buffer;
 use kurbo::{Point, Rect};
 use merman_model::OperationPhase;
 use merman_render_core::{
@@ -46,7 +46,7 @@ pub(super) fn prepare_edges<'a>(
     work.charge_emit_work(ctx.edges.len())?;
     edges
         .try_reserve(ctx.layout_edges_by_id.len())
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| merman_render_core::Error::layout_allocation_failed("grid"))?;
     let mut route = Vec::new();
     for edge in ctx.edges {
         work.checkpoint(OperationPhase::Emit)?;
@@ -61,7 +61,7 @@ pub(super) fn prepare_edges<'a>(
         route.clear();
         route
             .try_reserve(layout.points.len())
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| merman_render_core::Error::layout_allocation_failed("grid"))?;
         route.extend(layout.points.iter().map(|p| Point::new(p.x, p.y)));
         let source = endpoint(ctx, &layout.from);
         let target = endpoint(ctx, &layout.to);
@@ -254,7 +254,7 @@ pub(super) fn write_labels(out: &mut impl SvgOutput, ctx: &StateRenderCtx<'_>) -
     let mut occupied: FxHashSet<Cow<'_, str>> = FxHashSet::default();
     occupied
         .try_reserve(capacity)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| merman_render_core::Error::layout_allocation_failed("grid"))?;
     for &id in ctx.layout_nodes_by_id.keys() {
         work.charge_emit_work(id.len())?;
         occupied.insert(Cow::Borrowed(id));

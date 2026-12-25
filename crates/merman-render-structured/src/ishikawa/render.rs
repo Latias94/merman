@@ -46,7 +46,7 @@ pub fn render_ishikawa_diagram_svg(
     out.checkpoint()?;
     if theme.look == "handDrawn" {
         #[cfg(not(feature = "rough-svg"))]
-        return Err(super::missing_rough_svg());
+        return Err(merman_render_core::missing_rough_svg_capability("ishikawa"));
         #[cfg(feature = "rough-svg")]
         let randomness = rough_randomness(theme.hand_drawn_seed, _operation);
         #[cfg(feature = "rough-svg")]

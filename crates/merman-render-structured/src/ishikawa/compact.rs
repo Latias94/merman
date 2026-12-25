@@ -46,9 +46,7 @@ pub fn with_ishikawa_compact_scene<T>(
 
     let theme = text_theme.css_binding();
     if theme.look == "handDrawn" {
-        #[cfg(not(feature = "rough-svg"))]
-        return Err(super::missing_rough_svg());
-        #[cfg(feature = "rough-svg")]
+        merman_render_core::require_rough_svg("ishikawa", true)?;
         return Err(unsupported("ishikawa hand-drawn look"));
     }
     let typography = text_theme.typography();

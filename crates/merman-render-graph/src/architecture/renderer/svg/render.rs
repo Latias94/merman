@@ -275,7 +275,7 @@ pub fn render_architecture_diagram_svg_typed_with_config(
     let typography = group_theme.typography_theme();
     let binding = typography.css_binding();
     let native = group_theme.native_style();
-    crate::require_rough_svg(
+    merman_render_core::require_rough_svg(
         "architecture",
         effective_config
             .get_str("look")
