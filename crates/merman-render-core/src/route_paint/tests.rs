@@ -3206,3 +3206,69 @@ fn spline_curves_respect_obstacle_clearance_and_recover_in_solved_mode() {
         );
     }
 }
+
+#[test]
+fn smooth_sweep_suppresses_paint_time_crossbar_and_side_reach_syncs_unmarked_lead() {
+    // SmoothSweep leg steeper than steep_sweep_run_limit stays a single cubic S-curve.
+    let crossed = [
+        RoutePoint {
+            kind: KnotKind::SmoothSweep,
+            ..v(0.0, 0.0)
+        },
+        RoutePoint {
+            kind: KnotKind::SmoothSweep,
+            ..v(160.0, 40.0)
+        },
+    ];
+    let clearance = Clearance::new(Vec::new()).unwrap();
+    let guard = clearance.for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), Vec2::ZERO, 1.0);
+    let mut scratch = RoutePaintScratch::default();
+    let painted = RoutePaintRequest {
+        points: &crossed,
+        sides: (Side::Bottom, Side::Top),
+        style: RouteStyle::Curved,
+        markers: Default::default(),
+        curve_terminals: CurveTerminals::Smooth,
+        stitches: &[],
+        clearance: Some(guard),
+    }
+    .paint_svg(&mut scratch, Solved, UNMETERED)
+    .unwrap();
+    assert_eq!(
+        painted.d.matches('C').count(),
+        1,
+        "SmoothSweep must stay a single smooth S-curve: {}",
+        painted.d
+    );
+
+    // SmoothWithReach gives an unmarked sibling a straight lead matching its marked neighbor.
+    let direct = [v(0.0, 0.0), v(40.0, 60.0)];
+    let unsynced = RoutePaintRequest {
+        points: &direct,
+        sides: (Side::Bottom, Side::Top),
+        style: RouteStyle::Curved,
+        markers: Default::default(),
+        curve_terminals: CurveTerminals::Smooth,
+        stitches: &[],
+        clearance: None,
+    }
+    .paint_svg(&mut scratch, Strict, UNMETERED)
+    .unwrap();
+    let synced = RoutePaintRequest {
+        points: &direct,
+        sides: (Side::Bottom, Side::Top),
+        style: RouteStyle::Curved,
+        markers: Default::default(),
+        curve_terminals: CurveTerminals::SmoothWithReach(14.0, 0.0),
+        stitches: &[],
+        clearance: None,
+    }
+    .paint_svg(&mut scratch, Strict, UNMETERED)
+    .unwrap();
+    assert!(
+        !unsynced.d.contains('L') && synced.d.starts_with("M0,0L0,14C"),
+        "expected synced 14px straight lead: unsynced={} synced={}",
+        unsynced.d,
+        synced.d
+    );
+}

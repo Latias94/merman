@@ -173,6 +173,106 @@ fn native_label_footprint(ctx: &FlowchartRenderCtx<'_>, bounds: kurbo::Rect) -> 
 }
 
 #[derive(Default)]
+pub(in crate::svg) struct SideReaches {
+    reaches: FxHashMap<(u64, u8), f64>,
+}
+
+impl SideReaches {
+    fn key(endpoint: Endpoint, side: Side) -> (u64, u8) {
+        let ep = match endpoint {
+            Endpoint::Node(id) => u64::from(id),
+            Endpoint::Group(id) => (1u64 << 32) | u64::from(id),
+        };
+        let s = match side {
+            Side::Top => 0,
+            Side::Right => 1,
+            Side::Bottom => 2,
+            Side::Left => 3,
+        };
+        (ep, s)
+    }
+
+    fn of(&self, endpoint: Endpoint, side: Side) -> f64 {
+        self.reaches
+            .get(&Self::key(endpoint, side))
+            .copied()
+            .unwrap_or(0.0)
+    }
+}
+
+fn side_reaches<'ctx>(
+    ctx: &'ctx FlowchartRenderCtx<'_>,
+    axis: &AxisRoutes,
+    work: RoutePaintWork<'_>,
+) -> Result<&'ctx SideReaches> {
+    if let Some(reaches) = ctx.side_reaches.get() {
+        return Ok(reaches);
+    }
+    let mut map: FxHashMap<(u64, u8), f64> = FxHashMap::default();
+    let allocation_error = |_| Error::LayoutAllocationFailed { backend: "shoal" };
+    for (key, edge) in FlowchartLayoutEdgeRef::in_layout_order(ctx.layout) {
+        work.charge(1)?;
+        let index = key.semantic_index();
+        let (Some(Some(route)), Some(source)) =
+            (axis.routes.get(index), ctx.model.edges.get(index))
+        else {
+            continue;
+        };
+        let marks = ctx.marker_metrics(key, source)?;
+        for (idx, (endpoint, port_side, marker)) in [
+            (route.endpoints.0, route.ports.0, marks.0),
+            (route.endpoints.1, route.ports.1, marks.1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let reach = route_paint::smooth_marker_reach(marker);
+            if reach <= 0.0 {
+                continue;
+            }
+            let side = match endpoint {
+                Endpoint::Node(_) => port_side,
+                Endpoint::Group(_) => {
+                    let Some(ports) = terminal_ports(route, edge) else {
+                        continue;
+                    };
+                    let Some(next) = (if idx == 0 {
+                        edge.points().nth(1)
+                    } else {
+                        edge.points().nth_back(1)
+                    }) else {
+                        continue;
+                    };
+                    let port = ports[idx];
+                    route_paint::group_lead_side(
+                        port_side,
+                        port,
+                        RoutePoint {
+                            x: next.x,
+                            y: next.y,
+                            ..port
+                        },
+                    )
+                }
+            };
+            let k = SideReaches::key(endpoint, side);
+            if let Some(existing) = map.get_mut(&k) {
+                *existing = existing.max(reach);
+            } else {
+                if map.len() == map.capacity() {
+                    work.charge(map.capacity().max(1))?;
+                    map.try_reserve(1).map_err(allocation_error)?;
+                }
+                map.insert(k, reach);
+            }
+        }
+    }
+    Ok(ctx
+        .side_reaches
+        .get_or_init(|| SideReaches { reaches: map }))
+}
+
+#[derive(Default)]
 pub(in crate::svg) struct PaintedObstacleBounds {
     protruding_nodes: FxHashMap<String, kurbo::Rect>,
     max_node_outset: f64,
@@ -457,6 +557,17 @@ where
     let stroke_outset = ctx.edge_style_plan.stroke_outset_for(key)?;
     let sides = (source_lead, target_lead);
     let markers = ctx.marker_metrics(key, edge)?;
+    let (start_reach, end_reach) = if style == route_paint::RouteStyle::Curved {
+        let reaches = side_reaches(ctx, axis, work)?;
+        (
+            reaches.of(route.endpoints.0, source_lead),
+            reaches.of(route.endpoints.1, target_lead),
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    let synced_lead = start_reach > route_paint::smooth_marker_reach(markers.0)
+        || end_reach > route_paint::smooth_marker_reach(markers.1);
     let projection_scale = [
         ctx.tx, ctx.ty, origin_x, origin_y, source.x, source.y, target.x, target.y,
     ]
@@ -466,6 +577,7 @@ where
     let roundoff = 1.01e-6 + 128.0 * f64::EPSILON * projection_scale;
     let mut certified = None;
     if style == route_paint::RouteStyle::Curved
+        && !synced_lead
         && let Some(outset) = stroke_outset.filter(|outset| outset.is_finite() && *outset >= 0.0)
         && route.corridor_clearance > outset + roundoff
         && unchanged_box_contact(
@@ -555,7 +667,11 @@ where
             sides,
             style,
             markers,
-            curve_terminals: route_paint::CurveTerminals::Smooth,
+            curve_terminals: if start_reach > 0.0 || end_reach > 0.0 {
+                route_paint::CurveTerminals::SmoothWithReach(start_reach, end_reach)
+            } else {
+                route_paint::CurveTerminals::Smooth
+            },
             stitches,
             clearance,
         },

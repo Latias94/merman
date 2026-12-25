@@ -552,10 +552,7 @@ fn aspect_and_fit_width_wrap_components_while_strip_follows_the_cross_axis() {
     let default_packing = options.component_packing();
     for direction in DIRECTIONS {
         g.direction = direction;
-        let across = |s: Size| match direction {
-            Direction::Down | Direction::Up => s.width / s.height,
-            Direction::Right | Direction::Left => s.height / s.width,
-        };
+        let physical = |s: Size| s.width / s.height;
         options.packing = PackingPolicy::Strip;
         options.packing_override = None;
         let strip = layout(&g, &options).unwrap();
@@ -587,10 +584,10 @@ fn aspect_and_fit_width_wrap_components_while_strip_follows_the_cross_axis() {
             }
             match policy {
                 ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio }) => {
-                    let ratio = across(drawing.bounds);
+                    let ratio = physical(drawing.bounds);
                     assert!(
                         (ratio / target_ratio).ln().abs()
-                            < (across(strip.bounds) / target_ratio).ln().abs()
+                            < (physical(strip.bounds) / target_ratio).ln().abs()
                     );
                     if target_ratio == 1.0 {
                         square_ratio = ratio;
@@ -603,8 +600,7 @@ fn aspect_and_fit_width_wrap_components_while_strip_follows_the_cross_axis() {
                     assert_eq!(drawing.nodes[0].y, drawing.nodes[1].y);
                     assert!(drawing.nodes[2].y >= drawing.nodes[0].y + side + gap);
                 }
-                ComponentPacking::Standard(PackingPolicy::Strip)
-                | ComponentPacking::BalancedAspect { .. } => {
+                ComponentPacking::Standard(PackingPolicy::Strip) => {
                     panic!("packing policy outside this fixture")
                 }
             }

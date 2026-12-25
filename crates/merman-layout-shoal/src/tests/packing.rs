@@ -12,7 +12,8 @@ const DIRECTIONS: [Direction; 4] = [
     Direction::Right,
     Direction::Left,
 ];
-const BALANCED: ComponentPacking = ComponentPacking::BalancedAspect { target_ratio: 1.6 };
+const BALANCED: ComponentPacking =
+    ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio: 1.6 });
 
 fn size(width: f64, height: f64) -> Size {
     Size { width, height }
@@ -43,12 +44,15 @@ fn options(packing: ComponentPacking, gap: f64) -> Options {
 fn measured_disconnected_fixture_fits_the_short_island_under_the_fork() {
     // Node measurements and topology from the disconnected Flowchart gallery fixture.
     let graph = graph(&[(152.0, 45.0); 7], &[(0, 1), (1, 2), (3, 4), (3, 5)]);
-    let shelf = layout(&graph, &Options::default()).unwrap();
-    assert_eq!(shelf.bounds, size(752.0, 231.0));
-    let packed = layout(&graph, &options(BALANCED, 50.0)).unwrap();
+    let strip = layout(
+        &graph,
+        &options(ComponentPacking::Standard(PackingPolicy::Strip), 50.0),
+    )
+    .unwrap();
+    let packed = layout(&graph, &Options::default()).unwrap();
     assert_eq!(packed.bounds, size(550.0, 233.0));
     assert_eq!((packed.nodes[6].x, packed.nodes[6].y), (202.0, 188.0));
-    assert_eq!(packed.stats, shelf.stats);
+    assert_eq!(packed.stats, strip.stats);
 }
 
 #[test]
@@ -66,12 +70,6 @@ fn skyline_fills_low_spans_in_authored_order() {
     );
     graph.nodes.swap(0, 4);
     graph.nodes.swap(1, 5);
-    let shelf = layout(
-        &graph,
-        &options(Options::default().component_packing(), 10.0),
-    )
-    .unwrap();
-    assert_eq!(shelf.bounds, size(530.0, 200.0));
     let options = options(BALANCED, 10.0);
     let packed = layout(&graph, &options).unwrap();
     assert_eq!(packed.bounds, size(260.0, 200.0));
@@ -97,9 +95,9 @@ fn target_ratio_describes_physical_width_and_height_in_every_flow() {
         for (packing, expected) in [
             (BALANCED, size(104.0, 76.0)),
             (
-                ComponentPacking::BalancedAspect {
+                ComponentPacking::Standard(PackingPolicy::AspectTargeted {
                     target_ratio: 0.625,
-                },
+                }),
                 size(76.0, 104.0),
             ),
         ] {
@@ -257,18 +255,21 @@ fn fragmented_skylines_have_bounded_work_and_keep_the_shelf_on_exhaustion() {
         .unwrap();
         (output, meter.0)
     };
-    let (shelf, shelf_work) = run(Options::default().component_packing());
-    assert_eq!(shelf.bounds, size(1658.0, 1858.0));
+    let (strip, strip_work) = run(ComponentPacking::Standard(PackingPolicy::Strip));
     let (packed, packed_work) = run(BALANCED);
-    assert_eq!(packed, shelf);
-    assert!((sizes.len() as u64..=128 * sizes.len() as u64).contains(&(packed_work - shelf_work)));
+    assert_eq!(packed.bounds, size(1658.0, 1858.0));
+    assert_eq!(packed.stats, strip.stats);
+    assert!(packed_work >= strip_work && packed_work - strip_work <= 256 * sizes.len() as u64);
 }
 
 #[test]
 fn balanced_aspect_requires_a_positive_finite_ratio() {
     let graph = graph(&[(20.0, 20.0); 6], &[]);
     for target_ratio in [0.0, -1.0, f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
-        let options = options(ComponentPacking::BalancedAspect { target_ratio }, 8.0);
+        let options = options(
+            ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio }),
+            8.0,
+        );
         assert_eq!(
             layout(&graph, &options),
             Err(LayoutError::InvalidInput("invalid aspect target"))

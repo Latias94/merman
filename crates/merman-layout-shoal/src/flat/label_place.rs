@@ -384,7 +384,7 @@ impl Label<'_> {
         let pad = label_padding(options.spacing);
         let contour_departure = self.ends[0].kind == KnotKind::ContourDeparture;
         let along_pad = if contour_departure {
-            pad.min(0.25)
+            along_label_padding(options.spacing).min(2.0)
         } else {
             along_label_padding(options.spacing)
         };

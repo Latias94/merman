@@ -245,9 +245,6 @@ fn encode_level_key(
         crate::ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio }) => {
             push_f64s(k, &[0.0, target_ratio])?
         }
-        crate::ComponentPacking::BalancedAspect { target_ratio } => {
-            push_f64s(k, &[1.0, target_ratio])?
-        }
         crate::ComponentPacking::Standard(PackingPolicy::Strip) => push(k, 2)?,
         crate::ComponentPacking::FitWidth { max_width } => push_f64s(k, &[3.0, max_width])?,
     }

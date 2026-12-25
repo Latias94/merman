@@ -67,12 +67,19 @@ pub(crate) enum CyclePolicy {
     SccDfs,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RankPolicy {
-    #[default]
-    TightenedLongestPath,
     #[cfg_attr(not(test), allow(dead_code))]
-    BoundedNetworkSimplex { max_pivots: u32 },
+    TightenedLongestPath,
+    BoundedNetworkSimplex {
+        max_pivots: u32,
+    },
+}
+
+impl Default for RankPolicy {
+    fn default() -> Self {
+        Self::BoundedNetworkSimplex { max_pivots: 64 }
+    }
 }
 
 /// Policies controlling compound container direction inheritance and title placement.
@@ -122,10 +129,6 @@ impl Default for PackingPolicy {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ComponentPacking {
     Standard(PackingPolicy),
-    #[cfg_attr(not(test), allow(dead_code))]
-    BalancedAspect {
-        target_ratio: f64,
-    },
     #[cfg_attr(
         not(any(feature = "compound", feature = "card-grid")),
         allow(dead_code)

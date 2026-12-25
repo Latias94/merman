@@ -14,7 +14,7 @@ mod tests;
 pub use clearance::ClearanceStats;
 pub use clearance::{Clearance, EdgeClearance, ObstacleOwner, TerminalContact};
 pub use operation::RoutePaintWork;
-pub use step::{group_lead_side, marker_bounds, marker_lead, marker_obstacle};
+pub use step::{group_lead_side, marker_bounds, marker_lead, marker_obstacle, smooth_marker_reach};
 
 use crate::route_types::{BorderStitch, Marker, RoutePoint, Side};
 use crate::{Bounds, LayoutPoint};
@@ -53,6 +53,21 @@ pub enum CurveTerminals {
     #[default]
     Fixed,
     Smooth,
+    /// Smooth terminals with per-end minimum reach from the contact tip (`sideReach`).
+    SmoothWithReach(f64, f64),
+}
+
+impl CurveTerminals {
+    pub(crate) fn is_smooth(self) -> bool {
+        matches!(self, Self::Smooth | Self::SmoothWithReach(_, _))
+    }
+
+    pub(crate) fn min_reaches(self) -> (f64, f64) {
+        match self {
+            Self::SmoothWithReach(start, end) => (start.max(0.0), end.max(0.0)),
+            Self::Fixed | Self::Smooth => (0.0, 0.0),
+        }
+    }
 }
 
 impl RouteStyle {

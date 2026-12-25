@@ -267,6 +267,8 @@ pub struct FlowchartRenderCtx<'a> {
     #[cfg(feature = "canonical-edge-paint")]
     pub(in crate::svg) painted_obstacle_bounds:
         std::cell::OnceCell<super::edge_geom::PaintedObstacleBounds>,
+    #[cfg(feature = "canonical-edge-paint")]
+    pub(in crate::svg) side_reaches: std::cell::OnceCell<super::edge_geom::SideReaches>,
     pub(in crate::svg) palette: super::agentflow::ContainerPalette<'a>,
     pub(in crate::svg) synthetic_lane_color_slot: Option<usize>,
     pub hand_drawn_seed: merman_render_core::rough_svg::RoughRandomness,

@@ -147,7 +147,7 @@ pub(super) fn assign(
     }
     if let RankPolicy::BoundedNetworkSimplex { max_pivots } = policy
         && max_pivots > 0
-        && n.saturating_add(arcs.len()) <= 1000
+        && n.saturating_add(arcs.len()) <= 500
     {
         simplex(&dag, &mut rank, max_pivots, work)?;
     }
@@ -336,18 +336,48 @@ impl Basis {
 
     fn make_feasible(
         &mut self,
-        arcs: &[Link],
+        dag: &Dag<'_>,
         rank: &mut [i64],
         work: &mut Work<'_>,
-    ) -> LayoutResult<()> {
+    ) -> LayoutResult<bool> {
+        let arcs = dag.arcs;
+        let mut visited = 0usize;
+        let mut shifted = false;
         for root in 0..rank.len() {
             if self.parent[root] != NONE {
                 continue;
             }
             self.parent[root] = root;
+            visited += 1;
             self.preorder.clear();
             self.preorder.push(root);
+            self.stack.clear();
+            self.stack.push(root);
             loop {
+                // Grow the spanning component greedily along already-tight edges in O(V + E).
+                while let Some(v) = self.stack.pop() {
+                    work.visit(1)?;
+                    for &id in dag.pred.at(v as u32).iter().chain(dag.succ.at(v as u32)) {
+                        work.visit(1)?;
+                        let id = id as usize;
+                        let edge = &arcs[id];
+                        let other = if edge.from as usize == v {
+                            edge.to
+                        } else {
+                            edge.from
+                        } as usize;
+                        if self.parent[other] == NONE && slack(edge, rank) == 0 {
+                            self.tree[id] = true;
+                            self.parent[other] = root;
+                            visited += 1;
+                            self.preorder.push(other);
+                            self.stack.push(other);
+                        }
+                    }
+                }
+                if visited == rank.len() {
+                    return Ok(shifted);
+                }
                 let mut best: Option<(i64, usize, usize, i64)> = None;
                 for (id, edge) in arcs.iter().enumerate() {
                     work.visit(1)?;
@@ -373,6 +403,7 @@ impl Basis {
                     break;
                 };
                 if shift != 0 {
+                    shifted = true;
                     for &v in &self.preorder {
                         work.visit(1)?;
                         rank[v] += shift;
@@ -380,10 +411,12 @@ impl Basis {
                 }
                 self.tree[id] = true;
                 self.parent[added] = root;
+                visited += 1;
                 self.preorder.push(added);
+                self.stack.push(added);
             }
         }
-        Ok(())
+        Ok(shifted)
     }
 
     /// Subtree sums of the node gradients give all tree cut derivatives in one traversal.
@@ -393,7 +426,6 @@ impl Basis {
         slope: &[f64],
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<(usize, usize, i64)>> {
-        work.charge(slope.len())?;
         self.parent.fill(NONE);
         self.size.fill(1);
         self.gradient.copy_from_slice(slope);
@@ -486,6 +518,9 @@ fn simplex(
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     let n = rank.len();
+    if n < 3 || dag.arcs.len() < 3 {
+        return Ok(());
+    }
     work.charge(2 * n)?;
     // This small-graph policy bounds any tight path by (n-1) * u32::MAX, well within i64.
     let mut trial = reserved(n)?;
@@ -503,11 +538,16 @@ fn simplex(
         return Ok(());
     }
     let mut basis = Basis::new(n, dag.arcs.len(), work)?;
-    basis.make_feasible(dag.arcs, &mut trial, work)?;
+    let shifted = basis.make_feasible(dag, &mut trial, work)?;
+    let mut pivoted = false;
     for _ in 0..max_pivots {
         if !basis.pivot(dag, &mut trial, &slope, work)? {
             break;
         }
+        pivoted = true;
+    }
+    if !shifted && !pivoted {
+        return Ok(());
     }
     let mut score = 0.0;
     for e in dag.arcs {
@@ -515,7 +555,6 @@ fn simplex(
         score += f64::from(e.weight) * slack(e, &trial) as f64;
     }
     if score < baseline {
-        work.charge(n)?;
         let origin = trial.iter().copied().min().unwrap_or(0);
         for (out, value) in rank.iter_mut().zip(trial) {
             *out = (value - origin) as u64;

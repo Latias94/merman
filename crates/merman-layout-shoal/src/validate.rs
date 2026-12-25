@@ -52,7 +52,6 @@ pub(crate) fn options(options: &Options) -> LayoutResult<()> {
     let positive = |v: f64| v.is_finite() && v > 0.0;
     match options.component_packing() {
         ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio })
-        | ComponentPacking::BalancedAspect { target_ratio }
             if !positive(target_ratio) =>
         {
             return Err(LayoutError::InvalidInput("invalid aspect target"));

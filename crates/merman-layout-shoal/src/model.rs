@@ -153,6 +153,8 @@ pub enum KnotKind {
     GapBoundary,
     /// A terminal sweep can lean outward from its analytically measured contour.
     ContourDeparture,
+    /// A curved sweep that should stay a smooth S-curve rather than turning into a crossbar.
+    SmoothSweep,
 }
 
 /// `axis` is the travel axis of the incoming leg, or of the departing leg at the first
@@ -185,6 +187,14 @@ impl RoutePoint {
     pub const fn gap_boundary(x: f64, y: f64, axis: Axis) -> Self {
         Self {
             kind: KnotKind::GapBoundary,
+            ..Self::new(x, y, axis)
+        }
+    }
+
+    /// Creates a [`KnotKind::SmoothSweep`] route point at `(x, y)` with travel `axis`.
+    pub const fn smooth_sweep(x: f64, y: f64, axis: Axis) -> Self {
+        Self {
+            kind: KnotKind::SmoothSweep,
             ..Self::new(x, y, axis)
         }
     }
@@ -235,9 +245,9 @@ pub const MIN_CROSSBAR_ARM: f64 = 8.0;
 #[doc(hidden)]
 pub fn steep_sweep_run_limit(across: f64) -> f64 {
     let across = across.abs();
-    // Keep short offsets and long fan spans as distributed curves.
+    // Keep ordinary diagonals, parallel bundles, and long fan spans as distributed curves.
     if across > 48.0 && across <= 960.0 {
-        across / 1.6
+        across / 2.2
     } else {
         0.0
     }
@@ -283,6 +293,7 @@ pub fn adjacent_sweep_leg(points: &[RoutePoint]) -> Option<Option<[RoutePoint; 2
             || to.axis != axis
             || from.kind == KnotKind::ContourDeparture
             || to.kind == KnotKind::ContourDeparture
+            || (from.kind == KnotKind::SmoothSweep && to.kind == KnotKind::SmoothSweep)
             || ![a, b, x, y].into_iter().all(f64::is_finite)
             || (b - a) * direction <= 0.0
         {

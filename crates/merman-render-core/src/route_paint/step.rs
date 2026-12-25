@@ -25,10 +25,15 @@ const MICRO_JOG_LIMIT: f64 = 8.0;
 fn steep_sweep_run_limit(across: f64) -> f64 {
     let across = across.abs();
     if across > 48.0 && across <= 960.0 {
-        across / 1.6
+        across / 2.2
     } else {
         0.0
     }
+}
+
+pub(super) fn suppresses_crossbar(start: RoutePoint, end: RoutePoint) -> bool {
+    start.kind == KnotKind::ContourDeparture
+        || (start.kind == KnotKind::SmoothSweep && end.kind == KnotKind::SmoothSweep)
 }
 
 pub(super) fn outward(side: Side) -> Vec2 {
@@ -80,6 +85,7 @@ pub(super) fn push_knot(knots: &mut Vec<RoutePoint>, p: RoutePoint) {
     let (b, c) = (position(last), position(p));
     if (b - c).hypot() <= ALIGN_EPS {
         if p.kind == KnotKind::GapBoundary
+            || (p.kind == KnotKind::SmoothSweep && last.kind != KnotKind::GapBoundary)
             || (p.kind == KnotKind::ContourDeparture && last.kind == KnotKind::Free)
         {
             knots.last_mut().unwrap().kind = p.kind;
@@ -568,8 +574,7 @@ pub(super) fn may_use_rounded_crossbar(
         return Ok(false);
     }
     Ok(scratch.body.windows(2).any(|pair| {
-        pair[0].kind != KnotKind::ContourDeparture
-            && steep_offset(position(pair[0]), pair[1]).is_some()
+        !suppresses_crossbar(pair[0], pair[1]) && steep_offset(position(pair[0]), pair[1]).is_some()
     }))
 }
 
@@ -899,11 +904,21 @@ pub(super) struct Terminal {
     pub(super) normal: Vec2,
     pub(super) marker: Marker,
     pub(super) smooth: bool,
+    pub(super) min_reach: f64,
     pub(super) lead_limit: f64,
 }
 
 pub(super) fn unmarked(marker: Marker) -> bool {
     marker.trim == 0.0 && marker.depth == 0.0 && marker.width == 0.0
+}
+
+/// Minimum smooth reach from contact tip to curve start required by `marker`.
+pub fn smooth_marker_reach(marker: Marker) -> f64 {
+    if unmarked(marker) {
+        0.0
+    } else {
+        marker.trim + marker.lead(true)
+    }
 }
 
 impl Marker {
@@ -931,8 +946,18 @@ impl Terminal {
             normal: outward(side),
             marker,
             smooth,
+            min_reach: 0.0,
             lead_limit: f64::INFINITY,
         }
+    }
+
+    pub(super) fn with_min_reach(mut self, min_reach: f64) -> Self {
+        self.min_reach = if min_reach.is_finite() && min_reach > 0.0 {
+            min_reach
+        } else {
+            0.0
+        };
+        self
     }
 
     pub(super) fn shaft_end(&self) -> Point {
@@ -944,7 +969,13 @@ impl Terminal {
     }
 
     pub(super) fn lead(&self) -> f64 {
-        self.marker.lead(self.smooth).min(self.lead_limit)
+        let own = self.marker.lead(self.smooth);
+        let synced = if self.smooth && self.min_reach > 0.0 {
+            own.max((self.min_reach - self.marker.trim).max(0.0))
+        } else {
+            own
+        };
+        synced.min(self.lead_limit)
     }
 
     fn covers(&self, knot: RoutePoint) -> bool {
@@ -1000,26 +1031,39 @@ pub(super) fn prepare_body(
     body.clear();
     work.debit(route.len())?;
     RoutePaintWork::try_reserve_route(body, route.len())?;
+    let mut start_kind = route[0].kind;
+    let mut end_kind = route[last].kind;
     push_knot(
         body,
         terminals.0.map_or(route[0], |start| RoutePoint {
-            kind: route[0].kind,
+            kind: start_kind,
             ..at(start.lead_end(), route[0].axis)
         }),
     );
     for (i, &p) in route[1..last].iter().enumerate() {
-        if (i == 0 && terminals.0.is_some_and(|start| start.covers(p)))
-            || (i + 2 == last && terminals.1.is_some_and(|end| end.covers(p)))
-        {
+        if i == 0 && terminals.0.is_some_and(|start| start.covers(p)) {
+            if p.kind == KnotKind::SmoothSweep && start_kind == KnotKind::Free {
+                start_kind = KnotKind::SmoothSweep;
+                if let Some(first) = body.first_mut() {
+                    first.kind = KnotKind::SmoothSweep;
+                }
+            }
+            continue;
+        }
+        if i + 2 == last && terminals.1.is_some_and(|end| end.covers(p)) {
+            if p.kind == KnotKind::SmoothSweep && end_kind == KnotKind::Free {
+                end_kind = KnotKind::SmoothSweep;
+            }
             continue;
         }
         push_knot(body, p);
     }
     push_knot(
         body,
-        terminals
-            .1
-            .map_or(route[last], |end| at(end.lead_end(), route[last].axis)),
+        terminals.1.map_or(route[last], |end| RoutePoint {
+            kind: end_kind,
+            ..at(end.lead_end(), route[last].axis)
+        }),
     );
     Ok(())
 }

@@ -25,7 +25,7 @@ use crate::flat::{self, Expanded, FlatOrder, LevelOrder};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, Endpoint, Graph, GroupId, LayoutError, LayoutOutput, NodeId, NodeSpec, Options,
-    PortSideHint, RankConstraint, RankPolicy, RoutingStyle, Side, Solved, WidthPolicy, WorkError,
+    PortSideHint, RankConstraint, RoutingStyle, Side, Solved, WidthPolicy, WorkError,
 };
 use hierarchy::{Hierarchy, Terminal};
 #[cfg(feature = "lanes")]
@@ -611,8 +611,7 @@ fn compute_flat_order(
             return Ok(None);
         }
     }
-    if options.rank_policy == RankPolicy::TightenedLongestPath
-        && let Some(returns) = root_returns
+    if let Some(returns) = root_returns
         && let Some(hints) = forward_hints(graph, hierarchy, sides, returns, work)?
     {
         return Ok(Some(hints));

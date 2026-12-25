@@ -69,6 +69,7 @@ mod fallback {
         Free,
         GapBoundary,
         ContourDeparture,
+        SmoothSweep,
     }
 
     #[derive(Clone, Copy, Debug, PartialEq)]

@@ -592,6 +592,7 @@ fn inline_caption_fallback_matches_a_fresh_reserved_tier_order() {
     let inline = Options {
         inline_labels: true,
         cycle_policy: crate::CyclePolicy::SccGreedyFas,
+        rank_policy: crate::RankPolicy::TightenedLongestPath,
         routing: crate::RoutingStyle::Curved,
         ..Options::default()
     };
