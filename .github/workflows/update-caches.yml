@@ -30,6 +30,9 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
+    permissions:
+      contents: read
+      actions: write
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -87,6 +90,39 @@ jobs:
           sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config
           echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld' >> "$GITHUB_ENV"
 
+      - name: Select rust-lld for Windows host builds
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $sysroot = (rustc --print sysroot).Trim()
+          $lldBin = Join-Path $sysroot "lib\rustlib\x86_64-pc-windows-msvc\bin"
+          if (-not (Test-Path (Join-Path $lldBin "rust-lld.exe"))) {
+            throw "rust-lld.exe not found in $lldBin"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $lldBin
+          Add-Content -Path $env:GITHUB_ENV -Value 'CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C linker=rust-lld -C linker-flavor=lld-link'
+
+      - name: Prune older rust-cache entries for this pool on main
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_POOL: ${{ matrix.pool }}
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS" in
+            Linux) os_token="Linux" ;;
+            macOS) os_token="Darwin" ;;
+            Windows) os_token="Windows_NT" ;;
+            *) os_token="$RUNNER_OS" ;;
+          esac
+          gh cache list --limit 100 --sort created_at --order desc \
+            --key "v0-rust-${CACHE_POOL}-${os_token}-" --json id --jq '.[].id' \
+            | tail -n +3 | while IFS= read -r cache_id; do
+                [ -n "$cache_id" ] && gh cache delete "$cache_id" || true
+              done
+
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -102,7 +138,7 @@ jobs:
         if: matrix.pool == 'ci-linux-core-dev'
         run: |
           cargo test --lib --no-run --locked \
-            --features dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity,merman-cli/network-icons
+            --features dugong-graphlib/json,merman/layout-mermaid-legacy,merman/compat-json,merman/editor-facts,xtask/render-parity,merman-cli/network-icons
           cargo build --locked -p merman-cli --bin merman-cli \
             --no-default-features --features all-diagrams,layout-shoal,native-fonts,parity-svg,rough-svg
 
@@ -130,5 +166,48 @@ jobs:
       - name: Warm host workspace check and test dependency artifacts
         if: matrix.pool == 'ci-build-test-host'
         run: |
-          cargo check --workspace --all-targets --locked --features dugong-graphlib/json,xtask/render-parity,merman-cli/network-icons
-          cargo test --no-run --locked -p merman-elk-layered -p merman-export -p merman-ffi -p merman-render -p merman -p merman-cli -p xtask --tests
+          cargo check --workspace --all-targets --locked --features dugong-graphlib/json,merman/layout-mermaid-legacy,merman/compat-json,xtask/render-parity,merman-cli/network-icons
+          cargo test --no-run --locked -p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf
+          cargo test --no-run --locked -p fonttide --features system-scan,platform-query --lib
+          cargo test --no-run --locked -p merman-elk-layered -p merman-ffi -p merman-render -p merman -p merman-cli -p xtask --tests
+
+  prune-repository-caches:
+    name: prune stale repository caches
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: write
+    steps:
+      - name: Prune stale cache generations across all main pools
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          import re
+          import subprocess
+          from collections import defaultdict
+
+          raw = subprocess.check_output(
+              ["gh", "cache", "list", "--limit", "100", "--sort", "created_at", "--order", "desc",
+               "--json", "id,key,createdAt"],
+              text=True,
+          )
+          entries = json.loads(raw)
+          groups: dict[str, list[dict]] = defaultdict(list)
+          for entry in entries:
+              key = entry["key"]
+              # Strip trailing content hashes so generations of the same cache family group together.
+              prefix = re.sub(r"-[0-9a-f]{8,}(?:-[0-9a-f]{8,})*$", "", key)
+              groups[prefix].append(entry)
+
+          for prefix, items in sorted(groups.items()):
+              items.sort(key=lambda item: item["createdAt"], reverse=True)
+              for stale in items[2:]:
+                  print(f"pruning cache id={stale['id']} key={stale['key']}")
+                  subprocess.run(["gh", "cache", "delete", str(stale["id"])], check=False)
+          PY

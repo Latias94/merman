@@ -93,6 +93,47 @@ class CliAssetGenerationTests(unittest.TestCase):
         ):
             generator.verify_source_package()
 
+    def test_build_test_executable_locates_lib_test_binary_once(self) -> None:
+        import json
+
+        artifact_line = json.dumps({
+            "reason": "compiler-artifact",
+            "target": {"name": "merman_cli", "kind": ["lib"]},
+            "profile": {"test": True},
+            "executable": "/tmp/target/debug/deps/merman_cli-abc123",
+        })
+        completed = subprocess.CompletedProcess([], 0, artifact_line + "\n", "")
+        with (
+            mock.patch.object(generator, "cargo_feature_args", return_value=["--no-default-features"]),
+            mock.patch.object(generator.subprocess, "run", return_value=completed) as run,
+        ):
+            executable = generator.build_test_executable({"PATH": "test"})
+
+        self.assertEqual(executable, Path("/tmp/target/debug/deps/merman_cli-abc123"))
+        command = run.call_args.args[0]
+        self.assertIn("--no-run", command)
+        self.assertIn("--message-format=json", command)
+        self.assertIn("--lib", command)
+
+    def test_main_builds_once_and_runs_both_temporal_environments_directly(self) -> None:
+        fake_binary = Path("/tmp/target/debug/deps/merman_cli-abc123")
+        with (
+            mock.patch.object(generator, "parse_args", return_value=mock.Mock(write=False, check=True)),
+            mock.patch.object(generator, "build_test_executable", return_value=fake_binary) as build,
+            mock.patch.object(generator, "run_test_executable") as run_exec,
+            mock.patch.object(generator, "verify_source_package") as verify_pkg,
+        ):
+            self.assertEqual(generator.main(), 0)
+
+        build.assert_called_once()
+        self.assertEqual(run_exec.call_count, len(generator.TEMPORAL_CHECK_ENVIRONMENTS))
+        for call, expected_env in zip(run_exec.call_args_list, generator.TEMPORAL_CHECK_ENVIRONMENTS, strict=True):
+            self.assertEqual(call.args, (fake_binary, generator.CHECK_TEST))
+            self.assertFalse(call.kwargs["ignored"])
+            for key, value in expected_env.items():
+                self.assertEqual(call.kwargs["environment"][key], value)
+        verify_pkg.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

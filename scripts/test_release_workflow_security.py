@@ -873,15 +873,18 @@ jobs:
 
     def test_native_theme_and_export_boundaries_run_in_ci_and_preflight(self) -> None:
         for name, runner, binding_features in (
-            ("ci.yml", "cargo nextest run", "svg,parity-svg,rough-svg,diagram-flowchart,layout-dagre"),
-            ("release-preflight.yml", "cargo test", "svg,parity-svg,rough-svg,all-diagrams,layout-dagre"),
+            ("ci.yml", "cargo nextest run --profile ci", "svg,parity-svg,rough-svg,diagram-flowchart,layout-dagre"),
+            ("release-preflight.yml", "cargo nextest run --profile ci", "svg,parity-svg,rough-svg,all-diagrams,layout-dagre"),
         ):
             with self.subTest(workflow=name):
                 step = read(WORKFLOW_ROOT / name).split(
                     "      - name: Test native theme rendering and export boundaries\n", 1,
                 )[1].split("\n      - name:", 1)[0]
                 self.assertNotIn("continue-on-error", step)
-                self.assertNotIn("if:", step)
+                if name == "ci.yml":
+                    self.assertIn("if: runner.os == 'Linux'", step)
+                else:
+                    self.assertNotIn("if:", step)
                 self.assertIn("shell: bash", step)
                 command = " ".join(step.split("        run: |\n", 1)[1]
                                    .replace("\\\n", " ").split())
@@ -916,7 +919,7 @@ jobs:
                     "python3 scripts/verify_v2_presets.py --check-colors "
                     "crates/merman-theme-contract/tests/fixtures/preset-colors-v2.json", commands,
                 )
-                self.assertIn("cargo nextest run --locked -p merman-theme-contract", commands)
+                self.assertIn("cargo nextest run --profile ci --locked -p merman-theme-contract", commands)
 
     def test_render_operation_recipes_enable_required_features_explicitly(self) -> None:
         manifest = tomllib.loads(read(ROOT / "crates/merman/Cargo.toml"))

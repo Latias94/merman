@@ -238,6 +238,10 @@ debug = "line-tables-only"
 opt-level = 2
 debug = 0
 
+# Optimize Shoal layout tests so 4k-leaf stress unit tests complete in seconds while retaining debug assertions.
+[profile.test.package.merman-layout-shoal]
+opt-level = 2
+
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"

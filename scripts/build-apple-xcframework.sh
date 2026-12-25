@@ -4,7 +4,7 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$REPO_ROOT/target/apple-xcframework"
 INCLUDE_DIR="$OUT_DIR/include"
-BINDING_GENERATOR_TARGET_DIR="$OUT_DIR/binding-generator-target"
+BINDING_GENERATOR_TARGET_DIR="$REPO_ROOT/target/binding-generator"
 XCFRAMEWORK_OUT="$REPO_ROOT/platforms/apple/Merman.xcframework"
 SWIFT_BINDINGS_DIR="$REPO_ROOT/platforms/apple/Sources/Merman/Generated"
 RECIPE_PROFILE="apple-uniffi-native"
@@ -132,7 +132,6 @@ generate_swift_bindings() {
 }
 
 cleanup_binding_generator_target() {
-    rm -rf -- "$BINDING_GENERATOR_TARGET_DIR"
     rm -rf -- "$OUT_DIR/thin"
 }
 

@@ -724,5 +724,59 @@ class InstalledPackageFlowTests(unittest.TestCase):
         self.assertEqual(library.read_bytes(), b"cleaned native")
 
 
+class PublishedApi7LoaderCacheTests(unittest.TestCase):
+    def test_cached_projection_compiles_once_reuses_on_hit_and_recompiles_on_tamper(self):
+        import importlib.util
+
+        loader_path = apple_qualify.REPO_ROOT / "platforms/apple/tests/test_published_api7_loader.py"
+        spec = importlib.util.spec_from_file_location("test_published_api7_loader", loader_path)
+        assert spec and spec.loader
+        loader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(loader)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            native_lib = root / "libmerman_uniffi.dylib"
+            native_lib.write_bytes(b"fake-native-lib")
+            cached_dylib = root / "cache/libMermanPublishedApi7.dylib"
+
+            swiftc_calls = 0
+
+            def fake_run(command, **_kwargs):
+                nonlocal swiftc_calls
+                if command[:2] == ["swiftc", "--version"]:
+                    return subprocess.CompletedProcess(command, 0, "Apple Swift version 6.2\n", "")
+                if command[0] == "swiftc" and "-emit-library" in command:
+                    swiftc_calls += 1
+                    output_path = Path(command[command.index("-o") + 1])
+                    output_path.write_bytes(f"compiled-dylib-{swiftc_calls}".encode("utf-8"))
+                    return subprocess.CompletedProcess(command, 0, "", "")
+                if command[0] == sys.executable:
+                    return subprocess.CompletedProcess(
+                        command, 1, "", f"symbol not found: {loader.REMOVED_SYMBOL}\n"
+                    )
+                raise AssertionError(f"unexpected command: {command}")
+
+            with (
+                mock.patch.object(loader.sys, "platform", "darwin"),
+                mock.patch.object(loader.subprocess, "check_output", side_effect=lambda cmd, **_kw: cmd[-1].encode()),
+                mock.patch.object(loader.subprocess, "run", side_effect=fake_run),
+            ):
+                first = loader.test_published_api7_loader(native_lib, cached_projection=cached_dylib)
+                self.assertFalse(first["cached_projection_hit"])
+                self.assertEqual(swiftc_calls, 1)
+                self.assertTrue(cached_dylib.is_file())
+
+                second = loader.test_published_api7_loader(native_lib, cached_projection=cached_dylib)
+                self.assertTrue(second["cached_projection_hit"])
+                self.assertEqual(swiftc_calls, 1)
+
+                # Tampering with the cached dylib invalidates the integrity digest and recompiles.
+                cached_dylib.write_bytes(b"corrupted-bytes")
+                third = loader.test_published_api7_loader(native_lib, cached_projection=cached_dylib)
+                self.assertFalse(third["cached_projection_hit"])
+                self.assertEqual(swiftc_calls, 2)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -220,7 +220,7 @@ class PagesWorkflowTests(unittest.TestCase):
         self.assertIn("if: failure()", browser)
         self.assertIn("playground/playwright-report", browser)
         self.assertIn("playground/test-results", browser)
-        self.assertIn("uses: actions/upload-pages-artifact@v5.0.0", browser)
+        self.assertRegex(browser, r"uses: actions/upload-pages-artifact@v5\.\d+\.\d+")
         self.assertIn("path: playground/dist", browser)
         self.assertNotIn("continue-on-error:", text)
         tools = workflow_job(text, "size-tool")

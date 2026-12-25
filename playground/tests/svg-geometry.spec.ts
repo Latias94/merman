@@ -12,6 +12,8 @@ import {
 let sourceServer: ViteDevServer | null = null;
 let sourceOrigin = "";
 
+test.describe.configure({ mode: "serial" });
+
 const EVENT_MODEL_EXAMPLE = GENERATED_EXAMPLES.find(
   (example) => example.id === "event-model",
 );

@@ -226,7 +226,17 @@ class PlannerTests(unittest.TestCase):
         move = parse_name_status_z(b"R100\0fuzz/seeds/old.txt\0unclassified/new.txt\0")
         plan = _validate_plan(plan_changes(move, base="a" * 40, head="b" * 40))
         self.assertTrue(plan["fallback"])
-        self.assertTrue(all(plan["lanes"].values()))
+        self.assertTrue(plan["lanes"]["fuzz_runtime"])
+        self.assertFalse(plan["lanes"]["nix_package"])
+        self.assertFalse(plan["lanes"]["cli_archives"])
+        self.assertFalse(plan["lanes"]["github_action"])
+        self.assertFalse(plan["owners"]["arch"])
+        mg_plan = _validate_plan(plan_changes(move, base="a" * 40, head="b" * 40, merge_group=True))
+        self.assertTrue(mg_plan["lanes"]["fuzz_runtime"])
+        self.assertTrue(mg_plan["lanes"]["nix_package"])
+        self.assertTrue(mg_plan["lanes"]["cli_archives"])
+        self.assertFalse(mg_plan["lanes"]["github_action"])
+        self.assertFalse(mg_plan["owners"]["arch"])
 
     def test_external_fuzz_corpus_and_workflow_run_selected_fuzz_groups(self) -> None:
         for path, groups in (
@@ -964,7 +974,10 @@ class PlannerTests(unittest.TestCase):
         )
 
         self.assertTrue(plan["fallback"])
-        self.assertEqual(plan["owners"], {name: True for name in OWNER_NAMES})
+        self.assertEqual(
+            plan["owners"],
+            {name: name != "arch" for name in OWNER_NAMES},
+        )
         self.assertTrue(plan["svg_parity"])
 
     def test_cross_owner_inputs_select_every_consumer(self) -> None:
@@ -1058,6 +1071,15 @@ class PlannerTests(unittest.TestCase):
                 self.assertEqual(selected, expected)
 
     def test_workflow_classifier_and_unknown_paths_fail_broad(self) -> None:
+        live_owners = {name: name != "arch" for name in OWNER_NAMES}
+        pr_broad_lanes = {
+            name: name not in {"cli_archives", "fuzz_runtime", "github_action", "nix_package"}
+            for name in LANE_NAMES
+        }
+        mg_broad_lanes = {
+            name: name != "github_action"
+            for name in LANE_NAMES
+        }
         for path in (
             ".github/workflows/ci.yml",
             "Cargo.toml",
@@ -1087,19 +1109,51 @@ class PlannerTests(unittest.TestCase):
                     head="b" * 40,
                 )
                 self.assertTrue(plan["fallback"])
-                self.assertEqual(plan["owners"], {name: True for name in OWNER_NAMES})
+                self.assertEqual(plan["owners"], live_owners)
                 self.assertTrue(plan["svg_parity"])
-                self.assertEqual(plan["lanes"], {name: True for name in LANE_NAMES})
+                self.assertEqual(plan["lanes"], pr_broad_lanes)
                 _validate_plan(plan)
                 self.assertEqual(plan["fuzz_targets"], list(FUZZ_TARGET_GROUPS))
+
+                mg_plan = plan_changes(
+                    parse_name_status_z(f"M\0{path}\0".encode()),
+                    base="a" * 40,
+                    head="b" * 40,
+                    merge_group=True,
+                )
+                self.assertTrue(mg_plan["fallback"])
+                self.assertEqual(mg_plan["owners"], live_owners)
+                self.assertEqual(mg_plan["lanes"], mg_broad_lanes)
+                _validate_plan(mg_plan)
+
+        # Broad fallback still enables arch/github_action when their own snapshot files change.
+        with_snapshots = _validate_plan(plan_changes(
+            parse_name_status_z(
+                b"M\0Cargo.toml\0"
+                b"M\0distribution/arch/PKGBUILD\0"
+                b"M\0distribution/github-action/install.mjs\0"
+            ),
+            base="a" * 40,
+            head="b" * 40,
+        ))
+        self.assertTrue(with_snapshots["fallback"])
+        self.assertTrue(with_snapshots["owners"]["arch"])
+        self.assertTrue(with_snapshots["lanes"]["github_action"])
 
     def test_fallback_validation_rejects_each_missing_lane(self) -> None:
         plan = plan_changes(
             parse_name_status_z(b"M\0scripts/ci_plan.py\0"), base="a" * 40, head="b" * 40,
         )
-        for name in LANE_NAMES:
+        for name in ("feature_matrix", "host_matrix", "parser_diff", "shoal_stress", "theme_contracts"):
             with self.subTest(lane=name):
                 incomplete = {**plan, "lanes": {**plan["lanes"], name: False}}
+                with self.assertRaisesRegex(GateError, "fallback planner output is missing required lanes"):
+                    _validate_plan(incomplete)
+
+        diff_error_fallback = ci_plan_module._fallback_plan("a" * 40, "b" * 40, "git diff failed")
+        for name in LANE_NAMES:
+            with self.subTest(diff_error_lane=name):
+                incomplete = {**diff_error_fallback, "lanes": {**diff_error_fallback["lanes"], name: False}}
                 with self.assertRaisesRegex(GateError, "fallback planner output is missing required lanes"):
                     _validate_plan(incomplete)
 
@@ -1199,6 +1253,49 @@ class PlannerTests(unittest.TestCase):
         )
         self.assertEqual({k for k, v in vendor_plan["owners"].items() if v}, {"cli", "core", "hygiene"})
         self.assertTrue(vendor_plan["lanes"]["host_matrix"])
+
+        # Portable files in crates/merman and crates/merman-bindings-core skip host_matrix on PRs,
+        # while platform/font/export/FFI/manifest paths and merge_group enable host_matrix.
+        for portable_path in (
+            "crates/merman/src/render.rs",
+            "crates/merman/src/ascii.rs",
+            "crates/merman/tests/draw_list.rs",
+            "crates/merman-bindings-core/src/engine.rs",
+            "crates/merman-bindings-core/src/compact.rs",
+        ):
+            with self.subTest(portable_path=portable_path):
+                pr_plan = _validate_plan(plan_changes(
+                    parse_name_status_z(f"M\0{portable_path}\0".encode()),
+                    base="a" * 40,
+                    head="b" * 40,
+                ))
+                self.assertFalse(pr_plan["lanes"]["host_matrix"])
+                mg_portable = _validate_plan(plan_changes(
+                    parse_name_status_z(f"M\0{portable_path}\0".encode()),
+                    base="a" * 40,
+                    head="b" * 40,
+                    merge_group=True,
+                ))
+                self.assertTrue(mg_portable["lanes"]["host_matrix"])
+
+        for host_path in (
+            "crates/merman/Cargo.toml",
+            "crates/merman/src/render/environment.rs",
+            "crates/merman/src/svg/mod.rs",
+            "crates/merman/tests/native_font_context.rs",
+            "crates/merman/tests/direct_export.rs",
+            "crates/merman-bindings-core/Cargo.toml",
+            "crates/merman-bindings-core/src/services.rs",
+            "crates/merman-bindings-core/src/transport_handles.rs",
+            "crates/merman-bindings-core/src/artifact_contract.rs",
+        ):
+            with self.subTest(host_path=host_path):
+                pr_host = _validate_plan(plan_changes(
+                    parse_name_status_z(f"M\0{host_path}\0".encode()),
+                    base="a" * 40,
+                    head="b" * 40,
+                ))
+                self.assertTrue(pr_host["lanes"]["host_matrix"])
 
     def test_push_full_keeps_all_live_owners_and_gates_external_release_snapshots_by_diff(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1624,8 +1721,8 @@ class PushPlannerTests(unittest.TestCase):
                 ))
                 self.assertTrue(plan["fallback"])
                 self.assertEqual(plan["changes"], [{"status": "M", "paths": [path]}])
-                self.assertEqual(plan["owners"], {name: True for name in OWNER_NAMES})
-                self.assertEqual(plan["lanes"], {name: True for name in LANE_NAMES})
+                self.assertEqual(plan["owners"], {name: name != "arch" for name in OWNER_NAMES})
+                self.assertEqual(plan["lanes"], {name: name != "github_action" for name in LANE_NAMES})
 
     def test_push_diff_upgrades_tiered_lanes_without_replaying_setup_action(self) -> None:
         self.write("crates/merman-cli/src/main.rs")
