@@ -99,8 +99,6 @@ def load_exception_records(
             require_array(ledger["exceptions"], "RustSec exception ledger exceptions")
         )
     )
-    if not records:
-        raise RustSecExceptionError("RustSec exception ledger must not be empty")
     advisory_ids = tuple(record.advisory_id for record in records)
     if advisory_ids != tuple(sorted(set(advisory_ids))):
         raise RustSecExceptionError(

@@ -40,7 +40,7 @@ markdown-labels = ["html", "xhtml-labels", "dep:pulldown-cmark"]
 math = [
     "math-labels", "dep:kurbo", "dep:quick-xml", "dep:roxmltree",
     "dep:ratex-font", "dep:ratex-katex-fonts", "dep:ratex-layout", "dep:ratex-parser",
-    "dep:ratex-types", "dep:ttf-parser",
+    "dep:ratex-types", "dep:skrifa",
 ]
 math-mhchem = ["math", "ratex-parser/mhchem", "ratex-layout/mhchem"]
 math-labels = ["math-services", "math-sha2", "html", "text-layout"]
@@ -119,7 +119,7 @@ ratex-katex-fonts = { workspace = true, optional = true }
 ratex-layout = { workspace = true, optional = true }
 ratex-parser = { workspace = true, optional = true }
 ratex-types = { workspace = true, optional = true }
-ttf-parser = { workspace = true, optional = true }
+skrifa = { workspace = true, optional = true }
 roxmltree = { workspace = true, optional = true }
 roughr = { workspace = true, optional = true }
 ryu-js = { workspace = true, optional = true }

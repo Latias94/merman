@@ -121,7 +121,7 @@ ratex-katex-fonts = "0.1.16"
 ratex-layout = { version = "0.1.16", default-features = false }
 ratex-parser = { version = "0.1.16", default-features = false }
 ratex-types = "0.1.16"
-ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] }
+skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 regex = "1.13.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["default-tls"] }
 rayon = "1.12.0"
@@ -279,8 +279,6 @@ opt-level = 3
 opt-level = 3
 [profile.dist.package.indexmap]
 opt-level = 3
-[profile.dist.package.ttf-parser]
-opt-level = 3
 [profile.dist.package.tiny-skia]
 opt-level = 3
 
@@ -324,8 +322,6 @@ opt-level = 3
 [profile.native-sdk.package.hashbrown]
 opt-level = 3
 [profile.native-sdk.package.indexmap]
-opt-level = 3
-[profile.native-sdk.package.ttf-parser]
 opt-level = 3
 [profile.native-sdk.package.libmimalloc-sys]
 opt-level = 3

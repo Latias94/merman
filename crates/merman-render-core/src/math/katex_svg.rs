@@ -1,11 +1,14 @@
 //! Deterministic, pure-Rust KaTeX DisplayList-to-SVG outliner backed by `ratex-katex-fonts`
-//! and `ttf-parser`, avoiding host-OS system font scanners (`ratex-unicode-font`/`fontdb`).
+//! and `skrifa`, avoiding host-OS system font scanners (`ratex-unicode-font`/`fontdb`).
 
 use std::fmt::Write as _;
 
 use ratex_font::FontId;
 use ratex_types::{Color, DisplayItem, DisplayList, PathCommand};
-use ttf_parser::{Face, OutlineBuilder};
+use skrifa::instance::{LocationRef, Size};
+use skrifa::outline::{DrawSettings, OutlinePen};
+use skrifa::raw::TableProvider;
+use skrifa::{FontRef, MetadataProvider};
 
 const STROKE_WIDTH_EM: f64 = 0.04;
 
@@ -144,7 +147,7 @@ impl SvgOutlineBuilder<'_> {
     }
 }
 
-impl OutlineBuilder for SvgOutlineBuilder<'_> {
+impl OutlinePen for SvgOutlineBuilder<'_> {
     fn move_to(&mut self, x: f32, y: f32) {
         self.push_sep();
         self.out.push('M');
@@ -195,16 +198,22 @@ fn outline_katex_glyph_into(
     let Some(bytes) = ratex_katex_fonts::ttf_bytes(filename) else {
         return false;
     };
-    let Ok(face) = Face::parse(&bytes, 0) else {
+    let Ok(font) = FontRef::from_index(&bytes, 0) else {
         return false;
     };
-    let Some(glyph_id) = face.glyph_index(ch) else {
+    let Some(glyph_id) = font.charmap().map(ch) else {
         return false;
     };
-    if glyph_id.0 == 0 {
+    if glyph_id.to_u32() == 0 {
         return false;
     }
-    let units_per_em = f64::from(face.units_per_em().max(1));
+    let Ok(head) = font.head() else {
+        return false;
+    };
+    let units_per_em = f64::from(head.units_per_em().max(1));
+    let Some(outline) = font.outline_glyphs().get(glyph_id) else {
+        return false;
+    };
     let mut builder = SvgOutlineBuilder {
         out,
         px,
@@ -212,7 +221,13 @@ fn outline_katex_glyph_into(
         scale: em / units_per_em,
         wrote_any: false,
     };
-    face.outline_glyph(glyph_id, &mut builder).is_some() && builder.wrote_any
+    outline
+        .draw(
+            DrawSettings::unhinted(Size::unscaled(), LocationRef::default()),
+            &mut builder,
+        )
+        .is_ok()
+        && builder.wrote_any
 }
 
 fn emit_glyph(

@@ -84,6 +84,22 @@ class RustSecExceptionTests(unittest.TestCase):
         ):
             verify.load_exception_records(self.root, today=date(2026, 7, 26))
 
+    def test_empty_ledger_and_empty_deny_ignore_is_valid(self) -> None:
+        (self.root / verify.DENY_PATH).write_text(
+            "[advisories]\nignore = []\n",
+            encoding="utf-8",
+        )
+        write_ledger(self.root, {"schema_version": 1, "exceptions": []})
+
+        records = verify.load_exception_records(self.root, today=date(2026, 7, 26))
+        self.assertEqual(records, ())
+
+    def test_empty_ledger_rejects_nonempty_deny_ignore(self) -> None:
+        write_ledger(self.root, {"schema_version": 1, "exceptions": []})
+
+        with self.assertRaisesRegex(verify.RustSecExceptionError, "must exactly match"):
+            verify.load_exception_records(self.root, today=date(2026, 7, 26))
+
 
 def seed_repository(root: Path) -> None:
     (root / verify.DENY_PATH).write_text(
