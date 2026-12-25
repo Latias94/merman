@@ -54,7 +54,15 @@ impl SequenceMathOccurrence {
                 PreparedMathOccurrenceId::indexed(DiagramFamilyId::SEQUENCE, "note-label", *index)
             }
             Self::BlockLabel(key) => {
-                PreparedMathOccurrenceId::keyed(DiagramFamilyId::SEQUENCE, "block-label", key)
+                #[cfg(feature = "diagram-sequence")]
+                {
+                    PreparedMathOccurrenceId::keyed(DiagramFamilyId::SEQUENCE, "block-label", key)
+                }
+                #[cfg(not(feature = "diagram-sequence"))]
+                {
+                    let _ = key;
+                    PreparedMathOccurrenceId::indexed(DiagramFamilyId::SEQUENCE, "block-label", 0)
+                }
             }
         }
     }

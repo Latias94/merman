@@ -121,6 +121,6 @@ unicode-segmentation = { workspace = true, optional = true }
 [dev-dependencies]
 merman-core = { workspace = true, features = ["diagram-architecture", "diagram-class", "diagram-er", "diagram-mindmap", "diagram-state", "presentation"] }
 merman-model = { workspace = true, features = ["test-support"] }
-merman-render-core = { workspace = true, features = ["test-support"] }
+merman-render-core = { workspace = true, features = ["draw-list-decode", "test-support"] }
 merman-theme-contract = { workspace = true, features = ["presets"] }
 roxmltree.workspace = true

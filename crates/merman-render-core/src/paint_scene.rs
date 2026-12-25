@@ -6,17 +6,25 @@
 #[cfg(feature = "scene-svg-writer")]
 use std::fmt;
 
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 use merman_model::OperationPhase;
 
-use crate::number_format::{CanonicalNumber, canonical_number, canonicalize_number};
+#[cfg(feature = "lean-draw-list")]
+use crate::number_format::canonicalize_number;
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
+use crate::number_format::{CanonicalNumber, canonical_number};
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 use crate::resources::OperationWorkMeter;
 use crate::svg_css::SvgId;
 use crate::text::{FontStyle, GenericFontFamily};
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 use crate::{Error, Result};
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 use merman_model::text::is_xml_1_0_char;
 
 pub use merman_model::css_color::RgbaChannels as SceneColor;
 
+#[cfg(feature = "lean-draw-list")]
 pub mod draw_list;
 #[cfg(feature = "scene-svg-writer")]
 mod svg_writer;
@@ -161,6 +169,7 @@ impl<'a> SceneItem<'a> {
         }
     }
 
+    #[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
     fn viewport_clip(&self) -> Option<SceneBox> {
         match *self {
             Self::ViewportPath { clip, .. } | Self::ViewportRect { clip, .. } => Some(clip),
@@ -169,6 +178,7 @@ impl<'a> SceneItem<'a> {
     }
 }
 
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 fn for_each_paint_group(
     scene: &PaintScene<'_>,
     mut paint: impl FnMut(SceneGroup<'_>) -> Result<()>,
@@ -215,7 +225,10 @@ fn for_each_paint_group(
     Ok(())
 }
 
-#[cfg(feature = "lean-text-layout")]
+#[cfg(all(
+    feature = "lean-text-layout",
+    any(feature = "scene-svg-writer", feature = "lean-draw-list")
+))]
 fn with_scene_font_stack<T>(
     text: SceneText<'_>,
     font_family: &str,
@@ -490,6 +503,7 @@ pub struct SceneTextRuns<'a> {
     pub reserved_bounds: Option<SceneBox>,
 }
 
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 #[cold]
 fn invalid(message: &'static str) -> Error {
     Error::InvalidModel {
@@ -497,6 +511,7 @@ fn invalid(message: &'static str) -> Error {
     }
 }
 
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 fn group_transform_values(transform: SceneGroupTransform) -> Result<[f64; 6]> {
     let [[scale_x, skew_y], [skew_x, scale_y]] = transform.columns;
     let [offset_x, offset_y] = transform.translation;
@@ -508,6 +523,7 @@ fn group_transform_values(transform: SceneGroupTransform) -> Result<[f64; 6]> {
     }
 }
 
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 fn validate_group_opacity(opacity: f64) -> Result<()> {
     if (0.0..=1.0).contains(&opacity) {
         Ok(())
@@ -516,16 +532,19 @@ fn validate_group_opacity(opacity: f64) -> Result<()> {
     }
 }
 
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 fn normalize_zero(value: f64) -> f64 {
     if value == 0.0 { 0.0 } else { value }
 }
 
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 fn checked_color(color: SceneColor) -> Result<SceneColor> {
     color_channels_valid(color)
         .then_some(color)
         .ok_or_else(|| invalid("invalid resolved color"))
 }
 
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 fn color_channels_valid(color: SceneColor) -> bool {
     [color.red, color.green, color.blue]
         .into_iter()
@@ -533,6 +552,7 @@ fn color_channels_valid(color: SceneColor) -> bool {
         && (0.0..=1.0).contains(&color.alpha)
 }
 
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 fn finite(value: f64) -> Result<CanonicalNumber> {
     if value.is_finite() {
         Ok(canonical_number(value))
@@ -541,6 +561,7 @@ fn finite(value: f64) -> Result<CanonicalNumber> {
     }
 }
 
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 fn nonnegative(value: f64) -> Result<()> {
     if value.is_finite() && value >= 0.0 {
         Ok(())
@@ -549,6 +570,7 @@ fn nonnegative(value: f64) -> Result<()> {
     }
 }
 
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 fn positive(value: f64) -> Result<CanonicalNumber> {
     let number = canonical_number(value);
     if number.value() > 0.0 {
@@ -558,14 +580,17 @@ fn positive(value: f64) -> Result<CanonicalNumber> {
     }
 }
 
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 fn point([x, y]: [f64; 2]) -> Result<[CanonicalNumber; 2]> {
     Ok([finite(x)?, finite(y)?])
 }
 
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 fn positive_size(width: f64, height: f64) -> Result<[CanonicalNumber; 2]> {
     Ok([positive(width)?, positive(height)?])
 }
 
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 fn validate_box(bounds: SceneBox) -> Result<()> {
     nonnegative(bounds.width)?;
     nonnegative(bounds.height)?;
@@ -576,6 +601,7 @@ fn validate_box(bounds: SceneBox) -> Result<()> {
     }
 }
 
+#[cfg(any(feature = "scene-svg-writer", feature = "lean-draw-list"))]
 fn validate_font_families(families: &[SceneFontFamily<'_>]) -> Result<()> {
     if families.is_empty()
         || families.len() > 32
@@ -595,5 +621,5 @@ fn validate_font_families(families: &[SceneFontFamily<'_>]) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(test, feature = "scene-svg-writer"))]
+#[cfg(all(test, feature = "scene-svg-writer", feature = "lean-draw-list"))]
 mod tests;

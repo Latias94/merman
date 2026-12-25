@@ -7,9 +7,11 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use super::*;
 use crate::json_output::{buffer_layout_json, write_bounded_layout_json};
 
+#[cfg(feature = "draw-list-binary")]
 pub mod binary;
 mod expand_markers;
 
+#[cfg(all(feature = "draw-list-binary", any(test, feature = "draw-list-decode")))]
 pub use binary::decode_draw_list_binary;
 
 pub use super::{SceneLineCap as DrawLineCap, SceneLineJoin as DrawLineJoin};
@@ -622,6 +624,7 @@ impl DrawList {
     /// Returns an error if the JSON syntax is invalid, `schemaVersion` does not equal
     /// [`DRAW_LIST_SCHEMA_VERSION`], or any geometry, color, or marker/clip reference fails
     /// validation.
+    #[cfg(any(test, feature = "draw-list-decode"))]
     pub fn from_json(json: &str) -> Result<Self> {
         Ok(serde_json::from_str(json)?)
     }

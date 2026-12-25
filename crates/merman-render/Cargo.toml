@@ -120,10 +120,16 @@ rough-svg = [
 ]
 lean-flowchart = ["merman-model/diagram-flowchart", "dep:merman-render-flow", "merman-render-flow/lean-flowchart"]
 lean-sequence = ["merman-model/diagram-sequence", "dep:merman-render-sequence", "merman-render-sequence/lean-sequence"]
-lean-draw-list = ["merman-render-core/lean-paint-scene"]
+lean-draw-list = [
+    "merman-render-core/lean-paint-scene",
+    "merman-render-core/lean-draw-list",
+    "merman-render-core/draw-list-binary",
+    "merman-render-core/draw-list-decode",
+]
 lean-compact-svg = ["merman-render-core/scene-svg-writer"]
+draw-list-decode = ["merman-render-core/draw-list-decode"]
 markdown-labels = ["svg-runtime", "merman-render-core/markdown-labels"]
-native-compact = ["svg-runtime", "merman-render-core/scene-svg-writer", "merman-render-core/paint-scene", "merman-render-structured?/native-compact", "merman-render-charts?/native-compact", "merman-render-flow?/native-compact", "merman-render-graph?/native-compact", "merman-render-sequence?/native-compact"]
+native-compact = ["svg-runtime", "draw-list-decode", "merman-render-core/scene-svg-writer", "merman-render-core/paint-scene", "merman-render-structured?/native-compact", "merman-render-charts?/native-compact", "merman-render-flow?/native-compact", "merman-render-graph?/native-compact", "merman-render-sequence?/native-compact"]
 presets = ["svg-runtime", "merman-theme-contract/presets"]
 system-clock = ["merman-model/system-clock"]
 system-timezone = ["merman-model/system-timezone"]

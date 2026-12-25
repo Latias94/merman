@@ -78,6 +78,7 @@ thiserror = { workspace = true, optional = true }
 
 [dev-dependencies]
 merman-model = { workspace = true, features = ["test-support"] }
+merman-render-core = { workspace = true, features = ["draw-list-decode"] }
 merman-theme-contract = { workspace = true, features = ["presets"] }
 roxmltree.workspace = true
 svgtypes.workspace = true

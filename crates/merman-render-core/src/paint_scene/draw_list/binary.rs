@@ -30,6 +30,7 @@ const PREFIX: usize = 32 + 16 * SECTIONS;
 const STRIDES: [usize; SECTIONS] = [1, 0, 32, 40, 0, 0, 0, 0, 32, 0, 8, 8, 28, 0];
 const ARITY: [usize; 6] = [2, 2, 4, 6, 5, 0];
 
+#[cfg(any(test, feature = "draw-list-decode"))]
 fn malformed() -> Error {
     invalid("invalid DrawListBin v1 record")
 }
@@ -77,11 +78,13 @@ impl DrawList {
     }
 
     /// Reloads a drawing with the default [materialization limit](DEFAULT_MATERIALIZATION_BYTES).
+    #[cfg(any(test, feature = "draw-list-decode"))]
     pub fn from_binary(bytes: &[u8]) -> Result<Self> {
         decode_draw_list_binary(bytes)
     }
 
     /// Overrides the estimated expanded byte limit, including repeated interned resources.
+    #[cfg(any(test, feature = "draw-list-decode"))]
     pub fn from_binary_with_limit(bytes: &[u8], max_materialized_bytes: usize) -> Result<Self> {
         decode_draw_list_binary_with_limit(bytes, max_materialized_bytes)
     }
@@ -688,950 +691,962 @@ fn command_fields(command: DrawPathCommand) -> (u32, [f64; 6]) {
     }
 }
 
-#[derive(Clone, Copy, Default)]
-struct Reader<'a>(&'a [u8]);
+#[cfg(any(test, feature = "draw-list-decode"))]
+mod decode {
+    use super::*;
 
-impl<'a> Reader<'a> {
-    fn take(&mut self, size: usize) -> Result<&'a [u8]> {
-        let (value, rest) = self.0.split_at_checked(size).ok_or_else(malformed)?;
-        self.0 = rest;
-        Ok(value)
-    }
+    #[derive(Clone, Copy, Default)]
+    struct Reader<'a>(&'a [u8]);
 
-    fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(
-            self.take(4)?.try_into().map_err(|_| malformed())?,
-        ))
-    }
-
-    fn count(&mut self) -> Result<usize> {
-        Ok(self.u32()? as usize)
-    }
-
-    fn expect(&mut self, expected: u32) -> Result<()> {
-        if self.u32()? != expected {
-            return Err(malformed());
+    impl<'a> Reader<'a> {
+        fn take(&mut self, size: usize) -> Result<&'a [u8]> {
+            let (value, rest) = self.0.split_at_checked(size).ok_or_else(malformed)?;
+            self.0 = rest;
+            Ok(value)
         }
-        Ok(())
-    }
 
-    fn flags(&mut self, mask: u32) -> Result<u32> {
-        let value = self.u32()?;
-        if value & !mask != 0 {
-            return Err(malformed());
+        fn u32(&mut self) -> Result<u32> {
+            Ok(u32::from_le_bytes(
+                self.take(4)?.try_into().map_err(|_| malformed())?,
+            ))
         }
-        Ok(value)
-    }
 
-    fn number(&mut self) -> Result<f64> {
-        let value = f64::from_le_bytes(self.take(8)?.try_into().map_err(|_| malformed())?);
-        if !value.is_finite() {
-            return Err(malformed());
+        fn count(&mut self) -> Result<usize> {
+            Ok(self.u32()? as usize)
         }
-        Ok(value)
-    }
 
-    fn point(&mut self) -> Result<[f64; 2]> {
-        Ok([self.number()?, self.number()?])
-    }
-
-    fn bounds(&mut self) -> Result<DrawBox> {
-        Ok(DrawBox {
-            x: self.number()?,
-            y: self.number()?,
-            width: self.number()?,
-            height: self.number()?,
-        })
-    }
-
-    fn transform(&mut self) -> Result<DrawGroupTransform> {
-        Ok(DrawGroupTransform {
-            columns: [self.point()?, self.point()?],
-            translation: self.point()?,
-        })
-    }
-
-    fn clip_rect(&mut self) -> Result<DrawClipRect> {
-        Ok(DrawClipRect {
-            min: self.point()?,
-            max: self.point()?,
-        })
-    }
-
-    fn end(self) -> Result<()> {
-        if !self.0.is_empty() {
-            return Err(malformed());
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct Table<'a> {
-    count: usize,
-    offsets: &'a [u8],
-    data: &'a [u8],
-    stride: usize,
-}
-
-impl<'a> Table<'a> {
-    fn open(kind: usize, count: usize, bytes: &'a [u8]) -> Result<Self> {
-        let stride = STRIDES[kind];
-        if kind == ROOT {
-            if count != 1 {
+        fn expect(&mut self, expected: u32) -> Result<()> {
+            if self.u32()? != expected {
                 return Err(malformed());
             }
-            return Ok(Self {
-                count,
-                data: bytes,
-                stride: bytes.len(),
-                offsets: &[],
-            });
+            Ok(())
         }
-        if stride != 0 {
-            if mul(count, stride)? != bytes.len() {
+
+        fn flags(&mut self, mask: u32) -> Result<u32> {
+            let value = self.u32()?;
+            if value & !mask != 0 {
                 return Err(malformed());
             }
-            return Ok(Self {
+            Ok(value)
+        }
+
+        fn number(&mut self) -> Result<f64> {
+            let value = f64::from_le_bytes(self.take(8)?.try_into().map_err(|_| malformed())?);
+            if !value.is_finite() {
+                return Err(malformed());
+            }
+            Ok(value)
+        }
+
+        fn point(&mut self) -> Result<[f64; 2]> {
+            Ok([self.number()?, self.number()?])
+        }
+
+        fn bounds(&mut self) -> Result<DrawBox> {
+            Ok(DrawBox {
+                x: self.number()?,
+                y: self.number()?,
+                width: self.number()?,
+                height: self.number()?,
+            })
+        }
+
+        fn transform(&mut self) -> Result<DrawGroupTransform> {
+            Ok(DrawGroupTransform {
+                columns: [self.point()?, self.point()?],
+                translation: self.point()?,
+            })
+        }
+
+        fn clip_rect(&mut self) -> Result<DrawClipRect> {
+            Ok(DrawClipRect {
+                min: self.point()?,
+                max: self.point()?,
+            })
+        }
+
+        fn end(self) -> Result<()> {
+            if !self.0.is_empty() {
+                return Err(malformed());
+            }
+            Ok(())
+        }
+    }
+
+    #[derive(Clone, Copy, Default)]
+    struct Table<'a> {
+        count: usize,
+        offsets: &'a [u8],
+        data: &'a [u8],
+        stride: usize,
+    }
+
+    impl<'a> Table<'a> {
+        fn open(kind: usize, count: usize, bytes: &'a [u8]) -> Result<Self> {
+            let stride = STRIDES[kind];
+            if kind == ROOT {
+                if count != 1 {
+                    return Err(malformed());
+                }
+                return Ok(Self {
+                    count,
+                    data: bytes,
+                    stride: bytes.len(),
+                    offsets: &[],
+                });
+            }
+            if stride != 0 {
+                if mul(count, stride)? != bytes.len() {
+                    return Err(malformed());
+                }
+                return Ok(Self {
+                    count,
+                    data: bytes,
+                    stride,
+                    offsets: &[],
+                });
+            }
+            let mut data = Reader(bytes);
+            let offsets = data.take(mul(add(count, 1)?, 4)?)?;
+            let mut reader = Reader(offsets);
+            reader.expect(0)?;
+            let mut previous = 0;
+            for _ in 0..count {
+                let next = reader.count()?;
+                if next < previous || next > data.0.len() {
+                    return Err(malformed());
+                }
+                previous = next;
+            }
+            if previous != data.0.len() {
+                return Err(malformed());
+            }
+            Ok(Self {
                 count,
-                data: bytes,
+                offsets,
+                data: data.0,
                 stride,
-                offsets: &[],
-            });
+            })
         }
-        let mut data = Reader(bytes);
-        let offsets = data.take(mul(add(count, 1)?, 4)?)?;
-        let mut reader = Reader(offsets);
-        reader.expect(0)?;
-        let mut previous = 0;
-        for _ in 0..count {
-            let next = reader.count()?;
-            if next < previous || next > data.0.len() {
+
+        fn record(self, id: usize) -> Result<Reader<'a>> {
+            if id >= self.count {
                 return Err(malformed());
             }
-            previous = next;
+            let (start, end) = if self.stride == 0 {
+                let mut offsets = Reader(self.offsets.get(mul(id, 4)?..).ok_or_else(malformed)?);
+                (offsets.count()?, offsets.count()?)
+            } else {
+                let start = mul(id, self.stride)?;
+                (start, add(start, self.stride)?)
+            };
+            Ok(Reader(self.data.get(start..end).ok_or_else(malformed)?))
         }
-        if previous != data.0.len() {
-            return Err(malformed());
-        }
-        Ok(Self {
-            count,
-            offsets,
-            data: data.0,
-            stride,
-        })
     }
 
-    fn record(self, id: usize) -> Result<Reader<'a>> {
-        if id >= self.count {
-            return Err(malformed());
-        }
-        let (start, end) = if self.stride == 0 {
-            let mut offsets = Reader(self.offsets.get(mul(id, 4)?..).ok_or_else(malformed)?);
-            (offsets.count()?, offsets.count()?)
-        } else {
-            let start = mul(id, self.stride)?;
-            (start, add(start, self.stride)?)
-        };
-        Ok(Reader(self.data.get(start..end).ok_or_else(malformed)?))
-    }
-}
-
-fn directory(bytes: &[u8]) -> Result<[Table<'_>; SECTIONS]> {
-    let mut reader = Reader(bytes);
-    if reader.take(4)? != b"MDLB"
-        || reader.take(2)? != DRAW_LIST_BINARY_VERSION.to_le_bytes()
-        || reader.take(2)? != 32_u16.to_le_bytes()
-    {
-        return Err(malformed());
-    }
-    for field in [
-        DRAW_LIST_SCHEMA_VERSION,
-        0,
-        word(bytes.len())?,
-        word(SECTIONS)?,
-        32,
-        0,
-    ] {
-        reader.expect(field)?;
-    }
-    let mut tables = [Table::default(); SECTIONS];
-    let mut offset = PREFIX;
-    for (kind, table) in tables.iter_mut().enumerate() {
-        reader.expect(word(kind + 1)?)?;
-        reader.expect(word(offset)?)?;
-        let length = reader.count()?;
-        let count = reader.count()?;
-        let end = add(offset, length)?;
-        *table = Table::open(kind, count, bytes.get(offset..end).ok_or_else(malformed)?)?;
-        offset = aligned(end)?;
-        if bytes
-            .get(end..offset)
-            .ok_or_else(malformed)?
-            .iter()
-            .any(|&b| b != 0)
+    fn directory(bytes: &[u8]) -> Result<[Table<'_>; SECTIONS]> {
+        let mut reader = Reader(bytes);
+        if reader.take(4)? != b"MDLB"
+            || reader.take(2)? != DRAW_LIST_BINARY_VERSION.to_le_bytes()
+            || reader.take(2)? != 32_u16.to_le_bytes()
         {
             return Err(malformed());
         }
-    }
-    if offset != bytes.len() {
-        return Err(malformed());
-    }
-    Ok(tables)
-}
-
-/// Default limit for the estimated expanded DrawList, in bytes (64 MiB).
-/// The same portable accounting is used by the TypeScript view's toObject().
-pub const DEFAULT_MATERIALIZATION_BYTES: usize = 64 * 1024 * 1024;
-
-// Preflight directly on checked table slices, before allocating any owned
-// records. Weights allow for vectors and JS objects, independent of ABI.
-// Strings cost two bytes per UTF-8 byte on every use, including font names.
-struct MaterializationBudget<'a> {
-    remaining: usize,
-    strings: Table<'a>,
-}
-
-impl MaterializationBudget<'_> {
-    fn charge(&mut self, count: usize, bytes: usize) -> Result<()> {
-        self.remaining = self
-            .remaining
-            .checked_sub(mul(count, bytes)?)
-            .ok_or_else(|| invalid("DrawListBin materialization budget exceeded"))?;
-        Ok(())
-    }
-
-    fn string(&mut self, id: u32) -> Result<()> {
-        if id != NONE {
-            self.charge(self.strings.record(id as usize)?.0.len(), 2)?;
-        }
-        Ok(())
-    }
-
-    fn style(&mut self, mut r: Reader<'_>) -> Result<()> {
-        r.take(24)?;
-        self.charge(r.0.len() / 8, 64)?;
-        while !r.0.is_empty() {
-            let kind = r.u32()?;
-            let name = r.u32()?;
-            if kind == 0 {
-                self.string(name)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn clip(&mut self, mut r: Reader<'_>) -> Result<()> {
-        if r.u32()? == 2 {
-            r.take(4)?;
-            self.charge(r.count()?, 192)?;
-            self.charge(r.count()?, 192)?;
-        }
-        Ok(())
-    }
-
-    fn marker(&mut self, mut r: Reader<'_>) -> Result<()> {
-        let flags = r.u32()?;
-        r.take(36)?;
-        if flags & 64 != 0 {
-            r.take(32)?;
-        }
-        if flags & 6 == 4 {
-            r.take(8)?;
-        }
-        let parts = r.count()?;
-        if mul(parts, 8)? != r.0.len() {
-            return Err(malformed());
-        }
-        self.charge(parts, 256)?;
-        for _ in 0..parts {
-            r.take(4)?;
-            self.charge(r.count()?, 256)?;
-        }
-        Ok(())
-    }
-
-    fn preflight(&mut self, tables: &[Table<'_>; SECTIONS]) -> Result<()> {
-        self.charge(1, 256)?;
-        for (section, weight) in [
-            (PAINTS, 128),
-            (STYLES, 128),
-            (EFFECTS, 128),
-            (CLIPS, 128),
-            (GROUPS, 256),
-            (ITEMS, 512),
-            (RUNS, 128),
-            (EDGES, 64),
+        for field in [
+            DRAW_LIST_SCHEMA_VERSION,
+            0,
+            word(bytes.len())?,
+            word(SECTIONS)?,
+            32,
+            0,
         ] {
-            self.charge(tables[section].count, weight)?;
+            reader.expect(field)?;
         }
-        let mut root = tables[ROOT].record(0)?;
-        for _ in 0..3 {
-            self.string(root.u32()?)?;
+        let mut tables = [Table::default(); SECTIONS];
+        let mut offset = PREFIX;
+        for (kind, table) in tables.iter_mut().enumerate() {
+            reader.expect(word(kind + 1)?)?;
+            reader.expect(word(offset)?)?;
+            let length = reader.count()?;
+            let count = reader.count()?;
+            let end = add(offset, length)?;
+            *table = Table::open(kind, count, bytes.get(offset..end).ok_or_else(malformed)?)?;
+            offset = aligned(end)?;
+            if bytes
+                .get(end..offset)
+                .ok_or_else(malformed)?
+                .iter()
+                .any(|&b| b != 0)
+            {
+                return Err(malformed());
+            }
         }
-        root.take(52)?;
-        let slots = root.count()?;
-        if mul(slots, 4)? != root.0.len() {
+        if offset != bytes.len() {
             return Err(malformed());
         }
-        self.charge(slots, 256)?;
-        for _ in 0..slots {
-            self.marker(tables[MARKERS].record(root.count()?)?)?;
+        Ok(tables)
+    }
+
+    /// Default limit for the estimated expanded DrawList, in bytes (64 MiB).
+    /// The same portable accounting is used by the TypeScript view's toObject().
+    pub const DEFAULT_MATERIALIZATION_BYTES: usize = 64 * 1024 * 1024;
+
+    // Preflight directly on checked table slices, before allocating any owned
+    // records. Weights allow for vectors and JS objects, independent of ABI.
+    // Strings cost two bytes per UTF-8 byte on every use, including font names.
+    struct MaterializationBudget<'a> {
+        remaining: usize,
+        strings: Table<'a>,
+    }
+
+    impl MaterializationBudget<'_> {
+        fn charge(&mut self, count: usize, bytes: usize) -> Result<()> {
+            self.remaining = self
+                .remaining
+                .checked_sub(mul(count, bytes)?)
+                .ok_or_else(|| invalid("DrawListBin materialization budget exceeded"))?;
+            Ok(())
         }
-        // Rust owns the resource tables as well as the copies in each item.
-        for i in 0..tables[STYLES].count {
-            self.style(tables[STYLES].record(i)?)?;
-        }
-        for i in 0..tables[CLIPS].count {
-            self.clip(tables[CLIPS].record(i)?)?;
-        }
-        for i in 0..tables[GROUPS].count {
-            let mut group = tables[GROUPS].record(i)?;
-            group.take(4)?;
-            self.string(group.u32()?)?;
-            group.take(4)?;
-            for _ in 0..3 {
-                self.string(group.u32()?)?;
+
+        fn string(&mut self, id: u32) -> Result<()> {
+            if id != NONE {
+                self.charge(self.strings.record(id as usize)?.0.len(), 2)?;
             }
+            Ok(())
         }
-        for i in 0..tables[ITEMS].count {
-            let mut item = tables[ITEMS].record(i)?;
-            let tag = item.u32()?;
-            let resource = item.count()?;
-            match tag {
-                3 => self.charge(item.0.len() / 16, 64)?,
-                4 | 5 => {
-                    item.take(4)?;
-                    self.charge(item.count()?, 256)?;
-                    item.take(8)?;
-                    if tag == 5 {
-                        self.clip(tables[CLIPS].record(item.count()?)?)?;
-                    }
-                    self.charge(item.0.len() / 4, 192)?;
+
+        fn style(&mut self, mut r: Reader<'_>) -> Result<()> {
+            r.take(24)?;
+            self.charge(r.0.len() / 8, 64)?;
+            while !r.0.is_empty() {
+                let kind = r.u32()?;
+                let name = r.u32()?;
+                if kind == 0 {
+                    self.string(name)?;
                 }
-                6 | 7 => self.style(tables[STYLES].record(resource)?)?,
-                _ => {}
+            }
+            Ok(())
+        }
+
+        fn clip(&mut self, mut r: Reader<'_>) -> Result<()> {
+            if r.u32()? == 2 {
+                r.take(4)?;
+                self.charge(r.count()?, 192)?;
+                self.charge(r.count()?, 192)?;
+            }
+            Ok(())
+        }
+
+        fn marker(&mut self, mut r: Reader<'_>) -> Result<()> {
+            let flags = r.u32()?;
+            r.take(36)?;
+            if flags & 64 != 0 {
+                r.take(32)?;
+            }
+            if flags & 6 == 4 {
+                r.take(8)?;
+            }
+            let parts = r.count()?;
+            if mul(parts, 8)? != r.0.len() {
+                return Err(malformed());
+            }
+            self.charge(parts, 256)?;
+            for _ in 0..parts {
+                r.take(4)?;
+                self.charge(r.count()?, 256)?;
+            }
+            Ok(())
+        }
+
+        fn preflight(&mut self, tables: &[Table<'_>; SECTIONS]) -> Result<()> {
+            self.charge(1, 256)?;
+            for (section, weight) in [
+                (PAINTS, 128),
+                (STYLES, 128),
+                (EFFECTS, 128),
+                (CLIPS, 128),
+                (GROUPS, 256),
+                (ITEMS, 512),
+                (RUNS, 128),
+                (EDGES, 64),
+            ] {
+                self.charge(tables[section].count, weight)?;
+            }
+            let mut root = tables[ROOT].record(0)?;
+            for _ in 0..3 {
+                self.string(root.u32()?)?;
+            }
+            root.take(52)?;
+            let slots = root.count()?;
+            if mul(slots, 4)? != root.0.len() {
+                return Err(malformed());
+            }
+            self.charge(slots, 256)?;
+            for _ in 0..slots {
+                self.marker(tables[MARKERS].record(root.count()?)?)?;
+            }
+            // Rust owns the resource tables as well as the copies in each item.
+            for i in 0..tables[STYLES].count {
+                self.style(tables[STYLES].record(i)?)?;
+            }
+            for i in 0..tables[CLIPS].count {
+                self.clip(tables[CLIPS].record(i)?)?;
+            }
+            for i in 0..tables[GROUPS].count {
+                let mut group = tables[GROUPS].record(i)?;
+                group.take(4)?;
+                self.string(group.u32()?)?;
+                group.take(4)?;
+                for _ in 0..3 {
+                    self.string(group.u32()?)?;
+                }
+            }
+            for i in 0..tables[ITEMS].count {
+                let mut item = tables[ITEMS].record(i)?;
+                let tag = item.u32()?;
+                let resource = item.count()?;
+                match tag {
+                    3 => self.charge(item.0.len() / 16, 64)?,
+                    4 | 5 => {
+                        item.take(4)?;
+                        self.charge(item.count()?, 256)?;
+                        item.take(8)?;
+                        if tag == 5 {
+                            self.clip(tables[CLIPS].record(item.count()?)?)?;
+                        }
+                        self.charge(item.0.len() / 4, 192)?;
+                    }
+                    6 | 7 => self.style(tables[STYLES].record(resource)?)?,
+                    _ => {}
+                }
+            }
+            for i in 0..tables[RUNS].count {
+                self.string(tables[RUNS].record(i)?.u32()?)?;
+            }
+            self.charge(tables[EDGES].record(0)?.0.len() / 4, 128)?;
+            for i in 1..tables[EDGES].count {
+                self.charge(tables[EDGES].record(i)?.0.len() / 16, 128)?;
+            }
+            Ok(())
+        }
+    }
+
+    enum Clip {
+        Local(DrawLocalClip),
+        Window(DrawClipWindow),
+    }
+
+    fn lookup<T>(values: &[T], id: u32) -> Result<&T> {
+        values.get(id as usize).ok_or_else(malformed)
+    }
+
+    fn optional_index(id: u32) -> Option<usize> {
+        (id != NONE).then_some(id as usize)
+    }
+
+    struct Decoder<'a> {
+        tables: [Table<'a>; SECTIONS],
+        paints: Vec<DrawPaint>,
+        styles: Vec<DrawTextStyle>,
+        effects: Vec<DrawGroupEffects>,
+        clips: Vec<Clip>,
+        command: usize,
+        geometry: Reader<'a>,
+        run: usize,
+        item: usize,
+    }
+
+    impl<'a> Decoder<'a> {
+        fn string(&self, id: u32) -> Result<&'a str> {
+            std::str::from_utf8(self.tables[STRINGS].record(id as usize)?.0)
+                .map_err(|_| malformed())
+        }
+
+        fn optional_string(&self, id: u32) -> Result<Option<String>> {
+            if id == NONE {
+                Ok(None)
+            } else {
+                Ok(Some(self.string(id)?.to_owned()))
             }
         }
-        for i in 0..tables[RUNS].count {
-            self.string(tables[RUNS].record(i)?.u32()?)?;
+
+        fn color(&self, id: u32) -> Result<DrawColor> {
+            let mut r = self.tables[COLORS].record(id as usize)?;
+            let color = DrawColor {
+                red: r.number()?,
+                green: r.number()?,
+                blue: r.number()?,
+                alpha: r.number()?,
+            };
+            color.validate()?;
+            Ok(color)
         }
-        self.charge(tables[EDGES].record(0)?.0.len() / 4, 128)?;
-        for i in 1..tables[EDGES].count {
-            self.charge(tables[EDGES].record(i)?.0.len() / 16, 128)?;
+
+        fn optional_color(&self, id: u32) -> Result<Option<DrawColor>> {
+            (id != NONE).then(|| self.color(id)).transpose()
         }
-        Ok(())
-    }
-}
 
-enum Clip {
-    Local(DrawLocalClip),
-    Window(DrawClipWindow),
-}
-
-fn lookup<T>(values: &[T], id: u32) -> Result<&T> {
-    values.get(id as usize).ok_or_else(malformed)
-}
-
-fn optional_index(id: u32) -> Option<usize> {
-    (id != NONE).then_some(id as usize)
-}
-
-struct Decoder<'a> {
-    tables: [Table<'a>; SECTIONS],
-    paints: Vec<DrawPaint>,
-    styles: Vec<DrawTextStyle>,
-    effects: Vec<DrawGroupEffects>,
-    clips: Vec<Clip>,
-    command: usize,
-    geometry: Reader<'a>,
-    run: usize,
-    item: usize,
-}
-
-impl<'a> Decoder<'a> {
-    fn string(&self, id: u32) -> Result<&'a str> {
-        std::str::from_utf8(self.tables[STRINGS].record(id as usize)?.0).map_err(|_| malformed())
-    }
-
-    fn optional_string(&self, id: u32) -> Result<Option<String>> {
-        if id == NONE {
-            Ok(None)
-        } else {
-            Ok(Some(self.string(id)?.to_owned()))
-        }
-    }
-
-    fn color(&self, id: u32) -> Result<DrawColor> {
-        let mut r = self.tables[COLORS].record(id as usize)?;
-        let color = DrawColor {
-            red: r.number()?,
-            green: r.number()?,
-            blue: r.number()?,
-            alpha: r.number()?,
-        };
-        color.validate()?;
-        Ok(color)
-    }
-
-    fn optional_color(&self, id: u32) -> Result<Option<DrawColor>> {
-        (id != NONE).then(|| self.color(id)).transpose()
-    }
-
-    fn paint(&self, mut r: Reader<'_>) -> Result<DrawPaint> {
-        let fill = self.optional_color(r.u32()?)?;
-        let stroke = if let Some(color) = self.optional_color(r.u32()?)? {
-            let flags = r.flags(31)?;
-            r.expect(0)?;
-            let width = r.number()?;
-            let dash = if flags & 16 != 0 {
-                Some(r.point()?)
+        fn paint(&self, mut r: Reader<'_>) -> Result<DrawPaint> {
+            let fill = self.optional_color(r.u32()?)?;
+            let stroke = if let Some(color) = self.optional_color(r.u32()?)? {
+                let flags = r.flags(31)?;
+                r.expect(0)?;
+                let width = r.number()?;
+                let dash = if flags & 16 != 0 {
+                    Some(r.point()?)
+                } else {
+                    if r.take(16)? != [0; 16] {
+                        return Err(malformed());
+                    }
+                    None
+                };
+                Some(DrawStroke {
+                    color,
+                    width,
+                    dash,
+                    line_cap: *lookup(
+                        &[DrawLineCap::Butt, DrawLineCap::Round, DrawLineCap::Square],
+                        flags & 3,
+                    )?,
+                    line_join: *lookup(
+                        &[
+                            DrawLineJoin::Miter,
+                            DrawLineJoin::Round,
+                            DrawLineJoin::Bevel,
+                        ],
+                        (flags >> 2) & 3,
+                    )?,
+                })
             } else {
-                if r.take(16)? != [0; 16] {
+                if r.take(32)? != [0; 32] {
                     return Err(malformed());
                 }
                 None
             };
-            Some(DrawStroke {
-                color,
-                width,
-                dash,
-                line_cap: *lookup(
-                    &[DrawLineCap::Butt, DrawLineCap::Round, DrawLineCap::Square],
-                    flags & 3,
-                )?,
-                line_join: *lookup(
-                    &[
-                        DrawLineJoin::Miter,
-                        DrawLineJoin::Round,
-                        DrawLineJoin::Bevel,
-                    ],
-                    (flags >> 2) & 3,
-                )?,
-            })
-        } else {
-            if r.take(32)? != [0; 32] {
+            let paint = DrawPaint { fill, stroke };
+            paint.validate()?;
+            Ok(paint)
+        }
+
+        fn style(&self, mut r: Reader<'_>) -> Result<DrawTextStyle> {
+            use DrawGenericFontFamily::*;
+            let fill = self.color(r.u32()?)?;
+            let weight = match r.u32()? {
+                NONE => None,
+                n => Some(u16::try_from(n).map_err(|_| malformed())?),
+            };
+            let style = *lookup(
+                &[
+                    DrawFontStyle::Normal,
+                    DrawFontStyle::Italic,
+                    DrawFontStyle::Oblique,
+                ],
+                r.u32()?,
+            )?;
+            let count = r.count()?;
+            let size = r.number()?;
+            if mul(count, 8)? != r.0.len() {
                 return Err(malformed());
             }
-            None
-        };
-        let paint = DrawPaint { fill, stroke };
-        paint.validate()?;
-        Ok(paint)
-    }
-
-    fn style(&self, mut r: Reader<'_>) -> Result<DrawTextStyle> {
-        use DrawGenericFontFamily::*;
-        let fill = self.color(r.u32()?)?;
-        let weight = match r.u32()? {
-            NONE => None,
-            n => Some(u16::try_from(n).map_err(|_| malformed())?),
-        };
-        let style = *lookup(
-            &[
-                DrawFontStyle::Normal,
-                DrawFontStyle::Italic,
-                DrawFontStyle::Oblique,
-            ],
-            r.u32()?,
-        )?;
-        let count = r.count()?;
-        let size = r.number()?;
-        if mul(count, 8)? != r.0.len() {
-            return Err(malformed());
-        }
-        let mut families = Vec::new();
-        for _ in 0..count {
-            families.push(match r.u32()? {
-                0 => DrawFontFamily::Named(self.string(r.u32()?)?.to_owned()),
-                1 => DrawFontFamily::Generic(*lookup(
-                    &[Serif, SansSerif, Monospace, Cursive, Fantasy, SystemUi],
-                    r.u32()?,
-                )?),
-                _ => return Err(malformed()),
-            });
-        }
-        let style = DrawTextStyle {
-            families,
-            size,
-            weight,
-            style,
-            fill,
-        };
-        style.validate_geometry()?;
-        Ok(style)
-    }
-
-    fn effects(mut r: Reader<'_>) -> Result<DrawGroupEffects> {
-        let flags = r.flags(7)?;
-        let transform = (flags & 1 != 0).then(|| r.transform()).transpose()?;
-        let opacity = (flags & 2 != 0).then(|| r.number()).transpose()?;
-        let clip = (flags & 4 != 0).then(|| r.bounds()).transpose()?;
-        r.end()?;
-        opacity.map(validate_group_opacity).transpose()?;
-        clip.map(DrawBox::validate).transpose()?;
-        Ok(DrawGroupEffects {
-            transform,
-            opacity,
-            clip,
-        })
-    }
-
-    fn clip(mut r: Reader<'_>) -> Result<Clip> {
-        let clip = match r.u32()? {
-            0 => {
-                let bounds = r.bounds()?;
-                bounds.validate()?;
-                let radius = r.number()?;
-                nonnegative(radius)?;
-                Clip::Local(DrawLocalClip::Rect { bounds, radius })
-            }
-            1 => {
-                let bounds = r.bounds()?;
-                bounds.validate()?;
-                Clip::Local(DrawLocalClip::TransformedRect {
-                    bounds,
-                    transform: r.transform()?,
-                })
-            }
-            2 => {
-                let separate_markers = r.flags(1)? != 0;
-                let rects = r.count()?;
-                let circles = r.count()?;
-                let frame = r.clip_rect()?;
-                validate_clip_rect(frame)?;
-                if r.0.len() != add(mul(rects, 32)?, mul(circles, 24)?)? {
-                    return Err(malformed());
-                }
-                let mut cutouts = Vec::new();
-                let mut circle_cutouts = Vec::new();
-                for _ in 0..rects {
-                    let rect = r.clip_rect()?;
-                    validate_clip_rect(rect)?;
-                    cutouts.push(rect);
-                }
-                for _ in 0..circles {
-                    let circle = DrawClipCircle {
-                        center: r.point()?,
-                        radius: r.number()?,
-                    };
-                    positive(circle.radius)?;
-                    circle_cutouts.push(circle);
-                }
-                Clip::Window(DrawClipWindow {
-                    frame,
-                    separate_markers,
-                    cutouts,
-                    circle_cutouts,
-                })
-            }
-            _ => return Err(malformed()),
-        };
-        r.end()?;
-        Ok(clip)
-    }
-
-    fn commands(&mut self, count: usize) -> Result<Vec<DrawPathCommand>> {
-        use DrawPathCommand::*;
-        let end = add(self.command, count)?;
-        if end > self.tables[COMMANDS].count {
-            return Err(malformed());
-        }
-        let mut commands = Vec::new();
-        for id in self.command..end {
-            let mut r = self.tables[COMMANDS].record(id)?;
-            let tag = r.u32()?;
-            r.expect(word(
-                self.tables[GEOMETRY].count - self.geometry.0.len() / 8,
-            )?)?;
-            let g = &mut self.geometry;
-            commands.push(match tag {
-                0 => MoveTo { end: g.point()? },
-                1 => LineTo { end: g.point()? },
-                2 => QuadTo {
-                    control: g.point()?,
-                    end: g.point()?,
-                },
-                3 => CubicTo {
-                    control1: g.point()?,
-                    control2: g.point()?,
-                    end: g.point()?,
-                },
-                4 | 0x104 | 0x204 | 0x304 => ArcTo {
-                    radii: g.point()?,
-                    x_axis_rotation_deg: g.number()?,
-                    large_arc: tag & 256 != 0,
-                    clockwise: tag & 512 != 0,
-                    end: g.point()?,
-                },
-                5 => Close,
-                _ => return Err(malformed()),
-            });
-        }
-        self.command = end;
-        Ok(commands)
-    }
-
-    fn marker(&mut self, mut r: Reader<'_>) -> Result<DrawMarker> {
-        let flags = r.flags(127)?;
-        r.expect(word(self.command)?)?;
-        let reference = r.point()?;
-        let [width, height] = r.point()?;
-        let view_box = (flags & 64 != 0).then(|| r.bounds()).transpose()?;
-        let orient = match (flags >> 1) & 3 {
-            0 => DrawMarkerOrient::Auto,
-            1 => DrawMarkerOrient::AutoStartReverse,
-            2 => DrawMarkerOrient::Angle(r.number()?),
-            _ => return Err(malformed()),
-        };
-        let overflow_visible = *lookup(&[None, Some(false), Some(true)], (flags >> 3) & 3)?;
-        let count = r.count()?;
-        if count == 0 || mul(count, 8)? != r.0.len() {
-            return Err(malformed());
-        }
-        let paint = *lookup(&self.paints, r.u32()?)?;
-        let commands = self.commands(r.count()?)?;
-        let mut extra_parts = Vec::new();
-        for _ in 1..count {
-            extra_parts.push(DrawMarkerPart {
-                paint: *lookup(&self.paints, r.u32()?)?,
-                commands: self.commands(r.count()?)?,
-            });
-        }
-        Ok(DrawMarker {
-            view_box,
-            reference,
-            width,
-            height,
-            units: if flags & 1 == 0 {
-                DrawMarkerUnits::UserSpaceOnUse
-            } else {
-                DrawMarkerUnits::StrokeWidth
-            },
-            orient,
-            round_stroke: flags & 32 != 0,
-            commands,
-            paint,
-            extra_parts,
-            overflow_visible,
-        })
-    }
-
-    fn text(&mut self, tag: u32, id: u32, r: &mut Reader<'_>) -> Result<DrawItem> {
-        let style = lookup(&self.styles, id)?.clone();
-        r.expect(word(self.run)?)?;
-        let count = r.count()?;
-        let flags = r.flags(63)?;
-        let anchor = *lookup(
-            &[
-                DrawTextAnchor::Start,
-                DrawTextAnchor::Middle,
-                DrawTextAnchor::End,
-            ],
-            flags & 3,
-        )?;
-        let baseline = *lookup(
-            &[
-                DrawTextBaseline::Alphabetic,
-                DrawTextBaseline::Central,
-                DrawTextBaseline::Middle,
-            ],
-            (flags >> 2) & 3,
-        )?;
-        let text_length = (flags & 16 != 0).then(|| r.number()).transpose()?;
-        let reserved_bounds = (flags & 32 != 0).then(|| r.bounds()).transpose()?;
-        let end = add(self.run, count)?;
-        if end > self.tables[RUNS].count || (tag == 6 && (count != 1 || text_length.is_some())) {
-            return Err(malformed());
-        }
-        let mut runs = Vec::new();
-        for i in self.run..end {
-            let mut run = self.tables[RUNS].record(i)?;
-            runs.push(DrawTextRun {
-                text: self.string(run.u32()?)?.to_owned(),
-                position: run.point()?,
-                dy: run.number()?,
-            });
-        }
-        self.run = end;
-        if tag == 6 {
-            let DrawTextRun { text, position, dy } = runs.pop().ok_or_else(malformed)?;
-            Ok(DrawItem::Text(DrawText {
-                text,
-                position,
-                dy,
-                anchor,
-                baseline,
-                style,
-                reserved_bounds,
-            }))
-        } else {
-            Ok(DrawItem::TextRuns(DrawTextRuns {
-                runs,
-                anchor,
-                baseline,
-                style,
-                text_length,
-                reserved_bounds,
-            }))
-        }
-    }
-
-    fn item(&mut self, mut r: Reader<'_>) -> Result<DrawItem> {
-        let tag = r.u32()?;
-        let id = r.u32()?;
-        let item = if matches!(tag, 6 | 7) {
-            self.text(tag, id, &mut r)?
-        } else {
-            let paint = *lookup(&self.paints, id)?;
-            match tag {
-                0 => DrawItem::Rect {
-                    bounds: r.bounds()?,
-                    radius: r.number()?,
-                    paint,
-                },
-                1 => DrawItem::Circle {
-                    center: r.point()?,
-                    radius: r.number()?,
-                    paint,
-                },
-                2 => DrawItem::Ellipse {
-                    center: r.point()?,
-                    radii: r.point()?,
-                    paint,
-                },
-                3 => {
-                    let mut points = Vec::new();
-                    while !r.0.is_empty() {
-                        points.push(r.point()?);
-                    }
-                    DrawItem::Polygon { points, paint }
-                }
-                4 | 5 => {
-                    r.expect(word(self.command)?)?;
-                    let commands = self.commands(r.count()?)?;
-                    let start_marker = optional_index(r.u32()?);
-                    let end_marker = optional_index(r.u32()?);
-                    let window = if tag == 5 {
-                        let Clip::Window(window) = lookup(&self.clips, r.u32()?)? else {
-                            return Err(malformed());
-                        };
-                        Some(window.clone())
-                    } else {
-                        None
-                    };
-                    let mut clips = Vec::new();
-                    while !r.0.is_empty() {
-                        let Clip::Local(clip) = lookup(&self.clips, r.u32()?)? else {
-                            return Err(malformed());
-                        };
-                        clips.push(*clip);
-                    }
-                    let path = DrawPath {
-                        commands,
-                        paint,
-                        start_marker,
-                        end_marker,
-                        clips,
-                    };
-                    match window {
-                        Some(window) => DrawItem::WindowedPath { path, window },
-                        None => DrawItem::Path(path),
-                    }
-                }
-                _ => return Err(malformed()),
-            }
-        };
-        r.end()?;
-        Ok(item)
-    }
-
-    fn group(&mut self, mut r: Reader<'_>) -> Result<DrawGroup> {
-        use DrawRole::*;
-        let flags = r.flags(15)?;
-        let role = [
-            Depth, Node, Edge, EdgeLabel, Cluster, Note, Activation, Annotation,
-        ][(flags & 7) as usize];
-        let id = self.optional_string(r.u32()?)?;
-        let effects = match r.u32()? {
-            NONE => None,
-            id => Some(*lookup(&self.effects, id)?),
-        };
-        let interaction = if flags & 8 != 0 {
-            Some(DrawInteraction {
-                href: self.optional_string(r.u32()?)?,
-                target: self.optional_string(r.u32()?)?,
-                tooltip: self.optional_string(r.u32()?)?,
-            })
-        } else {
-            for _ in 0..3 {
-                r.expect(NONE)?;
-            }
-            None
-        };
-        r.expect(word(self.item)?)?;
-        let end = add(self.item, r.count()?)?;
-        if end > self.tables[ITEMS].count {
-            return Err(malformed());
-        }
-        let mut items = Vec::new();
-        for i in self.item..end {
-            items.push(self.item(self.tables[ITEMS].record(i)?)?);
-        }
-        self.item = end;
-        Ok(DrawGroup {
-            id,
-            role,
-            effects,
-            interaction,
-            items,
-        })
-    }
-
-    fn edges(&self) -> Result<DrawEdgeLayers> {
-        let table = self.tables[EDGES];
-        let mut slots = table.record(0)?;
-        let mut clips = Vec::new();
-        while !slots.0.is_empty() {
-            clips.push(match slots.u32()? {
-                NONE => None,
-                id => {
-                    let Clip::Local(DrawLocalClip::Rect { bounds, radius }) =
-                        lookup(&self.clips, id)?
-                    else {
-                        return Err(malformed());
-                    };
-                    Some(DrawSurfaceClip {
-                        bounds: *bounds,
-                        radius: *radius,
-                    })
-                }
-            });
-        }
-        let mut paths = Vec::new();
-        for i in 1..table.count {
-            let mut r = table.record(i)?;
-            let mut row = Vec::new();
-            while !r.0.is_empty() {
-                row.push(DrawEdgeLayer {
-                    clip: r.count()?,
-                    color: self.color(r.u32()?)?,
-                    start_marker: optional_index(r.u32()?),
-                    end_marker: optional_index(r.u32()?),
+            let mut families = Vec::new();
+            for _ in 0..count {
+                families.push(match r.u32()? {
+                    0 => DrawFontFamily::Named(self.string(r.u32()?)?.to_owned()),
+                    1 => DrawFontFamily::Generic(*lookup(
+                        &[Serif, SansSerif, Monospace, Cursive, Fantasy, SystemUi],
+                        r.u32()?,
+                    )?),
+                    _ => return Err(malformed()),
                 });
             }
-            paths.push(row);
+            let style = DrawTextStyle {
+                families,
+                size,
+                weight,
+                style,
+                fill,
+            };
+            style.validate_geometry()?;
+            Ok(style)
         }
-        Ok(DrawEdgeLayers { clips, paths })
-    }
 
-    fn decode(mut self) -> Result<DrawList> {
-        let tables = self.tables;
-        for id in 0..tables[STRINGS].count {
-            self.string(word(id)?)?;
+        fn effects(mut r: Reader<'_>) -> Result<DrawGroupEffects> {
+            let flags = r.flags(7)?;
+            let transform = (flags & 1 != 0).then(|| r.transform()).transpose()?;
+            let opacity = (flags & 2 != 0).then(|| r.number()).transpose()?;
+            let clip = (flags & 4 != 0).then(|| r.bounds()).transpose()?;
+            r.end()?;
+            opacity.map(validate_group_opacity).transpose()?;
+            clip.map(DrawBox::validate).transpose()?;
+            Ok(DrawGroupEffects {
+                transform,
+                opacity,
+                clip,
+            })
         }
-        for id in 0..tables[COLORS].count {
-            self.color(word(id)?)?;
+
+        fn clip(mut r: Reader<'_>) -> Result<Clip> {
+            let clip = match r.u32()? {
+                0 => {
+                    let bounds = r.bounds()?;
+                    bounds.validate()?;
+                    let radius = r.number()?;
+                    nonnegative(radius)?;
+                    Clip::Local(DrawLocalClip::Rect { bounds, radius })
+                }
+                1 => {
+                    let bounds = r.bounds()?;
+                    bounds.validate()?;
+                    Clip::Local(DrawLocalClip::TransformedRect {
+                        bounds,
+                        transform: r.transform()?,
+                    })
+                }
+                2 => {
+                    let separate_markers = r.flags(1)? != 0;
+                    let rects = r.count()?;
+                    let circles = r.count()?;
+                    let frame = r.clip_rect()?;
+                    validate_clip_rect(frame)?;
+                    if r.0.len() != add(mul(rects, 32)?, mul(circles, 24)?)? {
+                        return Err(malformed());
+                    }
+                    let mut cutouts = Vec::new();
+                    let mut circle_cutouts = Vec::new();
+                    for _ in 0..rects {
+                        let rect = r.clip_rect()?;
+                        validate_clip_rect(rect)?;
+                        cutouts.push(rect);
+                    }
+                    for _ in 0..circles {
+                        let circle = DrawClipCircle {
+                            center: r.point()?,
+                            radius: r.number()?,
+                        };
+                        positive(circle.radius)?;
+                        circle_cutouts.push(circle);
+                    }
+                    Clip::Window(DrawClipWindow {
+                        frame,
+                        separate_markers,
+                        cutouts,
+                        circle_cutouts,
+                    })
+                }
+                _ => return Err(malformed()),
+            };
+            r.end()?;
+            Ok(clip)
         }
-        for id in 0..tables[PAINTS].count {
-            self.paints.push(self.paint(tables[PAINTS].record(id)?)?);
+
+        fn commands(&mut self, count: usize) -> Result<Vec<DrawPathCommand>> {
+            use DrawPathCommand::*;
+            let end = add(self.command, count)?;
+            if end > self.tables[COMMANDS].count {
+                return Err(malformed());
+            }
+            let mut commands = Vec::new();
+            for id in self.command..end {
+                let mut r = self.tables[COMMANDS].record(id)?;
+                let tag = r.u32()?;
+                r.expect(word(
+                    self.tables[GEOMETRY].count - self.geometry.0.len() / 8,
+                )?)?;
+                let g = &mut self.geometry;
+                commands.push(match tag {
+                    0 => MoveTo { end: g.point()? },
+                    1 => LineTo { end: g.point()? },
+                    2 => QuadTo {
+                        control: g.point()?,
+                        end: g.point()?,
+                    },
+                    3 => CubicTo {
+                        control1: g.point()?,
+                        control2: g.point()?,
+                        end: g.point()?,
+                    },
+                    4 | 0x104 | 0x204 | 0x304 => ArcTo {
+                        radii: g.point()?,
+                        x_axis_rotation_deg: g.number()?,
+                        large_arc: tag & 256 != 0,
+                        clockwise: tag & 512 != 0,
+                        end: g.point()?,
+                    },
+                    5 => Close,
+                    _ => return Err(malformed()),
+                });
+            }
+            self.command = end;
+            Ok(commands)
         }
-        for id in 0..tables[STYLES].count {
-            self.styles.push(self.style(tables[STYLES].record(id)?)?);
+
+        fn marker(&mut self, mut r: Reader<'_>) -> Result<DrawMarker> {
+            let flags = r.flags(127)?;
+            r.expect(word(self.command)?)?;
+            let reference = r.point()?;
+            let [width, height] = r.point()?;
+            let view_box = (flags & 64 != 0).then(|| r.bounds()).transpose()?;
+            let orient = match (flags >> 1) & 3 {
+                0 => DrawMarkerOrient::Auto,
+                1 => DrawMarkerOrient::AutoStartReverse,
+                2 => DrawMarkerOrient::Angle(r.number()?),
+                _ => return Err(malformed()),
+            };
+            let overflow_visible = *lookup(&[None, Some(false), Some(true)], (flags >> 3) & 3)?;
+            let count = r.count()?;
+            if count == 0 || mul(count, 8)? != r.0.len() {
+                return Err(malformed());
+            }
+            let paint = *lookup(&self.paints, r.u32()?)?;
+            let commands = self.commands(r.count()?)?;
+            let mut extra_parts = Vec::new();
+            for _ in 1..count {
+                extra_parts.push(DrawMarkerPart {
+                    paint: *lookup(&self.paints, r.u32()?)?,
+                    commands: self.commands(r.count()?)?,
+                });
+            }
+            Ok(DrawMarker {
+                view_box,
+                reference,
+                width,
+                height,
+                units: if flags & 1 == 0 {
+                    DrawMarkerUnits::UserSpaceOnUse
+                } else {
+                    DrawMarkerUnits::StrokeWidth
+                },
+                orient,
+                round_stroke: flags & 32 != 0,
+                commands,
+                paint,
+                extra_parts,
+                overflow_visible,
+            })
         }
-        for id in 0..tables[EFFECTS].count {
-            self.effects
-                .push(Self::effects(tables[EFFECTS].record(id)?)?);
-        }
-        for id in 0..tables[CLIPS].count {
-            self.clips.push(Self::clip(tables[CLIPS].record(id)?)?);
-        }
-        let mut root = tables[ROOT].record(0)?;
-        let family = self.string(root.u32()?)?.to_owned();
-        let metadata = DrawMetadata {
-            title: self.optional_string(root.u32()?)?,
-            description: self.optional_string(root.u32()?)?,
-        };
-        let canvas = self.optional_color(root.u32()?)?;
-        let viewport = DrawViewport {
-            view_box: root.bounds()?,
-            width: root.number()?,
-            height: root.number()?,
-            canvas,
-        };
-        let count = root.count()?;
-        if mul(count, 4)? != root.0.len() {
-            return Err(malformed());
-        }
-        let mut markers: Vec<DrawMarker> = Vec::new();
-        let mut first = Vec::new();
-        for slot in 0..count {
-            let id = root.count()?;
-            if id == first.len() {
-                first.push(slot);
-                markers.push(self.marker(tables[MARKERS].record(id)?)?);
+
+        fn text(&mut self, tag: u32, id: u32, r: &mut Reader<'_>) -> Result<DrawItem> {
+            let style = lookup(&self.styles, id)?.clone();
+            r.expect(word(self.run)?)?;
+            let count = r.count()?;
+            let flags = r.flags(63)?;
+            let anchor = *lookup(
+                &[
+                    DrawTextAnchor::Start,
+                    DrawTextAnchor::Middle,
+                    DrawTextAnchor::End,
+                ],
+                flags & 3,
+            )?;
+            let baseline = *lookup(
+                &[
+                    DrawTextBaseline::Alphabetic,
+                    DrawTextBaseline::Central,
+                    DrawTextBaseline::Middle,
+                ],
+                (flags >> 2) & 3,
+            )?;
+            let text_length = (flags & 16 != 0).then(|| r.number()).transpose()?;
+            let reserved_bounds = (flags & 32 != 0).then(|| r.bounds()).transpose()?;
+            let end = add(self.run, count)?;
+            if end > self.tables[RUNS].count || (tag == 6 && (count != 1 || text_length.is_some()))
+            {
+                return Err(malformed());
+            }
+            let mut runs = Vec::new();
+            for i in self.run..end {
+                let mut run = self.tables[RUNS].record(i)?;
+                runs.push(DrawTextRun {
+                    text: self.string(run.u32()?)?.to_owned(),
+                    position: run.point()?,
+                    dy: run.number()?,
+                });
+            }
+            self.run = end;
+            if tag == 6 {
+                let DrawTextRun { text, position, dy } = runs.pop().ok_or_else(malformed)?;
+                Ok(DrawItem::Text(DrawText {
+                    text,
+                    position,
+                    dy,
+                    anchor,
+                    baseline,
+                    style,
+                    reserved_bounds,
+                }))
             } else {
-                let &original = first.get(id).ok_or_else(malformed)?;
-                markers.push(markers[original].clone());
+                Ok(DrawItem::TextRuns(DrawTextRuns {
+                    runs,
+                    anchor,
+                    baseline,
+                    style,
+                    text_length,
+                    reserved_bounds,
+                }))
             }
         }
-        if first.len() != tables[MARKERS].count {
-            return Err(malformed());
+
+        fn item(&mut self, mut r: Reader<'_>) -> Result<DrawItem> {
+            let tag = r.u32()?;
+            let id = r.u32()?;
+            let item = if matches!(tag, 6 | 7) {
+                self.text(tag, id, &mut r)?
+            } else {
+                let paint = *lookup(&self.paints, id)?;
+                match tag {
+                    0 => DrawItem::Rect {
+                        bounds: r.bounds()?,
+                        radius: r.number()?,
+                        paint,
+                    },
+                    1 => DrawItem::Circle {
+                        center: r.point()?,
+                        radius: r.number()?,
+                        paint,
+                    },
+                    2 => DrawItem::Ellipse {
+                        center: r.point()?,
+                        radii: r.point()?,
+                        paint,
+                    },
+                    3 => {
+                        let mut points = Vec::new();
+                        while !r.0.is_empty() {
+                            points.push(r.point()?);
+                        }
+                        DrawItem::Polygon { points, paint }
+                    }
+                    4 | 5 => {
+                        r.expect(word(self.command)?)?;
+                        let commands = self.commands(r.count()?)?;
+                        let start_marker = optional_index(r.u32()?);
+                        let end_marker = optional_index(r.u32()?);
+                        let window = if tag == 5 {
+                            let Clip::Window(window) = lookup(&self.clips, r.u32()?)? else {
+                                return Err(malformed());
+                            };
+                            Some(window.clone())
+                        } else {
+                            None
+                        };
+                        let mut clips = Vec::new();
+                        while !r.0.is_empty() {
+                            let Clip::Local(clip) = lookup(&self.clips, r.u32()?)? else {
+                                return Err(malformed());
+                            };
+                            clips.push(*clip);
+                        }
+                        let path = DrawPath {
+                            commands,
+                            paint,
+                            start_marker,
+                            end_marker,
+                            clips,
+                        };
+                        match window {
+                            Some(window) => DrawItem::WindowedPath { path, window },
+                            None => DrawItem::Path(path),
+                        }
+                    }
+                    _ => return Err(malformed()),
+                }
+            };
+            r.end()?;
+            Ok(item)
         }
-        let mut groups = Vec::new();
-        for id in 0..tables[GROUPS].count {
-            groups.push(self.group(tables[GROUPS].record(id)?)?);
+
+        fn group(&mut self, mut r: Reader<'_>) -> Result<DrawGroup> {
+            use DrawRole::*;
+            let flags = r.flags(15)?;
+            let role = [
+                Depth, Node, Edge, EdgeLabel, Cluster, Note, Activation, Annotation,
+            ][(flags & 7) as usize];
+            let id = self.optional_string(r.u32()?)?;
+            let effects = match r.u32()? {
+                NONE => None,
+                id => Some(*lookup(&self.effects, id)?),
+            };
+            let interaction = if flags & 8 != 0 {
+                Some(DrawInteraction {
+                    href: self.optional_string(r.u32()?)?,
+                    target: self.optional_string(r.u32()?)?,
+                    tooltip: self.optional_string(r.u32()?)?,
+                })
+            } else {
+                for _ in 0..3 {
+                    r.expect(NONE)?;
+                }
+                None
+            };
+            r.expect(word(self.item)?)?;
+            let end = add(self.item, r.count()?)?;
+            if end > self.tables[ITEMS].count {
+                return Err(malformed());
+            }
+            let mut items = Vec::new();
+            for i in self.item..end {
+                items.push(self.item(self.tables[ITEMS].record(i)?)?);
+            }
+            self.item = end;
+            Ok(DrawGroup {
+                id,
+                role,
+                effects,
+                interaction,
+                items,
+            })
         }
-        self.geometry.end()?;
-        if self.command != tables[COMMANDS].count
-            || self.item != tables[ITEMS].count
-            || self.run != tables[RUNS].count
-        {
-            return Err(malformed());
+
+        fn edges(&self) -> Result<DrawEdgeLayers> {
+            let table = self.tables[EDGES];
+            let mut slots = table.record(0)?;
+            let mut clips = Vec::new();
+            while !slots.0.is_empty() {
+                clips.push(match slots.u32()? {
+                    NONE => None,
+                    id => {
+                        let Clip::Local(DrawLocalClip::Rect { bounds, radius }) =
+                            lookup(&self.clips, id)?
+                        else {
+                            return Err(malformed());
+                        };
+                        Some(DrawSurfaceClip {
+                            bounds: *bounds,
+                            radius: *radius,
+                        })
+                    }
+                });
+            }
+            let mut paths = Vec::new();
+            for i in 1..table.count {
+                let mut r = table.record(i)?;
+                let mut row = Vec::new();
+                while !r.0.is_empty() {
+                    row.push(DrawEdgeLayer {
+                        clip: r.count()?,
+                        color: self.color(r.u32()?)?,
+                        start_marker: optional_index(r.u32()?),
+                        end_marker: optional_index(r.u32()?),
+                    });
+                }
+                paths.push(row);
+            }
+            Ok(DrawEdgeLayers { clips, paths })
         }
-        let data = DrawListData {
-            schema_version: DRAW_LIST_SCHEMA_VERSION,
-            family,
-            viewport,
-            metadata,
-            markers,
-            groups,
-            edge_layers: self.edges()?,
-        };
-        data.validate(None)?;
-        Ok(DrawList(data))
+
+        fn decode(mut self) -> Result<DrawList> {
+            let tables = self.tables;
+            for id in 0..tables[STRINGS].count {
+                self.string(word(id)?)?;
+            }
+            for id in 0..tables[COLORS].count {
+                self.color(word(id)?)?;
+            }
+            for id in 0..tables[PAINTS].count {
+                self.paints.push(self.paint(tables[PAINTS].record(id)?)?);
+            }
+            for id in 0..tables[STYLES].count {
+                self.styles.push(self.style(tables[STYLES].record(id)?)?);
+            }
+            for id in 0..tables[EFFECTS].count {
+                self.effects
+                    .push(Self::effects(tables[EFFECTS].record(id)?)?);
+            }
+            for id in 0..tables[CLIPS].count {
+                self.clips.push(Self::clip(tables[CLIPS].record(id)?)?);
+            }
+            let mut root = tables[ROOT].record(0)?;
+            let family = self.string(root.u32()?)?.to_owned();
+            let metadata = DrawMetadata {
+                title: self.optional_string(root.u32()?)?,
+                description: self.optional_string(root.u32()?)?,
+            };
+            let canvas = self.optional_color(root.u32()?)?;
+            let viewport = DrawViewport {
+                view_box: root.bounds()?,
+                width: root.number()?,
+                height: root.number()?,
+                canvas,
+            };
+            let count = root.count()?;
+            if mul(count, 4)? != root.0.len() {
+                return Err(malformed());
+            }
+            let mut markers: Vec<DrawMarker> = Vec::new();
+            let mut first = Vec::new();
+            for slot in 0..count {
+                let id = root.count()?;
+                if id == first.len() {
+                    first.push(slot);
+                    markers.push(self.marker(tables[MARKERS].record(id)?)?);
+                } else {
+                    let &original = first.get(id).ok_or_else(malformed)?;
+                    markers.push(markers[original].clone());
+                }
+            }
+            if first.len() != tables[MARKERS].count {
+                return Err(malformed());
+            }
+            let mut groups = Vec::new();
+            for id in 0..tables[GROUPS].count {
+                groups.push(self.group(tables[GROUPS].record(id)?)?);
+            }
+            self.geometry.end()?;
+            if self.command != tables[COMMANDS].count
+                || self.item != tables[ITEMS].count
+                || self.run != tables[RUNS].count
+            {
+                return Err(malformed());
+            }
+            let data = DrawListData {
+                schema_version: DRAW_LIST_SCHEMA_VERSION,
+                family,
+                viewport,
+                metadata,
+                markers,
+                groups,
+                edge_layers: self.edges()?,
+            };
+            data.validate(None)?;
+            Ok(DrawList(data))
+        }
+    }
+
+    /// Validates an MDLB v1 packet and reconstructs the owned DrawList.
+    pub fn decode_draw_list_binary(bytes: &[u8]) -> Result<DrawList> {
+        decode_draw_list_binary_with_limit(bytes, DEFAULT_MATERIALIZATION_BYTES)
+    }
+
+    /// Validates and reconstructs an MDLB packet under an explicit expanded byte budget.
+    pub fn decode_draw_list_binary_with_limit(
+        bytes: &[u8],
+        max_materialized_bytes: usize,
+    ) -> Result<DrawList> {
+        let tables = directory(bytes)?;
+        MaterializationBudget {
+            remaining: max_materialized_bytes,
+            strings: tables[STRINGS],
+        }
+        .preflight(&tables)?;
+        Decoder {
+            tables,
+            paints: Vec::new(),
+            styles: Vec::new(),
+            effects: Vec::new(),
+            clips: Vec::new(),
+            command: 0,
+            geometry: Reader(tables[GEOMETRY].data),
+            run: 0,
+            item: 0,
+        }
+        .decode()
     }
 }
 
-/// Validates an MDLB v1 packet and reconstructs the owned DrawList.
-pub fn decode_draw_list_binary(bytes: &[u8]) -> Result<DrawList> {
-    decode_draw_list_binary_with_limit(bytes, DEFAULT_MATERIALIZATION_BYTES)
-}
-
-/// Validates and reconstructs an MDLB packet under an explicit expanded byte budget.
-pub fn decode_draw_list_binary_with_limit(
-    bytes: &[u8],
-    max_materialized_bytes: usize,
-) -> Result<DrawList> {
-    let tables = directory(bytes)?;
-    MaterializationBudget {
-        remaining: max_materialized_bytes,
-        strings: tables[STRINGS],
-    }
-    .preflight(&tables)?;
-    Decoder {
-        tables,
-        paints: Vec::new(),
-        styles: Vec::new(),
-        effects: Vec::new(),
-        clips: Vec::new(),
-        command: 0,
-        geometry: Reader(tables[GEOMETRY].data),
-        run: 0,
-        item: 0,
-    }
-    .decode()
-}
+#[cfg(any(test, feature = "draw-list-decode"))]
+pub use decode::{
+    DEFAULT_MATERIALIZATION_BYTES, decode_draw_list_binary, decode_draw_list_binary_with_limit,
+};
 
 // The shared paint_scene test module requires scene-svg-writer. Exercise the
 // binary contract under lean-paint-scene as well, including empty tables.

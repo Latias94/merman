@@ -259,9 +259,9 @@ LEAN_PROFILE_IDS = frozenset({
 })
 
 LEAN_FORBIDDEN_PACKAGES = (
-    "cssparser", "granit-parser", "html5ever", "idna", "idna_adapter", "json5",
-    "markup5ever", "pulldown-cmark", "pulldown-cmark-escape", "quick-xml",
-    "roughr-merman", "serde-saphyr", "serde_yaml", "string_cache",
+    "cssparser", "granit-parser", "html5ever", "htmlize", "idna", "idna_adapter", "json5",
+    "markup5ever", "phf", "pulldown-cmark", "pulldown-cmark-escape", "quick-xml",
+    "roughr-merman", "serde-saphyr", "serde_yaml", "sha2", "string_cache",
     "string_cache_codegen", "unsafe-libyaml", "url", "web_atoms",
     "yaml-rust", "yaml-rust2",
     "merman-export", "merman-core-graph", "merman-core-structured",
@@ -287,12 +287,13 @@ def _lean_claim(profile_id: str) -> ClosureClaim:
         PackageFeatureExclusion("merman-core", ("rich-html", "links", "css-styles", "source-config", "presentation")),
         PackageFeatureExclusion("merman-core-preprocess", ("yaml", "yaml-editor", "directive-config")),
         PackageFeatureExclusion("merman-markup", ("html", "url")),
+        PackageFeatureExclusion("merman-model", ("html-entities", "compat-json")),
         PackageFeatureExclusion("merman-render", ("parity-svg", "native-compact", "markdown-labels", "presets", "layout-shoal")),
         PackageFeatureExclusion("merman-render-core", (
-            "css-style", "svg-output", "svg-css-postprocess", "svg-fallback", "svg-validation",
-            "icon-registry", "rough-svg", "markdown-labels", "layout-swimlane", "paint-scene",
-            "text-layout", "shoal-bridge",
-            *(("scene-svg-writer",) if draw_list else ()),
+            "css-style", "entities", "math-sha2", "svg-output", "svg-css-postprocess", "svg-fallback",
+            "svg-validation", "icon-registry", "rough-svg", "markdown-labels", "layout-swimlane",
+            "paint-scene", "text-layout", "shoal-bridge",
+            *(("scene-svg-writer",) if draw_list else ("lean-draw-list", "draw-list-binary", "draw-list-decode")),
         )),
         PackageFeatureExclusion("merman-theme-contract", ("presets",)),
         PackageFeatureExclusion(f"merman-render-{family}", ("native-compact", "layout-swimlane", "svg")),
@@ -537,6 +538,9 @@ SEMANTIC_CLAIMS = (
             "dugong",
             "dugong-graphlib",
             "getrandom",
+            "htmlize",
+            "idna",
+            "idna_adapter",
             "js-sys",
             "manatee",
             "merman-elk-layered",
@@ -547,6 +551,7 @@ SEMANTIC_CLAIMS = (
             "serde-saphyr",
             "serde_yaml",
             "unsafe-libyaml",
+            "url",
             "wasm-bindgen",
             "wasm-bindgen-futures",
             "web-time",
@@ -558,11 +563,11 @@ SEMANTIC_CLAIMS = (
             ),
             PackageFeatureExclusion(
                 "merman-bindings-core",
-                ("layout-cytoscape", "layout-dagre", "layout-elk"),
+                ("compat-json", "layout-cytoscape", "layout-dagre", "layout-elk", "svg"),
             ),
             PackageFeatureExclusion(
                 "merman",
-                ("layout-cytoscape", "layout-dagre", "layout-elk"),
+                ("compat-json", "layout-cytoscape", "layout-dagre", "layout-elk"),
             ),
             PackageFeatureExclusion(
                 "merman-render",

@@ -8,7 +8,7 @@ use crate::svg_scan::{
 
 mod path;
 
-#[cfg(feature = "lean-paint-scene")]
+#[cfg(feature = "lean-draw-list")]
 pub(crate) use path::SvgEndpointArc;
 pub use path::{
     CubicBezier, SvgPathBounds, svg_path_bounds_from_d, svg_path_bounds_include_cubic,
