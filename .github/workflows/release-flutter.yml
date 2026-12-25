@@ -356,7 +356,7 @@ jobs:
 
       - name: Setup Dart with pub.dev OIDC credentials
         if: ${{ steps.send.outputs.upload == 'true' }}
-        uses: dart-lang/setup-dart@v1.8.2
+        uses: dart-lang/setup-dart@v1.9.0
 
       - name: Publish to pub.dev
         if: ${{ steps.send.outputs.upload == 'true' }}

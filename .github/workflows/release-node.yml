@@ -255,7 +255,7 @@ jobs:
         run: npm ci --prefix platforms/node
 
       - name: Install wasm-pack
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: wasm-pack@0.15.1
 
