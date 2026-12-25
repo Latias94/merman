@@ -7,11 +7,11 @@ use super::step::centered_crossbar;
 use super::step::{
     ALIGN_EPS, RightAngle, StepCrossbar, Terminal, aligned, at, caption_crossbar, has_offset_leg,
     move_step, position, prepare_body, push_knot, shrink_smoothing_scale, steep_crossbar, steps,
-    suppresses_crossbar, sweep_curve, sweep_shortcut, unmarked,
+    suppresses_crossbar, sweep_curve, sweep_shortcut, teardrop_self_loop, unmarked,
 };
 use super::{
-    CurveTerminals, RouteCommandError, RoutePaintError, RoutePaintMode, RoutePaintRequest,
-    RoutePaintScratch, RoutePaintWork, RouteStyle, SplineCurve,
+    RouteCommandError, RoutePaintError, RoutePaintMode, RoutePaintRequest, RoutePaintScratch,
+    RoutePaintWork, RouteStyle, SplineCurve,
 };
 use crate::Bounds;
 use crate::route_types::{KnotKind, RoutePoint};
@@ -791,6 +791,18 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         batches: &[SectionCandidates],
     ) -> Result<(), RouteCommandError<E>> {
         let style = self.style;
+        if style == RouteStyle::Curved
+            && let Some([c1, c2]) = teardrop_self_loop(body, terminals)
+        {
+            let clear = match self.clearance {
+                Some(guard) => !guard.blocks_cubic(c1)? && !guard.blocks_cubic(c2)?,
+                None => true,
+            };
+            if clear {
+                self.pen.cubic(c1.p1, c1.p2, c1.p3)?;
+                return self.pen.cubic(c2.p1, c2.p2, c2.p3);
+            }
+        }
         let shortcut = self.clearance.filter(|guard| guard.can_shortcut_sweep());
         let mut merged_through = 0;
         let mut crossbar_candidates = Vec::new();

@@ -810,6 +810,133 @@ impl RightAngle {
     }
 }
 
+pub(super) fn teardrop_self_loop(
+    body: &[RoutePoint],
+    terminals: (Option<&Terminal>, Option<&Terminal>),
+) -> Option<[CubicBez; 2]> {
+    let (Some(start), Some(end)) = terminals else {
+        return None;
+    };
+    if start.normal != end.normal {
+        return None;
+    }
+    let normal = start.normal;
+    // Case 1: unobstructed 4-knot same-side U-loop.
+    if body.len() == 4 {
+        let turn1 = RightAngle::at(body, 1)?;
+        let turn2 = RightAngle::at(body, 2)?;
+        if (turn1.incoming - normal).hypot() > ALIGN_EPS
+            || (turn2.outgoing + normal).hypot() > ALIGN_EPS
+            || (turn1.outgoing - turn2.incoming).hypot() > ALIGN_EPS
+        {
+            return None;
+        }
+        let tangent = turn1.outgoing;
+        let [p0, p1, p2, p3] = [
+            position(body[0]),
+            position(body[1]),
+            position(body[2]),
+            position(body[3]),
+        ];
+        let d0 = (p1 - p0).dot(normal);
+        let d1 = (p2 - p3).dot(normal);
+        let spread = (p2 - p1).dot(tangent);
+        if d0 < 8.0 || d1 < 8.0 || spread < 2.0 {
+            return None;
+        }
+        let apex = p1.midpoint(p2);
+        let half_spread = spread * 0.5;
+        let d_min = d0.min(d1);
+        let belly = half_spread.max((d_min * 0.45).min(half_spread + 10.0));
+        let handle_apex = belly * 0.62;
+        let c1 = CubicBez::new(
+            p0,
+            p0 + normal * (d0 * 0.65),
+            apex - tangent * handle_apex,
+            apex,
+        );
+        let c2 = CubicBez::new(
+            apex,
+            apex + tangent * handle_apex,
+            p3 + normal * (d1 * 0.65),
+            p3,
+        );
+        return Some([c1, c2]);
+    }
+    // Case 2: unobstructed coincident or narrow-stem lollipop ring.
+    if body.len() == 8 {
+        let p0 = position(body[0]);
+        let p1 = position(body[1]);
+        let p2 = position(body[2]);
+        let outer_a = position(body[3]);
+        let outer_b = position(body[4]);
+        let p5 = position(body[5]);
+        let p6 = position(body[6]);
+        let p_last = position(body[7]);
+        let bar = outer_b - outer_a;
+        let bar_len = bar.hypot();
+        if bar_len < 8.0 || bar.dot(normal).abs() > ALIGN_EPS * bar_len.max(1.0) {
+            return None;
+        }
+        let tangent = bar / bar_len;
+        let stem_gap = (p_last - p0).hypot();
+        let along_diff = (p_last - p0).dot(normal).abs();
+        let d_fork0 = (p1 - p0).dot(normal);
+        let d_fork1 = (p6 - p_last).dot(normal);
+        let d_outer0 = (outer_a - p0).dot(normal);
+        let d_outer1 = (outer_b - p_last).dot(normal);
+        // Verify symmetric lollipop topology: outward stems, transverse shoulders widening
+        // past the stem tips, and an outer transverse bar beyond the fork.
+        if along_diff > ALIGN_EPS
+            || stem_gap > bar_len * 0.6
+            || d_fork0 <= ALIGN_EPS
+            || d_fork1 <= ALIGN_EPS
+            || d_outer0 <= d_fork0 + ALIGN_EPS
+            || d_outer1 <= d_fork1 + ALIGN_EPS
+            || (p2 - p1).dot(normal).abs() > ALIGN_EPS
+            || (p5 - p6).dot(normal).abs() > ALIGN_EPS
+            || (outer_a - p2).dot(tangent).abs() > ALIGN_EPS
+            || (outer_b - p5).dot(tangent).abs() > ALIGN_EPS
+        {
+            return None;
+        }
+        let radius = bar_len * 0.5;
+        let apex = outer_a.midpoint(outer_b);
+        let d0 = (apex - p0).dot(normal);
+        let d1 = (apex - p_last).dot(normal);
+        if d0 < 8.0 || d1 < 8.0 {
+            return None;
+        }
+        // Angle outgoing stroke cleanly away from the incoming arrowhead stem while keeping
+        // the incoming terminal tangent aligned with `-normal` into the marker shaft.
+        let out_flare = if unmarked(start.marker) {
+            radius * 1.15
+        } else {
+            radius * 0.55
+        };
+        let in_flare = if unmarked(end.marker) {
+            radius * 0.55
+        } else {
+            0.0
+        };
+        let handle_apex = radius * 0.85;
+        let c1 = CubicBez::new(
+            p0,
+            p0 + normal * (d0 * 0.48) - tangent * out_flare,
+            apex - tangent * handle_apex,
+            apex,
+        );
+        let c2 = CubicBez::new(
+            apex,
+            apex + tangent * handle_apex,
+            p_last + normal * (d1 * 0.62) + tangent * in_flare,
+            p_last,
+        );
+        return Some([c1, c2]);
+    }
+    None
+}
+
 pub(super) fn sweep_shortcut(
     from: Point,
     body: &[RoutePoint],

@@ -770,6 +770,22 @@ pub(in crate::flat) fn graph_hash(graph: &Graph, work: &mut Work<'_>) -> LayoutR
                 h.f64(y);
             }
             ShapeContourHint::Ellipse => h.u64(5),
+            ShapeContourHint::Hexagon { shoulder } => {
+                h.u64(6);
+                h.f64(shoulder);
+            }
+            ShapeContourHint::Slanted {
+                top_left,
+                top_right,
+                bottom_left,
+                bottom_right,
+            } => {
+                h.u64(7);
+                h.f64(f64::from(top_left));
+                h.f64(f64::from(top_right));
+                h.f64(f64::from(bottom_left));
+                h.f64(f64::from(bottom_right));
+            }
         }
         h.opt_f64(node.port_span);
         h.opt_f64(node.perpendicular_port_span);

@@ -52,7 +52,11 @@ impl ShapePortProfile {
     }
 
     pub fn diamond(width: f64, height: f64) -> Self {
-        Self::new(Outline::diamond(width, height, 0.0), 0.0, 0.0)
+        Self::new(
+            Outline::diamond(width, height, 0.0),
+            width * 0.54,
+            height * 0.54,
+        )
     }
 
     pub fn port_span(&self, side: Side) -> f64 {

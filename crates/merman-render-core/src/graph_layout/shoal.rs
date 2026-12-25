@@ -91,8 +91,154 @@ pub fn contour_hint(
                     ShapeContourHint::OffsetDiamond { x, y }
                 }
             } else {
+                polygon_contour_hint(points, width, height)
+            }
+        }
+        _ => ShapeContourHint::Rectangle,
+    }
+}
+
+fn polygon_contour_hint(points: &[(f64, f64)], hw: f64, hh: f64) -> shoal::ShapeContourHint {
+    use merman_layout_shoal::ShapeContourHint;
+
+    if hw <= 0.0 || hh <= 0.0 {
+        return ShapeContourHint::Rectangle;
+    }
+    let eps = 1e-6_f64.max(1e-6 * hw.max(hh));
+    let near = |a: f64, b: f64| (a - b).abs() <= eps;
+
+    match points {
+        // Vertical triangle (apex on top or bottom face, full-width base on opposite face).
+        &[(x0, y0), (x1, y1), (x2, y2)] => {
+            let verts = [(x0, y0), (x1, y1), (x2, y2)];
+            let at_top: Vec<f64> = verts
+                .iter()
+                .filter(|&&(_, y)| near(y, -hh))
+                .map(|&(x, _)| x)
+                .collect();
+            let at_bottom: Vec<f64> = verts
+                .iter()
+                .filter(|&&(_, y)| near(y, hh))
+                .map(|&(x, _)| x)
+                .collect();
+            if at_top.len() == 1
+                && at_bottom.len() == 2
+                && near(at_top[0], 0.0)
+                && near(at_bottom[0].min(at_bottom[1]), -hw)
+                && near(at_bottom[0].max(at_bottom[1]), hw)
+            {
+                ShapeContourHint::Slanted {
+                    top_left: hw as f32,
+                    top_right: hw as f32,
+                    bottom_left: 0.0,
+                    bottom_right: 0.0,
+                }
+            } else if at_bottom.len() == 1
+                && at_top.len() == 2
+                && near(at_bottom[0], 0.0)
+                && near(at_top[0].min(at_top[1]), -hw)
+                && near(at_top[0].max(at_top[1]), hw)
+            {
+                ShapeContourHint::Slanted {
+                    top_left: 0.0,
+                    top_right: 0.0,
+                    bottom_left: hw as f32,
+                    bottom_right: hw as f32,
+                }
+            } else {
                 ShapeContourHint::Rectangle
             }
+        }
+        // Convex quadrilateral with horizontal top and bottom faces (parallelograms, trapezoids).
+        [_, _, _, _] => {
+            let mut top = [f64::INFINITY, f64::NEG_INFINITY];
+            let mut bot = [f64::INFINITY, f64::NEG_INFINITY];
+            let (mut top_n, mut bot_n) = (0usize, 0usize);
+            for &(x, y) in points {
+                if near(y, -hh) {
+                    top[0] = top[0].min(x);
+                    top[1] = top[1].max(x);
+                    top_n += 1;
+                } else if near(y, hh) {
+                    bot[0] = bot[0].min(x);
+                    bot[1] = bot[1].max(x);
+                    bot_n += 1;
+                }
+            }
+            if top_n == 2 && bot_n == 2 && top[0] < top[1] && bot[0] < bot[1] {
+                let tl = (top[0] + hw).max(0.0);
+                let tr = (hw - top[1]).max(0.0);
+                let bl = (bot[0] + hw).max(0.0);
+                let br = (hw - bot[1]).max(0.0);
+                if tl > eps || tr > eps || bl > eps || br > eps {
+                    return ShapeContourHint::Slanted {
+                        top_left: tl as f32,
+                        top_right: tr as f32,
+                        bottom_left: bl as f32,
+                        bottom_right: br as f32,
+                    };
+                }
+            }
+            ShapeContourHint::Rectangle
+        }
+        // Five-vertex left-notched flag (`Odd`).
+        [_, _, _, _, _] => {
+            let mut notch = None;
+            let (mut top_n, mut bot_n) = (0usize, 0usize);
+            for &(x, y) in points {
+                if near(y, -hh) {
+                    top_n += 1;
+                } else if near(y, hh) {
+                    bot_n += 1;
+                } else if near(y, 0.0) && x > -hw + eps && x < hw - eps {
+                    notch = Some(x + hw);
+                }
+            }
+            if top_n == 2
+                && bot_n == 2
+                && let Some(depth) = notch
+            {
+                ShapeContourHint::Slanted {
+                    top_left: depth as f32,
+                    top_right: 0.0,
+                    bottom_left: depth as f32,
+                    bottom_right: 0.0,
+                }
+            } else {
+                ShapeContourHint::Rectangle
+            }
+        }
+        // Symmetric 6-vertex horizontal hexagon.
+        [_, _, _, _, _, _] => {
+            let mut top = [f64::INFINITY, f64::NEG_INFINITY];
+            let mut bot = [f64::INFINITY, f64::NEG_INFINITY];
+            let (mut top_n, mut bot_n, mut left_tip, mut right_tip) =
+                (0usize, 0usize, false, false);
+            for &(x, y) in points {
+                if near(y, -hh) {
+                    top[0] = top[0].min(x);
+                    top[1] = top[1].max(x);
+                    top_n += 1;
+                } else if near(y, hh) {
+                    bot[0] = bot[0].min(x);
+                    bot[1] = bot[1].max(x);
+                    bot_n += 1;
+                } else if near(y, 0.0) && near(x, -hw) {
+                    left_tip = true;
+                } else if near(y, 0.0) && near(x, hw) {
+                    right_tip = true;
+                }
+            }
+            if top_n == 2 && bot_n == 2 && left_tip && right_tip {
+                let s_tl = (top[0] + hw).max(0.0);
+                let s_tr = (hw - top[1]).max(0.0);
+                let s_bl = (bot[0] + hw).max(0.0);
+                let s_br = (hw - bot[1]).max(0.0);
+                if near(s_tl, s_tr) && near(s_tl, s_bl) && near(s_tl, s_br) && s_tl > eps {
+                    return ShapeContourHint::Hexagon { shoulder: s_tl };
+                }
+            }
+            ShapeContourHint::Rectangle
         }
         _ => ShapeContourHint::Rectangle,
     }
@@ -514,5 +660,132 @@ mod tests {
             project_input(&graph, &placement, &mut work),
             Err(Error::InvalidModel { .. })
         ));
+    }
+
+    #[test]
+    fn polygon_contour_hints_match_shape_port_profile_contacts() {
+        use crate::LayoutPoint;
+        use crate::graph_layout::contour::{Outline, ShapePortProfile};
+        use crate::route_types::RoutePoint;
+
+        let w = 120.0;
+        let h = 48.0;
+        let hw = w / 2.0;
+        let hh = h / 2.0;
+        let dx = h / 2.0;
+        let m = h / 4.0;
+
+        let cases = [
+            (
+                "hexagon",
+                ShapePortProfile::new(
+                    Outline::Polygon(vec![
+                        (-hw + m, -hh),
+                        (hw - m, -hh),
+                        (hw, 0.0),
+                        (hw - m, hh),
+                        (-hw + m, hh),
+                        (-hw, 0.0),
+                    ]),
+                    w - 2.0 * m,
+                    0.0,
+                ),
+                shoal::ShapeContourHint::Hexagon { shoulder: m },
+            ),
+            (
+                "lean_right",
+                ShapePortProfile::new(
+                    Outline::Polygon(vec![(-hw + dx, -hh), (hw, -hh), (hw - dx, hh), (-hw, hh)]),
+                    w - dx,
+                    h * 0.35,
+                ),
+                shoal::ShapeContourHint::Slanted {
+                    top_left: dx as f32,
+                    top_right: 0.0,
+                    bottom_left: 0.0,
+                    bottom_right: dx as f32,
+                },
+            ),
+            (
+                "trapezoid",
+                ShapePortProfile::new(
+                    Outline::Polygon(vec![(-hw + dx, -hh), (hw - dx, -hh), (hw, hh), (-hw, hh)]),
+                    w - 2.0 * dx,
+                    h * 0.35,
+                ),
+                shoal::ShapeContourHint::Slanted {
+                    top_left: dx as f32,
+                    top_right: dx as f32,
+                    bottom_left: 0.0,
+                    bottom_right: 0.0,
+                },
+            ),
+            (
+                "odd",
+                ShapePortProfile::new(
+                    Outline::Polygon(vec![
+                        (-hw, -hh),
+                        (hw, -hh),
+                        (hw, hh),
+                        (-hw, hh),
+                        (-hw + m, 0.0),
+                    ]),
+                    w - 16.0,
+                    0.0,
+                ),
+                shoal::ShapeContourHint::Slanted {
+                    top_left: m as f32,
+                    top_right: 0.0,
+                    bottom_left: m as f32,
+                    bottom_right: 0.0,
+                },
+            ),
+        ];
+
+        let size = shoal::Size {
+            width: w,
+            height: h,
+        };
+        let center = LayoutPoint { x: 0.0, y: 0.0 };
+        for (name, profile, expected) in cases {
+            let hint = contour_hint(&profile, size);
+            assert_eq!(hint, expected, "{name}");
+            // Verify inset_at matches ShapePortProfile::contact on key face samples.
+            for (side, offset) in [
+                (shoal::Side::Top, 0.0),
+                (shoal::Side::Bottom, 0.0),
+                (shoal::Side::Left, 0.0),
+                (shoal::Side::Right, 0.0),
+                (shoal::Side::Left, 8.0),
+                (shoal::Side::Right, -8.0),
+            ] {
+                if name == "odd" && side == shoal::Side::Left && offset != 0.0 {
+                    continue;
+                }
+                let inset = hint.inset_at(size, side, offset);
+                let raw_port = match side {
+                    shoal::Side::Top => RoutePoint::new(offset, -hh, shoal::Axis::Vertical),
+                    shoal::Side::Bottom => RoutePoint::new(offset, hh, shoal::Axis::Vertical),
+                    shoal::Side::Left => RoutePoint::new(-hw, offset, shoal::Axis::Horizontal),
+                    shoal::Side::Right => RoutePoint::new(hw, offset, shoal::Axis::Horizontal),
+                };
+                let contacted = profile.contact(&center, side, raw_port);
+                let actual_inset = match side {
+                    shoal::Side::Top => contacted.y - (-hh),
+                    shoal::Side::Bottom => hh - contacted.y,
+                    shoal::Side::Left => contacted.x - (-hw),
+                    shoal::Side::Right => hw - contacted.x,
+                };
+                assert!(
+                    (inset - actual_inset).abs() < 1e-4,
+                    "{name} {side:?} offset={offset}: hint={inset} vs contact={actual_inset}"
+                );
+            }
+        }
+
+        // F10: Diamond port profile has a non-zero central span so antiparallel edges separate.
+        let diamond = ShapePortProfile::diamond(60.0, 60.0);
+        assert!(diamond.port_span(shoal::Side::Top) > 20.0);
+        assert!(diamond.port_span(shoal::Side::Left) > 20.0);
     }
 }

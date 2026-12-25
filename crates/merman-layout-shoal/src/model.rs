@@ -464,6 +464,23 @@ pub enum ShapeContourHint {
     },
     /// Ellipse inscribed in the node box.
     Ellipse,
+    /// Centered horizontal hexagon with flat top/bottom faces inset by `shoulder` from each apex.
+    Hexagon {
+        /// Horizontal distance from each side apex to the top/bottom flat corners.
+        shoulder: f64,
+    },
+    /// Convex quadrilateral or left-notched polygon inscribed in the node box
+    /// (parallelograms, trapezoids, triangles, and odd/flag shapes).
+    Slanted {
+        /// Inward horizontal inset of the top-left corner from the left box edge.
+        top_left: f32,
+        /// Inward horizontal inset of the top-right corner from the right box edge.
+        top_right: f32,
+        /// Inward horizontal inset of the bottom-left corner from the left box edge.
+        bottom_left: f32,
+        /// Inward horizontal inset of the bottom-right corner from the right box edge.
+        bottom_right: f32,
+    },
 }
 
 impl ShapeContourHint {
@@ -503,6 +520,88 @@ impl ShapeContourHint {
                 let inset = (offset / across) * along + along_shift;
                 return if inset.is_finite() {
                     inset.clamp(-along, 2.0 * along)
+                } else {
+                    0.0
+                };
+            }
+            Self::Hexagon { shoulder } => {
+                if !shoulder.is_finite() || shoulder <= 0.0 {
+                    return 0.0;
+                }
+                let s = shoulder.min(width);
+                let inset = match side.axis() {
+                    Axis::Vertical => {
+                        let flat = width - s;
+                        if offset <= flat {
+                            0.0
+                        } else {
+                            ((offset - flat) / s) * height
+                        }
+                    }
+                    Axis::Horizontal => (offset / height) * s,
+                };
+                return if inset.is_finite() {
+                    inset.clamp(0.0, 2.0 * along)
+                } else {
+                    0.0
+                };
+            }
+            Self::Slanted {
+                top_left,
+                top_right,
+                bottom_left,
+                bottom_right,
+            } => {
+                let (top_left, top_right, bottom_left, bottom_right) = (
+                    f64::from(top_left),
+                    f64::from(top_right),
+                    f64::from(bottom_left),
+                    f64::from(bottom_right),
+                );
+                if ![top_left, top_right, bottom_left, bottom_right]
+                    .into_iter()
+                    .all(|v| v.is_finite() && v >= 0.0)
+                {
+                    return 0.0;
+                }
+                let inset = match side {
+                    Side::Left => {
+                        let t = ((across_offset + height) / (2.0 * height)).clamp(0.0, 1.0);
+                        top_left + (bottom_left - top_left) * t
+                    }
+                    Side::Right => {
+                        let t = ((across_offset + height) / (2.0 * height)).clamp(0.0, 1.0);
+                        top_right + (bottom_right - top_right) * t
+                    }
+                    Side::Top => {
+                        let left_edge = -width + top_left;
+                        let right_edge = width - top_right;
+                        if across_offset < left_edge && top_left > bottom_left {
+                            ((left_edge - across_offset) / (top_left - bottom_left))
+                                * (2.0 * height)
+                        } else if across_offset > right_edge && top_right > bottom_right {
+                            ((across_offset - right_edge) / (top_right - bottom_right))
+                                * (2.0 * height)
+                        } else {
+                            0.0
+                        }
+                    }
+                    Side::Bottom => {
+                        let left_edge = -width + bottom_left;
+                        let right_edge = width - bottom_right;
+                        if across_offset < left_edge && bottom_left > top_left {
+                            ((left_edge - across_offset) / (bottom_left - top_left))
+                                * (2.0 * height)
+                        } else if across_offset > right_edge && bottom_right > top_right {
+                            ((across_offset - right_edge) / (bottom_right - top_right))
+                                * (2.0 * height)
+                        } else {
+                            0.0
+                        }
+                    }
+                };
+                return if inset.is_finite() {
+                    inset.clamp(0.0, 2.0 * along)
                 } else {
                     0.0
                 };

@@ -22,11 +22,12 @@ fn edge(from: u32, to: u32) -> EdgeSpec {
 }
 
 #[test]
-fn loop_margins_alternate_and_components_follow_their_earliest_declaration() {
+fn loop_margins_nest_on_freer_side_then_spill_and_components_follow_earliest_declaration() {
     let mut g = graph(5);
     g.nodes[3].seq = 0;
     g.nodes[0].seq = 30;
     g.edges = vec![
+        edge(0, 0),
         edge(0, 0),
         edge(0, 0),
         edge(0, 0),
@@ -46,16 +47,22 @@ fn loop_margins_alternate_and_components_follow_their_earliest_declaration() {
     );
     assert_eq!(c[0].margin_left, [0.0, 0.0]);
     assert!(c[0].margin_right[1] > 0.0);
-    assert_eq!(c[1].margin_right[1], 2.0 * c[1].margin_left[1]);
+    assert_eq!(c[1].margin_right[1], 3.0 * c[1].margin_left[1]);
     assert_eq!(c[1].nodes[1].size, g.nodes[0].size);
     assert_eq!(
         c[1].loops
             .iter()
             .map(|l| (l.edge, l.node, l.side))
             .collect::<Vec<_>>(),
-        [(0, 1, Side::Right), (1, 1, Side::Left), (2, 1, Side::Right)]
+        [
+            (0, 1, Side::Right),
+            (1, 1, Side::Right),
+            (2, 1, Side::Right),
+            (3, 1, Side::Left),
+        ]
     );
     assert_eq!(c[1].loops[2].reach, c[1].margin_right[1]);
+    assert_eq!(c[1].loops[3].reach, c[1].margin_left[1]);
 }
 
 #[test]
@@ -149,9 +156,12 @@ fn opposite_self_loop_banks_do_not_collapse_each_contact_pair_on_a_point() {
         length: 12.0,
         width: 16.0,
     };
-    graph.edges = (0..2)
-        .map(|_| {
+    graph.edges = [Side::Right, Side::Left]
+        .into_iter()
+        .map(|side| {
             let mut edge = edge(0, 0);
+            edge.source_port = PortSideHint::Side(side);
+            edge.target_port = PortSideHint::Side(side);
             edge.start_marker = marker;
             edge.end_marker = marker;
             edge

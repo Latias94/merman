@@ -26,7 +26,7 @@ use crate::ortho::DEFAULT_MAX_ORTHO_GRID_NODES;
 use crate::work::{LayoutResult, Work, push, reserved};
 use crate::{
     Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, MarkerMetrics, Options, Point,
-    PortSideHint, Rect, Side, Size, Spacing,
+    PortSideHint, Rect, RoutingStyle, Side, Size, Spacing,
 };
 #[cfg(test)]
 use crate::{NodeSpec, RoutePoint, WorkError};
@@ -70,6 +70,7 @@ fn route_with_label_fallback(
     depth: f64,
     loop_slot: (usize, usize),
     loop_spacing: &Spacing,
+    routing: RoutingStyle,
     gap: f64,
     fallback_label: Option<Size>,
     coincident_label: Option<Size>,
@@ -87,6 +88,7 @@ fn route_with_label_fallback(
             depth,
             loop_slot,
             loop_spacing,
+            routing,
             blockers,
             max_ortho_grid_nodes,
             work,
@@ -403,6 +405,7 @@ pub(super) fn finish(
             },
             loop_slot,
             &options.spacing,
+            options.routing,
             gap,
             deferred,
             immediate_coincident_label,
@@ -738,6 +741,7 @@ impl BoundaryRoutes {
             depth,
             (0, 1),
             &loop_spacing,
+            options.routing,
             gap,
             spec.label.filter(|_| spec.source != spec.target),
             same_side_loop.then_some(spec.label).flatten(),

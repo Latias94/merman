@@ -1326,8 +1326,8 @@ fn vertical_and_horizontal_sweeps_use_the_arrival_axis_and_adaptive_handles() {
 
 #[test]
 fn a_steep_sweep_uses_a_clear_rounded_crossbar() {
-    let points = [h(0., 0.), h(112., 200.)];
-    let obstacle = kurbo::Rect::new(50., 80., 62., 120.);
+    let points = [h(0., 0.), h(80., 200.)];
+    let obstacle = kurbo::Rect::new(34., 80., 46., 120.);
     let clearance = Clearance::new(vec![(obstacle, ObstacleOwner::GroupTitle(0))]).unwrap();
     let paint = |clearance: Option<&Clearance>| {
         svg_path(
@@ -1355,13 +1355,13 @@ fn a_steep_sweep_uses_a_clear_rounded_crossbar() {
         panic!("{}", painted.d);
     };
     assert_eq!(start.p0, Point::ORIGIN);
-    assert_eq!(end.p1, Point::new(112., 200.));
+    assert_eq!(end.p1, Point::new(80., 200.));
     assert_eq!(crossbar.p0.x, crossbar.p1.x);
     assert_eq!((first.p0, first.p3), (start.p1, crossbar.p0));
     assert_eq!((second.p0, second.p3), (crossbar.p1, end.p0));
     assert!(!samples_inside(&painted, obstacle.inflate(1., 1.)));
 
-    let outside = kurbo::Rect::new(15., -2., 20., 2.);
+    let outside = kurbo::Rect::new(12., -2., 15., 2.);
     let blocked = Clearance::new(vec![(outside, ObstacleOwner::GroupTitle(0))]).unwrap();
     let fallback = paint(Some(&blocked));
     assert_eq!(fallback.d, paint(None).d);
@@ -1380,7 +1380,7 @@ fn crossbar_preflight_checks_the_sweep_after_marker_trimming() {
         &mut scratch,
     ));
 
-    let mut points = [h(0., 0.), h(140., 200.)];
+    let mut points = [h(0., 0.), h(110., 200.)];
     assert!(!may_use_rounded_crossbar(
         &points,
         sides,
@@ -1613,8 +1613,8 @@ fn crossbar_preflight_matches_painted_geometry_at_the_eligibility_limits() {
         (15., 49., false),
         (16., 48., false),
         (16., 49., true),
-        (36., 70., true),
-        (43.75, 70., false),
+        (31., 70., true),
+        (32., 70., false),
         (144., 960., true),
         (144., 961., false),
     ] {
@@ -1653,9 +1653,9 @@ fn crossbar_preflight_matches_painted_geometry_at_the_eligibility_limits() {
 
 #[test]
 fn a_steep_crossbar_keeps_an_attached_caption() {
-    let end = h(112., 200.);
-    let label = kurbo::Rect::new(50., 96., 62., 104.);
-    let title = kurbo::Rect::new(52., 130., 60., 140.);
+    let end = h(80., 200.);
+    let label = kurbo::Rect::new(34., 96., 46., 104.);
+    let title = kurbo::Rect::new(36., 130., 44., 140.);
     let tree = Clearance::new(vec![(title, ObstacleOwner::GroupTitle(0))]).unwrap();
     let guard = tree.for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), Vec2::ZERO, 1.);
     let sweep = sweep_curve(Point::ORIGIN, end, false, 1.0);
@@ -3270,5 +3270,73 @@ fn smooth_sweep_suppresses_paint_time_crossbar_and_side_reach_syncs_unmarked_lea
         "expected synced 14px straight lead: unsynced={} synced={}",
         unsynced.d,
         synced.d
+    );
+}
+
+#[test]
+fn unobstructed_curved_self_loops_emit_smooth_teardrops() {
+    // 4-knot U-loop on right flank -> smooth 2-cubic teardrop.
+    let u_loop = [h(0., -8.), h(28., -8.), v(28., 8.), h(0., 8.)];
+    let painted = svg_path(
+        &u_loop,
+        (Side::Right, Side::Right),
+        RouteStyle::Curved,
+        Default::default(),
+        CurveTerminals::Smooth,
+        &[],
+        None,
+    )
+    .unwrap();
+    let segs = segments(&painted);
+    assert_eq!(segs.len(), 2, "expected 2-cubic teardrop: {}", painted.d);
+    assert!(segs.iter().all(|s| matches!(s, PathSeg::Cubic(_))));
+
+    // 8-knot coincident lollipop with separated stems -> smooth teardrop without 6 boxy bends.
+    let lollipop = [
+        h(0., -1.5),
+        h(12., -1.5),
+        v(12., -12.),
+        h(36., -12.),
+        v(36., 12.),
+        h(12., 12.),
+        v(12., 1.5),
+        h(0., 1.5),
+    ];
+    let painted_lolli = svg_path(
+        &lollipop,
+        (Side::Right, Side::Right),
+        RouteStyle::Curved,
+        Default::default(),
+        CurveTerminals::Smooth,
+        &[],
+        None,
+    )
+    .unwrap();
+    let lolli_segs = segments(&painted_lolli);
+    assert_eq!(
+        lolli_segs.len(),
+        2,
+        "expected 2-cubic lollipop teardrop: {}",
+        painted_lolli.d
+    );
+    assert!(lolli_segs.iter().all(|s| matches!(s, PathSeg::Cubic(_))));
+
+    // Step routing keeps orthogonal segments and never uses teardrop curves.
+    let ortho = svg_path(
+        &u_loop,
+        (Side::Right, Side::Right),
+        RouteStyle::Step,
+        Default::default(),
+        CurveTerminals::Smooth,
+        &[],
+        None,
+    )
+    .unwrap();
+    assert!(
+        segments(&ortho)
+            .iter()
+            .all(|s| matches!(s, PathSeg::Line(_))),
+        "orthogonal self-loop should stay orthogonal: {}",
+        ortho.d
     );
 }
