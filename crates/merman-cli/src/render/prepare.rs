@@ -121,6 +121,10 @@ pub(super) enum PreparedGraphicalOutput {
     DrawListJson {
         expand_markers: bool,
     },
+    #[cfg(feature = "draw-list")]
+    DrawListBin {
+        expand_markers: bool,
+    },
     #[cfg(feature = "outlined-svg")]
     OutlinedSvg {
         options: Box<merman::svg::export::OutlinedSvgOptions>,
@@ -151,7 +155,7 @@ impl PreparedGraphicalOutput {
         match self {
             Self::Svg => None,
             #[cfg(feature = "draw-list")]
-            Self::DrawListJson { .. } => None,
+            Self::DrawListJson { .. } | Self::DrawListBin { .. } => None,
             #[cfg(feature = "outlined-svg")]
             Self::OutlinedSvg { options } => Some(options.embedded_image_limit),
             #[cfg(feature = "png")]
@@ -168,6 +172,11 @@ impl PreparedGraphicalOutput {
             Self::Svg => merman::RenderTarget::Svg(svg),
             #[cfg(feature = "draw-list")]
             Self::DrawListJson { expand_markers } => merman::RenderTarget::DrawListJson(
+                merman::DrawListRequest::from(svg.with_output_profile(Default::default()))
+                    .with_expand_markers(*expand_markers),
+            ),
+            #[cfg(feature = "draw-list")]
+            Self::DrawListBin { expand_markers } => merman::RenderTarget::DrawListBinary(
                 merman::DrawListRequest::from(svg.with_output_profile(Default::default()))
                     .with_expand_markers(*expand_markers),
             ),
@@ -566,6 +575,15 @@ pub(crate) fn prepare_graphical_output(
             PreparedGraphicalOutput::DrawListJson { expand_markers },
             SvgPipelineKind::Parity,
         ),
+        #[cfg(feature = "draw-list")]
+        ResolvedOutput::DrawListBin {
+            destination,
+            expand_markers,
+        } => (
+            destination,
+            PreparedGraphicalOutput::DrawListBin { expand_markers },
+            SvgPipelineKind::Parity,
+        ),
         #[cfg(feature = "outlined-svg")]
         ResolvedOutput::OutlinedSvg { destination } => (
             destination,
@@ -683,7 +701,8 @@ pub(crate) fn prepare_graphical_output(
     let admission = match &output {
         PreparedGraphicalOutput::Svg => BackendAdmission::for_svg(&common.resources)?,
         #[cfg(feature = "draw-list")]
-        PreparedGraphicalOutput::DrawListJson { .. } => {
+        PreparedGraphicalOutput::DrawListJson { .. }
+        | PreparedGraphicalOutput::DrawListBin { .. } => {
             BackendAdmission::for_draw_list(&common.resources)?
         }
         #[cfg(feature = "outlined-svg")]

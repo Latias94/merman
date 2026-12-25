@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 // This historical allowlist is part of native stale-file deletion authorization.
-const NATIVE_MANAGED_ARTIFACT_EXTENSIONS: &[&str] = &["svg", "png", "jpg", "pdf"];
+const NATIVE_MANAGED_ARTIFACT_EXTENSIONS: &[&str] = &["svg", "png", "jpg", "pdf", "json", "mdlb"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BatchDialect {

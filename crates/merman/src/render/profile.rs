@@ -119,7 +119,7 @@ pub(super) fn admit_graphical_target(
     }
     match target {
         #[cfg(all(feature = "lean-draw-list", not(feature = "native-compact")))]
-        RenderTarget::DrawListJson(request) => {
+        RenderTarget::DrawListJson(request) | RenderTarget::DrawListBinary(request) => {
             project_graphical_defaults(semantic, &mut request.environment, false)
         }
         #[cfg(feature = "lean-compact-svg")]

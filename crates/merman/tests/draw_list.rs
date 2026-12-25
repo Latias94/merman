@@ -54,6 +54,52 @@ fn binary_expanded_radar_observes_exact_wire_limit() {
     }
 }
 
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#[test]
+fn render_target_draw_list_binary_dispatches_direct_and_prepared_requests() {
+    use merman::{
+        DrawList, DrawListRequest, OperationControl, PrepareSourceRequest, RenderOutput,
+        RenderRequest, RenderTarget, Renderer,
+    };
+
+    let renderer = Renderer::new();
+    let source = "---\nconfig:\n  layout: shoal\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\nflowchart LR\nA[Start] --> B[Done]\n";
+    let expected = renderer.render_draw_list_binary(source).unwrap();
+    assert!(expected.starts_with(b"MDLB"));
+
+    let RenderOutput::DrawListBinary(Some(direct)) = renderer
+        .render(RenderRequest::draw_list_binary(
+            source,
+            OperationControl::new(),
+            DrawListRequest::default(),
+        ))
+        .unwrap()
+    else {
+        panic!("expected RenderOutput::DrawListBinary(Some(_))");
+    };
+    assert_eq!(direct, expected);
+
+    let prepared = renderer
+        .prepare_source(PrepareSourceRequest::new(source, OperationControl::new()))
+        .unwrap()
+        .unwrap();
+    let RenderOutput::DrawListBinary(Some(from_prepared)) = renderer
+        .render_prepared(
+            &prepared,
+            RenderTarget::DrawListBinary(DrawListRequest::default()),
+            OperationControl::new(),
+        )
+        .unwrap()
+    else {
+        panic!("expected RenderOutput::DrawListBinary(Some(_)) from render_prepared");
+    };
+    assert_eq!(from_prepared, expected);
+    assert_eq!(
+        DrawList::from_binary(&from_prepared).unwrap().family(),
+        "flowchart"
+    );
+}
+
 #[cfg(all(feature = "all-diagrams", feature = "layout-shoal"))]
 #[test]
 fn binary_family_roundtrips() {

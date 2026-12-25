@@ -266,23 +266,11 @@ impl Renderer {
         request: super::DrawListRequest,
         control: OperationControl,
     ) -> Result<Vec<u8>, RenderError> {
-        let target = RenderTarget::DrawListJson(request);
-        let resources = if self.resources_explicit {
-            self.resources
-        } else {
-            target.svg_input_resource_policy().unwrap_or(self.resources)
-        };
-        let semantic = Operation::resume_prepared(
-            self.presentation_engine().runtime_policy(),
-            prepared,
-            control,
-            resources,
-        )?;
-        let RenderTarget::DrawListJson(request) = semantic.admit_target(target)? else {
-            unreachable!("prepared DrawList retains its admitted target");
-        };
-        let project = super::project_draw_list_binary(request.expand_markers());
-        super::render_draw_list_target(semantic, request.with_expand_markers(false), project)
+        match self.render_prepared(prepared, RenderTarget::DrawListBinary(request), control)? {
+            RenderOutput::DrawListBinary(Some(bytes)) => Ok(bytes),
+            RenderOutput::DrawListBinary(None) => Err(RenderError::NoDiagram),
+            _ => unreachable!("a prepared DrawList binary target returns DrawListBinary"),
+        }
     }
 
     /// Renders frozen semantics to DrawList JSON under the request's output byte limit.

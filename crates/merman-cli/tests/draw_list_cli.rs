@@ -315,7 +315,7 @@ fn json_and_draw_list_suffixes_require_an_explicit_format() {
 #[cfg(all(not(feature = "draw-list"), any(feature = "svg", feature = "ascii")))]
 #[test]
 fn draw_list_format_names_report_the_missing_capability() {
-    for format in ["draw-list-json", "draw-list"] {
+    for format in ["draw-list-json", "draw-list", "draw-list-bin", "mdlb"] {
         let output = support::run_before_stdin_close_in_dir(
             &["render", "-", "--format", format],
             None,
@@ -325,5 +325,127 @@ fn draw_list_format_names_report_the_missing_capability() {
         assert_eq!(output.status.code(), Some(2), "{stderr}");
         assert!(stderr.contains("missing capability: draw-list"), "{stderr}");
         assert!(output.stdout.is_empty());
+    }
+}
+
+#[cfg(all(
+    feature = "draw-list",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre"
+))]
+mod binary_and_batch {
+    use super::support::{run_with_stdin, run_with_stdin_in_dir};
+    use std::fs;
+
+    const FLOWCHART: &str = "---\nconfig:\n  layout: dagre\n  look: classic\n  htmlLabels: false\n  flowchart:\n    curve: linear\n---\nflowchart LR\nA[Start] --> B[Done]\n";
+
+    #[test]
+    fn render_draw_list_bin_emits_valid_mdlb_for_format_and_alias() {
+        let mut outputs = Vec::new();
+        for format in ["draw-list-bin", "mdlb"] {
+            let output = run_with_stdin(&["render", "-", "--format", format, "-o", "-"], FLOWCHART);
+            assert!(
+                output.status.success(),
+                "{format}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(
+                output.stdout.starts_with(b"MDLB"),
+                "{format} must start with MDLB magic header"
+            );
+            let decoded =
+                merman::DrawList::from_binary(&output.stdout).expect("round-trip MDLB decode");
+            assert_eq!(decoded.family(), "flowchart");
+            assert!(!decoded.groups().is_empty());
+            outputs.push(output.stdout);
+        }
+        assert_eq!(outputs[0], outputs[1]);
+    }
+
+    #[test]
+    fn render_draw_list_bin_writes_mdlb_file_and_expands_markers() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let output = run_with_stdin_in_dir(
+            &[
+                "render",
+                "-",
+                "--format",
+                "draw-list-bin",
+                "--draw-list-expand-markers",
+                "-o",
+                "scene.mdlb",
+            ],
+            FLOWCHART,
+            Some(temp.path()),
+        );
+        assert!(
+            output.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let bytes = fs::read(temp.path().join("scene.mdlb")).expect("read scene.mdlb");
+        assert!(bytes.starts_with(b"MDLB"));
+        let decoded = merman::DrawList::from_binary(&bytes).expect("decode scene.mdlb");
+        assert_eq!(decoded.family(), "flowchart");
+        assert!(decoded.markers().is_empty());
+    }
+
+    #[cfg(feature = "markdown")]
+    #[test]
+    fn batch_renders_draw_list_json_and_draw_list_bin_artifacts() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let markdown = format!("# Diagrams\n\n```mermaid\n{FLOWCHART}```\n");
+        fs::write(temp.path().join("doc.md"), &markdown).expect("write doc.md");
+
+        let json_run = run_with_stdin_in_dir(
+            &[
+                "batch",
+                "doc.md",
+                "--format",
+                "draw-list-json",
+                "--output-dir",
+                "out-json",
+                "--quiet",
+            ],
+            "",
+            Some(temp.path()),
+        );
+        assert!(
+            json_run.status.success(),
+            "batch draw-list-json stderr: {}",
+            String::from_utf8_lossy(&json_run.stderr)
+        );
+        let json_bytes = fs::read(temp.path().join("out-json").join("doc-1.json"))
+            .expect("read batch doc-1.json");
+        let json: serde_json::Value =
+            serde_json::from_slice(&json_bytes).expect("parse batch DrawList JSON");
+        assert_eq!(json["schemaVersion"], 1);
+        assert_eq!(json["family"], "flowchart");
+
+        let bin_run = run_with_stdin_in_dir(
+            &[
+                "batch",
+                "doc.md",
+                "--format",
+                "draw-list-bin",
+                "--draw-list-expand-markers",
+                "--output-dir",
+                "out-bin",
+                "--quiet",
+            ],
+            "",
+            Some(temp.path()),
+        );
+        assert!(
+            bin_run.status.success(),
+            "batch draw-list-bin stderr: {}",
+            String::from_utf8_lossy(&bin_run.stderr)
+        );
+        let mdlb_bytes = fs::read(temp.path().join("out-bin").join("doc-1.mdlb"))
+            .expect("read batch doc-1.mdlb");
+        assert!(mdlb_bytes.starts_with(b"MDLB"));
+        let decoded = merman::DrawList::from_binary(&mdlb_bytes).expect("decode batch doc-1.mdlb");
+        assert_eq!(decoded.family(), "flowchart");
+        assert!(decoded.markers().is_empty());
     }
 }

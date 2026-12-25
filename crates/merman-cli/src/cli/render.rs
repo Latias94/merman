@@ -471,6 +471,11 @@ pub(crate) struct BatchRenderOptions {
     )]
     pub(crate) format: Option<BatchRenderFormat>,
 
+    /// Bake endpoint markers and edge overlays into DrawList paths.
+    #[cfg(feature = "draw-list")]
+    #[arg(long, help_heading = "DrawList output")]
+    pub(crate) draw_list_expand_markers: bool,
+
     #[command(flatten)]
     pub(crate) graphical: GraphicalRenderCliArgs,
 }
@@ -1169,6 +1174,10 @@ pub(crate) enum RenderFormat {
     /// Export native drawing commands as JSON. Requires a Compact-compatible scene.
     #[value(name = "draw-list-json", alias = "draw-list")]
     DrawListJson,
+    #[cfg(feature = "draw-list")]
+    /// Export native drawing commands as DrawListBin v1 (MDLB) bytes. Requires a Compact-compatible scene.
+    #[value(name = "draw-list-bin", alias = "mdlb")]
+    DrawListBin,
 }
 
 #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -1193,7 +1202,7 @@ impl TypedValueParser for NativeRenderFormatParser {
         {
             return Err(clap::Error::raw(
                 clap::error::ErrorKind::InvalidValue,
-                "missing capability: draw-list. Build the CLI with the `draw-list` feature to use --format draw-list-json.",
+                "missing capability: draw-list. Build the CLI with the `draw-list` feature to use --format draw-list-json or --format draw-list-bin.",
             )
             .with_cmd(command));
         }
@@ -1221,6 +1230,12 @@ pub(crate) enum BatchRenderFormat {
     Jpeg,
     #[cfg(feature = "pdf")]
     Pdf,
+    #[cfg(feature = "draw-list")]
+    #[value(name = "draw-list-json", alias = "draw-list")]
+    DrawListJson,
+    #[cfg(feature = "draw-list")]
+    #[value(name = "draw-list-bin", alias = "mdlb")]
+    DrawListBin,
 }
 
 #[cfg(feature = "markdown")]
@@ -1234,6 +1249,10 @@ impl From<BatchRenderFormat> for RenderFormat {
             BatchRenderFormat::Jpeg => Self::Jpeg,
             #[cfg(feature = "pdf")]
             BatchRenderFormat::Pdf => Self::Pdf,
+            #[cfg(feature = "draw-list")]
+            BatchRenderFormat::DrawListJson => Self::DrawListJson,
+            #[cfg(feature = "draw-list")]
+            BatchRenderFormat::DrawListBin => Self::DrawListBin,
         }
     }
 }
@@ -1261,6 +1280,7 @@ pub(crate) fn render_format_spec(value: &str) -> Option<RenderFormatSpec> {
         "jpg" | "jpeg" => ("jpg", "jpeg"),
         "pdf" => ("pdf", "pdf"),
         "draw-list-json" | "draw-list" => ("draw-list-json", "draw-list"),
+        "draw-list-bin" | "mdlb" => ("draw-list-bin", "draw-list"),
         _ => return None,
     };
     Some(RenderFormatSpec { canonical, feature })
@@ -1295,6 +1315,33 @@ impl RenderFormat {
             RenderFormat::Pdf => "pdf",
             #[cfg(feature = "draw-list")]
             RenderFormat::DrawListJson => "json",
+            #[cfg(feature = "draw-list")]
+            RenderFormat::DrawListBin => "mdlb",
+        }
+    }
+
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "draw-list"
+    ))]
+    pub(crate) fn is_binary(self) -> bool {
+        match self {
+            #[cfg(feature = "png")]
+            Self::Png => true,
+            #[cfg(feature = "jpeg")]
+            Self::Jpeg => true,
+            #[cfg(feature = "pdf")]
+            Self::Pdf => true,
+            #[cfg(feature = "draw-list")]
+            Self::DrawListBin => true,
+            #[cfg(feature = "svg")]
+            Self::Svg => false,
+            #[cfg(feature = "ascii")]
+            Self::Ascii | Self::Unicode => false,
+            #[cfg(feature = "draw-list")]
+            Self::DrawListJson => false,
         }
     }
 
@@ -1312,7 +1359,7 @@ impl RenderFormat {
             #[cfg(feature = "ascii")]
             Self::Ascii | Self::Unicode => false,
             #[cfg(feature = "draw-list")]
-            Self::DrawListJson => false,
+            Self::DrawListJson | Self::DrawListBin => false,
         }
     }
 
@@ -1329,7 +1376,7 @@ impl RenderFormat {
             #[cfg(feature = "pdf")]
             Self::Pdf => false,
             #[cfg(feature = "draw-list")]
-            Self::DrawListJson => false,
+            Self::DrawListJson | Self::DrawListBin => false,
         }
     }
 }

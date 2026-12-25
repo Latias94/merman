@@ -213,6 +213,7 @@ fn execute_graphical_with_pipeline(
                     if matches!(
                         prepared.output,
                         PreparedGraphicalOutput::DrawListJson { .. }
+                            | PreparedGraphicalOutput::DrawListBin { .. }
                     ) =>
                 {
                     super::explain::report_plan(
@@ -319,6 +320,13 @@ fn execute_graphical_with_pipeline(
                     merman::RenderOutput::DrawListJson(draw_list),
                 ) => draw_list
                     .map(|json| MaterializedArtifact::bytes(json.into_bytes()))
+                    .ok_or(CliError::NoDiagram),
+                #[cfg(feature = "draw-list")]
+                (
+                    PreparedGraphicalOutput::DrawListBin { .. },
+                    merman::RenderOutput::DrawListBinary(draw_list),
+                ) => draw_list
+                    .map(MaterializedArtifact::bytes)
                     .ok_or(CliError::NoDiagram),
                 (PreparedGraphicalOutput::Svg, merman::RenderOutput::Svg(Some(svg))) => {
                     crate::theme::report_outcome(
@@ -834,6 +842,10 @@ fn execute_raw_svg(
         #[cfg(feature = "draw-list")]
         PreparedGraphicalOutput::DrawListJson { .. } => Err(CliError::InvalidOutput(
             "DrawList JSON requires Mermaid input".to_owned(),
+        )),
+        #[cfg(feature = "draw-list")]
+        PreparedGraphicalOutput::DrawListBin { .. } => Err(CliError::InvalidOutput(
+            "DrawList binary requires Mermaid input".to_owned(),
         )),
         PreparedGraphicalOutput::Svg => Err(CliError::InvalidOutput(
             "SVG output entered the encoded backend".to_string(),
@@ -1548,5 +1560,31 @@ mod draw_list_tests {
             assert_eq!(std::fs::read(&path).unwrap(), b"previous output");
             assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
         }
+    }
+
+    #[test]
+    fn draw_list_bin_rejects_terminal_stdout() {
+        let temp = tempfile::tempdir().unwrap();
+        let cli = crate::cli::Cli::try_parse_from([
+            "merman-cli",
+            "render",
+            "-",
+            "--format",
+            "draw-list-bin",
+        ])
+        .unwrap();
+        let facts = InvocationFacts {
+            cwd: Some(temp.path().to_path_buf()),
+            stdin_is_terminal: false,
+            stdout_is_terminal: true,
+            color: Default::default(),
+        };
+        let error = crate::invocation::resolve(cli, &facts).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cannot write binary mdlb output to a terminal"),
+            "{error}"
+        );
     }
 }
