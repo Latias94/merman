@@ -138,30 +138,51 @@ fn route(
     work.charge(graph.edges.len() + root + 1)?;
     let mut scopes = filled(root + 1, Vec::<usize>::new())?;
     let mut fixed = filled(graph.edges.len(), false)?;
-    for edge in drawing
-        .border_stitches
-        .iter()
-        .map(|s| s.edge)
-        .chain(drawing.truncated_routes.iter().map(|t| t.edge))
-    {
+    let mut truncated = filled(graph.edges.len(), false)?;
+    let mut pinned_knots = reserved(drawing.border_stitches.len())?;
+    for stitch in &drawing.border_stitches {
         work.visit(1)?;
-        fixed[edge.0 as usize] = true;
+        fixed[stitch.edge.0 as usize] = true;
+        pinned_knots.push((stitch.edge.0 as usize, stitch.point as usize));
     }
+    work.charge_sort(pinned_knots.len())?;
+    pinned_knots.sort_unstable();
+    work.check()?;
+    for t in &drawing.truncated_routes {
+        work.visit(1)?;
+        fixed[t.edge.0 as usize] = true;
+        truncated[t.edge.0 as usize] = true;
+    }
+    let mut all_nudge_edges = Vec::new();
+    let mut has_extra_nudge = false;
     for (edge, spec) in graph.edges.iter().enumerate() {
         work.visit(1)?;
-        let (Endpoint::Node(s), Endpoint::Node(t)) = (spec.source, spec.target) else {
-            continue;
-        };
-        let (ss, ts) = (
-            graph.nodes[s.0 as usize].parent,
-            graph.nodes[t.0 as usize].parent,
-        );
-        if !fixed[edge] && !drawing.edges[edge].shared_bus && s != t && ss == ts && unlabelled(spec)
-        {
-            push(&mut scopes[ss.map_or(root, |g| g.0 as usize)], edge)?;
+        let eligible_nudge = !truncated[edge]
+            && !drawing.edges[edge].shared_bus
+            && spec.source != spec.target
+            && drawing.edges[edge].points.len() >= 4;
+        let mut in_scope = false;
+        if let (Endpoint::Node(s), Endpoint::Node(t)) = (spec.source, spec.target) {
+            let (ss, ts) = (
+                graph.nodes[s.0 as usize].parent,
+                graph.nodes[t.0 as usize].parent,
+            );
+            if !fixed[edge]
+                && !drawing.edges[edge].shared_bus
+                && s != t
+                && ss == ts
+                && unlabelled(spec)
+            {
+                push(&mut scopes[ss.map_or(root, |g| g.0 as usize)], edge)?;
+                in_scope = true;
+            }
+        }
+        if eligible_nudge {
+            push(&mut all_nudge_edges, edge)?;
+            has_extra_nudge |= !in_scope;
         }
     }
-    if scopes.iter().all(Vec::is_empty) {
+    if scopes.iter().all(Vec::is_empty) && (!has_extra_nudge || all_nudge_edges.len() < 2) {
         return Ok((filled(graph.edges.len(), None)?, 0));
     }
     let mut routes = Routes::new(&drawing.edges, work)?;
@@ -255,8 +276,28 @@ fn route(
             drawing,
             bounds,
             spacing: options.spacing.edge,
+            pinned_knots: &[],
+            respect_groups: false,
         }
         .nudge(edges, &mut routes, work)?;
+    }
+    if has_extra_nudge && all_nudge_edges.len() >= 2 {
+        let router = OrthoRouter::new(
+            &walls,
+            options.spacing.edge,
+            options.caps.max_ortho_grid_nodes,
+            work,
+        )?;
+        removed_crossings += channels::Scene {
+            router: &router,
+            graph,
+            drawing,
+            bounds: root_bounds,
+            spacing: options.spacing.edge,
+            pinned_knots: &pinned_knots,
+            respect_groups: !drawing.groups.is_empty(),
+        }
+        .nudge(&all_nudge_edges, &mut routes, work)?;
     }
     Ok((routes.changes, removed_crossings))
 }

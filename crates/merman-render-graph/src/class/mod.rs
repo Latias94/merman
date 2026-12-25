@@ -61,6 +61,9 @@ pub use preparation::{ClassPreparation, ClassRenderPlan, ClassRoutePlan};
 #[doc(hidden)]
 pub use svg::render_class_diagram_svg_with_title_cutouts;
 #[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub use svg::render_class_diagram_svg_with_title_overlays;
+#[cfg(feature = "layout-shoal")]
 pub use svg::{
     ClassCanonicalEdge, ClassCanonicalRoutes, class_canonical_marker, class_native_canonical_marker,
 };

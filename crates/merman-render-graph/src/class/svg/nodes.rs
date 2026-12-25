@@ -75,6 +75,8 @@ pub(super) struct ClassNodesRenderContext<'a> {
     pub(super) uses_canonical_routes: bool,
     #[cfg(feature = "layout-shoal")]
     pub(super) fit_width: bool,
+    #[cfg(feature = "layout-shoal")]
+    pub(super) struck_group_titles: Option<&'a rustc_hash::FxHashSet<String>>,
     pub(super) rough_backing: bool,
     pub(super) timing: RenderTiming,
     pub(super) emit: ClassEmitCheckpoint<'a>,
@@ -169,6 +171,8 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                     .unwrap_or((0.0, 0.0));
                 let in_namespace_root = namespace_id.is_some();
 
+                let mut struck_titles = String::new();
+                let title_halo_color = ctx.relation_theme.cluster_css_defaults().0;
                 if let Some(namespace_id) = namespace_id {
                     if ctx.emit.writes_svg() {
                         let _ = write!(
@@ -205,11 +209,15 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                             math_renderer: ctx.math_renderer,
                             timing: ctx.timing,
                             emit: ctx.emit,
+                            #[cfg(feature = "layout-shoal")]
+                            struck_group_titles: ctx.struck_group_titles,
+                            title_halo_color,
                         },
                         namespace_id,
                         origin.0,
                         origin.1,
                         relation_ink.as_mut(),
+                        Some(&mut struck_titles),
                     )?;
                 } else {
                     let clusters = root
@@ -244,8 +252,12 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                             math_renderer: ctx.math_renderer,
                             timing: ctx.timing,
                             emit: ctx.emit,
+                            #[cfg(feature = "layout-shoal")]
+                            struck_group_titles: ctx.struck_group_titles,
+                            title_halo_color,
                         },
                         relation_ink.as_mut(),
+                        Some(&mut struck_titles),
                     )?;
                 }
 
@@ -272,6 +284,11 @@ pub(super) fn render_class_render_tree<O: SvgOutput>(
                     relation_ink.as_mut(),
                 )?;
                 if ctx.emit.writes_svg() {
+                    if !struck_titles.is_empty() {
+                        out.push_str(r#"<g class="merman-struck-cluster-titles">"#);
+                        out.push_str(&struck_titles);
+                        out.push_str("</g>");
+                    }
                     out.push_str(r#"<g class="nodes">"#);
                 }
 
@@ -403,8 +420,12 @@ pub(super) fn render_class_flat_adapter_dom<O: SvgOutput>(
             math_renderer: ctx.math_renderer,
             timing: ctx.timing,
             emit: ctx.emit,
+            #[cfg(feature = "layout-shoal")]
+            struck_group_titles: ctx.struck_group_titles,
+            title_halo_color: ctx.relation_theme.cluster_css_defaults().0,
         },
         relation_ink.as_mut(),
+        None,
     )?;
 
     let path_emission = render_class_split_edge_paths(

@@ -7,7 +7,7 @@ use merman_render_core::{root_svg::RootedSvg, text::TextMeasurer};
 #[cfg(not(feature = "layout-shoal-flat"))]
 use merman_render_graph::class::render_class_diagram_svg_model_with_config as write_class_svg;
 #[cfg(feature = "layout-shoal-flat")]
-use merman_render_graph::class::render_class_diagram_svg_with_title_cutouts as write_class_svg;
+use merman_render_graph::class::render_class_diagram_svg_with_title_overlays as write_class_svg;
 use merman_render_graph::class::{ClassSvgContext, ClassSvgRoute};
 
 #[cfg(feature = "layout-shoal-flat")]
@@ -16,7 +16,7 @@ pub(crate) use merman_render_graph::class::class_canonical_marker;
 use merman_render_graph::class::{ClassCanonicalEdge, ClassCanonicalRoutes};
 
 #[cfg(feature = "layout-shoal-flat")]
-type ClassTitleCutouts<'a> = &'a [kurbo::Rect];
+type ClassTitleCutouts<'a> = (&'a [kurbo::Rect], &'a rustc_hash::FxHashSet<String>);
 #[cfg(not(feature = "layout-shoal-flat"))]
 type ClassTitleCutouts<'a> = ();
 
@@ -39,7 +39,9 @@ pub(super) fn render(
             measurer,
             context,
             #[cfg(feature = "layout-shoal-flat")]
-            title_cutouts,
+            title_cutouts.0,
+            #[cfg(feature = "layout-shoal-flat")]
+            title_cutouts.1,
         )
     })
 }
@@ -56,12 +58,14 @@ fn with_class_svg_context<T>(
     #[cfg(feature = "layout-shoal-flat")]
     let canonical;
     #[cfg(feature = "layout-shoal-flat")]
+    let empty_struck = rustc_hash::FxHashSet::default();
+    #[cfg(feature = "layout-shoal-flat")]
     let title_cutouts: ClassTitleCutouts<'_>;
     let route = match artifact.routes() {
         ClassRoutes::Prepared(plan) => {
             #[cfg(feature = "layout-shoal-flat")]
             {
-                title_cutouts = &[];
+                title_cutouts = (&[], &empty_struck);
             }
             ClassSvgRoute::Prepared(plan)
         }
@@ -94,7 +98,7 @@ fn with_class_svg_context<T>(
                 #[cfg(feature = "rough-svg")]
                 rough_stroke: merman_render_core::rough_svg::constrained_rough_edge_path,
             };
-            title_cutouts = &routes.title_cutouts;
+            title_cutouts = (&routes.title_cutouts, &routes.struck_group_titles);
             ClassSvgRoute::Canonical(&canonical)
         }
     };
@@ -174,7 +178,7 @@ pub(crate) fn with_native_compact_scene<T>(
             &context,
             options,
             #[cfg(feature = "layout-shoal-flat")]
-            title_cutouts,
+            title_cutouts.0,
             visit,
         )
     })

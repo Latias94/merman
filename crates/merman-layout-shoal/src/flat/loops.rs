@@ -12,7 +12,7 @@ use crate::geom::Bounds;
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, NodeSpec, Options, Point,
-    PortSideHint, Rect, Side, Size, Spacing, WorkError,
+    PortSideHint, Rect, RoutingStyle, Side, Size, Spacing, WorkError,
 };
 
 const MIN_ARM_SPAN: f64 = 10.0;
@@ -29,10 +29,45 @@ struct LoopFace {
 #[derive(Clone, Copy, Default)]
 struct NodeLoops {
     count: usize,
+    auto_count: usize,
     faces: [LoopFace; 4],
+    explicit_faces: [usize; 4],
     incident: [usize; 2],
     has_auto: bool,
     prefer_vertical: bool,
+    flip_primary: bool,
+}
+
+const SINGLE_SIDE_LOOP_CAP: usize = 3;
+
+fn auto_loop_sides(prefer_vertical: bool, flip_primary: bool) -> (Side, Side) {
+    let primary = if prefer_vertical {
+        if flip_primary {
+            Side::Top
+        } else {
+            Side::Bottom
+        }
+    } else if flip_primary {
+        Side::Left
+    } else {
+        Side::Right
+    };
+    let secondary = match primary {
+        Side::Right => Side::Left,
+        Side::Left => Side::Right,
+        Side::Bottom => Side::Top,
+        Side::Top => Side::Bottom,
+    };
+    (primary, secondary)
+}
+
+fn auto_loop_side(slot_index: usize, prefer_vertical: bool, flip_primary: bool) -> Side {
+    let (primary, secondary) = auto_loop_sides(prefer_vertical, flip_primary);
+    if slot_index < SINGLE_SIDE_LOOP_CAP {
+        primary
+    } else {
+        secondary
+    }
 }
 
 /// Shared per-face contact span geometry used by both pre-layout reservation and post-layout seeding.
@@ -290,18 +325,18 @@ pub(super) fn reserve_margins(
             push(&mut loop_banks, (a, NodeLoops::default()))?;
         }
         let bank = &mut loop_banks[*slot].1;
-        let even = bank.count.is_multiple_of(2);
         let canonical = [spec.source_port, spec.target_port]
             .map(|port| to_canonical_port(graph.direction, port));
         let default_side = if let Some(side) = explicit_loop_side(canonical) {
+            bank.explicit_faces[side as usize] += 1;
             side
-        } else if canonical == [PortSideHint::Auto, PortSideHint::Auto] {
-            bank.has_auto = true;
-            if even { Side::Right } else { Side::Left }
-        } else if even {
-            Side::Right
         } else {
-            Side::Left
+            if canonical == [PortSideHint::Auto, PortSideHint::Auto] {
+                bank.has_auto = true;
+            }
+            let side = auto_loop_side(bank.auto_count, false, false);
+            bank.auto_count += 1;
+            side
         };
         bank.count += 1;
         let face = &mut bank.faces[default_side as usize];
@@ -359,8 +394,14 @@ pub(super) fn reserve_margins(
             }
         }
         bank.count = 0;
+        bank.auto_count = 0;
         bank.faces = [LoopFace::default(); 4];
         bank.prefer_vertical = prefer_vertical;
+        bank.flip_primary = if prefer_vertical {
+            bank.explicit_faces[Side::Top as usize] < bank.explicit_faces[Side::Bottom as usize]
+        } else {
+            bank.explicit_faces[Side::Left as usize] < bank.explicit_faces[Side::Right as usize]
+        };
     }
 
     // Only an automatic bank that would move off a usable lateral face needs the scan.
@@ -401,6 +442,8 @@ pub(super) fn reserve_margins(
                 && canonical_size(graph.direction, graph.nodes[*id].size).height > 0.0
             {
                 bank.prefer_vertical = false;
+                bank.flip_primary = bank.explicit_faces[Side::Left as usize]
+                    < bank.explicit_faces[Side::Right as usize];
             }
         }
     }
@@ -411,23 +454,76 @@ pub(super) fn reserve_margins(
         let spec = &graph.edges[edge_id as usize];
         let from = local[a];
         let bank = &mut loop_banks[bank_indices[a]].1;
-        let even = bank.count.is_multiple_of(2);
         let canonical = [spec.source_port, spec.target_port]
             .map(|port| to_canonical_port(graph.direction, port));
+        let [start_w, end_w] = spec.port_widths();
+        let edge_width = start_w.max(end_w);
         let side = if let Some(side) = explicit_loop_side(canonical) {
             side
-        } else if canonical == [PortSideHint::Auto, PortSideHint::Auto] && bank.prefer_vertical {
-            if even { Side::Bottom } else { Side::Top }
-        } else if even {
-            Side::Right
         } else {
-            Side::Left
+            let vertical =
+                canonical == [PortSideHint::Auto, PortSideHint::Auto] && bank.prefer_vertical;
+            let (primary, secondary) = auto_loop_sides(vertical, bank.flip_primary);
+            let node = &c.nodes[from as usize];
+            let node_size = canonical_size(graph.direction, node.size);
+            let can_grow = node.contour == crate::ShapeContourHint::Rectangle
+                && node.solver.boundary.is_none()
+                && node.port_span.is_none()
+                && node.perpendicular_port_span.is_none()
+                && node.anchor_y.is_none();
+            let primary_face = bank.faces[primary as usize];
+            let secondary_face = bank.faces[secondary as usize];
+            let primary_crowded = !can_grow && primary_face.count > 0 && {
+                let p_next_w = primary_face.width.max(edge_width);
+                let p_len = match primary.axis() {
+                    Axis::Horizontal => node_size.height,
+                    Axis::Vertical => node_size.width,
+                };
+                let p_span = FaceLoopSpan::compute(
+                    node,
+                    graph.direction,
+                    primary,
+                    p_len,
+                    p_next_w * 0.5,
+                    s.corner_clearance,
+                );
+                let s_next_w = secondary_face.width.max(edge_width);
+                let s_len = match secondary.axis() {
+                    Axis::Horizontal => node_size.height,
+                    Axis::Vertical => node_size.width,
+                };
+                let s_span = FaceLoopSpan::compute(
+                    node,
+                    graph.direction,
+                    secondary,
+                    s_len,
+                    s_next_w * 0.5,
+                    s.corner_clearance,
+                );
+                p_span.needs_shared_stem((primary_face.count + 1, p_next_w), canonical, &s)
+                    && !s_span.needs_shared_stem(
+                        (secondary_face.count + 1, s_next_w),
+                        canonical,
+                        &s,
+                    )
+                    && s_span.contact_offset(0, secondary_face.count + 1) > 0.0
+            };
+            let side = if primary_face.count < SINGLE_SIDE_LOOP_CAP && !primary_crowded {
+                primary
+            } else if secondary_face.count < SINGLE_SIDE_LOOP_CAP {
+                secondary
+            } else if primary_face.count <= secondary_face.count {
+                primary
+            } else {
+                secondary
+            };
+            bank.auto_count += 1;
+            side
         };
         bank.count += 1;
         let face = &mut bank.faces[side as usize];
         face.count += 1;
-        let [start, end] = spec.port_widths();
-        face.width = face.width.max(start).max(end);
+        face.width = face.width.max(edge_width);
         let label = canonical_size(graph.direction, spec.label.unwrap_or_default());
         let label_span = match side.axis() {
             Axis::Horizontal => label.width,
@@ -900,14 +996,20 @@ impl CoincidentGroups {
     }
 }
 
-fn ring(fork: Point, outer: Point, across: Side, radius: f64) -> LayoutResult<[Point; 6]> {
+fn ring(
+    fork: Point,
+    outer: Point,
+    across: Side,
+    radius: f64,
+    stem_half: f64,
+) -> LayoutResult<[Point; 6]> {
     Ok([
-        fork,
+        advance(fork, across, -stem_half)?,
         advance(fork, across, -radius)?,
         advance(outer, across, -radius)?,
         advance(outer, across, radius)?,
         advance(fork, across, radius)?,
-        fork,
+        advance(fork, across, stem_half)?,
     ])
 }
 
@@ -919,6 +1021,7 @@ pub(super) fn draw_slotted_loop(
     depth: f64,
     slot: (usize, usize),
     spacing: &Spacing,
+    routing: RoutingStyle,
     walls: &RouteWalls,
     max_ortho_grid_nodes: usize,
     work: &mut Work<'_>,
@@ -932,6 +1035,7 @@ pub(super) fn draw_slotted_loop(
             depth,
             slot,
             spacing,
+            routing,
             walls,
             max_ortho_grid_nodes,
             work,
@@ -968,6 +1072,7 @@ fn coincident_loop_path(
     depth: f64,
     (nth, side_total): (usize, usize),
     spacing: &Spacing,
+    routing: RoutingStyle,
     walls: &RouteWalls,
     max_ortho_grid_nodes: usize,
     work: &mut Work<'_>,
@@ -1005,12 +1110,33 @@ fn coincident_loop_path(
         };
         (lead, outer)
     };
-    let local = ring(fork, outer, across, radius)?;
-    if (fork == lead || walls.clear_leg(lead, fork, work)?) && walls.clear_path(&local, work)? {
+    let stem_half = if routing == RoutingStyle::Curved {
+        1.5_f64.max(spacing.edge * 0.15).min(radius * 0.4)
+    } else {
+        0.0
+    };
+    let local = ring(fork, outer, across, radius, stem_half)?;
+    let stems_clear = if stem_half > 0.0 {
+        walls.clear_leg(port.at, local[0], work)? && walls.clear_leg(local[5], port.at, work)?
+    } else {
+        fork == lead || walls.clear_leg(lead, fork, work)?
+    };
+    if stems_clear && walls.clear_path(&local, work)? {
         work.charge(local.len())?;
         let mut path = reserved(local.len())?;
         path.extend(local);
         return Ok(path);
+    }
+    if stem_half > 0.0 {
+        let axis_local = ring(fork, outer, across, radius, 0.0)?;
+        if (fork == lead || walls.clear_leg(lead, fork, work)?)
+            && walls.clear_path(&axis_local, work)?
+        {
+            work.charge(axis_local.len())?;
+            let mut path = reserved(axis_local.len())?;
+            path.extend(axis_local);
+            return Ok(path);
+        }
     }
     let count = walls
         .0
@@ -1065,7 +1191,7 @@ fn coincident_loop_path(
     } else {
         radius
     };
-    let closed = ring(fork, advance(fork, side, outer_dist)?, across, radius)?;
+    let closed = ring(fork, advance(fork, side, outer_dist)?, across, radius, 0.0)?;
     let extra = used
         .checked_add(closed.len() - 2)
         .ok_or(WorkError::ArithmeticOverflow)?;
@@ -1285,7 +1411,7 @@ mod tests {
             nodes: vec![node],
             ..Graph::default()
         };
-        for _ in 0..3 {
+        for _ in 0..4 {
             let mut relation = edge(0, 0);
             relation.end_marker = MarkerMetrics {
                 length: 10.0,
@@ -1310,6 +1436,17 @@ mod tests {
             );
         };
         check(&graph);
+
+        graph.edges.truncate(3);
+        // Up to 3 auto loops nest concentrically on the primary flank before spilling.
+        let nested = crate::flat::validate::components(
+            &graph,
+            &options,
+            &mut Work::new(&mut NoopWorkControl),
+        )
+        .unwrap();
+        assert_eq!(nested[0].margin_top[0], 0.0);
+        assert!(nested[0].margin_bottom[0] > 0.0);
 
         for (relation, side) in graph
             .edges

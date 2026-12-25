@@ -531,6 +531,11 @@ pub(super) fn reaches(
     limit: f64,
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
+    if limit <= 0.0 {
+        return Ok(false);
+    }
+    let limit_sq = limit * limit;
+    let use_sq = limit_sq.is_finite();
     let direction = |samples: &[Point; SAMPLES + 1]| samples[0].x <= samples[SAMPLES].x;
     let forward = direction(line);
     let across = |point: Point| if forward { point.x } else { -point.x };
@@ -555,13 +560,29 @@ pub(super) fn reaches(
                 continue;
             }
             let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let (px, py) = (p.x - a.x, p.y - a.y);
+            let len_sq = dx * dx + dy * dy;
+            if use_sq && len_sq.is_finite() {
+                let (qx, qy) = if len_sq > 0.0 {
+                    let t = ((px * dx + py * dy) / len_sq).clamp(0.0, 1.0);
+                    (px - t * dx, py - t * dy)
+                } else {
+                    (px, py)
+                };
+                let dist_sq = qx * qx + qy * qy;
+                if dist_sq.is_finite() {
+                    if dist_sq < limit_sq {
+                        return Ok(true);
+                    }
+                    continue;
+                }
+            }
             let length = dx.hypot(dy);
             let (ux, uy) = if length > 0.0 {
                 (dx / length, dy / length)
             } else {
                 (0.0, 0.0)
             };
-            let (px, py) = (p.x - a.x, p.y - a.y);
             let along = (px * ux + py * uy).clamp(0.0, length);
             if (px - along * ux).hypot(py - along * uy) < limit {
                 return Ok(true);
@@ -598,16 +619,19 @@ pub(super) enum CurveLevel {
     Shelf,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn curved_levels(
     pieces: &[Piece],
     ids: &[usize],
     (height, room, max_promotable_span): (f64, f64, f64),
     dense_curves: bool,
+    fan: Option<usize>,
+    pairs_full: &mut bool,
+    cluster_pairs: &mut Vec<(u32, u32)>,
     levels: &mut [CurveLevel],
     scratch: &mut CurveScratch,
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
-    let fan = common_fan_end(pieces, ids, work)?;
     work.charge(
         ids.len()
             .checked_mul(2)
@@ -625,7 +649,8 @@ fn curved_levels(
     peers.resize(ids.len(), fan.map(|_| false));
     let crossbar_run = room.max(2.0 * MIN_CROSSBAR_ARM);
     let shelf_run = room.max(2.0 * SHELF_MARGIN);
-    let grade_pair = |left: usize, right: usize, work: &mut Work<'_>| {
+    for &(left, right) in cluster_pairs.iter() {
+        let (left, right) = (left as usize, right as usize);
         let (pa, pb) = (&pieces[ids[left]], &pieces[ids[right]]);
         let (a, b) = (pa.span, pb.span);
         let clashes = if dense_curves {
@@ -633,10 +658,12 @@ fn curved_levels(
         } else {
             pa.clashes_with(pb)
         };
-        if !clashes {
+        let crossing = a.from != b.from && a.to != b.to && (a.from < b.from) != (a.to < b.to);
+        let same_bundle = pa.parallel.is_some() && pa.parallel == pb.parallel;
+        if !clashes || (same_bundle && !crossing) {
             peers[left].get_or_insert(false);
             peers[right].get_or_insert(false);
-            return Ok(());
+            continue;
         }
         peers[left] = Some(true);
         peers[right] = Some(true);
@@ -659,9 +686,8 @@ fn curved_levels(
             levels[right] = CurveLevel::Shelf;
         }
         if levels[left] == CurveLevel::Shelf && levels[right] == CurveLevel::Shelf || opposing {
-            return Ok(());
+            continue;
         }
-        let crossing = a.from != b.from && a.to != b.to && (a.from < b.from) != (a.to < b.to);
         let limit = if wide_a || wide_b {
             LEVEL_CLEAR
         } else {
@@ -684,19 +710,6 @@ fn curved_levels(
             levels[left] = CurveLevel::Shelf;
             levels[right] = CurveLevel::Shelf;
         }
-        Ok(())
-    };
-    if let Some(end) = fan {
-        fan_pairs(
-            pieces,
-            ids,
-            end,
-            dense_curves.then_some(crossbar_run),
-            work,
-            grade_pair,
-        )?;
-    } else {
-        meetings(pieces, ids, work, grade_pair)?;
     }
     // A spatially isolated extreme sweep (disjoint in `[lo, hi]` from every peer in this gap)
     // can safely promote to a rounded-orthogonal track without crossing any unpromoted curve.
@@ -712,7 +725,8 @@ fn curved_levels(
         }
     }
     work.visit(ids.len())?;
-    if levels.contains(&CurveLevel::Shelf) {
+    let has_shelf = levels.contains(&CurveLevel::Shelf);
+    if has_shelf {
         // A promotion elsewhere in the gap can make a previously short sweep eligible.
         // Give every overlapping candidate a solver-owned track in the same grading pass.
         for (slot, &id) in ids.iter().enumerate() {
@@ -749,14 +763,46 @@ fn curved_levels(
             }
         }
     }
-    grade_shelf_neighbors(pieces, ids, levels, work)
+    if !*pairs_full && levels.contains(&CurveLevel::Shelf) {
+        cluster_pairs.clear();
+        if let Some(end) = fan {
+            fan_pairs(pieces, ids, end, None, work, |left, right, _| {
+                push(cluster_pairs, (left as u32, right as u32))
+            })?;
+        }
+        *pairs_full = true;
+    }
+    grade_shelf_neighbors_with_pairs(pieces, ids, fan, cluster_pairs, levels, work)
 }
 
 // Moving the stem of a sweep beside a shelf changes which other sweeps can cross it.
 // Propagate the track constraint through each connected set of precedence relations.
+#[cfg(test)]
 pub(super) fn grade_shelf_neighbors(
     pieces: &[Piece],
     ids: &[usize],
+    levels: &mut [CurveLevel],
+    work: &mut Work<'_>,
+) -> LayoutResult<bool> {
+    let fan = common_fan_end(pieces, ids, work)?;
+    let mut pairs = Vec::new();
+    if let Some(end) = fan {
+        fan_pairs(pieces, ids, end, None, work, |left, right, _| {
+            push(&mut pairs, (left as u32, right as u32))
+        })?;
+    } else {
+        meetings(pieces, ids, work, |left, right, _| {
+            push(&mut pairs, (left as u32, right as u32))
+        })?;
+    }
+    grade_shelf_neighbors_with_pairs(pieces, ids, fan, &pairs, levels, work)
+}
+
+fn grade_shelf_neighbors_with_pairs(
+    pieces: &[Piece],
+    ids: &[usize],
+    fan: Option<usize>,
+    pairs: &[(u32, u32)],
     levels: &mut [CurveLevel],
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
@@ -768,7 +814,6 @@ pub(super) fn grade_shelf_neighbors(
     if shelves == 0 {
         return Ok(false);
     }
-    let fan = common_fan_end(pieces, ids, work)?;
     if fan.is_some() && shelves == levels.len() {
         return Ok(false);
     }
@@ -800,7 +845,8 @@ pub(super) fn grade_shelf_neighbors(
         Ok(slot)
     }
     let (mut crossed, mut alongside) = (0u64, 0u64);
-    let grade_pair = |left: usize, right: usize, work: &mut Work<'_>| {
+    for &(left, right) in pairs {
+        let (left, right) = (left as usize, right as usize);
         let (pa, pb) = (&pieces[ids[left]], &pieces[ids[right]]);
         let (a, b) = (pa.span, pb.span);
         let left_shelf = levels[left] == CurveLevel::Shelf;
@@ -809,7 +855,7 @@ pub(super) fn grade_shelf_neighbors(
             if pa.clashes_with(pb) {
                 if a.from != b.from && a.to != b.to && (a.from < b.from) != (a.to < b.to) {
                     crossed += 1;
-                } else {
+                } else if !(pa.parallel.is_some() && pa.parallel == pb.parallel) {
                     alongside += 1;
                 }
             }
@@ -825,12 +871,6 @@ pub(super) fn grade_shelf_neighbors(
                 components[left].2 |= components[right].2;
             }
         }
-        Ok(())
-    };
-    if let Some(end) = fan {
-        fan_pairs(pieces, ids, end, None, work, grade_pair)?;
-    } else {
-        meetings(pieces, ids, work, grade_pair)?;
     }
     if !components.is_empty() {
         work.charge(levels.len())?;
@@ -904,6 +944,35 @@ pub(super) fn weighed_tracks(
     scratch: &mut TrackScratch,
     work: &mut Work<'_>,
 ) -> LayoutResult<usize> {
+    weighed_tracks_with_pairs(
+        pieces,
+        ids,
+        levels,
+        scratch,
+        work,
+        |pieces, ids, work, add_pair| {
+            if let Some(end) = common_fan_end(pieces, ids, work)? {
+                fan_pairs(pieces, ids, end, None, work, add_pair)
+            } else {
+                meetings(pieces, ids, work, add_pair)
+            }
+        },
+    )
+}
+
+fn weighed_tracks_with_pairs(
+    pieces: &mut [Piece],
+    ids: &[usize],
+    levels: Option<&[CurveLevel]>,
+    scratch: &mut TrackScratch,
+    work: &mut Work<'_>,
+    visit_pairs: impl FnOnce(
+        &[Piece],
+        &[usize],
+        &mut Work<'_>,
+        &mut dyn FnMut(usize, usize, &mut Work<'_>) -> LayoutResult<()>,
+    ) -> LayoutResult<()>,
+) -> LayoutResult<usize> {
     let count = ids.len();
     if count == 0 {
         return Ok(0);
@@ -929,7 +998,7 @@ pub(super) fn weighed_tracks(
     clear_reserve(offsets, count + 1)?;
     offsets.resize(count + 1, 0);
     pairs.clear();
-    let add_pair = |left: usize, right: usize, work: &mut Work<'_>| {
+    let mut add_pair = |left: usize, right: usize, work: &mut Work<'_>| {
         let (pa, pb) = (&pieces[ids[left]], &pieces[ids[right]]);
         let shared_beside_fan = levels.is_some_and(|lv| {
             lv[left] != CurveLevel::Shelf
@@ -963,11 +1032,7 @@ pub(super) fn weighed_tracks(
         }
         Ok(())
     };
-    if let Some(end) = common_fan_end(pieces, ids, work)? {
-        fan_pairs(pieces, ids, end, None, work, add_pair)?;
-    } else {
-        meetings(pieces, ids, work, add_pair)?;
-    }
+    visit_pairs(pieces, ids, work, &mut add_pair)?;
     for slot in 1..count {
         offsets[slot] += offsets[slot - 1];
     }
@@ -1061,10 +1126,13 @@ pub(super) fn weighed_tracks(
 }
 
 /// Schedule touching intervals together, then center each cluster's shelves and cubic runs.
+#[allow(clippy::too_many_arguments)]
 fn curved_tracks(
     pieces: &mut [Piece],
     ids: &mut [usize],
     levels: &mut [CurveLevel],
+    cluster_pairs: &[(u32, u32)],
+    kept_remap: &mut Vec<u32>,
     edge_sep: f64,
     dense_curves: bool,
     scratch: &mut TrackScratch,
@@ -1078,9 +1146,12 @@ fn curved_tracks(
             .checked_mul(2)
             .ok_or(WorkError::ArithmeticOverflow)?,
     )?;
+    clear_reserve(kept_remap, ids.len())?;
+    kept_remap.resize(ids.len(), u32::MAX);
     let mut kept = 0;
     for i in 0..ids.len() {
         if levels[i] != CurveLevel::Free {
+            kept_remap[i] = kept as u32;
             ids[kept] = ids[i];
             levels[kept] = levels[i];
             kept += 1;
@@ -1092,6 +1163,7 @@ fn curved_tracks(
     let mut max_tracks = 0;
     let mut max_height = 0.0_f64;
     let mut first = 0;
+    let mut pair_cursor = 0usize;
     let mut rows = Vec::new();
     while first < ids.len() {
         let mut reach = pieces[ids[first]].span.hi();
@@ -1103,12 +1175,39 @@ fn curved_tracks(
         }
         let cluster = &ids[first..last];
         let levels = &levels[first..last];
-        let tracks = weighed_tracks(
+        let tracks = weighed_tracks_with_pairs(
             pieces,
             cluster,
             dense_curves.then_some(levels),
             scratch,
             work,
+            |_, _, work, add_pair| {
+                while pair_cursor < cluster_pairs.len() {
+                    let (l, r) = cluster_pairs[pair_cursor];
+                    let kl = kept_remap[l as usize];
+                    if kl == u32::MAX {
+                        pair_cursor += 1;
+                        continue;
+                    }
+                    let kl = kl as usize;
+                    if kl < first {
+                        pair_cursor += 1;
+                        continue;
+                    }
+                    if kl >= last {
+                        break;
+                    }
+                    pair_cursor += 1;
+                    let kr = kept_remap[r as usize];
+                    if kr == u32::MAX {
+                        continue;
+                    }
+                    let kr = kr as usize;
+                    debug_assert!(kr >= first && kr < last);
+                    add_pair(kl - first, kr - first, work)?;
+                }
+                Ok(())
+            },
         )?;
         work.charge(tracks)?;
         clear_reserve(&mut rows, tracks)?;
@@ -1299,6 +1398,8 @@ impl Gap {
             tracks: scratch,
             levels,
             curves,
+            cluster_pairs,
+            kept_remap,
         } = grading;
         work.charge(pieces.len())?;
         clear_reserve(ids, pieces.len())?;
@@ -1437,22 +1538,55 @@ impl Gap {
                     clear_reserve(levels, cluster.len())?;
                     levels.resize(cluster.len(), CurveLevel::Free);
                     let dense = cluster.len() > MAX_SWEEP_PEERS;
+                    let fan = common_fan_end(pieces, cluster, work)?;
+                    let crossbar_run = room.max(2.0 * MIN_CROSSBAR_ARM);
+                    cluster_pairs.clear();
+                    if let Some(end_idx) = fan {
+                        fan_pairs(
+                            pieces,
+                            cluster,
+                            end_idx,
+                            dense.then_some(crossbar_run),
+                            work,
+                            |left, right, _| push(cluster_pairs, (left as u32, right as u32)),
+                        )?;
+                    } else {
+                        meetings(pieces, cluster, work, |left, right, _| {
+                            push(cluster_pairs, (left as u32, right as u32))
+                        })?;
+                    }
+                    let mut pairs_full = !(fan.is_some() && dense);
                     if curved_levels(
                         pieces,
                         cluster,
                         (self.height, room, max_promotable_span),
                         dense,
+                        fan,
+                        &mut pairs_full,
+                        cluster_pairs,
                         levels,
                         curves,
                         work,
                     )? {
-                        let inflated_min =
-                            base_minimum.max((3.0 * options.spacing.rank).min(width * 0.5));
+                        let desired = width * 0.5;
+                        let max_inflated = 3.0 * options.spacing.rank;
+                        let inflated_min = base_minimum.max(max_inflated.min(desired));
                         let inflated_room = (self.height.max(inflated_min) - guard).max(0.0);
-                        // Keep solver-owned tracks if the painter could still add a crossbar.
-                        if inflated_room >= limit {
-                            self.minimum =
-                                self.minimum.max(inflated_min).max(advance(guard, limit)?);
+                        // Allow crossed-gap sweeps to remain smooth S-curves when the painter
+                        // will not turn them into crossbars (`limit == 0`, e.g. >960px fans) or
+                        // when the desired 0.5 slope fits within the 3*rank inflation budget
+                        // (marking them SmoothSweep so paint-time crossbars stay suppressed).
+                        if limit == 0.0
+                            || (desired <= max_inflated
+                                && inflated_room >= 2.0 * MIN_CROSSBAR_ARM
+                                && width <= inflated_room * MAX_SWEEP_ASPECT)
+                        {
+                            self.minimum = self.minimum.max(inflated_min);
+                            if limit > 0.0 {
+                                for &id in cluster.iter() {
+                                    pieces[id].track = Some(Track::SmoothSweep);
+                                }
+                            }
                             continue;
                         }
                     }
@@ -1460,8 +1594,15 @@ impl Gap {
                     for (&id, &level) in cluster.iter().zip(levels.iter()) {
                         work.visit(1)?;
                         if level == CurveLevel::Free {
-                            let limit = steep_sweep_run_limit(pieces[id].span.width());
-                            if limit <= room {
+                            let span_w = pieces[id].span.width();
+                            let limit = steep_sweep_run_limit(span_w);
+                            if pieces[id].parallel.is_some()
+                                && room > 0.0
+                                && room < limit
+                                && span_w <= room * MAX_SWEEP_ASPECT
+                            {
+                                pieces[id].track = Some(Track::SmoothSweep);
+                            } else if limit <= room {
                                 protected_run = protected_run.max(limit);
                             }
                         }
@@ -1472,6 +1613,8 @@ impl Gap {
                         pieces,
                         cluster,
                         levels,
+                        cluster_pairs,
+                        kept_remap,
                         options.spacing.edge,
                         dense,
                         scratch,
@@ -1551,25 +1694,48 @@ pub(super) fn place_bands(
     grading: &mut GapScratch,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    for gap in gaps.iter_mut() {
-        debug_assert_eq!(gap.cursor, gap.pieces.len());
-        gap.cursor = 0;
-        gap.grade(&mut arena[gap.pieces.clone()], options, grading, work)?;
-    }
+    // Apply optical centering for pure label sublayers before grading so half-rank gaps
+    // keep their visual offset instead of being clamped to zero by post-grade minimums.
+    let protected_floor = |gap: &Gap, slice: &[Piece], guard: f64| -> LayoutResult<f64> {
+        let mut floor = guard;
+        if options.routing == RoutingStyle::Curved {
+            let room = (gap.height - guard).max(0.0);
+            for piece in slice {
+                if piece.span.from != piece.span.to {
+                    let limit = steep_sweep_run_limit(piece.span.width());
+                    if limit > 0.0 && limit <= room {
+                        floor = floor.max(advance(guard, limit)?);
+                    }
+                }
+            }
+        }
+        Ok(floor)
+    };
     for row in 1..gaps.len() {
         work.visit(1)?;
         let band = &bands[row];
-        if band.has_node || !matches!(band.label_directions, 1 | 2) {
+        if band.has_node || !matches!(band.label_directions, 1 | 2) || band.optical_shift == 0.0 {
             continue;
         }
         let (before, after) = gaps.split_at_mut(row);
         let above = &mut before[row - 1];
         let below = &mut after[0];
-        let shift = band
-            .optical_shift
-            .clamp(above.minimum - above.height, below.height - below.minimum);
-        above.height = finite(above.height + shift)?.max(above.minimum);
-        below.height = finite(below.height - shift)?.max(below.minimum);
+        let guard_above = finite(above.upper_guard + above.lower_guard)?;
+        let guard_below = finite(below.upper_guard + below.lower_guard)?;
+        let min_above = protected_floor(above, &arena[above.pieces.clone()], guard_above)?;
+        let min_below = protected_floor(below, &arena[below.pieces.clone()], guard_below)?;
+        let lo = (min_above - above.height).min(0.0);
+        let hi = (below.height - min_below).max(0.0);
+        let shift = band.optical_shift.clamp(lo, hi);
+        if shift != 0.0 {
+            above.height = finite(above.height + shift)?.max(min_above);
+            below.height = finite(below.height - shift)?.max(min_below);
+        }
+    }
+    for gap in gaps.iter_mut() {
+        debug_assert_eq!(gap.cursor, gap.pieces.len());
+        gap.cursor = 0;
+        gap.grade(&mut arena[gap.pieces.clone()], options, grading, work)?;
     }
     let mut top = 0.0;
     for (row, band) in bands.iter_mut().enumerate() {

@@ -2737,6 +2737,16 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                     )
                 })
             }
+            #[cfg(all(feature = "diagram-event-modeling", feature = "layout-shoal-flat"))]
+            BuiltinFamilyArtifact::EventModeling(artifact) => {
+                self.context.fit_width.map(|requested_width| {
+                    crate::LayoutAdaptationObservation::fit_width(
+                        requested_width,
+                        artifact.pair.layout().total_width
+                            + 2.0 * native_canvas_padding(self.context.session()),
+                    )
+                })
+            }
             #[cfg(all(feature = "diagram-mindmap", feature = "layout-shoal"))]
             BuiltinFamilyArtifact::Mindmap(pair) => self.context.fit_width.map(|requested_width| {
                 let content_width = pair

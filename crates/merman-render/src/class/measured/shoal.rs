@@ -406,8 +406,8 @@ fn namespace_geometry(
         direction: None,
         padding: Insets::new(pad, title_band, pad, pad),
         min_size: Size {
-            width: 2.0 * pad + title.map_or(0.0, |size| size.width),
-            height: title_band + pad,
+            width: (2.0 * pad + title.map_or(0.0, |size| size.width)).max(80.0),
+            height: title_band + pad + 24.0,
         },
         title,
         title_position: TitlePosition::TopCenter,

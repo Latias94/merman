@@ -52,7 +52,6 @@ pub(crate) fn options(options: &Options) -> LayoutResult<()> {
     let positive = |v: f64| v.is_finite() && v > 0.0;
     match options.component_packing() {
         ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio })
-        | ComponentPacking::BalancedAspect { target_ratio }
             if !positive(target_ratio) =>
         {
             return Err(LayoutError::InvalidInput("invalid aspect target"));
@@ -190,6 +189,19 @@ fn invalid_editor_position_hints_are_rejected() {
 pub(crate) fn node(node: &NodeSpec) -> LayoutResult<()> {
     if !measured(node.size)
         || matches!(node.contour, crate::ShapeContourHint::Rounded { rx, ry } if !length(rx) || !length(ry))
+        || matches!(node.contour, crate::ShapeContourHint::Hexagon { shoulder } if !length(shoulder))
+        || matches!(
+            node.contour,
+            crate::ShapeContourHint::Slanted {
+                top_left,
+                top_right,
+                bottom_left,
+                bottom_right,
+            } if !length(f64::from(top_left))
+                || !length(f64::from(top_right))
+                || !length(f64::from(bottom_left))
+                || !length(f64::from(bottom_right))
+        )
         || matches!(
             node.contour,
             crate::ShapeContourHint::OffsetDiamond { x, y }

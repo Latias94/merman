@@ -14,7 +14,7 @@ use kurbo::Vec2;
 use merman_model::OperationPhase;
 use merman_render_core::graph_layout::axis_clearance::AxisClearance;
 pub(crate) use merman_render_core::route_paint::CanonicalPaintScratch;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
 
 #[cfg(any(
@@ -52,6 +52,7 @@ pub(crate) struct CanonicalRoutes {
     paths: FxHashMap<String, AxisPath>,
     stitches: Vec<BorderStitch>,
     stitch_contacts: Vec<RoutePoint>,
+    side_reaches: FxHashMap<(u64, u8), f64>,
     clearance: AxisClearance,
     #[cfg(any(
         feature = "diagram-class",
@@ -59,6 +60,26 @@ pub(crate) struct CanonicalRoutes {
         feature = "diagram-state"
     ))]
     pub(crate) title_cutouts: Vec<kurbo::Rect>,
+    #[cfg(any(
+        feature = "diagram-class",
+        feature = "diagram-er",
+        feature = "diagram-state"
+    ))]
+    pub(crate) struck_group_titles: FxHashSet<String>,
+}
+
+fn side_reach_key(endpoint: Endpoint, side: Side) -> (u64, u8) {
+    let ep = match endpoint {
+        Endpoint::Node(id) => u64::from(id),
+        Endpoint::Group(id) => (1u64 << 32) | u64::from(id),
+    };
+    let s = match side {
+        Side::Top => 0,
+        Side::Right => 1,
+        Side::Bottom => 2,
+        Side::Left => 3,
+    };
+    (ep, s)
 }
 
 #[derive(Clone, Copy)]
@@ -279,6 +300,26 @@ impl CanonicalRoutes {
                 return Err(invalid("Duplicate canonical route identifier"));
             }
         }
+        let mut side_reaches: FxHashMap<(u64, u8), f64> = FxHashMap::default();
+        for path in paths.values() {
+            for (endpoint, side, marker) in [
+                (path.endpoints.0, path.sides.0, path.markers.0),
+                (path.endpoints.1, path.sides.1, path.markers.1),
+            ] {
+                let reach = route_paint::smooth_marker_reach(marker);
+                if reach > 0.0 {
+                    let key = side_reach_key(endpoint, side);
+                    if let Some(existing) = side_reaches.get_mut(&key) {
+                        *existing = existing.max(reach);
+                    } else {
+                        side_reaches
+                            .try_reserve(1)
+                            .map_err(|_| Error::LayoutAllocationFailed { backend: "shoal" })?;
+                        side_reaches.insert(key, reach);
+                    }
+                }
+            }
+        }
         let mut stitches = work.try_vec_with_capacity(solved.border_stitches.len())?;
         stitches.extend_from_slice(&solved.border_stitches);
         Ok(Self {
@@ -286,6 +327,7 @@ impl CanonicalRoutes {
             paths,
             stitches,
             stitch_contacts,
+            side_reaches,
             clearance: AxisClearance::new(obstacles),
             #[cfg(any(
                 feature = "diagram-class",
@@ -293,7 +335,31 @@ impl CanonicalRoutes {
                 feature = "diagram-state"
             ))]
             title_cutouts,
+            #[cfg(any(
+                feature = "diagram-class",
+                feature = "diagram-er",
+                feature = "diagram-state"
+            ))]
+            struck_group_titles: FxHashSet::default(),
         })
+    }
+
+    #[cfg(any(
+        feature = "diagram-class",
+        feature = "diagram-er",
+        feature = "diagram-state"
+    ))]
+    pub(crate) fn record_struck_group_titles<'a>(
+        &mut self,
+        solved: &SolvedGraph,
+        group_ids: impl Iterator<Item = &'a str>,
+    ) {
+        self.struck_group_titles.clear();
+        for (group, id) in solved.groups.iter().zip(group_ids) {
+            if group.title_struck {
+                self.struck_group_titles.insert(id.to_owned());
+            }
+        }
     }
 
     #[cfg(any(feature = "diagram-requirement", feature = "diagram-usecase"))]
@@ -539,7 +605,24 @@ impl CanonicalRoutes {
             route_paint::marker_lead(contacts.0, route.sides.0, route.markers.0);
         let (end_ref, end_lead) =
             route_paint::marker_lead(contacts.1, route.sides.1, route.markers.1);
+        let (start_reach, end_reach) = if style == RouteStyle::Curved {
+            (
+                self.side_reaches
+                    .get(&side_reach_key(route.endpoints.0, route.sides.0))
+                    .copied()
+                    .unwrap_or(0.0),
+                self.side_reaches
+                    .get(&side_reach_key(route.endpoints.1, route.sides.1))
+                    .copied()
+                    .unwrap_or(0.0),
+            )
+        } else {
+            (0.0, 0.0)
+        };
+        let synced_lead = start_reach > route_paint::smooth_marker_reach(route.markers.0)
+            || end_reach > route_paint::smooth_marker_reach(route.markers.1);
         let clearance = if style == RouteStyle::Curved
+            && !synced_lead
             && route.corridor_clearance > stroke_outset.max(node_outset)
             && stitches.is_empty()
             && !paint.may_use_rounded_crossbar(
@@ -571,7 +654,11 @@ impl CanonicalRoutes {
             sides: route.sides,
             style,
             markers: route.markers,
-            curve_terminals: route_paint::CurveTerminals::Smooth,
+            curve_terminals: if start_reach > 0.0 || end_reach > 0.0 {
+                route_paint::CurveTerminals::SmoothWithReach(start_reach, end_reach)
+            } else {
+                route_paint::CurveTerminals::Smooth
+            },
             stitches,
             clearance,
         }

@@ -871,13 +871,40 @@ fn sorted_sweep_emits_exactly_the_brute_force_touching_and_overlapping_pairs() {
 
 #[test]
 fn parallel_sweeps_do_not_mix_promoted_and_unpromoted_lanes() {
-    let mut gap = gap(&[(0., 120.), (40., 140.), (70., 160.), (90., 240.)]);
-    for piece in &mut gap.pieces {
+    // Pure same-bundle parallel mates stay fluid S-curves instead of promoting each other to shelves.
+    let mut pure_bundle = gap(&[(0., 120.), (40., 140.), (70., 160.), (90., 240.)]);
+    for piece in &mut pure_bundle.pieces {
         piece.parallel = Some((0, 1));
     }
-    gap.grade(&Options::default(), &mut Work::new(&mut NoopWorkControl))
+    pure_bundle
+        .grade(&Options::default(), &mut Work::new(&mut NoopWorkControl))
         .unwrap();
-    assert!(gap.pieces.iter().all(|piece| piece.track.is_some()));
+    assert!(
+        pure_bundle
+            .pieces
+            .iter()
+            .all(|piece| !matches!(piece.track, Some(Track::Shelf { .. })))
+    );
+
+    // Once an external peer forces any lane onto a shelf, every lane in the bundle promotes together.
+    let mut mixed = gap(&[
+        (0., 120.),
+        (40., 140.),
+        (70., 160.),
+        (90., 240.),
+        (10., 150.),
+    ]);
+    for piece in &mut mixed.pieces[..4] {
+        piece.parallel = Some((0, 1));
+    }
+    mixed
+        .grade(&Options::default(), &mut Work::new(&mut NoopWorkControl))
+        .unwrap();
+    assert!(
+        mixed.pieces[..4]
+            .iter()
+            .all(|piece| matches!(piece.track, Some(Track::Shelf { .. })))
+    );
 }
 
 #[test]
@@ -1171,11 +1198,36 @@ fn nearby_and_opposing_wide_sweeps_use_distinct_shelves() {
 
 #[test]
 fn opposing_sweeps_with_marker_runways_share_the_gap_on_distinct_shelves() {
+    // Compact crossed gaps (width * 0.5 <= 3 * rank, steeper than crossbar limit) stay SmoothSweep.
+    let mut compact = Scene::new(
+        &[10.; 4],
+        &[&[0, 1], &[2, 3]],
+        &[&[0, 3], &[1, 2]],
+        &[0., 160., 20., 140.],
+    );
+    for edge in &mut compact.graph.edges {
+        let marker = MarkerMetrics {
+            length: 6.,
+            width: 5.,
+        };
+        edge.start_marker = marker;
+        edge.end_marker = marker;
+        edge.set_marker_runways([6., 6.]);
+    }
+    let compact_drawing = compact.draw();
+    assert!(compact_drawing.edges.iter().all(|(_, route)| {
+        route
+            .points
+            .windows(2)
+            .any(|p| p[0].x != p[1].x && p[0].y != p[1].y && p[0].kind == KnotKind::SmoothSweep)
+    }));
+
+    // Wide crossed gaps beyond the 3*rank inflation budget fall back to distinct shelves.
     let mut scene = Scene::new(
         &[10.; 4],
         &[&[0, 1], &[2, 3]],
         &[&[0, 3], &[1, 2]],
-        &[0., 90., 20., 70.],
+        &[0., 320., 20., 300.],
     );
     for edge in &mut scene.graph.edges {
         let marker = MarkerMetrics {
@@ -1438,7 +1490,7 @@ fn optical_label_shift_preserves_the_run_of_opposing_cubics() {
             .find(|p| p[0].x != p[1].x)
             .expect("route must have a sweep");
         assert!(
-            sweep[1].y - sweep[0].y >= 43.75,
+            sweep[1].y - sweep[0].y >= steep_sweep_run_limit(70.0),
             "label shift shortened {route:?}"
         );
     }

@@ -85,22 +85,38 @@ fn native_concurrent_regions_pack_across_the_flow_at_natural_width() {
         }
 
         if direction == "TB" {
-            // A narrow fit and the classic aspect packing put these equal-width regions on rows.
-            for layout in [
-                geometry(&prepare(&parsed, &fitted, true)),
-                geometry(&prepare(&parsed, &natural, false)),
-            ] {
-                let regions: Vec<_> = layout
-                    .clusters
-                    .iter()
-                    .filter(|group| group.id != "Panel")
-                    .collect();
-                assert!(
-                    regions.windows(2).all(|pair| {
-                        (pair[0].x - pair[1].x).abs() < 1e-6 && pair[0].y < pair[1].y
-                    })
-                );
-            }
+            // A narrow fit stacks these equal-width regions in one column.
+            let fitted_layout = geometry(&prepare(&parsed, &fitted, true));
+            let fitted_regions: Vec<_> = fitted_layout
+                .clusters
+                .iter()
+                .filter(|group| group.id != "Panel")
+                .collect();
+            assert!(
+                fitted_regions
+                    .windows(2)
+                    .all(|pair| { (pair[0].x - pair[1].x).abs() < 1e-6 && pair[0].y < pair[1].y })
+            );
+
+            // Classic aspect-targeted skyline packing wraps them onto multiple rows rather than
+            // keeping the single cross-flow strip used by native themes (with `regions::stretch`
+            // extending the lone second-column region to the container's bottom edge).
+            let classic_layout = geometry(&prepare(&parsed, &natural, false));
+            let classic_regions: Vec<_> = classic_layout
+                .clusters
+                .iter()
+                .filter(|group| group.id != "Panel")
+                .collect();
+            assert_eq!(classic_regions.len(), 3);
+            let top = |r: &&crate::model::LayoutCluster| r.y - r.height / 2.0;
+            let bottom = |r: &&crate::model::LayoutCluster| r.y + r.height / 2.0;
+            assert!((top(&classic_regions[0]) - top(&classic_regions[1])).abs() < 1e-6);
+            assert!(
+                classic_regions[0].x + classic_regions[0].width / 2.0
+                    < classic_regions[1].x - classic_regions[1].width / 2.0
+            );
+            assert!((classic_regions[0].x - classic_regions[2].x).abs() < 1e-6);
+            assert!(bottom(&classic_regions[0]) <= top(&classic_regions[2]) + 1e-6);
         }
     }
 }

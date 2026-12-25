@@ -55,7 +55,6 @@ impl EventModelingStyle {
         self.native.as_ref()
     }
 
-    #[cfg(feature = "native-compact")]
     pub(super) fn font_family_css(&self) -> &str {
         &self.font_family_css
     }

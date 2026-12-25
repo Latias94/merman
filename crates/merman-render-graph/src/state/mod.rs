@@ -54,6 +54,9 @@ use style_plan::StateCssDeclaration;
 pub use style_plan::{ResolvedLabelTypography, StateNodeStylePlan, StateStylePlan};
 #[doc(hidden)]
 pub use svg::render_state_diagram_svg_model_with_title_cutouts;
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub use svg::render_state_diagram_svg_model_with_title_overlays;
 #[cfg(feature = "native-compact")]
 pub use svg::with_native_compact_scene;
 #[cfg(feature = "layout-shoal")]

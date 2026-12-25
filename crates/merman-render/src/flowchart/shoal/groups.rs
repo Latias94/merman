@@ -181,7 +181,7 @@ pub(super) fn measure<'a>(
     for (&ordinal, group) in declarations.iter().zip(&mut graph.groups) {
         group.parent = parents.get(view.subgraphs[ordinal].id.as_str()).copied();
     }
-    let directions = shape_directions(graph, work)?;
+    let directions = shape_directions(view, graph, &parents, endpoints, work)?;
     Ok(GroupBindings {
         declarations,
         collapsed,
@@ -241,12 +241,113 @@ fn at_bottom(position: TitlePosition) -> bool {
 }
 
 fn shape_directions(
+    view: FlowchartRenderModelRef<'_>,
     graph: &MeasuredGraph,
+    parents: &FxHashMap<&str, u32>,
+    endpoints: &FxHashMap<&str, Endpoint>,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<Vec<Direction>> {
-    work.charge_adapter(graph.groups.len())?;
-    let mut resolved = work.try_vec_with_capacity(graph.groups.len())?;
-    resolved.extend(graph.groups.iter().map(|group| group.direction));
+    let group_count = graph.groups.len();
+    work.charge_adapter(group_count)?;
+    let mut crossed = work.try_filled(group_count, false)?;
+    if graph.inherit_crossed_group_direction && group_count > 0 {
+        // Mirror `compound::hierarchy::build`: any group crossed by an edge whose two endpoints
+        // have distinct owning scopes inherits its parent's effective flow direction.
+        let mut depths = work.try_filled(group_count, 0usize)?;
+        let mut depth_seen = work.try_filled(group_count, false)?;
+        let mut stack = work.try_vec_with_capacity(group_count)?;
+        for start in 0..group_count {
+            if depth_seen[start] {
+                continue;
+            }
+            let mut cur = Some(start);
+            let mut base = 0usize;
+            while let Some(g) = cur {
+                if depth_seen[g] {
+                    base = depths[g];
+                    break;
+                }
+                if stack.contains(&g) {
+                    break;
+                }
+                work.charge_adapter(1)?;
+                stack.push(g);
+                cur = graph.groups[g].parent.map(|p| p as usize);
+            }
+            for (step, g) in stack.drain(..).rev().enumerate() {
+                depths[g] = base + step + 1;
+                depth_seen[g] = true;
+            }
+        }
+        let resolve_end = |raw: &str| -> (Option<usize>, Option<usize>, Option<usize>) {
+            let id = view.collapsed_replacement(raw).unwrap_or(raw);
+            if let Some(&Endpoint::Group(g)) = endpoints.get(id) {
+                let g = g as usize;
+                let owner = graph.groups[g].parent.map(|p| p as usize);
+                (owner, Some(g), Some(g))
+            } else {
+                let owner = parents.get(id).map(|&p| p as usize);
+                (owner, owner, None)
+            }
+        };
+        let parent_of = |g: usize| graph.groups[g].parent.map(|p| p as usize);
+        let lca = |mut a: Option<usize>,
+                   mut b: Option<usize>,
+                   work: &mut OperationLayoutWorkControl|
+         -> Result<Option<usize>> {
+            let mut steps = 0usize;
+            while a != b && steps <= group_count * 2 {
+                work.charge_adapter(1)?;
+                steps += 1;
+                let da = a.map_or(0, |g| depths[g]);
+                let db = b.map_or(0, |g| depths[g]);
+                if da >= db {
+                    a = a.and_then(parent_of);
+                } else {
+                    b = b.and_then(parent_of);
+                }
+            }
+            Ok(if a == b { a } else { None })
+        };
+        for (_, projected) in view.projected_edges() {
+            if projected.semantic.visibility
+                == merman_model::families::flowchart::FlowEdgeVisibility::Invisible
+            {
+                continue;
+            }
+            let (s_owner, s_scope, s_group) = resolve_end(projected.from);
+            let (t_owner, t_scope, t_group) = resolve_end(projected.to);
+            if s_owner == t_owner {
+                continue;
+            }
+            let level = lca(s_scope, t_scope, work)?;
+            let own = level.is_some() && (s_group == level || t_group == level);
+            let outer = if own {
+                level.and_then(parent_of)
+            } else {
+                level
+            };
+            for mut cur in [s_owner, t_owner] {
+                let mut steps = 0usize;
+                while cur != outer && steps <= group_count {
+                    let Some(g) = cur else { break };
+                    work.charge_adapter(1)?;
+                    crossed[g] = true;
+                    cur = parent_of(g);
+                    steps += 1;
+                }
+            }
+        }
+    }
+
+    let mut resolved = work.try_vec_with_capacity(group_count)?;
+    resolved.extend(
+        graph
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(i, group)| (!crossed[i]).then_some(group.direction).flatten()),
+    );
     let mut visited = work.try_filled(resolved.len(), false)?;
     let mut path = work.try_vec_with_capacity(resolved.len())?;
     for start in 0..resolved.len() {

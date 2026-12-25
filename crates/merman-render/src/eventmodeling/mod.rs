@@ -4,7 +4,7 @@
 mod shoal;
 
 pub(crate) use merman_render_structured::eventmodeling::{
-    EventModelingPrepared, prepare_eventmodeling_diagram,
+    EventModelingLayoutOptions, EventModelingPrepared, prepare_eventmodeling_diagram_with_options,
 };
 #[cfg(feature = "parity-svg")]
 pub(crate) use merman_render_structured::eventmodeling::{

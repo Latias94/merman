@@ -20,7 +20,7 @@ pub(super) fn knot(points: &mut Vec<RoutePoint>, point: RoutePoint) {
         && previous.x == point.x
         && previous.y == point.y
     {
-        if point.kind == KnotKind::GapBoundary {
+        if matches!(point.kind, KnotKind::GapBoundary | KnotKind::SmoothSweep) {
             previous.kind = point.kind;
         }
     } else {
@@ -93,7 +93,7 @@ pub(super) fn draw_piece(
             end = end.min(midpoint + before);
             None
         }
-        None => None,
+        Some(Track::SmoothSweep) | None => None,
     };
     if end <= start {
         return Err(PRECISION);
@@ -109,6 +109,12 @@ pub(super) fn draw_piece(
         knot(points, RoutePoint::new(from, shelf, Axis::Vertical));
         knot(points, RoutePoint::new(to, shelf, Axis::Horizontal));
         knot(points, RoutePoint::gap_boundary(to, end, Axis::Vertical));
+    } else if matches!(piece.track, Some(Track::SmoothSweep)) {
+        knot(
+            points,
+            RoutePoint::smooth_sweep(from, start, Axis::Vertical),
+        );
+        knot(points, RoutePoint::smooth_sweep(to, end, Axis::Vertical));
     } else if piece.track.is_some() {
         knot(
             points,

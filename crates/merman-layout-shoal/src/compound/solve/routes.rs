@@ -37,6 +37,13 @@ pub(in crate::compound) fn snap(edge: &mut EdgeGeometry, end: usize, contact: Co
     let idx = if end == 0 { 0 } else { edge.points.len() - 1 };
     let next = if end == 0 { 1 } else { idx - 1 };
     let old = point(edge.points[idx]);
+    let old_side = if end == 0 { edge.ports.0 } else { edge.ports.1 };
+    let kind = if contact.side == old_side && edge.points[idx].kind == crate::KnotKind::SmoothSweep
+    {
+        crate::KnotKind::SmoothSweep
+    } else {
+        crate::KnotKind::Free
+    };
     if edge.points.len() > 2 {
         let near = &mut edge.points[next];
         if contact.side.axis() == Axis::Vertical && near.x == old.x {
@@ -45,7 +52,12 @@ pub(in crate::compound) fn snap(edge: &mut EdgeGeometry, end: usize, contact: Co
             near.y = contact.at.y;
         }
     }
-    edge.points[idx] = RoutePoint::new(contact.at.x, contact.at.y, contact.side.axis());
+    edge.points[idx] = RoutePoint {
+        x: contact.at.x,
+        y: contact.at.y,
+        axis: contact.side.axis(),
+        kind,
+    };
     if end == 0 {
         edge.ports.0 = contact.side;
     } else {
@@ -728,6 +740,30 @@ fn jog_clear(walls: LegWalls<'_>, path: &[Point; 6], work: &mut Work<'_>) -> Lay
     Ok(walls.clear(path, work)?
         && walls.clear(&[path[1], path[3]], work)?
         && walls.clear(&[path[2], path[4]], work)?)
+}
+
+fn orthogonal_jog_knots(
+    path: [Point; 6],
+    axis: Axis,
+    reverse: bool,
+) -> impl Iterator<Item = RoutePoint> {
+    let mut pts = [path[0], path[2], path[3], path[5]];
+    if reverse {
+        pts.reverse();
+    }
+    let across = match axis {
+        Axis::Vertical => Axis::Horizontal,
+        Axis::Horizontal => Axis::Vertical,
+    };
+    (0..4).filter_map(move |i| {
+        let p = pts[i];
+        match i {
+            1 if p == pts[0] => None,
+            2 if p == pts[3] => None,
+            2 => Some(RoutePoint::new(p.x, p.y, across)),
+            _ => Some(RoutePoint::new(p.x, p.y, axis)),
+        }
+    })
 }
 
 fn jog_knots(mut path: [Point; 6], axis: Axis, reverse: bool) -> impl Iterator<Item = RoutePoint> {

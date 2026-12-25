@@ -18,9 +18,9 @@ mod boundary;
 #[cfg(feature = "canonical-edge-paint")]
 mod canonical;
 #[cfg(feature = "canonical-edge-paint")]
-pub(super) use canonical::PaintedObstacleBounds;
-#[cfg(feature = "canonical-edge-paint")]
 pub(super) use canonical::paint_into as paint_canonical_into;
+#[cfg(feature = "canonical-edge-paint")]
+pub(super) use canonical::{PaintedObstacleBounds, SideReaches};
 mod compute;
 mod elk_points;
 #[cfg(feature = "layout-grid")]

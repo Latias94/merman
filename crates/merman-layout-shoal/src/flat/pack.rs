@@ -551,13 +551,6 @@ pub(super) fn assemble(
             }
         }
         ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio }) => {
-            let (area, widest) = aspect_measure(&tiles, gap, horizontal, work)?;
-            let root = target_ratio.sqrt();
-            let limit = (area.sqrt() * root).max(widest);
-            let physical = if horizontal { root.recip() } else { root };
-            aspect_shelves(&tiles, gap, limit, horizontal, physical, work)?
-        }
-        ComponentPacking::BalancedAspect { target_ratio } => {
             balanced_skyline(&tiles, gap, target_ratio, horizontal, work)?
         }
     };

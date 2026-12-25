@@ -104,10 +104,15 @@ pub(super) fn coordinate(
     title_jogs: &[usize],
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    if options.routing != RoutingStyle::Curved || wires.len() < 2 {
+    let orthogonal = options.routing == RoutingStyle::Orthogonal;
+    if !matches!(
+        options.routing,
+        RoutingStyle::Curved | RoutingStyle::Orthogonal
+    ) || wires.len() < 2
+    {
         return Ok(());
     }
-    if title_jogs.len() < 2 {
+    if !orthogonal && title_jogs.len() < 2 {
         let mut has_caption = false;
         for wire in wires {
             work.visit(1)?;
@@ -162,7 +167,7 @@ pub(super) fn coordinate(
         }
         let bundle = &order[start..end];
         start = end;
-        if bundle.len() < 2 || !can_coordinate(bundle, &transitions, wires, work)? {
+        if bundle.len() < 2 || !can_coordinate(bundle, &transitions, wires, orthogonal, work)? {
             continue;
         }
 
@@ -202,12 +207,13 @@ fn can_coordinate(
     bundle: &[usize],
     transitions: &[Transition],
     wires: &[Wire],
+    orthogonal: bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<bool> {
     let mut prev = &transitions[bundle[0]];
     let inter_border = prev.inter_border;
     let mut needs_coordination = if inter_border {
-        wires[prev.wire].uses_caption_band()
+        orthogonal || wires[prev.wire].uses_caption_band()
     } else {
         prev.title_jog
     };
@@ -219,7 +225,7 @@ fn can_coordinate(
             return Ok(false);
         }
         if inter_border {
-            needs_coordination |= wires[t.wire].uses_caption_band();
+            needs_coordination |= orthogonal || wires[t.wire].uses_caption_band();
         } else {
             needs_coordination &= t.title_jog;
         }
@@ -281,12 +287,26 @@ fn nest(
     if room <= 1e-6 {
         return Ok(());
     }
-    let turn_arm = crate::MIN_CROSSBAR_ARM;
-    let gap = options
-        .spacing
-        .min_port_pitch
-        .min((room - turn_arm).max(0.0));
-    let run = title_jog_depth(options).min(room - gap);
+    let orthogonal = options.routing == RoutingStyle::Orthogonal;
+    let (gap, run) = if orthogonal {
+        let gap = options
+            .spacing
+            .edge
+            .min(options.spacing.min_port_pitch)
+            .min(room);
+        if gap <= 1e-6 {
+            return Ok(());
+        }
+        (gap, 0.0)
+    } else {
+        let turn_arm = crate::MIN_CROSSBAR_ARM;
+        let gap = options
+            .spacing
+            .min_port_pitch
+            .min((room - turn_arm).max(0.0));
+        let run = title_jog_depth(options).min(room - gap);
+        (gap, run)
+    };
     let mut paths = reserved(group.len())?;
     for (i, t) in group.iter().enumerate() {
         work.visit(1)?;
@@ -328,7 +348,11 @@ fn nest(
     for (t, path) in group.iter().zip(paths) {
         work.charge(path.len())?;
         let mut knots = reserved(path.len())?;
-        knots.extend(jog_knots(path, side.axis(), t.border == 1));
+        if orthogonal {
+            knots.extend(orthogonal_jog_knots(path, side.axis(), t.border == 1));
+        } else {
+            knots.extend(jog_knots(path, side.axis(), t.border == 1));
+        }
         update.replace(t.wire, &knots, work)?;
         replacements.push(knots);
     }

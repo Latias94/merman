@@ -22,7 +22,8 @@ use std::sync::Arc;
 
 mod routes;
 
-const GROUP_PADDING: f64 = 8.0;
+const CLASSIC_GROUP_PADDING: f64 = 8.0;
+const NATIVE_GROUP_PADDING: f64 = 16.0;
 const ROUGH_MARKER_CLEARANCE: f64 = 4.0;
 const MARKER_GAP: f64 = 4.0;
 
@@ -60,6 +61,11 @@ pub(super) fn layout(
         }
         marker
     };
+    let group_padding = if native.is_some() {
+        NATIVE_GROUP_PADDING
+    } else {
+        CLASSIC_GROUP_PADDING
+    };
     let mut input = measure(
         model,
         measurer,
@@ -67,6 +73,7 @@ pub(super) fn layout(
         &prepared_labels,
         marker,
         theme_routing_style(edge_style),
+        group_padding,
         work,
     )?;
     let group_order = parent_first_groups(&input, work)?;
@@ -121,6 +128,7 @@ pub(super) fn layout(
                 execution,
                 placement::Constraints {
                     edge_ports: &loop_ports,
+                    adaptive_centered_titles: true,
                     allow_turn: true,
                     viewport_x_outset,
                     fit_width_node_outsets: &node_outsets,
@@ -192,6 +200,8 @@ pub(super) fn layout(
         work,
     )?;
     canonical_routes.placement = placement;
+    canonical_routes
+        .record_struck_group_titles(&solved, input.groups.iter().map(|group| group.id.as_str()));
     Ok((
         project(model, input, solved, group_order, prepared_labels, work)?,
         ErRoutes::Canonical(Box::new(canonical_routes)),
@@ -214,6 +224,7 @@ fn measure<'a>(
     prepared_labels: &ErPreparedLabels,
     marker: impl Fn(&str, bool) -> Marker,
     routing: RoutingStyle,
+    group_padding: f64,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<MeasuredEr<'a>> {
     let group_count = model.subgraphs.len();
@@ -263,19 +274,15 @@ fn measure<'a>(
             width: metrics.width,
             height: metrics.height,
         });
+        let top = title.map_or(group_padding, |size| size.height + 2.0 * group_padding);
         graph.groups.push(MeasuredGroup {
             seq,
             parent: None,
             direction: subgraph.dir.as_deref().map(direction_from_rank),
-            padding: Insets::new(
-                GROUP_PADDING,
-                title.map_or(GROUP_PADDING, |size| size.height + 2.0 * GROUP_PADDING),
-                GROUP_PADDING,
-                GROUP_PADDING,
-            ),
+            padding: Insets::new(group_padding, top, group_padding, group_padding),
             min_size: Size {
-                width: 2.0 * GROUP_PADDING,
-                height: 2.0 * GROUP_PADDING,
+                width: (2.0 * group_padding + title.map_or(0.0, |size| size.width)).max(80.0),
+                height: top + group_padding + 24.0,
             },
             title,
             title_position: TitlePosition::TopCenter,
@@ -747,10 +754,11 @@ fn project(
         let subgraph = input.groups[index];
         work.charge_adapter(work.checked_add(subgraph.id.len(), subgraph.title.len())?)?;
         let group = &solved.groups[index];
+        let padding = group.padding.x0;
         let node = layout_node(&subgraph.id, group.rect, true);
         let title_label = group.title.clone().unwrap_or(LayoutLabel {
             x: node.x,
-            y: group.rect.y + GROUP_PADDING,
+            y: group.rect.y + padding,
             width: 0.0,
             height: 0.0,
         });
@@ -760,13 +768,13 @@ fn project(
             y: node.y,
             width: node.width,
             height: node.height,
-            diff: (title_label.width - node.width) / 2.0 - GROUP_PADDING / 2.0,
-            offset_y: title_label.height - GROUP_PADDING / 2.0,
+            diff: (title_label.width - node.width) / 2.0 - padding / 2.0,
+            offset_y: title_label.height - padding / 2.0,
             title: subgraph.title.clone(),
             title_label,
             requested_dir: subgraph.dir.clone(),
             effective_dir: direction_name(group.direction).to_owned(),
-            padding: GROUP_PADDING,
+            padding,
             title_margin_top: 0.0,
             title_margin_bottom: 0.0,
         });

@@ -245,9 +245,6 @@ fn encode_level_key(
         crate::ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio }) => {
             push_f64s(k, &[0.0, target_ratio])?
         }
-        crate::ComponentPacking::BalancedAspect { target_ratio } => {
-            push_f64s(k, &[1.0, target_ratio])?
-        }
         crate::ComponentPacking::Standard(PackingPolicy::Strip) => push(k, 2)?,
         crate::ComponentPacking::FitWidth { max_width } => push_f64s(k, &[3.0, max_width])?,
     }
@@ -623,6 +620,7 @@ fn measure(
         }
     }
     let mut pins = filled(level.items.len(), 0i64)?;
+    let mut perp_hints = filled(level.items.len(), (0.0_f64, 0_usize))?;
     let mut wires = reserved(level.legs.len())?;
     for (slot, leg) in level.legs.iter().enumerate() {
         work.visit(1)?;
@@ -709,7 +707,7 @@ fn measure(
                 local.end_label = None;
             }
             graph.edges.push(local);
-        } else if let Some((border, _, side)) = wire.border()
+        } else if let Some((border, border_slot, side)) = wire.border()
             && let End::Item { slot, .. } = ends[1 - border]
         {
             pins[slot] += if matches!(side, Side::Top | Side::Left) {
@@ -717,11 +715,28 @@ fn measure(
             } else {
                 1
             };
+            if let Some(hint) = ctx.ports[level.ports[border_slot]]
+                && hint.is_finite()
+            {
+                perp_hints[slot].0 += hint;
+                perp_hints[slot].1 += 1;
+            }
         }
         wires.push(wire);
     }
-    for (node, pin) in graph.nodes.iter_mut().zip(pins) {
+    for ((node, pin), (sum, count)) in graph.nodes.iter_mut().zip(pins).zip(perp_hints) {
         node.solver.pin = pin.signum() as i8;
+        if node.solver.internal_cross_key.is_none() && node.order_hint.is_none() && count > 0 {
+            let avg = sum / count as f64;
+            if avg.is_finite() {
+                node.order_hint = Some(crate::OrderHint {
+                    rank: 0,
+                    cross_key: avg,
+                });
+                node.order_hint_direction = Some(level.direction);
+                node.solver.cross_only_order_hint = true;
+            }
+        }
     }
     Ok((graph, wires))
 }

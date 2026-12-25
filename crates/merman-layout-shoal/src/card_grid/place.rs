@@ -520,8 +520,9 @@ fn caption_gaps(
 
 fn aspect_target(options: &Options) -> f64 {
     match options.component_packing() {
-        crate::ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio })
-        | crate::ComponentPacking::BalancedAspect { target_ratio } => target_ratio,
+        crate::ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio }) => {
+            target_ratio
+        }
         _ => 1.6,
     }
 }

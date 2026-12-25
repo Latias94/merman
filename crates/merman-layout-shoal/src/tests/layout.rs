@@ -552,10 +552,7 @@ fn aspect_and_fit_width_wrap_components_while_strip_follows_the_cross_axis() {
     let default_packing = options.component_packing();
     for direction in DIRECTIONS {
         g.direction = direction;
-        let across = |s: Size| match direction {
-            Direction::Down | Direction::Up => s.width / s.height,
-            Direction::Right | Direction::Left => s.height / s.width,
-        };
+        let physical = |s: Size| s.width / s.height;
         options.packing = PackingPolicy::Strip;
         options.packing_override = None;
         let strip = layout(&g, &options).unwrap();
@@ -587,10 +584,10 @@ fn aspect_and_fit_width_wrap_components_while_strip_follows_the_cross_axis() {
             }
             match policy {
                 ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio }) => {
-                    let ratio = across(drawing.bounds);
+                    let ratio = physical(drawing.bounds);
                     assert!(
                         (ratio / target_ratio).ln().abs()
-                            < (across(strip.bounds) / target_ratio).ln().abs()
+                            < (physical(strip.bounds) / target_ratio).ln().abs()
                     );
                     if target_ratio == 1.0 {
                         square_ratio = ratio;
@@ -603,8 +600,7 @@ fn aspect_and_fit_width_wrap_components_while_strip_follows_the_cross_axis() {
                     assert_eq!(drawing.nodes[0].y, drawing.nodes[1].y);
                     assert!(drawing.nodes[2].y >= drawing.nodes[0].y + side + gap);
                 }
-                ComponentPacking::Standard(PackingPolicy::Strip)
-                | ComponentPacking::BalancedAspect { .. } => {
+                ComponentPacking::Standard(PackingPolicy::Strip) => {
                     panic!("packing policy outside this fixture")
                 }
             }
@@ -796,9 +792,9 @@ fn cycles_reverse_only_inside_each_scc_and_return_semantic_contacts() {
 fn self_loops_keep_separate_exterior_routes_labels_and_semantic_ends() {
     let mut g = graph(
         vec![size(48.0, 36.0); 2],
-        vec![edge(0, 0), edge(0, 1), edge(0, 0), edge(0, 0)],
+        vec![edge(0, 0), edge(0, 1), edge(0, 0), edge(0, 0), edge(0, 0)],
     );
-    let loops = [0, 2, 3];
+    let loops = [0, 2, 3, 4];
     for &index in &loops {
         g.edges[index].label = Some(size(12.0 + index as f64, 9.0));
         g.edges[index].start_marker.length = 3.0;
@@ -818,7 +814,7 @@ fn self_loops_keep_separate_exterior_routes_labels_and_semantic_ends() {
             assert_eq!(drawing.stats.scc_cyclic_count, 0);
             assert_eq!(drawing.stats.reversed_edges as usize, 0);
             let owner = BoxExtents::of(drawing.nodes[0]);
-            for (index, side) in loops.into_iter().zip([outer, other, outer]) {
+            for (index, side) in loops.into_iter().zip([outer, outer, outer, other]) {
                 let route = &drawing.edges[index];
                 assert_eq!(route.ports, (side, side));
                 let face = owner.span(side).1;
@@ -838,7 +834,8 @@ fn self_loops_keep_separate_exterior_routes_labels_and_semantic_ends() {
                     BoxExtents::new(route.label_center.unwrap(), g.edges[index].label.unwrap());
                 assert!(label.span(side).0 + EPS >= face);
             }
-            assert_ne!(drawing.edges[0].points, drawing.edges[3].points);
+            assert_ne!(drawing.edges[0].points, drawing.edges[2].points);
+            assert_ne!(drawing.edges[2].points, drawing.edges[3].points);
         }
     }
 }
@@ -1659,11 +1656,13 @@ fn short_and_zero_height_multi_self_loops_separate_cleanly() {
     let short_out = layout(&short, &options).unwrap();
     check_geometry(&short, &options, &short_out);
     assert_eq!(short_out.edges[0].ports, (Side::Bottom, Side::Bottom));
-    assert_eq!(short_out.edges[1].ports, (Side::Top, Side::Top));
+    assert_eq!(short_out.edges[1].ports, (Side::Bottom, Side::Bottom));
     assert_eq!(short_out.edges[2].ports, (Side::Bottom, Side::Bottom));
     let mut bottom_contacts = [
         short_out.edges[0].points[0].x,
         short_out.edges[0].points.last().unwrap().x,
+        short_out.edges[1].points[0].x,
+        short_out.edges[1].points.last().unwrap().x,
         short_out.edges[2].points[0].x,
         short_out.edges[2].points.last().unwrap().x,
     ];

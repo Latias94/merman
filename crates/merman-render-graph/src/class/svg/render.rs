@@ -99,6 +99,60 @@ pub fn render_class_diagram_svg_with_title_cutouts(
     options: ClassSvgContext<'_>,
     #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
 ) -> Result<root_svg::RootedSvg> {
+    render_class_diagram_svg_inner(
+        layout,
+        model,
+        plan,
+        mermaid_config,
+        diagram_title,
+        measurer,
+        options,
+        #[cfg(feature = "layout-shoal")]
+        title_cutouts,
+        #[cfg(feature = "layout-shoal")]
+        None,
+    )
+}
+
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn render_class_diagram_svg_with_title_overlays(
+    layout: &ClassDiagramLayout,
+    model: &ClassSvgModel,
+    plan: &ClassRenderPlan,
+    mermaid_config: &merman_model::presentation::PresentationConfig,
+    diagram_title: Option<&str>,
+    measurer: &dyn TextMeasurer,
+    options: ClassSvgContext<'_>,
+    title_cutouts: &[kurbo::Rect],
+    struck_group_titles: &rustc_hash::FxHashSet<String>,
+) -> Result<root_svg::RootedSvg> {
+    render_class_diagram_svg_inner(
+        layout,
+        model,
+        plan,
+        mermaid_config,
+        diagram_title,
+        measurer,
+        options,
+        title_cutouts,
+        Some(struck_group_titles),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_class_diagram_svg_inner(
+    layout: &ClassDiagramLayout,
+    model: &ClassSvgModel,
+    plan: &ClassRenderPlan,
+    mermaid_config: &merman_model::presentation::PresentationConfig,
+    diagram_title: Option<&str>,
+    measurer: &dyn TextMeasurer,
+    options: ClassSvgContext<'_>,
+    #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
+    #[cfg(feature = "layout-shoal")] struck_group_titles: Option<&rustc_hash::FxHashSet<String>>,
+) -> Result<root_svg::RootedSvg> {
     crate::require_rough_svg(
         &model.model().diagram_type,
         plan.render_config.look == "handDrawn" || plan.relation_theme.sketch_edges,
@@ -131,6 +185,8 @@ pub fn render_class_diagram_svg_with_title_cutouts(
         &mut detail,
         #[cfg(feature = "layout-shoal")]
         title_cutouts,
+        #[cfg(feature = "layout-shoal")]
+        struck_group_titles,
     )?;
     let finalize_guard = timing.section(&mut timings.finalize_svg);
     let final_root_spec = class_root_spec(&view_box, plan);
@@ -197,6 +253,7 @@ pub(super) fn paint_class<'title>(
     timings: &mut RenderTimings,
     detail: &mut ClassRenderDetails,
     #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
+    #[cfg(feature = "layout-shoal")] struck_group_titles: Option<&rustc_hash::FxHashSet<String>>,
 ) -> Result<ClassViewBox<'title>> {
     let ClassRenderPlan {
         labels: prepared_labels,
@@ -526,6 +583,8 @@ pub(super) fn paint_class<'title>(
         uses_canonical_routes,
         #[cfg(feature = "layout-shoal")]
         fit_width: uses_canonical_routes && options.viewport.fit_ink_width(0.0).is_some(),
+        #[cfg(feature = "layout-shoal")]
+        struck_group_titles,
         rough_backing: uses_canonical_routes || relation_theme.rough_backing,
         timing,
         emit,

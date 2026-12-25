@@ -23,9 +23,43 @@ pub(super) struct Scene<'a> {
     pub(super) drawing: &'a LayoutOutput,
     pub(super) bounds: Rect,
     pub(super) spacing: f64,
+    pub(super) pinned_knots: &'a [(usize, usize)],
+    pub(super) respect_groups: bool,
 }
 
 impl Scene<'_> {
+    fn is_pinned_leg(&self, edge: usize, at: usize, line: OrthoSegment, route_len: usize) -> bool {
+        if !self.pinned_knots.is_empty()
+            && (self.pinned_knots.binary_search(&(edge, at)).is_ok()
+                || self.pinned_knots.binary_search(&(edge, at + 1)).is_ok())
+        {
+            return true;
+        }
+        let spec = &self.graph.edges[edge];
+        if (spec.start_label.is_some() && at == 1)
+            || (spec.end_label.is_some() && at + 3 == route_len)
+        {
+            return true;
+        }
+        if let (Some(size), Some(center)) = (spec.label, self.drawing.edges[edge].label_center) {
+            let label_bounds = Bounds::of(label(center, size)).pad(4.0);
+            let leg_bounds = match line.axis {
+                Axis::Horizontal => Bounds {
+                    x: [line.min, line.max],
+                    y: [line.fixed, line.fixed],
+                },
+                Axis::Vertical => Bounds {
+                    x: [line.fixed, line.fixed],
+                    y: [line.min, line.max],
+                },
+            };
+            if leg_bounds.overlaps(label_bounds) {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) fn nudge(
         &self,
         edges: &[usize],
@@ -37,6 +71,7 @@ impl Scene<'_> {
         }
         let mut legs = Vec::new();
         for &edge in edges {
+            let route_len = routes.points(edge).len();
             for (from, joint) in routes.projections[edge]
                 .legs
                 .as_slice()
@@ -51,6 +86,7 @@ impl Scene<'_> {
                 ] = *joint
                     && b.axis != line.axis
                     && a.axis != line.axis
+                    && !self.is_pinned_leg(edge, from + 1, line, route_len)
                 {
                     push(
                         &mut legs,
@@ -202,6 +238,38 @@ impl Scene<'_> {
                 room[0] = room[0].max((at + lead).max(at.next_up()));
             } else {
                 room[1] = room[1].min((at - lead).min(at.next_down()));
+            }
+        }
+        if self.respect_groups {
+            let margin = self.spacing * 0.5;
+            for group in &self.drawing.groups {
+                work.visit(1)?;
+                let (g_along, g_across) = match leg.line.axis {
+                    Axis::Horizontal => (
+                        [group.rect.x, group.rect.x + group.rect.width],
+                        [group.rect.y, group.rect.y + group.rect.height],
+                    ),
+                    Axis::Vertical => (
+                        [group.rect.y, group.rect.y + group.rect.height],
+                        [group.rect.x, group.rect.x + group.rect.width],
+                    ),
+                };
+                if leg.line.max <= g_along[0] + 1e-6 || leg.line.min >= g_along[1] - 1e-6 {
+                    continue;
+                }
+                if (leg.line.fixed - g_across[0]).abs() <= 1e-6
+                    || (leg.line.fixed - g_across[1]).abs() <= 1e-6
+                {
+                    return Ok(None);
+                }
+                if leg.line.fixed > g_across[0] && leg.line.fixed < g_across[1] {
+                    room[0] = room[0].max(g_across[0] + margin);
+                    room[1] = room[1].min(g_across[1] - margin);
+                } else if leg.line.fixed < g_across[0] {
+                    room[1] = room[1].min(g_across[0] - margin);
+                } else {
+                    room[0] = room[0].max(g_across[1] + margin);
+                }
             }
         }
         Ok((room[0] <= room[1]).then_some(Lane {

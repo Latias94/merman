@@ -221,6 +221,8 @@ struct ErSubgraphRenderContext<'a> {
     work_meter: &'a OperationWorkMeter,
     #[cfg(feature = "rough-svg")]
     rough_randomness: &'a RoughRandomness,
+    #[cfg(feature = "layout-shoal")]
+    struck_group_titles: Option<&'a rustc_hash::FxHashSet<String>>,
 }
 
 fn cluster_rect(cluster: &LayoutCluster, context: ErSubgraphRenderContext<'_>) -> kurbo::Rect {
@@ -291,6 +293,7 @@ fn render_er_subgraph_cluster(
     subgraph: &ErSubgraph,
     context: ErSubgraphRenderContext<'_>,
     relationship_ink: Option<&mut RelationshipInk<'_>>,
+    struck_titles: &mut String,
 ) -> Result<()> {
     let source_style = context
         .theme
@@ -349,6 +352,36 @@ fn render_er_subgraph_cluster(
         fmt(width),
         fmt(height),
     );
+    #[cfg(feature = "layout-shoal")]
+    let title_struck = context
+        .struck_group_titles
+        .is_some_and(|titles| titles.contains(&subgraph.id));
+    #[cfg(not(feature = "layout-shoal"))]
+    let title_struck = false;
+    let halo_color = if title_struck {
+        let fill = source_style
+            .fill()
+            .unwrap_or(&context.theme.css_binding().cluster_bkg)
+            .trim();
+        Some(if fill.is_empty() { "#ffffff" } else { fill })
+    } else {
+        None
+    };
+    let struck_attr = halo_color.map_or_else(String::new, |color| {
+        format!(
+            r#" data-merman-title-struck="true" stroke="{}" stroke-width="4" stroke-linejoin="round" paint-order="stroke""#,
+            escape_attr(color),
+        )
+    });
+    let halo_html_css = halo_color.map_or_else(String::new, |color| {
+        format!("-webkit-text-stroke:4px {color};paint-order:stroke fill;")
+    });
+    let mut title_buf = String::new();
+    let title_dest: &mut String = if title_struck {
+        struck_titles
+    } else {
+        &mut title_buf
+    };
     if context.use_html_labels {
         let text_style_attr = if title_ink.is_some() {
             let source_css = source_style.label_style_css(true);
@@ -385,8 +418,8 @@ fn render_er_subgraph_cluster(
             let title_height = metrics.height.max(0.0);
             let constrained = title_width >= width;
             let _ = write!(
-                out,
-                r#"<g class="cluster-label" transform="translate({}, {})"><foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="display: {}; white-space: {}; line-height: 1.5; max-width: {}px; text-align: center;"#,
+                title_dest,
+                r#"<g class="cluster-label" transform="translate({}, {})"{struck_attr}><foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="{halo_html_css}display: {}; white-space: {}; line-height: 1.5; max-width: {}px; text-align: center;"#,
                 fmt(title_x - title_width / 2.0),
                 fmt(top + cluster.title_margin_top),
                 fmt(title_width),
@@ -401,18 +434,18 @@ fn render_er_subgraph_cluster(
                 fmt(width),
             );
             if constrained {
-                let _ = write!(out, " width: {}px;", fmt(width));
+                let _ = write!(title_dest, " width: {}px;", fmt(width));
             }
             let _ = write!(
-                out,
+                title_dest,
                 r#""><span class="nodeLabel" {}>{}</span></div></foreignObject></g>"#,
                 text_style_attr,
                 prepared.fragment()
             );
         } else {
             let _ = write!(
-                out,
-                r#"<g class="cluster-label" transform="translate({}, {})"><foreignObject x="{}" y="{}" width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; text-align: center;"><span class="nodeLabel" {}>{}</span></div></foreignObject></g>"#,
+                title_dest,
+                r#"<g class="cluster-label" transform="translate({}, {})"{struck_attr}><foreignObject x="{}" y="{}" width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="{halo_html_css}display: table-cell; white-space: nowrap; line-height: 1.5; text-align: center;"><span class="nodeLabel" {}>{}</span></div></foreignObject></g>"#,
                 fmt(title_x),
                 fmt(title_y),
                 fmt(-title_width / 2.0),
@@ -432,15 +465,15 @@ fn render_er_subgraph_cluster(
             .or(title_ink);
         let title_style = text_ink_style("", title_ink, false);
         let _ = write!(
-            out,
-            r#"<g class="cluster-label" transform="translate({}, {})" {}>"#,
+            title_dest,
+            r#"<g class="cluster-label" transform="translate({}, {})" {}{struck_attr}>"#,
             fmt(title_x),
             fmt(title_y - title_height / 2.0),
             visual.svg_source_text_attr,
         );
         if subgraph.label_type == "string" || subgraph.label_type == "text" {
             label::write_svg_text_centered_from_create_text_source_with_style(
-                out,
+                title_dest,
                 &subgraph.title,
                 &title_style,
             );
@@ -449,7 +482,7 @@ fn render_er_subgraph_cluster(
                 context.work_meter.charge_emit_work(subgraph.title.len())?;
             }
             label::write_svg_text_markdown_wrapped_centered_with_style(
-                out,
+                title_dest,
                 &subgraph.title,
                 &title_style,
                 context.measurer,
@@ -460,7 +493,10 @@ fn render_er_subgraph_cluster(
                 context.work_meter.checkpoint(OperationPhase::Emit)?;
             }
         }
-        out.push_str("</g>");
+        title_dest.push_str("</g>");
+    }
+    if !title_struck {
+        out.push_str(&title_buf);
     }
     out.push_str("</g>");
     out.push('\n');
@@ -475,6 +511,7 @@ fn render_er_subgraph_clusters(
     swimlane: Option<&ErSwimlanePaintLayout>,
     context: ErSubgraphRenderContext<'_>,
     mut relationship_ink: Option<&mut RelationshipInk<'_>>,
+    struck_titles: &mut String,
 ) -> Result<()> {
     let (subgraphs, lanes) = cluster_owners(model, swimlane);
     for (cluster, dom_id) in clusters.iter().zip(dom_ids) {
@@ -501,6 +538,7 @@ fn render_er_subgraph_clusters(
             subgraph,
             context,
             relationship_ink.as_deref_mut(),
+            struck_titles,
         )?;
     }
     Ok(())
@@ -803,6 +841,40 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         options,
         #[cfg(feature = "layout-shoal")]
         title_cutouts,
+        #[cfg(feature = "layout-shoal")]
+        None,
+        #[cfg(feature = "native-compact")]
+        None,
+    )?
+    .ok_or_else(|| Error::InvalidModel {
+        message: "ER parity painter returned no SVG document".into(),
+    })
+}
+
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn render_er_diagram_svg_model_with_title_overlays(
+    layout: ErPreparedSvgLayout<'_>,
+    model: &ErDiagramModel,
+    entity_theme: &ErEntityThemePlan,
+    effective_config: &PresentationConfig,
+    diagram_title: Option<&str>,
+    measurer: &dyn TextMeasurer,
+    options: &ErSvgContext<'_>,
+    title_cutouts: &[kurbo::Rect],
+    struck_group_titles: &rustc_hash::FxHashSet<String>,
+) -> Result<root_svg::RootedSvg> {
+    paint_er(
+        layout,
+        model,
+        entity_theme,
+        effective_config,
+        diagram_title,
+        measurer,
+        options,
+        title_cutouts,
+        Some(struck_group_titles),
         #[cfg(feature = "native-compact")]
         None,
     )?
@@ -821,6 +893,7 @@ fn paint_er(
     measurer: &dyn TextMeasurer,
     options: &ErSvgContext<'_>,
     #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
+    #[cfg(feature = "layout-shoal")] struck_group_titles: Option<&rustc_hash::FxHashSet<String>>,
     #[cfg(feature = "native-compact")] mut compact: Option<&mut compact::Collector<'_>>,
 ) -> Result<Option<root_svg::RootedSvg>> {
     #[cfg(feature = "native-compact")]
@@ -1175,7 +1248,10 @@ fn paint_er(
         work_meter: options.work_meter,
         #[cfg(feature = "rough-svg")]
         rough_randomness: hand_drawn_seed,
+        #[cfg(feature = "layout-shoal")]
+        struck_group_titles,
     };
+    let mut struck_titles = String::new();
 
     #[cfg(feature = "native-compact")]
     if let Some(scene) = compact.as_deref_mut() {
@@ -1210,6 +1286,7 @@ fn paint_er(
                 swimlane,
                 subgraph_context,
                 relationship_ink.as_mut(),
+                &mut struck_titles,
             )?;
             out.push_str("</g>");
         }
@@ -2068,6 +2145,11 @@ fn paint_er(
     }
     if svg_output {
         if !label_rect_nodes {
+            out.push_str("</g>\n");
+        }
+        if !struck_titles.is_empty() {
+            out.push_str(r#"<g class="merman-struck-cluster-titles">"#);
+            out.push_str(&struck_titles);
             out.push_str("</g>\n");
         }
         out.checkpoint()?;

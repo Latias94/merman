@@ -20,7 +20,6 @@ pub(crate) fn may_run(graph: &Graph, options: &Options) -> bool {
         && graph.rank_constraints.is_empty()
         && graph.nodes.len() >= 2
         && graph.edges.len() == graph.nodes.len() - 1
-        && options.rank_policy == crate::RankPolicy::TightenedLongestPath
         && options.packing_override.is_none()
         && options.routing != RoutingStyle::Orthogonal
 }

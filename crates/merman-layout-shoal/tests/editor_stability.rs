@@ -417,8 +417,18 @@ fn previous_frames_only_switch_to_a_reference_that_improves_crossing_quality() {
         let mut full = Meter::new(u64::MAX);
         let hinted = layout_with_control(&graph, &options, &mut scratch, &mut full).unwrap();
         if case.tradeoff {
-            assert!(hinted.stats.topological_crossings < stateless.stats.topological_crossings);
-            assert!(hinted.stats.routed_crossings > stateless.stats.routed_crossings);
+            assert!(
+                hinted.stats.topological_crossings < stateless.stats.topological_crossings,
+                "hinted={:?} stateless={:?}",
+                hinted.stats,
+                stateless.stats
+            );
+            assert!(
+                hinted.stats.routed_crossings <= stateless.stats.routed_crossings,
+                "hinted={:?} stateless={:?}",
+                hinted.stats,
+                stateless.stats
+            );
         } else {
             assert!(
                 hinted.stats.topological_crossings <= stateless.stats.topological_crossings

@@ -75,7 +75,7 @@ fn trace_section(
         if let Some(last) = knots.last_mut()
             && pt(*last) == pt(knot)
         {
-            if knot.kind == KnotKind::GapBoundary {
+            if matches!(knot.kind, KnotKind::GapBoundary | KnotKind::SmoothSweep) {
                 last.kind = knot.kind;
             }
             continue;

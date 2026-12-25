@@ -629,7 +629,7 @@ impl<'a> LayoutExecution<'a> {
         self.family.native_theme()
     }
 
-    #[cfg(feature = "layout-shoal-flat")]
+    #[allow(dead_code, reason = "Used by enabled diagram families.")]
     pub(crate) fn canvas_padding(&self) -> f64 {
         self.family
             .session()

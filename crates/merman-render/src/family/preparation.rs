@@ -1070,15 +1070,36 @@ fn prepare_eventmodeling_family<'parsed>(
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
     #[cfg_attr(not(feature = "layout-shoal-flat"), allow(unused_mut))]
-    let (mut layout, prepared) = crate::eventmodeling::prepare_eventmodeling_diagram(
+    let shoal_active = {
+        #[cfg(feature = "layout-shoal-flat")]
+        {
+            execution.layout_backend() == GraphLayoutBackend::Shoal
+        }
+        #[cfg(not(feature = "layout-shoal-flat"))]
+        {
+            false
+        }
+    };
+    let fit_width_max_width = (shoal_active
+        && execution.adaptation == crate::LayoutAdaptation::FitWidth
+        && execution.container_width.is_finite()
+        && execution.container_width > 0.0)
+        .then(|| (execution.container_width - 2.0 * execution.canvas_padding().max(0.0)).max(1.0));
+    let layout_options = crate::eventmodeling::EventModelingLayoutOptions {
+        prevent_same_lane_overlap: shoal_active,
+        fit_width_max_width,
+    };
+    #[cfg_attr(not(feature = "layout-shoal-flat"), allow(unused_mut))]
+    let (mut layout, prepared) = crate::eventmodeling::prepare_eventmodeling_diagram_with_options(
         model,
         &meta.effective_config,
         execution.native_family_theme(),
         execution.text_measurer(),
         &execution.work_meter(),
+        layout_options,
     )?;
     #[cfg(feature = "layout-shoal-flat")]
-    if execution.layout_backend() == GraphLayoutBackend::Shoal {
+    if shoal_active {
         crate::eventmodeling::route_eventmodeling_relations(
             &mut layout,
             &prepared,

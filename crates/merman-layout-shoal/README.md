@@ -60,7 +60,7 @@ The default node, rank and edge spacings are 44, 48 and 14 drawing units. A zero
 
 `Options::inline_labels` tries to center short middle labels on their visible shaft in flat graphs. Shoal checks the measured label against neighboring boxes, routes and markers. A blocked label returns to a rank reserved during layout. `Options::compact_ranks` can move a short node up to use space under its immediate parent when their edge is straight and the proposed geometry clears nearby boxes and routes. Both options are enabled by default.
 
-`PackingPolicy::AspectTargeted` uses two-dimensional shelves with a target proportion across and along the flow. `PackingPolicy::Strip` packs in a single row across the flow.
+`PackingPolicy::AspectTargeted` uses two-dimensional skyline and shelf packing targeting the requested physical `width / height` ratio in every flow direction. `PackingPolicy::Strip` packs in a single row across the flow.
 
 `WidthPolicy::FitWidth(FitWidthOptions::new(content_width))` tries component wrapping and tighter spacing. Add `.with_host_width(host_width).with_turn_breakpoint(breakpoint)` to allow a horizontal flow to turn below the host breakpoint. Add `.with_rank_folding(true)` to fold eligible leaf fans across rows. Set the preservation fields on `FitWidthOptions` to keep measured group padding or caller-owned node and rank spacing. Read the selected direction and width from `LayoutGeometry`, including when the result still exceeds the content budget. Nonempty `Graph::fit_width_node_outsets` must contain a finite, nonnegative `[left, right]` pair per node under either width policy.
 

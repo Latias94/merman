@@ -160,6 +160,7 @@ pub(crate) fn layout(
         work,
     )?;
     routes.placement = placement;
+    routes.record_struck_group_titles(&solved, measured.group_ids.iter().copied());
     work.charge_adapter(work.checked_add(
         work.checked_add(graph.nodes.len(), graph.groups.len())?,
         work.checked_add(graph.edges.len(), solved.groups.len())?,

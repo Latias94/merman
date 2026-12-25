@@ -107,6 +107,7 @@ enum Track {
     Row(usize),
     Shelf { offset: f64, previous: f64 },
     Sweep { after: f64, before: f64 },
+    SmoothSweep,
 }
 
 #[derive(Debug, Default)]
@@ -206,6 +207,8 @@ struct GapScratch {
     tracks: TrackScratch,
     levels: Vec<corridors::CurveLevel>,
     curves: corridors::CurveScratch,
+    cluster_pairs: Vec<(u32, u32)>,
+    kept_remap: Vec<u32>,
 }
 
 crate::scratch::retention_weights! {
@@ -226,6 +229,8 @@ impl RoutingScratch {
             + capacity_bytes(&self.gaps)
             + capacity_bytes(&self.grading.ids)
             + capacity_bytes(&self.grading.levels)
+            + capacity_bytes(&self.grading.cluster_pairs)
+            + capacity_bytes(&self.grading.kept_remap)
             + self.grading.curves.retained_bytes()
             + self.grading.tracks.retained_bytes()
             + capacity_bytes(&self.pieces)

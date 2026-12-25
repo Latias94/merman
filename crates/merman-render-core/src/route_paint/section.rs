@@ -7,11 +7,11 @@ use super::step::centered_crossbar;
 use super::step::{
     ALIGN_EPS, RightAngle, StepCrossbar, Terminal, aligned, at, caption_crossbar, has_offset_leg,
     move_step, position, prepare_body, push_knot, shrink_smoothing_scale, steep_crossbar, steps,
-    sweep_curve, sweep_shortcut, unmarked,
+    suppresses_crossbar, sweep_curve, sweep_shortcut, teardrop_self_loop, unmarked,
 };
 use super::{
-    CurveTerminals, RouteCommandError, RoutePaintError, RoutePaintMode, RoutePaintRequest,
-    RoutePaintScratch, RoutePaintWork, RouteStyle, SplineCurve,
+    RouteCommandError, RoutePaintError, RoutePaintMode, RoutePaintRequest, RoutePaintScratch,
+    RoutePaintWork, RouteStyle, SplineCurve,
 };
 use crate::Bounds;
 use crate::route_types::{KnotKind, RoutePoint};
@@ -41,8 +41,7 @@ impl<'a> RoutePaintRequest<'a> {
         };
         let measure_length = scratch.measure_length;
         let record_segments = scratch.record_segments;
-        let smooth = request.style == RouteStyle::Curved
-            && matches!(request.curve_terminals, CurveTerminals::Smooth);
+        let smooth = request.style == RouteStyle::Curved && request.curve_terminals.is_smooth();
         let shortcuts = mode == RoutePaintMode::Solved && cfg!(feature = "layout-shoal") && smooth;
         let mut budget = DetourBudget::new(work, shortcuts);
         budget.certified_crossbar = mode == RoutePaintMode::CertifiedCenteredCrossbar;
@@ -159,8 +158,10 @@ impl<'a> RoutePaintRequest<'a> {
             return Err(RoutePaintError::InvalidGeometry.into());
         }
         let last = points.len() - 1;
-        let start = Terminal::new(points[0], sides.0, markers.0, smooth);
-        let end = Terminal::new(points[last], sides.1, markers.1, smooth);
+        let (start_reach, end_reach) = self.curve_terminals.min_reaches();
+        let start =
+            Terminal::new(points[0], sides.0, markers.0, smooth).with_min_reach(start_reach);
+        let end = Terminal::new(points[last], sides.1, markers.1, smooth).with_min_reach(end_reach);
         let mut painter = SectionPainter {
             pen: Pen::new(
                 start.shaft_end(),
@@ -398,6 +399,39 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         }
         let mut start = terminals.0.copied();
         let mut end = terminals.1.copied();
+        let clamp_side_reach =
+            |terminal: &mut Terminal, tip_knot: RoutePoint, next_knot: RoutePoint, len: usize| {
+                if !terminal.smooth || terminal.min_reach <= 0.0 {
+                    return;
+                }
+                if tip_knot.kind == KnotKind::ContourDeparture {
+                    terminal.min_reach = 0.0;
+                    return;
+                }
+                let run = (position(next_knot) - terminal.shaft_end()).dot(terminal.normal);
+                if !run.is_finite() || run <= 0.0 {
+                    terminal.min_reach = 0.0;
+                    return;
+                }
+                let extra_cap = if len > 2 && aligned(position(tip_knot), position(next_knot)) {
+                    run
+                } else {
+                    run * 0.25
+                };
+                let desired_lead = (terminal.min_reach - terminal.marker.trim).max(0.0);
+                terminal.min_reach = terminal.marker.trim + desired_lead.min(extra_cap);
+            };
+        if let Some(start) = &mut start {
+            clamp_side_reach(start, route[0], route[1], route.len());
+        }
+        if let Some(end) = &mut end {
+            clamp_side_reach(
+                end,
+                route[route.len() - 1],
+                route[route.len() - 2],
+                route.len(),
+            );
+        }
         let crossbar = if style != RouteStyle::Curved || start.is_some_and(|start| !start.smooth) {
             StepCrossbar::from_knots(route)
         } else {
@@ -757,6 +791,18 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         batches: &[SectionCandidates],
     ) -> Result<(), RouteCommandError<E>> {
         let style = self.style;
+        if style == RouteStyle::Curved
+            && let Some([c1, c2]) = teardrop_self_loop(body, terminals)
+        {
+            let clear = match self.clearance {
+                Some(guard) => !guard.blocks_cubic(c1)? && !guard.blocks_cubic(c2)?,
+                None => true,
+            };
+            if clear {
+                self.pen.cubic(c1.p1, c1.p2, c1.p3)?;
+                return self.pen.cubic(c2.p1, c2.p2, c2.p3);
+            }
+        }
         let shortcut = self.clearance.filter(|guard| guard.can_shortcut_sweep());
         let mut merged_through = 0;
         let mut crossbar_candidates = Vec::new();
@@ -889,9 +935,10 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         crossbar_candidates: &mut Vec<Rect>,
     ) -> Result<(), RouteCommandError<E>> {
         let contour_departure = start.kind == KnotKind::ContourDeparture;
+        let no_crossbar = suppresses_crossbar(start, end);
         #[cfg(feature = "layout-shoal")]
         let certified =
-            if self.budget.certified_crossbar && self.clearance.is_none() && !contour_departure {
+            if self.budget.certified_crossbar && self.clearance.is_none() && !no_crossbar {
                 centered_crossbar(self.pen.at, end)
             } else {
                 None
@@ -899,7 +946,7 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         #[cfg(not(feature = "layout-shoal"))]
         let certified: Option<[CubicBez; 2]> = None;
         let turns = if certified.is_none()
-            && !contour_departure
+            && !no_crossbar
             && let Some(guard) = self.clearance
         {
             steep_crossbar(self.pen.at, end, guard, crossbar_candidates)?

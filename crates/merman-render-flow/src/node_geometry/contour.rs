@@ -397,7 +397,7 @@ fn lean(kind: LeanKind, w: f64, h: f64) -> ShapePortProfile {
     ShapePortProfile::new(
         Outline::polygon_at(g.points, g.translate_x, g.translate_y),
         w - h / 2.0 - 16.0,
-        h - 16.0,
+        (h * 0.35).min((h - 16.0).max(0.0)),
     )
 }
 
@@ -686,7 +686,7 @@ mod tests {
             ("double-circle", 60.0, 60.0, 33.0, 33.0),
             ("small-circle", 14.0, 14.0, 7.7, 7.7),
             ("diamond", 100.0, 80.0, 60.0, 48.0),
-            ("choice", 28.0, 28.0, 0.0, 0.0),
+            ("choice", 28.0, 28.0, 28.0 * 0.54, 28.0 * 0.54),
             ("triangle", 80.0, 80.0, 0.0, 0.0),
         ] {
             let shape = profile(name, w, h, 40.0, 16.0, false);
