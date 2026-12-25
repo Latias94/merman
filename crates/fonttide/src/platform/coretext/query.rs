@@ -32,7 +32,7 @@ use crate::face::{
 };
 use crate::names::{Records, has_post_script_name};
 use crate::platform::{
-    PlatformFaceInfo,
+    AvailablePlatformFace, FaceAvailability, PlatformFaceInfo,
     cache::{NegativeFamilyCache, SingleFlightCache},
     css_width, ranked_axis_faces, ranked_faces,
 };
@@ -52,7 +52,7 @@ pub(in crate::platform) struct SharedCollection {
     /// generation-pinned membership across all Apple targets (macOS, iOS, iPadOS, watchOS,
     /// tvOS, visionOS) without relying on macOS-only family APIs.
     members: Option<HashSet<(String, String)>>,
-    file_stamps: HashMap<String, Option<crate::source::FileStamp>>,
+    file_stamps: HashMap<String, crate::source::FileStampProbe>,
 }
 
 // SAFETY: `CTFontCollection` created by `CTFontCollectionCreateFromAvailableFonts` is an
@@ -257,7 +257,7 @@ impl LocalizedAliasIndex {
             .file_stamps
             .get(path.to_string_lossy().as_ref())
             .copied()
-            .flatten())
+            .and_then(crate::source::FileStampProbe::stamp))
     }
 
     fn current_generation(
@@ -704,10 +704,12 @@ fn descriptor_posix_path(descriptor: &CTFontDescriptor) -> String {
 
 fn inventory_stamp_and_members(
     descriptors: Option<&CFArray<CTFontDescriptor>>,
-    file_stamps: &mut HashMap<String, Option<crate::source::FileStamp>>,
+    file_stamps: &mut HashMap<String, crate::source::FileStampProbe>,
     control: Option<&dyn Checkpoint>,
     stage: Stage,
 ) -> Result<(u64, HashSet<(String, String)>), Error> {
+    use crate::source::FileStampProbe;
+
     checkpoint(control, stage)?;
     let mut hash: u64 = 0xcbf29ce484222325;
     let mix = |hash: &mut u64, bytes: &[u8]| {
@@ -722,7 +724,7 @@ fn inventory_stamp_and_members(
         return Ok((hash, HashSet::new()));
     };
     mix(&mut hash, &(descriptors.len() as u64).to_le_bytes());
-    let mut entries: Vec<(String, String, String, Option<crate::source::FileStamp>)> =
+    let mut entries: Vec<(String, String, String, FileStampProbe)> =
         Vec::with_capacity(descriptors.len());
     let mut members: HashSet<(String, String)> = HashSet::with_capacity(descriptors.len());
 
@@ -748,11 +750,11 @@ fn inventory_stamp_and_members(
             members.insert((name.clone(), url.clone()));
         }
         let stamp = if url.is_empty() {
-            None
+            FileStampProbe::Other
         } else if let Some(&cached) = file_stamps.get(&url) {
             cached
         } else {
-            let computed = crate::source::FileStamp::of(Path::new(&url));
+            let computed = crate::source::FileStamp::probe(Path::new(&url));
             file_stamps.insert(url.clone(), computed);
             computed
         };
@@ -768,25 +770,117 @@ fn inventory_stamp_and_members(
         mix(&mut hash, name.as_bytes());
         mix(&mut hash, family.as_bytes());
         mix(&mut hash, url.as_bytes());
-        if let Some(stamp) = stamp {
-            mix(&mut hash, &[1u8]);
-            mix(&mut hash, &stamp.len.to_le_bytes());
-            mix(&mut hash, &stamp.dev.to_le_bytes());
-            mix(&mut hash, &stamp.ino.to_le_bytes());
-            mix(&mut hash, &stamp.ctime.to_le_bytes());
-            mix(&mut hash, &stamp.ctime_nsec.to_le_bytes());
-            if let Some(modified) = stamp.modified
-                && let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH)
-            {
-                mix(&mut hash, &dur.as_secs().to_le_bytes());
-                mix(&mut hash, &dur.subsec_nanos().to_le_bytes());
+        match stamp {
+            FileStampProbe::Present(stamp) => {
+                mix(&mut hash, &[1u8]);
+                mix(&mut hash, &stamp.len.to_le_bytes());
+                mix(&mut hash, &stamp.dev.to_le_bytes());
+                mix(&mut hash, &stamp.ino.to_le_bytes());
+                mix(&mut hash, &stamp.ctime.to_le_bytes());
+                mix(&mut hash, &stamp.ctime_nsec.to_le_bytes());
+                if let Some(modified) = stamp.modified
+                    && let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH)
+                {
+                    mix(&mut hash, &dur.as_secs().to_le_bytes());
+                    mix(&mut hash, &dur.subsec_nanos().to_le_bytes());
+                }
             }
-        } else {
-            mix(&mut hash, &[0u8]);
+            // Sandboxed environments (e.g. iOS App Extensions) can consistently deny stat(2) on
+            // Core Text font URLs while CTFontCopyTable remains valid. Hash a dedicated tag so
+            // repeated refreshes yield an identical inventory stamp and keep warm caches intact.
+            FileStampProbe::PermissionDenied => mix(&mut hash, &[2u8]),
+            FileStampProbe::Missing => mix(&mut hash, &[3u8]),
+            FileStampProbe::Other => mix(&mut hash, &[0u8]),
         }
     }
     checkpoint(control, stage)?;
     Ok((hash, members))
+}
+
+/// Enumerates lightweight metadata for local and downloadable faces in `family` without
+/// auto-activating or downloading non-local assets.
+pub(super) fn family_faces_with_availability(
+    family: &str,
+    aliases: Option<&LocalizedAliasIndex>,
+    limits: &FontLimits,
+    preflight_bytes: &mut usize,
+    control: &dyn Checkpoint,
+) -> Result<Vec<AvailablePlatformFace>, Error> {
+    let stage = Stage::Query;
+    control.check(stage)?;
+    let local_infos = family_face_infos(family, aliases, limits, preflight_bytes, control)?;
+    let mut metadata_used = 0usize;
+    let mut seen_ps: HashSet<String> = HashSet::new();
+    let mut faces = Vec::with_capacity(local_infos.len());
+    for info in local_infos {
+        metadata_used = metadata_used.saturating_add(info.owned_metadata_bytes());
+        if let Some(ps) = &info.post_script_name {
+            seen_ps.insert(ps.clone());
+        }
+        faces.push(AvailablePlatformFace {
+            info,
+            availability: FaceAvailability::Local,
+        });
+    }
+    // Inspect non-local descriptors via descriptor attributes ONLY — never instantiate CTFont
+    // so zero auto-activation or on-demand download can occur.
+    let Some(descriptors) = family_descriptors(family) else {
+        return Ok(faces);
+    };
+    for descriptor in descriptors.iter() {
+        control.check(stage)?;
+        if descriptor_is_available(&descriptor) {
+            continue;
+        }
+        // SAFETY: The descriptor and Core Text attribute keys are live immutable CF objects.
+        let desc_family = unsafe { descriptor.attribute(kCTFontFamilyNameAttribute) }
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|value| value.to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| family.to_owned());
+        if desc_family.is_empty() || is_last_resort(&desc_family) {
+            continue;
+        }
+        // SAFETY: The descriptor and attribute key are live immutable CF objects.
+        let post_script_name = unsafe { descriptor.attribute(kCTFontNameAttribute) }
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|value| value.to_string())
+            .filter(|name| !name.is_empty() && !is_last_resort(name));
+        if let Some(ps) = &post_script_name
+            && !seen_ps.insert(ps.clone())
+        {
+            continue;
+        }
+        let (weight, stretch, style) = descriptor_attributes(&descriptor)
+            .map(|(w, s, st)| (w.unwrap_or(Weight::NORMAL), s, st))
+            .unwrap_or((Weight::NORMAL, Stretch::Normal, Style::Normal));
+        let info = PlatformFaceInfo {
+            family: desc_family.clone(),
+            families: vec![LocalizedFamilyName {
+                name: desc_family,
+                language: None,
+                kind: FamilyNameKind::Legacy,
+            }],
+            post_script_name,
+            path: None,
+            face_index: None,
+            weight,
+            stretch,
+            style,
+            variation_axes: Vec::new(),
+        };
+        metadata_used = metadata_used.saturating_add(info.owned_metadata_bytes());
+        check_limit(
+            ResourceKind::MetadataBytes,
+            metadata_used,
+            limits.max_metadata_bytes,
+        )?;
+        faces.push(AvailablePlatformFace {
+            info,
+            availability: FaceAvailability::Downloadable,
+        });
+    }
+    Ok(faces)
 }
 
 /// Enumerates lightweight metadata for every admittable local face in `family` without

@@ -49,6 +49,7 @@ const FC_LANG: &CStr = c"lang";
 const FC_WEIGHT: &CStr = c"weight";
 const FC_WIDTH: &CStr = c"width";
 const FC_SLANT: &CStr = c"slant";
+const FC_SPACING: &CStr = c"spacing";
 const FC_CHARSET: &CStr = c"charset";
 const FC_SYMBOL: &CStr = c"symbol";
 const FC_FILE: &CStr = c"file";
@@ -714,7 +715,7 @@ impl Catalog {
         Ok(self
             .family_entries(family, limits, preflight_bytes, control, false)?
             .into_iter()
-            .map(|(info, _)| info)
+            .map(|(info, _, _, _)| info)
             .collect())
     }
 
@@ -728,15 +729,15 @@ impl Catalog {
         Ok(self
             .family_entries(family, limits, preflight_bytes, control, true)?
             .into_iter()
-            .map(|(info, mut physical)| {
+            .map(|(info, mut physical, monospaced, classification)| {
                 physical.location_metadata = Some(Arc::new(crate::FaceMetadata {
                     families: info.families,
                     post_script_name: info.post_script_name,
                     weight: info.weight,
                     style: info.style,
                     stretch: info.stretch,
-                    monospaced: false,
-                    classification: Default::default(),
+                    monospaced,
+                    classification,
                     variation_axes: info.variation_axes,
                 }));
                 physical.into_file(info.path.unwrap())
@@ -751,7 +752,15 @@ impl Catalog {
         preflight_bytes: &mut usize,
         control: &dyn Checkpoint,
         lazy: bool,
-    ) -> Result<Vec<(PlatformFaceInfo, PlatformFace)>, Error> {
+    ) -> Result<
+        Vec<(
+            PlatformFaceInfo,
+            PlatformFace,
+            bool,
+            crate::face::FontClassification,
+        )>,
+        Error,
+    > {
         control.check(Stage::Query)?;
         if family.is_empty() {
             return Ok(Vec::new());
@@ -809,25 +818,55 @@ impl Catalog {
                 110 => Style::Oblique,
                 _ => Style::Normal,
             };
+            // Fontconfig FC_MONO = 100, FC_CHARCELL = 110.
+            let monospaced = face
+                .get_integer(FC_SPACING)
+                .is_some_and(|spacing| spacing >= 100);
+            let classification = if face.is_symbol() {
+                crate::face::FontClassification::Symbolic
+            } else if monospaced {
+                crate::face::FontClassification::Monospace
+            } else {
+                crate::face::FontClassification::Unclassified
+            };
             let localized_families = face.localized_families();
             let mut physical = physical;
             if lazy {
                 physical.variations = face.variations();
             }
-            entries.push((path, physical, localized_families, weight, stretch, style));
+            entries.push((
+                path,
+                physical,
+                localized_families,
+                weight,
+                stretch,
+                style,
+                monospaced,
+                classification,
+            ));
         }
         let mut seen = std::collections::HashSet::new();
         let mut probed_axes: HashMap<(PathBuf, u32), Vec<crate::face::VariationAxis>> =
             HashMap::new();
         let mut infos = Vec::new();
         let mut metadata_used = 0usize;
-        for (path, mut physical, mut families, weight, stretch, style) in entries {
+        for (
+            path,
+            mut physical,
+            mut families,
+            weight,
+            stretch,
+            style,
+            monospaced,
+            classification,
+        ) in entries
+        {
             lock.outside(|| control.check(Stage::Query))?;
             if !seen.insert((path.clone(), physical.index, physical.named_instance)) {
                 continue;
             }
             let key = (path.clone(), physical.index);
-            let variation_axes = if !lazy && variable_faces.contains(&key) {
+            let variation_axes = if variable_faces.contains(&key) {
                 if let Some(cached) = probed_axes.get(&key) {
                     cached.clone()
                 } else {
@@ -874,7 +913,7 @@ impl Catalog {
                 physical.expected_file_stamp =
                     self.recorded_file_stamp(info.path.as_deref().unwrap());
             }
-            infos.push((info, physical));
+            infos.push((info, physical, monospaced, classification));
         }
         Ok(infos)
     }

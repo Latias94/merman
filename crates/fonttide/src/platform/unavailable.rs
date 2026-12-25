@@ -43,6 +43,24 @@ impl PlatformFaceInfo {
     }
 }
 
+/// Local installation status of a native platform font candidate.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum FaceAvailability {
+    /// Installed locally and immediately usable without download or activation.
+    #[default]
+    Local,
+    /// Advertised by the OS catalog as downloadable on demand; not locally present.
+    Downloadable,
+}
+
+/// Lightweight native face metadata paired with its local/downloadable availability state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AvailablePlatformFace {
+    pub info: PlatformFaceInfo,
+    pub availability: FaceAvailability,
+}
+
 /// A handle to the native font service.
 #[derive(Clone)]
 pub struct PlatformCatalog {
@@ -89,6 +107,17 @@ impl PlatformCatalog {
         _family: &str,
         control: &dyn Checkpoint,
     ) -> Result<Vec<PlatformFaceInfo>, Error> {
+        control.check(Stage::Query)?;
+        Err(Error::PlatformDiscoveryUnavailable {
+            service: self.service(),
+        })
+    }
+
+    pub fn family_faces_with_availability(
+        &self,
+        _family: &str,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<AvailablePlatformFace>, Error> {
         control.check(Stage::Query)?;
         Err(Error::PlatformDiscoveryUnavailable {
             service: self.service(),

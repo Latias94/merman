@@ -327,7 +327,7 @@ pub(crate) enum LocatedSource {
             feature = "platform-query",
             any(
                 windows,
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -384,7 +384,10 @@ pub struct LocatedFace {
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        any(target_os = "linux", target_os = "freebsd")
+        any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        )
     ))]
     pub(crate) instance: Arc<OnceLock<Vec<Variation>>>,
     coverage: Arc<OnceLock<CoverageSnapshot>>,
@@ -415,7 +418,10 @@ impl LocatedFace {
             #[cfg(all(
                 feature = "platform-query",
                 not(target_family = "wasm"),
-                any(target_os = "linux", target_os = "freebsd")
+                any(
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd"
+                )
             ))]
             instance: Arc::default(),
             coverage: Arc::default(),
@@ -445,7 +451,10 @@ impl LocatedFace {
         #[cfg(all(
             feature = "platform-query",
             not(target_family = "wasm"),
-            any(target_os = "linux", target_os = "freebsd")
+            any(
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd"
+            )
         ))]
         if let Ok(axes) = self.instance_coordinates(None, &crate::NoopCheckpoint) {
             return axes;
@@ -911,7 +920,10 @@ impl LocatedFace {
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        any(target_os = "linux", target_os = "freebsd")
+        any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        )
     ))]
     pub(crate) fn read_fvar(&self, control: &dyn Checkpoint) -> Result<Vec<u8>, Error> {
         self.with_tables(control, |tables| {
@@ -938,7 +950,7 @@ impl LocatedFace {
                 feature = "platform-query",
                 any(
                     windows,
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )

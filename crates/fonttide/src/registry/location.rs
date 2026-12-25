@@ -24,7 +24,7 @@ use std::{
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     )
@@ -58,19 +58,21 @@ impl SnapshotKey {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
     ))]
     pub(super) fn changed(&self) -> bool {
         match &self.identity {
-            SourceIdentity::Disk { path, stamp, .. } => {
-                crate::source::FileStamp::of(path) != Some(*stamp)
-            }
+            SourceIdentity::Disk { path, stamp, .. } => crate::source::FileStamp::probe(path)
+                .indicates_change_from(crate::source::FileStampProbe::Present(*stamp)),
             #[cfg(target_vendor = "apple")]
             SourceIdentity::CoreText(face, Some(stamp)) => {
-                face.path.as_deref().and_then(crate::source::FileStamp::of) != Some(*stamp)
+                face.path.as_deref().is_some_and(|path| {
+                    crate::source::FileStamp::probe(path)
+                        .indicates_change_from(crate::source::FileStampProbe::Present(*stamp))
+                })
             }
             _ => false,
         }
@@ -88,7 +90,7 @@ pub(super) struct CachedSnapshot {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -112,7 +114,7 @@ impl Sources {
                         any(
                             windows,
                             target_vendor = "apple",
-                            target_os = "linux",
+                            all(target_os = "linux", not(target_env = "ohos")),
                             target_os = "freebsd",
                             target_os = "android"
                         )
@@ -140,7 +142,7 @@ impl Sources {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -233,7 +235,7 @@ impl FontRegistry {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -265,7 +267,7 @@ impl FontRegistry {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -446,7 +448,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -474,7 +476,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -486,7 +488,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -582,7 +584,7 @@ impl FontRegistry {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -681,7 +683,7 @@ impl FontRegistry {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -724,7 +726,7 @@ impl FontRegistry {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -773,7 +775,7 @@ impl FontRegistry {
                     feature = "platform-query",
                     any(
                         windows,
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -828,7 +830,7 @@ impl FontRegistry {
                     feature = "platform-query",
                     any(
                         windows,
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -875,7 +877,10 @@ impl FontRegistry {
                 #[cfg(all(
                     feature = "platform-query",
                     not(target_family = "wasm"),
-                    any(target_os = "linux", target_os = "freebsd")
+                    any(
+                        all(target_os = "linux", not(target_env = "ohos")),
+                        target_os = "freebsd"
+                    )
                 ))]
                 let info = FaceInfo {
                     variations: located
@@ -934,7 +939,7 @@ impl FontRegistry {
                         any(
                             windows,
                             target_vendor = "apple",
-                            target_os = "linux",
+                            all(target_os = "linux", not(target_env = "ohos")),
                             target_os = "freebsd",
                             target_os = "android"
                         )

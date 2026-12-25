@@ -1767,3 +1767,60 @@ fn platform_file_admission_auto_evicts_lru_under_resident_eviction_policy() {
     assert_eq!(reg.stats().snapshot_files, 2);
     assert!(reg.stats().resident_font_bytes <= two_limit);
 }
+
+#[test]
+fn family_faces_with_availability_returns_local_faces_and_respects_budget() {
+    use crate::{FaceAvailability, FontLimits, ResourceKind};
+
+    let platform = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    let registry = FontRegistry::new(
+        CatalogBuilder::new()
+            .with_platform(platform.clone())
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    let local_only = platform.family_faces("Segoe UI", &NoopCheckpoint).unwrap();
+    assert!(!local_only.is_empty());
+
+    let with_avail = registry
+        .platform_family_faces_with_availability("Segoe UI", &NoopCheckpoint)
+        .unwrap();
+    assert!(with_avail.len() >= local_only.len());
+    let local_count = with_avail
+        .iter()
+        .filter(|face| face.availability == FaceAvailability::Local)
+        .count();
+    assert_eq!(local_count, local_only.len());
+    // Must not admit any resident font bytes.
+    assert_eq!(registry.resident_font_bytes(), 0);
+
+    // Non-existent family returns empty cleanly.
+    assert!(
+        registry
+            .platform_family_faces_with_availability(
+                "FonttideNoSuchCloudFamily-99",
+                &NoopCheckpoint
+            )
+            .unwrap()
+            .is_empty()
+    );
+
+    // Tight metadata budget is enforced.
+    let tight = FontRegistry::new(
+        CatalogBuilder::new()
+            .with_limits(FontLimits {
+                max_metadata_bytes: 1,
+                ..FontLimits::default()
+            })
+            .with_platform(platform)
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    let err = tight
+        .platform_family_faces_with_availability("Segoe UI", &NoopCheckpoint)
+        .unwrap_err();
+    assert_eq!(
+        err.resource_limit().map(|limit| limit.resource),
+        Some(ResourceKind::MetadataBytes)
+    );
+}

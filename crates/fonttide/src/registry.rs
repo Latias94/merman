@@ -26,7 +26,7 @@ use crate::query::{
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     )
@@ -44,7 +44,7 @@ use crate::platform::{FontCandidate, coretext};
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -60,7 +60,7 @@ mod location;
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     )
@@ -137,7 +137,7 @@ fn is_nested_operation() -> bool {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -151,7 +151,7 @@ fn is_nested_operation() -> bool {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -337,7 +337,7 @@ struct State {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -516,7 +516,7 @@ struct ControlCleanup {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -531,7 +531,7 @@ impl ControlCleanup {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -550,7 +550,7 @@ impl ControlCleanup {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -603,7 +603,7 @@ struct PublishedState {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -627,7 +627,7 @@ impl PublishedState {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -648,7 +648,7 @@ impl PublishedState {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -723,7 +723,7 @@ struct SelectionRecord {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -735,7 +735,7 @@ struct SelectionRecord {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -755,7 +755,7 @@ impl SelectionRecord {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -769,7 +769,7 @@ impl SelectionRecord {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -787,7 +787,7 @@ impl SelectionRecord {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -800,7 +800,7 @@ impl SelectionRecord {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -814,7 +814,7 @@ impl SelectionRecord {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -855,7 +855,7 @@ struct Pending {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -882,7 +882,7 @@ impl Pending {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -894,7 +894,7 @@ impl Pending {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -912,7 +912,7 @@ impl Pending {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -1027,7 +1027,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -1054,7 +1054,7 @@ impl FontRegistry {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -1243,7 +1243,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -1266,7 +1266,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -1299,7 +1299,7 @@ impl FontRegistry {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -1349,7 +1349,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -1448,7 +1448,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -1476,7 +1476,7 @@ impl FontRegistry {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -1554,7 +1554,7 @@ impl FontRegistry {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -1631,7 +1631,7 @@ impl FontRegistry {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -1657,7 +1657,7 @@ impl FontRegistry {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -1690,7 +1690,7 @@ impl FontRegistry {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -1772,7 +1772,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -1794,7 +1794,55 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        )))]
+        Ok(Vec::new())
+    }
+
+    /// Enumerates lightweight metadata for both local and OS-downloadable faces under `family`
+    /// without triggering auto-activation, on-demand font downloads, or full-file reads.
+    #[cfg(feature = "platform-query")]
+    pub fn platform_family_faces_with_availability(
+        &self,
+        family: &str,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<crate::AvailablePlatformFace>, Error> {
+        control.check(Stage::Query)?;
+        if family.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.check_query(family.len())?;
+        #[cfg(all(
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        ))]
+        return self.with_state_cancellable(Some((control, Stage::Query)), |state| {
+            let Some(platform) = state.platform.clone() else {
+                return Ok(Vec::new());
+            };
+            let limits = state.limits.clone();
+            platform.family_faces_with_availability_limits(
+                family,
+                &limits,
+                &mut state.stats.preflight_bytes,
+                control,
+            )
+        });
+        #[cfg(not(all(
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -2423,7 +2471,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -2478,7 +2526,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -2641,7 +2689,7 @@ impl FontRegistry {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -2803,7 +2851,7 @@ fn is_missing_source_error(error: &Error) -> bool {
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     )
@@ -2822,7 +2870,7 @@ fn offer(slot: &mut Option<Pending>, pending: Option<Pending>) -> Result<Option<
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     )
@@ -2855,7 +2903,7 @@ impl State {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -2867,7 +2915,7 @@ impl State {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -2893,7 +2941,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -2954,7 +3002,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -2986,7 +3034,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -3235,7 +3283,7 @@ impl State {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -3291,7 +3339,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -3313,7 +3361,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -3374,7 +3422,7 @@ impl State {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -3411,7 +3459,7 @@ impl State {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -3456,7 +3504,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -3485,7 +3533,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -3509,7 +3557,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -3529,7 +3577,7 @@ impl State {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -3651,7 +3699,10 @@ fn selection_survives_catalog_refresh<'a>(
         // whenever catalog faces or provenance changed.
         return Ok(false);
     }
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    ))]
     if has_native_queries && old_catalog.stats().scanned_faces == 0 {
         // When `scanned_faces == 0`, `match_stack` delegates named-family queries to Fontconfig
         // where strong `<alias>` rules can redirect a named family to another family whose

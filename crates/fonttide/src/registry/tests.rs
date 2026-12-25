@@ -2232,7 +2232,7 @@ fn lazy_scan_eager_fallback_retains_probe_bytes_and_defers_oversized_cmap_after_
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd"
     )
 ))]
@@ -5744,7 +5744,7 @@ fn round9_alias_retarget_explicit_scan_toctou_dir_swap_reuse_paths_and_policy_in
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd"
         )
     ))]
@@ -7862,7 +7862,7 @@ fn round16_audit_lazy_fallback_budget_replay_and_policy_provenance() {
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd"
     )
 ))]
@@ -7982,7 +7982,7 @@ fn round16_platform_ranking_reusing_explicit_bytes_invalidates_on_refresh() {
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd"
     )
 ))]
@@ -8295,7 +8295,7 @@ fn round17_audit_cross_root_vanished_metadata_order_and_nonfont_restore() {
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd"
     )
 ))]

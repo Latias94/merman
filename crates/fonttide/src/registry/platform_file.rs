@@ -14,19 +14,22 @@ use std::{
 
 #[cfg(any(
     windows,
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
 mod probe;
 #[cfg(any(
     windows,
-    target_os = "linux",
+    all(target_os = "linux", not(target_env = "ohos")),
     target_os = "freebsd",
     target_os = "android"
 ))]
 pub(super) use probe::axes;
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "freebsd"
+))]
 pub(super) use probe::matches_fontconfig_coverage;
 #[cfg(windows)]
 pub(super) use probe::validate_dwrite_metrics;

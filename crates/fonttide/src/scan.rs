@@ -1930,9 +1930,24 @@ fn standard_roots() -> Vec<PathBuf> {
             PathBuf::from("/vendor/fonts"),
         ]
     }
+    #[cfg(all(target_os = "linux", target_env = "ohos"))]
+    {
+        // HarmonyOS / OpenHarmony system and app-shared font roots. Missing roots are skipped.
+        vec![
+            PathBuf::from("/data/service/el1/public/for-all-app/fonts"),
+            PathBuf::from("/sys_prod/fonts"),
+            PathBuf::from("/system/fonts"),
+            PathBuf::from("/vendor/fonts"),
+        ]
+    }
     #[cfg(all(
         unix,
-        not(any(target_vendor = "apple", target_os = "android", target_family = "wasm"))
+        not(any(
+            target_vendor = "apple",
+            target_os = "android",
+            all(target_os = "linux", target_env = "ohos"),
+            target_family = "wasm"
+        ))
     ))]
     {
         // Custom fontconfig search paths are not interpreted; use explicit font directories.
@@ -1966,6 +1981,20 @@ fn android_scans_the_system_font_directory() {
             PathBuf::from("/system/fonts"),
             PathBuf::from("/product/fonts"),
             PathBuf::from("/system_ext/fonts"),
+            PathBuf::from("/vendor/fonts"),
+        ]
+    );
+}
+
+#[cfg(all(test, target_os = "linux", target_env = "ohos"))]
+#[test]
+fn harmonyos_scans_the_system_font_directories() {
+    assert_eq!(
+        SystemScanner::standard_roots().roots(),
+        [
+            PathBuf::from("/data/service/el1/public/for-all-app/fonts"),
+            PathBuf::from("/sys_prod/fonts"),
+            PathBuf::from("/system/fonts"),
             PathBuf::from("/vendor/fonts"),
         ]
     );

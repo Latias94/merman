@@ -135,7 +135,7 @@ fn selected(catalog: &Catalog, request: &FontQuery, explicit: &[ResolvedFace]) -
         .unwrap()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
 #[test]
 #[ignore = "requires the host Fontconfig catalog and its installed Han fonts"]
 fn default_cluster_query_uses_the_host_fontconfig_cascade() {
@@ -3276,6 +3276,99 @@ fn named_miss_cache_skips_repeat_fc_config_substitute_and_preserves_explicit_ran
                 .expect("explicit Songti SC must resolve through cached NamedMissCache path");
             assert_eq!(resolved.face.metadata().family(), Some("Songti SC"));
             assert!(triggered_explicit.get());
+        },
+    );
+}
+
+#[test]
+fn locate_family_faces_populates_variation_axes_monospaced_and_classification() {
+    with_catalog(
+        "",
+        |root| {
+            // Install a monospaced variable font (post.isFixedPitch = 1, fvar wght axis).
+            let mut tables = crate::test_font::tables("MonoVar", 400, &[('A', 1), ('B', 1)]);
+            for (tag, data) in &mut tables {
+                if tag == b"post" && data.len() >= 16 {
+                    data[12..16].copy_from_slice(&1u32.to_be_bytes());
+                }
+            }
+            // Minimal valid fvar + gvar tables with one `wght` axis (100..900, default 400)
+            // so FreeType/Fontconfig marks the face with `FC_VARIABLE = true`.
+            let mut fvar = Vec::new();
+            fvar.extend_from_slice(&1u16.to_be_bytes()); // majorVersion
+            fvar.extend_from_slice(&0u16.to_be_bytes()); // minorVersion
+            fvar.extend_from_slice(&16u16.to_be_bytes()); // axesArrayOffset
+            fvar.extend_from_slice(&2u16.to_be_bytes()); // reserved
+            fvar.extend_from_slice(&1u16.to_be_bytes()); // axisCount
+            fvar.extend_from_slice(&20u16.to_be_bytes()); // axisSize
+            fvar.extend_from_slice(&0u16.to_be_bytes()); // instanceCount
+            fvar.extend_from_slice(&8u16.to_be_bytes()); // instanceSize = 4 + axisCount * 4
+            fvar.extend_from_slice(b"wght");
+            fvar.extend_from_slice(&(100i32 << 16).to_be_bytes());
+            fvar.extend_from_slice(&(400i32 << 16).to_be_bytes());
+            fvar.extend_from_slice(&(900i32 << 16).to_be_bytes());
+            fvar.extend_from_slice(&0u16.to_be_bytes()); // flags
+            fvar.extend_from_slice(&256u16.to_be_bytes()); // axisNameID
+            tables.push((*b"fvar", fvar));
+            let mut gvar = Vec::new();
+            gvar.extend_from_slice(&1u16.to_be_bytes()); // majorVersion
+            gvar.extend_from_slice(&0u16.to_be_bytes()); // minorVersion
+            gvar.extend_from_slice(&1u16.to_be_bytes()); // axisCount
+            gvar.extend_from_slice(&0u16.to_be_bytes()); // sharedTupleCount
+            gvar.extend_from_slice(&26u32.to_be_bytes()); // sharedTuplesOffset
+            gvar.extend_from_slice(&2u16.to_be_bytes()); // glyphCount (notdef + glyph 1)
+            gvar.extend_from_slice(&0u16.to_be_bytes()); // flags (16-bit offsets)
+            gvar.extend_from_slice(&26u32.to_be_bytes()); // glyphVariationDataArrayOffset
+            gvar.extend_from_slice(&[0u8; 6]); // 3 x u16 offsets (all 0)
+            tables.push((*b"gvar", gvar));
+            fs::write(root.join("fonts").join("MonoVar.ttf"), sfnt(&tables)).unwrap();
+        },
+        |_| {
+            let platform = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+            let registry = FontRegistry::new(
+                CatalogBuilder::new()
+                    .with_platform(platform.clone())
+                    .build(&NoopCheckpoint)
+                    .unwrap(),
+            );
+            let located = registry
+                .locate_family_faces("MonoVar", &NoopCheckpoint)
+                .unwrap();
+            assert!(!located.is_empty());
+            let meta = located[0].metadata();
+            assert!(
+                meta.variation_axes.iter().any(|axis| axis.tag == *b"wght"),
+                "Linux locate_family_faces must populate variation_axes"
+            );
+            assert!(
+                meta.monospaced,
+                "Linux locate_family_faces must populate monospaced from FC_SPACING"
+            );
+            assert_eq!(
+                meta.classification,
+                crate::FontClassification::Monospace,
+                "Linux locate_family_faces must populate Monospace classification"
+            );
+            assert_eq!(registry.resident_font_bytes(), 0);
+
+            // Availability query wraps Linux faces as Local and trim_caches keeps platform usable.
+            let avail = registry
+                .platform_family_faces_with_availability("MonoVar", &NoopCheckpoint)
+                .unwrap();
+            assert!(!avail.is_empty());
+            assert!(
+                avail
+                    .iter()
+                    .all(|face| face.availability == crate::FaceAvailability::Local)
+            );
+            platform.trim_caches(false);
+            platform.trim_caches(true);
+            assert!(
+                !registry
+                    .locate_family_faces("MonoVar", &NoopCheckpoint)
+                    .unwrap()
+                    .is_empty()
+            );
         },
     );
 }

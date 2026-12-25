@@ -45,7 +45,7 @@ pub use materialize::{
     TableSnapshotFilter,
 };
 #[cfg(feature = "platform-query")]
-pub use platform::{PlatformCatalog, PlatformFaceInfo};
+pub use platform::{AvailablePlatformFace, FaceAvailability, PlatformCatalog, PlatformFaceInfo};
 pub use preset::{CjkFallbackPreset, CjkScript, DisplayDensity, TargetPlatform};
 pub use query::{
     ClusterQuery, FamilyName, FontMatch, FontQuery, GenericFamily, LocatedClusterQuery,

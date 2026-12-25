@@ -115,7 +115,7 @@ pub(crate) struct CatalogInner {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -142,7 +142,7 @@ pub(crate) struct CatalogInner {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -157,7 +157,11 @@ pub(crate) struct CatalogInner {
         feature = "fs",
         feature = "platform-query",
         not(target_family = "wasm"),
-        any(target_os = "linux", target_os = "freebsd", target_os = "android")
+        any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd",
+            target_os = "android"
+        )
     ))]
     pub(crate) file_stamps: HashMap<PathBuf, Option<FileStamp>>,
     #[cfg(any(
@@ -168,7 +172,7 @@ pub(crate) struct CatalogInner {
             any(
                 windows,
                 target_vendor = "apple",
-                target_os = "linux",
+                all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd",
                 target_os = "android"
             )
@@ -238,7 +242,11 @@ impl Catalog {
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        any(target_os = "linux", target_os = "freebsd", target_os = "android")
+        any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd",
+            target_os = "android"
+        )
     ))]
     pub(crate) fn explicit_file_stamp(&self, key: &Path) -> Option<crate::source::FileStamp> {
         #[cfg(feature = "fs")]
@@ -1090,7 +1098,11 @@ impl Catalog {
             feature = "system-scan",
             all(
                 feature = "platform-query",
-                any(target_os = "linux", target_os = "freebsd", target_os = "android")
+                any(
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
             )
         ))]
         let mut file_stamps: HashMap<PathBuf, Option<FileStamp>>;
@@ -1108,7 +1120,11 @@ impl Catalog {
                 feature = "system-scan",
                 all(
                     feature = "platform-query",
-                    any(target_os = "linux", target_os = "freebsd", target_os = "android")
+                    any(
+                        all(target_os = "linux", not(target_env = "ohos")),
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
                 )
             ))]
             {
@@ -1363,7 +1379,7 @@ impl Catalog {
                                         all(
                                             feature = "platform-query",
                                             any(
-                                                target_os = "linux",
+                                                all(target_os = "linux", not(target_env = "ohos")),
                                                 target_os = "freebsd",
                                                 target_os = "android"
                                             )
@@ -1424,7 +1440,7 @@ impl Catalog {
                                         all(
                                             feature = "platform-query",
                                             any(
-                                                target_os = "linux",
+                                                all(target_os = "linux", not(target_env = "ohos")),
                                                 target_os = "freebsd",
                                                 target_os = "android"
                                             )
@@ -2556,7 +2572,7 @@ impl Catalog {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -2572,7 +2588,11 @@ impl Catalog {
                 files,
                 #[cfg(all(
                     feature = "platform-query",
-                    any(target_os = "linux", target_os = "freebsd", target_os = "android")
+                    any(
+                        all(target_os = "linux", not(target_env = "ohos")),
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
                 ))]
                 file_stamps,
                 aliases,
@@ -2958,7 +2978,7 @@ impl CatalogBuilder {
                 any(
                     windows,
                     target_vendor = "apple",
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -2985,7 +3005,7 @@ impl CatalogBuilder {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -2996,7 +3016,11 @@ impl CatalogBuilder {
                 feature = "fs",
                 feature = "platform-query",
                 not(target_family = "wasm"),
-                any(target_os = "linux", target_os = "freebsd", target_os = "android")
+                any(
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
             ))]
             file_stamps: loaded.file_stamps,
             #[cfg(any(
@@ -3007,7 +3031,7 @@ impl CatalogBuilder {
                     any(
                         windows,
                         target_vendor = "apple",
-                        target_os = "linux",
+                        all(target_os = "linux", not(target_env = "ohos")),
                         target_os = "freebsd",
                         target_os = "android"
                     )
@@ -3088,7 +3112,11 @@ pub(crate) struct Loader<'a> {
             feature = "system-scan",
             all(
                 feature = "platform-query",
-                any(target_os = "linux", target_os = "freebsd", target_os = "android")
+                any(
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
             )
         ),
         not(target_family = "wasm")
@@ -3133,7 +3161,11 @@ impl<'a> Loader<'a> {
                     feature = "system-scan",
                     all(
                         feature = "platform-query",
-                        any(target_os = "linux", target_os = "freebsd", target_os = "android")
+                        any(
+                            all(target_os = "linux", not(target_env = "ohos")),
+                            target_os = "freebsd",
+                            target_os = "android"
+                        )
                     )
                 ),
                 not(target_family = "wasm")
@@ -3230,7 +3262,11 @@ impl<'a> Loader<'a> {
                 feature = "system-scan",
                 all(
                     feature = "platform-query",
-                    any(target_os = "linux", target_os = "freebsd", target_os = "android")
+                    any(
+                        all(target_os = "linux", not(target_env = "ohos")),
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
                 )
             ))]
             self.file_stamps.insert(key.clone(), stamp_opened);
@@ -3739,7 +3775,11 @@ fn replay_explicit_file_slot(
         feature = "system-scan",
         all(
             feature = "platform-query",
-            any(target_os = "linux", target_os = "freebsd", target_os = "android")
+            any(
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd",
+                target_os = "android"
+            )
         )
     ))]
     file_stamps: &mut HashMap<PathBuf, Option<FileStamp>>,
@@ -4000,7 +4040,11 @@ fn replay_explicit_file_slot(
                     feature = "system-scan",
                     all(
                         feature = "platform-query",
-                        any(target_os = "linux", target_os = "freebsd", target_os = "android")
+                        any(
+                            all(target_os = "linux", not(target_env = "ohos")),
+                            target_os = "freebsd",
+                            target_os = "android"
+                        )
                     )
                 ))]
                 file_stamps.insert(slot.canonical_path.clone(), slot.stamp);
@@ -4127,7 +4171,11 @@ fn replay_explicit_file_slot(
                 feature = "system-scan",
                 all(
                     feature = "platform-query",
-                    any(target_os = "linux", target_os = "freebsd", target_os = "android")
+                    any(
+                        all(target_os = "linux", not(target_env = "ohos")),
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
                 )
             ))]
             file_stamps.insert(slot.canonical_path.clone(), slot.stamp);

@@ -209,14 +209,16 @@ pub(crate) fn check_path(
             Error::Aborted(_) => err,
             _ => source_changed(path, "font path or ancestor changed"),
         })?;
+        if FileStamp::of(path) != Some(stamp) {
+            return Err(source_changed(path, "font file changed"));
+        }
     } else {
         control.check(Stage::Load)?;
-        if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
-            return Err(source_changed(path, "font path is no longer a file"));
+        match crate::source::FileStamp::probe(path) {
+            crate::source::FileStampProbe::Present(current) if current == stamp => {}
+            crate::source::FileStampProbe::PermissionDenied => {}
+            _ => return Err(source_changed(path, "font file changed")),
         }
-    }
-    if FileStamp::of(path) != Some(stamp) {
-        return Err(source_changed(path, "font file changed"));
     }
     Ok(())
 }
@@ -553,7 +555,7 @@ impl Tables<'_> {
         feature = "platform-query",
         any(
             windows,
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )

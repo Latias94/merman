@@ -256,6 +256,16 @@ pub(super) fn family_face_infos(
     query::family_face_infos(family, aliases, limits, preflight_bytes, control)
 }
 
+pub(super) fn family_faces_with_availability(
+    family: &str,
+    aliases: Option<&LocalizedAliasIndex>,
+    limits: &FontLimits,
+    preflight_bytes: &mut usize,
+    control: &dyn Checkpoint,
+) -> Result<Vec<crate::platform::AvailablePlatformFace>, Error> {
+    query::family_faces_with_availability(family, aliases, limits, preflight_bytes, control)
+}
+
 pub(super) fn open_snapshot(
     control: &dyn Checkpoint,
 ) -> Result<(Arc<SharedCollection>, u64), Error> {

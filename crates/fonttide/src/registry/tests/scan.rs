@@ -84,7 +84,10 @@ fn changed_unsnapshotted_source_fails_but_a_pinned_source_keeps_old_bytes() {
 
 #[cfg(all(
     feature = "platform-query",
-    any(target_os = "linux", target_os = "freebsd")
+    any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd"
+    )
 ))]
 mod native_file {
     use super::*;

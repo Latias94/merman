@@ -238,7 +238,10 @@ impl FontRegistry {
                     .expected_file_stamp
                     .map(std::sync::OnceLock::from)
                     .unwrap_or_default();
-                #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+                #[cfg(any(
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd"
+                ))]
                 let Some((metadata, variations)) = fontconfig_face(
                     &path, index, &expected, &stamp, &limits, _preflight, control,
                 )?
@@ -297,10 +300,16 @@ impl FontRegistry {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "freebsd"
+))]
 type MetadataAndAxes = (Arc<crate::FaceMetadata>, Vec<crate::Variation>);
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "freebsd"
+))]
 fn fontconfig_face(
     path: &Path,
     index: u32,
@@ -396,7 +405,10 @@ fn fontconfig_face(
     probe_res
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(
+    all(target_os = "linux", not(target_env = "ohos")),
+    target_os = "freebsd"
+))]
 impl LocatedFace {
     /// Defer named-instance coordinates until requested. Listing a family only
     /// consults Fontconfig's pattern index, even for hundreds of named styles.

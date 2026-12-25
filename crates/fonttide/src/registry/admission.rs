@@ -13,7 +13,7 @@ use super::{CandidateRequest, Pending, RegistryStats, ResidentEvictionPolicy, St
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     )
@@ -24,6 +24,8 @@ use crate::platform::FontCandidate;
     not(target_family = "wasm")
 ))]
 use crate::source::FileStamp;
+#[cfg(all(feature = "platform-query", not(target_family = "wasm")))]
+use crate::source::FileStampProbe;
 use crate::{
     budget::{
         FontByteBudget, FontLimits, LimitExceeded, ResourceKind, check_limit, checked_cmap_bytes,
@@ -39,7 +41,7 @@ use crate::{
     not(target_family = "wasm"),
     any(
         windows,
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     )
@@ -114,7 +116,7 @@ enum FileSnapshot {
         not(target_family = "wasm"),
         target_vendor = "apple"
     ))]
-    Repackaged { stamp: Option<FileStamp> },
+    Repackaged { stamp: FileStampProbe },
 }
 
 impl FileSnapshot {
@@ -139,7 +141,7 @@ impl FileSnapshot {
     ))]
     fn repackaged(path: &Path) -> Self {
         Self::Repackaged {
-            stamp: FileStamp::of(path),
+            stamp: FileStamp::probe(path),
         }
     }
 
@@ -152,6 +154,17 @@ impl FileSnapshot {
                 not(target_family = "wasm"),
                 target_vendor = "apple"
             ))]
+            Self::Repackaged { stamp } => stamp.stamp(),
+        }
+    }
+
+    #[cfg(all(feature = "platform-query", not(target_family = "wasm")))]
+    fn stamp_probe(&self) -> FileStampProbe {
+        match self {
+            Self::Whole { stamp, .. } => {
+                stamp.map_or(FileStampProbe::Other, FileStampProbe::Present)
+            }
+            #[cfg(target_vendor = "apple")]
             Self::Repackaged { stamp } => *stamp,
         }
     }
@@ -986,14 +999,19 @@ impl Sources {
 
     #[cfg(feature = "platform-query")]
     pub(super) fn has_changed_files(&self) -> bool {
-        if self.aliases.iter().any(|(alias, target)| {
-            std::fs::canonicalize(alias).ok().as_deref() != Some(target.as_path())
-        }) {
+        if self
+            .aliases
+            .iter()
+            .any(|(alias, target)| match std::fs::canonicalize(alias) {
+                Ok(resolved) => resolved.as_path() != target.as_path(),
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => false,
+                Err(_) => true,
+            })
+        {
             return true;
         }
         if self.files.iter().any(|(path, snapshot)| {
-            let current = FileStamp::of(path);
-            current.is_none() || snapshot.stamp().is_none() || snapshot.stamp() != current
+            FileStamp::probe(path).indicates_change_from(snapshot.stamp_probe())
         }) {
             return true;
         }
@@ -1006,7 +1024,13 @@ impl Sources {
             source_path
                 .as_deref()
                 .or(origin.path.as_deref())
-                .is_some_and(|path| !self.files.contains_key(path) && FileStamp::of(path).is_none())
+                .is_some_and(|path| {
+                    !self.files.contains_key(path)
+                        && !matches!(
+                            FileStamp::probe(path),
+                            FileStampProbe::Present(_) | FileStampProbe::PermissionDenied
+                        )
+                })
         }) {
             return true;
         }
@@ -1027,8 +1051,12 @@ impl Sources {
             .aliases
             .iter()
             .filter_map(|(alias, target)| {
-                let resolved = std::fs::canonicalize(alias).ok();
-                (resolved.as_deref() != Some(target.as_path())).then(|| alias.clone())
+                let stale = match std::fs::canonicalize(alias) {
+                    Ok(resolved) => resolved.as_path() != target.as_path(),
+                    Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => false,
+                    Err(_) => true,
+                };
+                stale.then(|| alias.clone())
             })
             .collect();
         for alias in stale_aliases {
@@ -1038,9 +1066,7 @@ impl Sources {
 
         let mut stale = HashSet::new();
         for (path, snapshot) in &self.files {
-            let current = FileStamp::of(path);
-            // Treat missing current metadata, unknown prior stamp, or changed stamp as stale.
-            if current.is_none() || snapshot.stamp().is_none() || snapshot.stamp() != current {
+            if FileStamp::probe(path).indicates_change_from(snapshot.stamp_probe()) {
                 stale.insert(path.clone());
             }
         }
@@ -1052,7 +1078,10 @@ impl Sources {
         for (source_path, origin) in self.native_faces.keys() {
             if let Some(path) = source_path.as_deref().or(origin.path.as_deref())
                 && !self.files.contains_key(path)
-                && FileStamp::of(path).is_none()
+                && !matches!(
+                    FileStamp::probe(path),
+                    FileStampProbe::Present(_) | FileStampProbe::PermissionDenied
+                )
             {
                 stale.insert(path.to_path_buf());
             }
@@ -1673,7 +1702,7 @@ impl Sources {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -1700,7 +1729,11 @@ impl Sources {
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        any(target_os = "linux", target_os = "freebsd", target_os = "android")
+        any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd",
+            target_os = "android"
+        )
     ))]
     fn known_stamp(&self, catalog: &Catalog, key: &Path) -> Option<FileStamp> {
         // Mirror `view_snapshot` precedence: check `catalog.0.files` first so an explicit catalog
@@ -1832,7 +1865,7 @@ impl State {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -2185,7 +2218,7 @@ impl State {
         any(
             windows,
             target_vendor = "apple",
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -2215,7 +2248,7 @@ impl State {
                 not(target_family = "wasm"),
                 any(
                     windows,
-                    target_os = "linux",
+                    all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 )
@@ -2244,7 +2277,7 @@ impl State {
         not(target_family = "wasm"),
         any(
             windows,
-            target_os = "linux",
+            all(target_os = "linux", not(target_env = "ohos")),
             target_os = "freebsd",
             target_os = "android"
         )
@@ -2266,7 +2299,11 @@ impl State {
         let mut plan = EvictionPlan::default();
         let mut preflight = None;
         let data = if let Some(data) = self.sources.known_data(catalog, &key) {
-            #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "android"))]
+            #[cfg(any(
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd",
+                target_os = "android"
+            ))]
             if let Some(expected_stamp) = expected.expected_file_stamp {
                 let retained_stamp = self.sources.known_stamp(catalog, &key);
                 if retained_stamp != Some(expected_stamp) {
@@ -2276,7 +2313,10 @@ impl State {
                     ));
                 }
             }
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            #[cfg(any(
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd"
+            ))]
             if expected.post_script_alias_filter
                 && let Some(ps_name) = expected.post_script_name.as_deref()
             {
@@ -2300,7 +2340,11 @@ impl State {
                 &mut self.stats.preflight_bytes,
             )?
             else {
-                #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "android"))]
+                #[cfg(any(
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd",
+                    target_os = "android"
+                ))]
                 if let Some(expected_stamp) = expected.expected_file_stamp
                     && (FileStamp::of_file(&opened.file) != Some(expected_stamp)
                         || FileStamp::of(&key) != Some(expected_stamp))
@@ -2365,7 +2409,10 @@ impl State {
                 .ok_or_else(|| source_changed(path, "selected face has no table directory"))?;
             platform_file::validate_dwrite_metrics(identity, raw, path)?;
         }
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(
+            all(target_os = "linux", not(target_env = "ohos")),
+            target_os = "freebsd"
+        ))]
         if !platform_file::matches_fontconfig_coverage(expected, &parsed, request) {
             return Ok(None);
         }
@@ -2758,7 +2805,7 @@ fn initial_face<'a>(catalog: &'a Catalog, path: &Path, key: FaceKey) -> Option<&
     not(target_family = "wasm"),
     any(
         windows,
-        target_os = "linux",
+        all(target_os = "linux", not(target_env = "ohos")),
         target_os = "freebsd",
         target_os = "android"
     )
@@ -2913,7 +2960,12 @@ mod tests {
         let mut stats = RegistryStats::default();
         sources.commit(
             Admission {
-                new_file: Some((path.clone(), FileSnapshot::Repackaged { stamp: None })),
+                new_file: Some((
+                    path.clone(),
+                    FileSnapshot::Repackaged {
+                        stamp: FileStampProbe::Other,
+                    },
+                )),
                 new_blob: Some(data_a.clone()),
                 physical: Some(PhysicalFace {
                     data: data_a,
@@ -3018,9 +3070,12 @@ mod tests {
         let mut sources = Sources::default();
         let mut stats = RegistryStats::default();
         sources.blobs.insert(content_digest, data);
-        sources
-            .files
-            .insert(path.clone(), FileSnapshot::Repackaged { stamp: None });
+        sources.files.insert(
+            path.clone(),
+            FileSnapshot::Repackaged {
+                stamp: FileStampProbe::Other,
+            },
+        );
         sources.native_faces.insert(
             (Some(path.clone()), owner_origin),
             NativeEntry {
@@ -3090,7 +3145,12 @@ mod tests {
             // Step 1: Admit repackaged native snapshot (charged_bytes = byte_len).
             sources.commit(
                 Admission {
-                    new_file: Some((path.clone(), FileSnapshot::Repackaged { stamp: None })),
+                    new_file: Some((
+                        path.clone(),
+                        FileSnapshot::Repackaged {
+                            stamp: FileStampProbe::Other,
+                        },
+                    )),
                     new_blob: Some(data.clone()),
                     physical: Some(PhysicalFace {
                         data: data.clone(),

@@ -10,8 +10,8 @@ use crate::face::{
 };
 use crate::names::Records;
 use crate::platform::{
-    AcceptFallback, DwriteFileIdentity, FamilyFace, FamilyQuery, MAX_FVAR_TABLE_BYTES,
-    PlatformFace, PlatformFaceInfo,
+    AcceptFallback, AvailablePlatformFace, DwriteFileIdentity, FaceAvailability, FamilyFace,
+    FamilyQuery, MAX_FVAR_TABLE_BYTES, PlatformFace, PlatformFaceInfo,
     cache::{CanonicalPathCache, NegativeFamilyCache, SingleFlightCache, ascii_or_exact_key},
     css_width, family_names, ranked_axis_faces, requested_generic,
 };
@@ -46,14 +46,14 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_PROPERTY_ID_WEIGHT_STRETCH_STYLE_FAMILY_NAME,
     DWRITE_FONT_PROPERTY_ID_WIN32_FAMILY_NAME, DWRITE_FONT_STRETCH, DWRITE_FONT_STYLE,
     DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STYLE_OBLIQUE,
-    DWRITE_FONT_WEIGHT, DWRITE_LOCALITY_LOCAL, DWRITE_READING_DIRECTION,
-    DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
-    DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFactory3, IDWriteFactory6,
-    IDWriteFont, IDWriteFont3, IDWriteFontCollection, IDWriteFontCollection1, IDWriteFontFace,
-    IDWriteFontFace2, IDWriteFontFace5, IDWriteFontFaceReference1, IDWriteFontFallback,
-    IDWriteFontFallback1, IDWriteFontFamily1, IDWriteFontFamily2, IDWriteFontSet,
-    IDWriteLocalFontFileLoader, IDWriteLocalizedStrings, IDWriteNumberSubstitution,
-    IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl,
+    DWRITE_FONT_WEIGHT, DWRITE_INFORMATIONAL_STRING_POSTSCRIPT_NAME, DWRITE_LOCALITY_LOCAL,
+    DWRITE_READING_DIRECTION, DWRITE_READING_DIRECTION_LEFT_TO_RIGHT,
+    DWRITE_READING_DIRECTION_RIGHT_TO_LEFT, DWriteCreateFactory, IDWriteFactory, IDWriteFactory2,
+    IDWriteFactory3, IDWriteFactory6, IDWriteFont, IDWriteFont3, IDWriteFontCollection,
+    IDWriteFontCollection1, IDWriteFontFace, IDWriteFontFace2, IDWriteFontFace5,
+    IDWriteFontFaceReference1, IDWriteFontFallback, IDWriteFontFallback1, IDWriteFontFamily1,
+    IDWriteFontFamily2, IDWriteFontSet, IDWriteLocalFontFileLoader, IDWriteLocalizedStrings,
+    IDWriteNumberSubstitution, IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl,
 };
 use windows_core::{Error as WinError, Interface, OutRef, PCWSTR, Result as WinResult, implement};
 
@@ -914,6 +914,162 @@ impl Catalog {
             },
         )?;
         Ok(infos)
+    }
+
+    /// Enumerates lightweight metadata for both local and downloadable (remote/partial) faces
+    /// under `family` without calling `CreateFontFace()` or triggering on-demand downloads.
+    pub(super) fn family_faces_with_availability(
+        &self,
+        family: &str,
+        limits: &crate::budget::FontLimits,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<AvailablePlatformFace>, FontError> {
+        control.check(Stage::Query)?;
+        if family.is_empty() || family.contains('\0') {
+            return Ok(Vec::new());
+        }
+        let local_infos = self.family_face_infos(family, limits, control)?;
+        let mut metadata_used = 0usize;
+        let mut faces = Vec::with_capacity(local_infos.len());
+        let mut seen_ps: HashSet<String> = HashSet::new();
+        let mut seen_styles: HashSet<(Weight, Stretch, Style, Option<u32>)> = HashSet::new();
+        for info in local_infos {
+            metadata_used = metadata_used.saturating_add(info.owned_metadata_bytes());
+            if let Some(ps) = &info.post_script_name {
+                seen_ps.insert(ps.clone());
+            }
+            seen_styles.insert((info.weight, info.stretch, info.style, info.face_index));
+            faces.push(AvailablePlatformFace {
+                info,
+                availability: FaceAvailability::Local,
+            });
+        }
+
+        // Open a metadata-only system collection that includes downloadable cloud fonts without
+        // downloading bytes or calling `CreateFontFace`.
+        let Some(factory) = &self.factory else {
+            return Ok(faces);
+        };
+        let Ok(factory3) = factory.cast::<IDWriteFactory3>() else {
+            return Ok(faces);
+        };
+        let mut downloadable_col = None;
+        // SAFETY: `factory3` is live and `downloadable_col` is writable.
+        let col_result =
+            unsafe { factory3.GetSystemFontCollection(true, &mut downloadable_col, false) };
+        let Ok(()) = col_result else {
+            return Ok(faces);
+        };
+        let Some(downloadable_col) = downloadable_col else {
+            return Ok(faces);
+        };
+        let collection: IDWriteFontCollection = downloadable_col.into();
+        let name_utf16: Vec<u16> = family.encode_utf16().chain([0]).collect();
+        let mut index = 0;
+        let mut exists = Default::default();
+        // SAFETY: `name_utf16` is NUL-terminated and output slots are writable.
+        if unsafe {
+            collection.FindFamilyName(
+                PCWSTR::from_raw(name_utf16.as_ptr()),
+                &mut index,
+                &mut exists,
+            )
+        }
+        .is_err()
+            || !exists.as_bool()
+        {
+            return Ok(faces);
+        }
+        // SAFETY: `index` came from `FindFamilyName` on `collection`.
+        let Some(dw_family) = candidate_result(
+            unsafe { collection.GetFontFamily(index) },
+            "opening a downloadable font family",
+        )?
+        else {
+            return Ok(faces);
+        };
+        let Ok(dw_family1) = dw_family.cast::<IDWriteFontFamily1>() else {
+            return Ok(faces);
+        };
+        let localized_family_names = unsafe { dw_family.GetFamilyNames() }
+            .ok()
+            .map(|strings| {
+                read_localized_family_names(&strings, metadata_used, limits.max_metadata_bytes)
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let primary_family = localized_family_names
+            .first()
+            .map(|entry| entry.name.clone())
+            .unwrap_or_else(|| family.to_owned());
+        // SAFETY: `dw_family` is live.
+        let count = unsafe { dw_family.GetFontCount() };
+        for i in 0..count {
+            control.check(Stage::Query)?;
+            // SAFETY: `i < count` on `dw_family1`.
+            if unsafe { dw_family1.GetFontLocality(i) } == DWRITE_LOCALITY_LOCAL {
+                continue;
+            }
+            // NEVER call `CreateFontFace()` on non-local fonts. Read catalog descriptor
+            // attributes from `IDWriteFont` and `IDWriteFontFaceReference` only.
+            let Some(dw_font) = candidate_result(
+                unsafe { dw_family.GetFont(i) },
+                "reading a downloadable font descriptor",
+            )?
+            else {
+                continue;
+            };
+            // SAFETY: `dw_font` is a live metadata handle.
+            let weight = Weight((unsafe { dw_font.GetWeight() }.0.clamp(1, 1000)) as u16);
+            let stretch = dwrite_stretch_to_css(unsafe { dw_font.GetStretch() });
+            let style = dwrite_style_to_css(unsafe { dw_font.GetStyle() });
+            let face_index = unsafe { dw_family1.GetFontFaceReference(i) }
+                .ok()
+                .map(|reference| unsafe { reference.GetFontFaceIndex() });
+            let post_script_name =
+                read_informational_string(&dw_font, DWRITE_INFORMATIONAL_STRING_POSTSCRIPT_NAME);
+            if let Some(ps) = &post_script_name
+                && !seen_ps.insert(ps.clone())
+            {
+                continue;
+            }
+            if post_script_name.is_none()
+                && !seen_styles.insert((weight, stretch, style, face_index))
+            {
+                continue;
+            }
+            let families = if localized_family_names.is_empty() {
+                vec![LocalizedFamilyName {
+                    name: primary_family.clone(),
+                    language: None,
+                    kind: FamilyNameKind::Legacy,
+                }]
+            } else {
+                localized_family_names.clone()
+            };
+            let info = PlatformFaceInfo {
+                family: primary_family.clone(),
+                families,
+                post_script_name,
+                path: None,
+                face_index,
+                weight,
+                stretch,
+                style,
+                variation_axes: Vec::new(),
+            };
+            metadata_used = metadata_used.saturating_add(info.owned_metadata_bytes());
+            check_limit(
+                ResourceKind::MetadataBytes,
+                metadata_used,
+                limits.max_metadata_bytes,
+            )?;
+            faces.push(AvailablePlatformFace {
+                info,
+                availability: FaceAvailability::Downloadable,
+            });
+        }
+        Ok(faces)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1899,6 +2055,100 @@ fn stretch_from_percentage(width: f32) -> Stretch {
         .into_iter()
         .min_by(|(a, _), (b, _)| (a - width).abs().total_cmp(&(b - width).abs()))
         .map_or(Stretch::Normal, |(_, stretch)| stretch)
+}
+
+fn dwrite_stretch_to_css(stretch: DWRITE_FONT_STRETCH) -> Stretch {
+    match stretch.0 {
+        1 => Stretch::UltraCondensed,
+        2 => Stretch::ExtraCondensed,
+        3 => Stretch::Condensed,
+        4 => Stretch::SemiCondensed,
+        6 => Stretch::SemiExpanded,
+        7 => Stretch::Expanded,
+        8 => Stretch::ExtraExpanded,
+        9 => Stretch::UltraExpanded,
+        _ => Stretch::Normal,
+    }
+}
+
+fn dwrite_style_to_css(style: DWRITE_FONT_STYLE) -> Style {
+    match style {
+        DWRITE_FONT_STYLE_ITALIC => Style::Italic,
+        DWRITE_FONT_STYLE_OBLIQUE => Style::Oblique,
+        _ => Style::Normal,
+    }
+}
+
+fn read_localized_string_at(strings: &IDWriteLocalizedStrings, index: u32) -> Option<String> {
+    // SAFETY: `strings` is live and `index < GetCount()`.
+    let len = unsafe { strings.GetStringLength(index) }.ok()? as usize;
+    let buf_len = len.checked_add(1)?;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(buf_len).ok()?;
+    buf.resize(buf_len, 0);
+    unsafe { strings.GetString(index, &mut buf) }.ok()?;
+    String::from_utf16(&buf[..len]).ok()
+}
+
+fn read_locale_name_at(strings: &IDWriteLocalizedStrings, index: u32) -> Option<String> {
+    // SAFETY: `strings` is live and `index < GetCount()`.
+    let len = unsafe { strings.GetLocaleNameLength(index) }.ok()? as usize;
+    if len == 0 {
+        return None;
+    }
+    let buf_len = len.checked_add(1)?;
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(buf_len).ok()?;
+    buf.resize(buf_len, 0);
+    unsafe { strings.GetLocaleName(index, &mut buf) }.ok()?;
+    String::from_utf16(&buf[..len])
+        .ok()
+        .filter(|locale| !locale.is_empty())
+}
+
+fn read_localized_family_names(
+    strings: &IDWriteLocalizedStrings,
+    base_bytes: usize,
+    max_metadata_bytes: usize,
+) -> Result<Vec<LocalizedFamilyName>, FontError> {
+    let count = unsafe { strings.GetCount() };
+    let mut out = Vec::new();
+    let mut used = base_bytes;
+    for i in 0..count {
+        let Some(name) = read_localized_string_at(strings, i).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let language = read_locale_name_at(strings, i);
+        used = used
+            .saturating_add(size_of::<LocalizedFamilyName>())
+            .saturating_add(name.len())
+            .saturating_add(language.as_deref().map_or(0, str::len));
+        check_limit(ResourceKind::MetadataBytes, used, max_metadata_bytes)?;
+        out.push(LocalizedFamilyName {
+            name,
+            language,
+            kind: FamilyNameKind::Legacy,
+        });
+    }
+    Ok(out)
+}
+
+fn read_informational_string(
+    font: &IDWriteFont,
+    id: windows::Win32::Graphics::DirectWrite::DWRITE_INFORMATIONAL_STRING_ID,
+) -> Option<String> {
+    let mut strings = None;
+    let mut exists = Default::default();
+    // SAFETY: `font` is live and output pointers are writable.
+    unsafe { font.GetInformationalStrings(id, &mut strings, &mut exists) }.ok()?;
+    if !exists.as_bool() {
+        return None;
+    }
+    let strings = strings?;
+    if unsafe { strings.GetCount() } == 0 {
+        return None;
+    }
+    read_localized_string_at(&strings, 0).filter(|s| !s.is_empty())
 }
 
 fn rendered_style(face: &IDWriteFontFace, variations: &[FontVariation]) -> (f32, f32, Style) {

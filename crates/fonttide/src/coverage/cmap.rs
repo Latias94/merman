@@ -207,7 +207,10 @@ impl<'a> PlatformCmap<'a> {
         all(
             feature = "platform-query",
             not(target_family = "wasm"),
-            any(target_os = "linux", target_os = "freebsd")
+            any(
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd"
+            )
         )
     ))]
     pub(crate) fn legacy_arabic_alias(ch: char, page: usize) -> Option<char> {

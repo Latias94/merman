@@ -411,8 +411,9 @@ fn has_fixed_latin_advances(face: &crate::sfnt::ParsedFace<'_>) -> bool {
     any(
         windows,
         target_vendor = "apple",
-        target_os = "linux",
-        target_os = "freebsd"
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd",
+        target_os = "android"
     )
 ))]
 pub(crate) fn classify_lightweight(
