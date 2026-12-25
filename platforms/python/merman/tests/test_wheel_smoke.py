@@ -161,6 +161,66 @@ class EngineShimTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             options(layout_backend="unknown")
 
+    def test_svg_options_typed_compatibility_draw_list_theme_background_and_fit_width(self):
+        self.assertIn("MermanCompatibility", self.sdk.__all__)
+        compat = self.sdk.MermanCompatibility
+        options = self.sdk.svg_options_json
+        base = json.dumps({
+            "svg": {"diagram_id": "preview"},
+            "layout": {"container_width": 640},
+            "site_config": {"theme": "neutral"},
+        })
+        merged = json.loads(options(
+            profile="compact",
+            layout_backend="shoal",
+            prefer_shoal=True,
+            compatibility=compat.MERMAID_12,
+            base_options_json=base,
+            draw_list_expand_markers=True,
+            theme="studio",
+            background="transparent",
+            fit_width=True,
+        ))
+        self.assertEqual(merged, {
+            "version": 4,
+            "compatibility": "mermaid-12",
+            "theme": "studio",
+            "background": "transparent",
+            "svg": {"diagram_id": "preview", "profile": "compact"},
+            "layout": {
+                "container_width": 640,
+                "backend": "shoal",
+                "prefer_shoal": True,
+                "adaptation": "fit-width",
+            },
+            "draw_list": {"expand_markers": True},
+            "site_config": {"theme": "neutral"},
+        })
+        self.assertEqual(
+            json.loads(options(
+                compatibility=compat.MERMAID_13,
+                theme={"preset": "studio", "appearance": "dark"},
+                fit_width=False,
+                draw_list_expand_markers=False,
+            )),
+            {
+                "version": 4,
+                "compatibility": "mermaid-13",
+                "theme": {"preset": "studio", "appearance": "dark"},
+                "layout": {"adaptation": "none"},
+                "draw_list": {"expand_markers": False},
+            },
+        )
+        for invalid in (
+            {"draw_list_expand_markers": "true"},
+            {"fit_width": 1},
+            {"theme": 123},
+            {"background": 123},
+            {"draw_list_expand_markers": True, "base_options_json": '{"draw_list":1}'},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                options(**invalid)
+
     def test_theme_notice_types_include_appearance_polarity_with_optional_family(self):
         namespace = vars(self.theme)
         with patch.dict(sys.modules, {self.theme.__name__: self.theme}):
