@@ -67,13 +67,6 @@ impl CanonicalNumber {
                 return write_sixteenth_decimal(out, scaled as i64);
             }
         }
-        if (1e-6..1e21).contains(&abs) {
-            let mut buf = ryu_js::Buffer::new();
-            let text = buf.format_finite(value);
-            if !text.as_bytes().contains(&b'e') {
-                return out.write_str(text);
-            }
-        }
         write!(out, "{value}")
     }
 }
@@ -174,6 +167,7 @@ mod tests {
             0.75,
             15.9375,
             -123456.875,
+            162.180938720703125,
             0.1,
             0.2,
             0.1 + 0.2,
