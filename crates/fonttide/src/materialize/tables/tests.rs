@@ -487,5 +487,19 @@ mod disk {
                 .kind(),
             crate::ErrorKind::InvalidQuery
         );
+
+        // Repeated range reads reuse the pooled FD, and aggressive trim_caches releases it.
+        assert_eq!(registry.open_file_count(), 1);
+        registry.trim_caches(true);
+        assert_eq!(registry.open_file_count(), 0);
+        // Subsequent read transparently re-opens via the pool.
+        let again = face
+            .read_table_range(*b"glyf", slice_off as u32, slice_len, &Control)
+            .unwrap()
+            .unwrap();
+        assert_eq!(again, &payload[slice_off..slice_off + slice_len]);
+        assert_eq!(registry.open_file_count(), 1);
+        registry.catalog().trim_caches(true);
+        assert_eq!(registry.open_file_count(), 0);
     }
 }

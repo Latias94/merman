@@ -769,6 +769,7 @@ impl FontRegistry {
                 strict_symlinks: true,
                 loaded: Some(Arc::downgrade(&face.data().shared_bytes())),
                 stamp: stamp.into(),
+                pool: self.catalog.open_files(),
                 #[cfg(feature = "system-scan")]
                 scanned: None,
                 #[cfg(all(
@@ -819,6 +820,7 @@ impl FontRegistry {
                         source_changed(face.provenance().path().unwrap(), "missing scan stamp")
                     })?
                     .into(),
+                pool: self.catalog.open_files(),
                 scanned: Some(crate::materialize::IndexedCoverage {
                     cmap: scanned.cmap.clone(),
                     glyph_count: scanned.glyph_count,

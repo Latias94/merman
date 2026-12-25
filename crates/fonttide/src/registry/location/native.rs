@@ -270,6 +270,7 @@ impl FontRegistry {
                     strict_symlinks: false,
                     loaded: None,
                     stamp,
+                    pool: self.catalog.open_files(),
                     #[cfg(feature = "system-scan")]
                     scanned: None,
                     expected: Some(expected),

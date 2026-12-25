@@ -2,12 +2,7 @@
 
 use super::*;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-use crate::{
-    error::{io_error, source_changed},
-    source::{open_font_file, verify_font_file},
-};
-#[cfg(all(feature = "fs", not(target_family = "wasm")))]
-use std::io::{Read, Seek, SeekFrom};
+use crate::{error::source_changed, io_pool::PooledFile, source::verify_font_file};
 use std::{collections::BTreeMap, path::Path};
 
 type Directory = BTreeMap<[u8; 4], (u32, usize)>;
@@ -17,7 +12,7 @@ enum Input<'a> {
     DirectWrite(&'a DwriteFace),
     Bytes(&'a [u8]),
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-    File(std::fs::File),
+    File(Arc<PooledFile>),
     #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
     Native(&'a crate::platform::coretext::NativeFace),
 }
@@ -98,8 +93,7 @@ fn validate_ranges(directory: &Directory) -> Result<(), Error> {
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 fn read_at(
-    file: &mut (impl Read + Seek),
-    path: &Path,
+    file: &PooledFile,
     offset: u64,
     dest: &mut [u8],
     control: &dyn Checkpoint,
@@ -111,13 +105,7 @@ fn read_at(
             reads.push(offset..offset + dest.len() as u64);
         }
     });
-    file.seek(SeekFrom::Start(offset))
-        .map_err(|err| io_error(path, err))?;
-    for chunk in dest.chunks_mut(64 * 1024) {
-        control.check(Stage::Load)?;
-        file.read_exact(chunk).map_err(|err| io_error(path, err))?;
-    }
-    Ok(())
+    file.read_exact_at(offset, dest, control, Stage::Load)
 }
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
@@ -326,22 +314,33 @@ impl LocatedFace {
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
             LocatedSource::Disk {
                 stamp,
+                pool,
                 #[cfg(feature = "system-scan")]
                 scanned,
                 ..
             } => {
                 self.verify(control)?;
-                let (mut file, size) = open_font_file(path)
-                    .map_err(|_| source_changed(path, "font file unavailable"))?;
-                if FileStamp::of_file(&file) != stamp.get().copied() {
+                let expected_stamp = *stamp
+                    .get()
+                    .ok_or_else(|| source_changed(path, "missing verified font file stamp"))?;
+                let file = pool.acquire(
+                    path,
+                    expected_stamp,
+                    self.limits.max_open_files,
+                    control,
+                    Stage::Load,
+                )?;
+                if !file.verify_open_stamp() {
+                    pool.evict_entry(path, expected_stamp);
                     return Err(source_changed(path, "opened font changed"));
                 }
+                let size = file.size();
                 #[cfg(feature = "system-scan")]
                 {
                     probe = scanned.as_ref().and_then(|face| face.probe.as_deref());
                 }
                 let directory = file_directory(
-                    |offset, dest| read_at(&mut file, path, offset, dest, control),
+                    |offset, dest| read_at(&file, offset, dest, control),
                     path,
                     size,
                     self.index,
@@ -367,11 +366,19 @@ impl LocatedFace {
         };
         let result = run(&mut tables);
         #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-        if let (Input::File(file), LocatedSource::Disk { stamp, .. }) =
+        if let (Input::File(file), LocatedSource::Disk { stamp, pool, .. }) =
             (&tables.input, self.backing.as_ref())
         {
-            self.verify(control)?;
-            if FileStamp::of_file(file) != stamp.get().copied() {
+            if let Err(err) = self.verify(control) {
+                if let Some(&expected_stamp) = stamp.get() {
+                    pool.evict_entry(path, expected_stamp);
+                }
+                return Err(err);
+            }
+            if !file.verify_open_stamp() {
+                if let Some(&expected_stamp) = stamp.get() {
+                    pool.evict_entry(path, expected_stamp);
+                }
                 return Err(source_changed(path, "font changed while reading"));
             }
         }
@@ -407,7 +414,7 @@ impl Tables<'_> {
                 Ok(())
             }
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            Input::File(file) => read_at(file, self.path, file_offset, dest, self.control),
+            Input::File(file) => read_at(file, file_offset, dest, self.control),
             #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
             Input::Native(_) => unreachable!("Core Text uses tagged access"),
         }

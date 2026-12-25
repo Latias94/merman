@@ -24,6 +24,8 @@ pub mod registry;
 pub mod scan;
 pub mod source;
 
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+mod io_pool;
 mod names;
 mod sfnt;
 

@@ -39,6 +39,11 @@ pub struct FontLimits {
     pub max_system_cmap_subtables: usize,
     /// Owned face metadata per catalog build and per registry admission session.
     pub max_metadata_bytes: usize,
+    /// Maximum distinct disk font file descriptors retained simultaneously in the open-file
+    /// pool (set to `0` to disable FD pooling and open/close per read).
+    ///
+    /// Defaults to `32` so mobile targets stay safely below iOS's 256-FD soft limit.
+    pub max_open_files: usize,
 }
 
 impl Default for FontLimits {
@@ -62,6 +67,7 @@ impl Default for FontLimits {
             max_system_cmap_table_bytes: 1024 * 1024,
             max_system_cmap_subtables: 32,
             max_metadata_bytes: 64 * 1024 * 1024,
+            max_open_files: 32,
         }
     }
 }

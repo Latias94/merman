@@ -318,6 +318,7 @@ pub(crate) enum LocatedSource {
         path: std::path::PathBuf,
         strict_symlinks: bool,
         stamp: OnceLock<FileStamp>,
+        pool: Arc<crate::io_pool::OpenFilePool>,
         // Coverage can borrow explicit bytes while the catalog lives. A lazy handle
         // alone must not keep an entire disk collection resident.
         loaded: Option<std::sync::Weak<Vec<u8>>>,

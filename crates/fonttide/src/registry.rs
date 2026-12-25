@@ -522,6 +522,8 @@ struct ControlCleanup {
         )
     ))]
     platform_trim: Option<(PlatformCatalog, bool)>,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    open_files_trim: Option<(Arc<crate::io_pool::OpenFilePool>, bool)>,
 }
 
 impl ControlCleanup {
@@ -543,6 +545,18 @@ impl ControlCleanup {
         }
     }
 
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    fn record_open_files_trim(
+        &mut self,
+        pool: Arc<crate::io_pool::OpenFilePool>,
+        aggressive: bool,
+    ) {
+        match &mut self.open_files_trim {
+            Some((_, prev_aggressive)) => *prev_aggressive |= aggressive,
+            None => self.open_files_trim = Some((pool, aggressive)),
+        }
+    }
+
     fn finish(self) {
         #[cfg(all(
             feature = "platform-query",
@@ -557,6 +571,10 @@ impl ControlCleanup {
         ))]
         if let Some((platform, aggressive)) = self.platform_trim {
             platform.trim_caches(aggressive);
+        }
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        if let Some((pool, aggressive)) = self.open_files_trim {
+            pool.trim(aggressive);
         }
         drop(self.selections);
         drop(self.misses);
@@ -1205,6 +1223,12 @@ impl FontRegistry {
         self.trim_caches(true);
     }
 
+    /// Returns the number of distinct disk font file descriptors currently held open in the
+    /// backing catalog's bounded open-file pool. Always `0` without `fs` or on WebAssembly.
+    pub fn open_file_count(&self) -> usize {
+        self.catalog.open_file_count()
+    }
+
     pub fn stats(&self) -> RegistryStats {
         self.state
             .lock()
@@ -1467,6 +1491,8 @@ impl FontRegistry {
     /// [`Self::refresh_path`] to update the catalog metadata alongside the registry state.
     #[cfg(not(target_family = "wasm"))]
     pub fn invalidate_path(&self, path: &Path) -> Result<bool, Error> {
+        #[cfg(feature = "fs")]
+        self.catalog.0.open_files.invalidate_path(path);
         self.with_state_cancellable(None, |state| {
             #[allow(unused_mut)]
             let mut changed = state.invalidate_paths(&self.catalog, path);
@@ -3430,6 +3456,8 @@ impl State {
         if let Some(platform) = self.platform.as_ref() {
             cleanup.record_platform_trim(platform, false);
         }
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        cleanup.record_open_files_trim(catalog.open_files(), false);
     }
 
     fn clear_caches(&mut self, catalog: &Catalog, cleanup: &mut ControlCleanup) {
@@ -3467,6 +3495,8 @@ impl State {
         if let Some(platform) = self.platform.as_ref() {
             cleanup.record_platform_trim(platform, true);
         }
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        cleanup.record_open_files_trim(catalog.open_files(), true);
         self.bump_generation();
     }
 

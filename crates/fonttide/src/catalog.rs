@@ -191,6 +191,8 @@ pub(crate) struct CatalogInner {
     post_script_index: HashMap<String, usize>,
     #[cfg(feature = "platform-query")]
     pub(crate) platform: Option<PlatformCatalog>,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub(crate) open_files: Arc<crate::io_pool::OpenFilePool>,
     initial_fingerprint: ContentDigest,
     scan_fingerprint: Option<ContentDigest>,
     fingerprint: ContentDigest,
@@ -311,14 +313,38 @@ impl Catalog {
     }
 
     /// Releases rebuildable internal lookup caches on any attached native platform service
-    /// without altering this catalog's immutable explicit or scanned faces or dropping OS handles.
+    /// and trims pooled open font file descriptors without altering this catalog's immutable
+    /// explicit or scanned faces or dropping OS service handles.
     pub fn trim_caches(&self, aggressive: bool) {
         #[cfg(feature = "platform-query")]
         if let Some(platform) = &self.0.platform {
             platform.trim_caches(aggressive);
         }
-        #[cfg(not(feature = "platform-query"))]
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        self.0.open_files.trim(aggressive);
+        #[cfg(not(any(
+            feature = "platform-query",
+            all(feature = "fs", not(target_family = "wasm"))
+        )))]
         let _ = aggressive;
+    }
+
+    /// Returns the number of distinct disk font file descriptors currently held open in this
+    /// catalog's bounded open-file pool. Always `0` without `fs` or on WebAssembly.
+    pub fn open_file_count(&self) -> usize {
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        {
+            self.0.open_files.open_count()
+        }
+        #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
+        {
+            0
+        }
+    }
+
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub(crate) fn open_files(&self) -> Arc<crate::io_pool::OpenFilePool> {
+        Arc::clone(&self.0.open_files)
     }
 
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
@@ -2562,6 +2588,7 @@ impl Catalog {
             control,
             Stage::Admission,
         )?;
+        self.0.open_files.invalidate_path(path);
         control.check(Stage::Admission)?;
         Ok((
             Catalog(Arc::new(CatalogInner {
@@ -2608,6 +2635,7 @@ impl Catalog {
                 post_script_index,
                 #[cfg(feature = "platform-query")]
                 platform: self.0.platform.clone(),
+                open_files: Arc::clone(&self.0.open_files),
                 initial_fingerprint: initial_digest,
                 scan_fingerprint,
                 fingerprint: combined.finalize().into(),
@@ -3063,6 +3091,8 @@ impl CatalogBuilder {
             stats: loaded.stats,
             #[cfg(feature = "platform-query")]
             platform: self.platform,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            open_files: Arc::new(crate::io_pool::OpenFilePool::new()),
             initial_fingerprint,
             scan_fingerprint,
             fingerprint: combined.finalize().into(),
