@@ -75,5 +75,8 @@ mod render;
 #[doc(hidden)]
 pub use render::render_class_diagram_svg_with_title_cutouts;
 #[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub use render::render_class_diagram_svg_with_title_overlays;
+#[cfg(feature = "layout-shoal")]
 pub use render::{ClassCanonicalEdge, ClassCanonicalRoutes};
 pub use render::{ClassSvgContext, ClassSvgRoute, render_class_diagram_svg_model_with_config};

@@ -35,6 +35,9 @@ pub(super) struct ClassNamespaceClusterGroupContext<'a> {
     pub math_renderer: Option<&'a (dyn merman_render_core::math::MathRenderer + Send + Sync)>,
     pub timing: RenderTiming,
     pub emit: ClassEmitCheckpoint<'a>,
+    #[cfg(feature = "layout-shoal")]
+    pub struck_group_titles: Option<&'a rustc_hash::FxHashSet<String>>,
+    pub title_halo_color: &'a str,
 }
 
 #[derive(Default)]
@@ -143,6 +146,7 @@ pub(super) fn render_class_namespace_cluster_group<'a>(
     clusters: impl IntoIterator<Item = &'a LayoutCluster>,
     ctx: ClassNamespaceClusterGroupContext<'_>,
     mut relation_ink: Option<&mut ClassRelationInk<'_>>,
+    mut struck_titles: Option<&mut String>,
 ) -> merman_render_core::Result<std::time::Duration> {
     let clusters_start = ctx.timing.start();
     if ctx.emit.writes_svg() {
@@ -160,6 +164,7 @@ pub(super) fn render_class_namespace_cluster_group<'a>(
             ),
             ctx,
             relation_ink.as_deref_mut(),
+            struck_titles.as_deref_mut(),
         )?;
     }
     if ctx.emit.writes_svg() {
@@ -178,6 +183,7 @@ fn render_class_namespace_cluster_at(
     (left, top): (f64, f64),
     ctx: ClassNamespaceClusterGroupContext<'_>,
     relation_ink: Option<&mut ClassRelationInk<'_>>,
+    struck_titles: Option<&mut String>,
 ) -> Result<()> {
     let w = cluster.width.max(1.0);
     let h = cluster.height.max(1.0);
@@ -264,11 +270,42 @@ fn render_class_namespace_cluster_at(
     }
     let _ = write!(
         out,
-        r#"><rect x="{}" y="{}" width="{}" height="{}" style=""/><g class="cluster-label" transform="translate({}, {})">"#,
+        r#"><rect x="{}" y="{}" width="{}" height="{}" style=""/>"#,
         fmt(left),
         fmt(top),
         fmt(w),
         fmt(h),
+    );
+    #[cfg(feature = "layout-shoal")]
+    let title_struck = struck_titles.is_some()
+        && ctx
+            .struck_group_titles
+            .is_some_and(|titles| titles.contains(&cluster.id));
+    #[cfg(not(feature = "layout-shoal"))]
+    let title_struck = false;
+    let halo_color = if title_struck {
+        let color = ctx.title_halo_color.trim();
+        Some(if color.is_empty() { "#ffffff" } else { color })
+    } else {
+        None
+    };
+    let struck_attr = halo_color.map_or_else(String::new, |color| {
+        format!(
+            r#" data-merman-title-struck="true" stroke="{}" stroke-width="4" stroke-linejoin="round" paint-order="stroke""#,
+            escape_attr_display(color),
+        )
+    });
+    let halo_html_css = halo_color.map_or_else(String::new, |color| {
+        format!("-webkit-text-stroke:4px {color};paint-order:stroke fill;")
+    });
+    let mut title_buf = String::new();
+    let title_dest: &mut String = match struck_titles {
+        Some(dest) if title_struck => dest,
+        _ => &mut title_buf,
+    };
+    let _ = write!(
+        title_dest,
+        r#"<g class="cluster-label" transform="translate({}, {})"{struck_attr}>"#,
         fmt(label_x),
         fmt(label_y),
     );
@@ -279,17 +316,21 @@ fn render_class_namespace_cluster_at(
             |math| std::borrow::Cow::Borrowed(math.label.browser_xhtml()),
         );
         let _ = write!(
-            out,
-            r#"<foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: {}px; text-align: center;"><span class="nodeLabel">{title_html}</span></div></foreignObject>"#,
+            title_dest,
+            r#"<foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="{halo_html_css}display: table-cell; white-space: nowrap; line-height: 1.5; max-width: {}px; text-align: center;"><span class="nodeLabel">{title_html}</span></div></foreignObject>"#,
             fmt(label_w),
             fmt(label_h),
             html_label_overflow_attr(true, label_w, label_h),
             MERMAID_CREATE_TEXT_DEFAULT_WIDTH_PX
         );
     } else {
-        write_class_svg_plain_node_text(out, &cluster.title);
+        write_class_svg_plain_node_text(title_dest, &cluster.title);
     }
-    out.push_str("</g></g>");
+    title_dest.push_str("</g>");
+    if !title_struck {
+        out.push_str(&title_buf);
+    }
+    out.push_str("</g>");
     out.checkpoint()
 }
 
@@ -320,6 +361,7 @@ pub(super) fn render_class_namespace_clusters_in_root(
     root_dx: f64,
     root_dy: f64,
     mut relation_ink: Option<&mut ClassRelationInk<'_>>,
+    mut struck_titles: Option<&mut String>,
 ) -> merman_render_core::Result<()> {
     if ctx.emit.writes_svg() {
         out.push_str(r#"<g class="clusters">"#);
@@ -352,6 +394,7 @@ pub(super) fn render_class_namespace_clusters_in_root(
                 ..ctx
             },
             relation_ink.as_deref_mut(),
+            struck_titles.as_deref_mut(),
         )?;
     }
     if ctx.emit.writes_svg() {

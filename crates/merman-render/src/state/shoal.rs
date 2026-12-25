@@ -38,6 +38,7 @@ use std::collections::HashMap;
 const NATIVE_COMPOSITE_PADDING: f64 = 16.0;
 
 struct StateGroup<'a> {
+    model_slot: usize,
     node: &'a StateNode,
     title: String,
     requested_direction: Option<Direction>,
@@ -46,7 +47,7 @@ struct StateGroup<'a> {
 struct MeasuredState<'a> {
     graph: MeasuredGraph,
     spacing: [ResolvedMetric; 2],
-    leaves: Vec<(u32, &'a StateNode)>,
+    leaves: Vec<(usize, u32, &'a StateNode)>,
     groups: Vec<StateGroup<'a>>,
     edges: Vec<&'a StateDiagramRenderEdge>,
     profiles: Vec<ShapePortProfile>,
@@ -83,14 +84,14 @@ pub(super) fn layout_state_diagram_shoal(
     let mut node_outsets = Vec::new();
     if fit_width {
         node_outsets = work.try_vec_with_capacity(input.leaves.len())?;
-        for &(_, node) in &input.leaves {
+        for &(_, _, node) in &input.leaves {
             work.charge_adapter(node.id.len())?;
             node_outsets.push([style_plan.node_stroke_outset(node); 2]);
         }
     }
     let (mut solved, placement) = layered::solve(
         &input.graph,
-        input.leaves.iter().map(|(_, node)| node.id.as_str()),
+        input.leaves.iter().map(|(_, _, node)| node.id.as_str()),
         input.groups.iter().map(|group| group.node.id.as_str()),
         Some(execution),
         layered::Constraints {
@@ -100,6 +101,7 @@ pub(super) fn layout_state_diagram_shoal(
             fixed_group_padding: &input.fixed_group_padding,
             group_packing: &input.group_packing,
             resolved_spacing: Some(input.spacing),
+            adaptive_centered_titles: true,
             allow_turn: true,
             viewport_x_outset: STATE_VIEWPORT_PADDING + execution.canvas_padding(),
             fit_width_node_outsets: &node_outsets,
@@ -123,6 +125,10 @@ pub(super) fn layout_state_diagram_shoal(
         work,
     )?;
     routes.placement = placement;
+    routes.record_struck_group_titles(
+        &solved,
+        input.groups.iter().map(|group| group.node.id.as_str()),
+    );
     Ok((project(input, solved, work)?, routes))
 }
 
@@ -178,6 +184,25 @@ fn measure<'a>(
     let index = |index: usize, work: &OperationLayoutWorkControl| {
         u32::try_from(index).map_err(|_| Error::from(work.record_arithmetic_overflow()))
     };
+    // C6: Order state sequence as `stateStart` (`[*]`) first, then first transition appearance
+    // order, then declaration order tiebreaker.
+    let mut transition_order: FxHashMap<&str, usize> = work.try_hash_map(model.nodes.len())?;
+    let mut next_seen = 0usize;
+    for edge in &model.edges {
+        work.charge_adapter(1)?;
+        for id in [edge.start.as_str(), edge.end.as_str()] {
+            if !transition_order.contains_key(id) {
+                transition_order.insert(id, next_seen);
+                next_seen += 1;
+            }
+        }
+    }
+    let start_count = model
+        .nodes
+        .iter()
+        .filter(|node| node.shape == "stateStart")
+        .count();
+    let mut start_seen = 0usize;
     let mut endpoints: FxHashMap<_, _> = work.try_hash_map(model.nodes.len())?;
     let mut slots = work.try_filled(model.nodes.len(), None)?;
     let mut leaves = Vec::new();
@@ -188,7 +213,16 @@ fn measure<'a>(
         if hidden.is_hidden(&node.id) || containment.canonical_slot(sequence) != sequence {
             continue;
         }
-        let seq = index(sequence, work)?;
+        let ordered_seq = if node.shape == "stateStart" {
+            let s = start_seen;
+            start_seen += 1;
+            s
+        } else if let Some(&first_edge_pos) = transition_order.get(node.id.as_str()) {
+            start_count + first_edge_pos
+        } else {
+            start_count + next_seen + sequence
+        };
+        let seq = index(ordered_seq, work)?;
         let endpoint = if state_node_is_effective_group(node) {
             let ordinal = index(groups.len(), work)?;
             let endpoint = Endpoint::Group(ordinal);
@@ -234,6 +268,17 @@ fn measure<'a>(
                 Some(Size { width, height })
             };
             let top = title_size.map_or(padding, |title| title.height + 2.0 * padding.max(1.0));
+            let min_size = if composite {
+                Size {
+                    width: (2.0 * padding + title_size.map_or(0.0, |t| t.width)).max(80.0),
+                    height: top + padding + 24.0,
+                }
+            } else {
+                Size {
+                    width: 1.0,
+                    height: 1.0,
+                }
+            };
             work.try_reserve_vec(&mut graph.groups, 1)?;
             graph.groups.push(MeasuredGroup {
                 seq,
@@ -244,15 +289,13 @@ fn measure<'a>(
                     .filter(|_| node.explicit_dir != Some(false))
                     .map(direction_from_rank),
                 padding: Insets::new(padding, top, padding, padding),
-                min_size: Size {
-                    width: 1.0,
-                    height: 1.0,
-                },
+                min_size,
                 title: title_size,
                 title_position: TitlePosition::TopCenter,
             });
             work.try_reserve_vec(&mut groups, 1)?;
             groups.push(StateGroup {
+                model_slot: sequence,
                 node,
                 title,
                 requested_direction: None,
@@ -261,7 +304,7 @@ fn measure<'a>(
         } else {
             let endpoint = Endpoint::Node(index(leaves.len(), work)?);
             work.try_reserve_vec(&mut leaves, 1)?;
-            leaves.push((seq, node));
+            leaves.push((sequence, seq, node));
             endpoint
         };
         slots[sequence] = Some(endpoint);
@@ -292,9 +335,9 @@ fn measure<'a>(
             wrappers[wrapper as usize] = true;
         }
     }
-    for group in &mut graph.groups {
+    for (state_group, group) in groups.iter().zip(&mut graph.groups) {
         work.charge_adapter(1)?;
-        group.parent = parent(group.seq as usize);
+        group.parent = parent(state_group.model_slot);
     }
     let group_packing =
         configure_concurrent_regions(&groups, &mut graph.groups, native && !fit_width, work)?;
@@ -302,7 +345,7 @@ fn measure<'a>(
         &graph,
         |group| {
             let measured = &graph.groups[group];
-            if let Some(wrapper) = owned_wrapper(measured.seq as usize) {
+            if let Some(wrapper) = owned_wrapper(groups[group].model_slot) {
                 graph.groups[wrapper as usize].parent
             } else {
                 measured.parent
@@ -317,7 +360,7 @@ fn measure<'a>(
     {
         work.charge_adapter(0)?;
         group.requested_direction = measured.direction;
-        if owned_wrapper(measured.seq as usize).is_some() {
+        if owned_wrapper(group.model_slot).is_some() {
             // Keep the owner's interior direction when the note group becomes its parent.
             measured.direction = direction;
         }
@@ -367,7 +410,7 @@ fn measure<'a>(
         0.0
     };
     work.charge_adapter(leaves.len())?;
-    let mut bar_degrees = if leaves.iter().any(|(_, node)| is_concurrency_bar(node)) {
+    let mut bar_degrees = if leaves.iter().any(|(_, _, node)| is_concurrency_bar(node)) {
         let mut degrees = Vec::new();
         degrees
             .try_reserve_exact(leaves.len())
@@ -392,10 +435,10 @@ fn measure<'a>(
         if source != target && !bar_degrees.is_empty() {
             for (end, terminal) in [source, target].into_iter().enumerate() {
                 if let Endpoint::Node(node) = terminal
-                    && is_concurrency_bar(leaves[node as usize].1)
+                    && is_concurrency_bar(leaves[node as usize].2)
                 {
                     let other = if end == 0 { target } else { source };
-                    if matches!(other, Endpoint::Node(peer) if leaves[peer as usize].1.shape == "note")
+                    if matches!(other, Endpoint::Node(peer) if leaves[peer as usize].2.shape == "note")
                     {
                         continue;
                     }
@@ -442,9 +485,9 @@ fn measure<'a>(
         Direction::Right | Direction::Left => (Side::Left, Side::Top),
     };
     graph.nodes = work.try_vec_with_capacity(leaves.len())?;
-    for (slot, &(seq, node)) in leaves.iter().enumerate() {
+    for (slot, &(model_slot, seq, node)) in leaves.iter().enumerate() {
         work.charge_adapter(0)?;
-        let parent = parent(seq as usize);
+        let parent = parent(model_slot);
         let (width, height) = if is_concurrency_bar(node) {
             let mut semantic_parent = parent;
             while let Some(group) = semantic_parent {
@@ -649,7 +692,7 @@ fn group_corner_radius(node: &StateNode, style_plan: &StateStylePlan) -> f64 {
 impl MeasuredState<'_> {
     fn id(&self, endpoint: Endpoint) -> &str {
         match endpoint {
-            Endpoint::Node(node) => &self.leaves[node as usize].1.id,
+            Endpoint::Node(node) => &self.leaves[node as usize].2.id,
             Endpoint::Group(group) => &self.groups[group as usize].node.id,
         }
     }
@@ -677,7 +720,7 @@ fn project(
     let node_count = work.checked_add(solved.nodes.len(), solved.groups.len())?;
     work.charge_adapter(work.checked_add(node_count, solved.edges.len())?)?;
     let mut nodes = work.try_vec_with_capacity(node_count)?;
-    for ((_, leaf), &rect) in input.leaves.iter().zip(&solved.nodes) {
+    for ((_, _, leaf), &rect) in input.leaves.iter().zip(&solved.nodes) {
         nodes.push(positioned_node(&leaf.id, rect, false));
     }
     let mut clusters = work.try_vec_with_capacity(input.groups.len())?;

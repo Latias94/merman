@@ -171,6 +171,8 @@ struct StateRenderCtx<'a> {
     canonical_routes: Option<&'a StateCanonicalEdgePainter<'a>>,
     #[cfg(feature = "layout-shoal")]
     caption_cutouts: Option<merman_render_core::svg_output::cutout::CaptionCutouts>,
+    #[cfg(feature = "layout-shoal")]
+    struck_group_titles: Option<&'a rustc_hash::FxHashSet<String>>,
     parent: FxHashMap<&'a str, &'a str>,
     security_level_loose: bool,
     navigation_security: merman_render_core::svg_security::MermaidNavigationSecurity,
@@ -236,3 +238,6 @@ mod render;
 pub use render::render_state_diagram_svg_model;
 #[doc(hidden)]
 pub use render::render_state_diagram_svg_model_with_title_cutouts;
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub use render::render_state_diagram_svg_model_with_title_overlays;

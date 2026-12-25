@@ -699,9 +699,13 @@ struct NodeScratch {
     explicit_dir: Option<bool>,
     is_group: bool,
     #[cfg(feature = "presentation")]
+    user_styled: bool,
+    #[cfg(feature = "presentation")]
     color_index: Option<usize>,
     #[cfg(feature = "presentation")]
     deferred_pseudostate: Option<String>,
+    #[cfg(feature = "presentation")]
+    last_graph_item_count: usize,
 }
 
 fn apply_state_descriptions(
@@ -809,36 +813,25 @@ struct StateGraphConstruction {
     presentation: Vec<StateNodePresentation>,
 }
 
-fn upsert_node_typed(
-    nodes: &mut Vec<StateNode>,
-    #[cfg(feature = "presentation")] presentation: &mut Vec<StateNodePresentation>,
+enum PendingStateNode {
+    State(String),
+    Generated(Box<ConstructedStateNode>),
+}
+
+fn ensure_state_slot(
+    pending: &mut Vec<PendingStateNode>,
     index: &mut HashMap<String, usize>,
-    node: ConstructedStateNode,
+    id: &str,
 ) {
-    match index.entry(node.model.id.clone()) {
-        Entry::Occupied(o) => {
-            if let Some(dst) = nodes.get_mut(*o.get()) {
-                *dst = node.model;
-                #[cfg(feature = "presentation")]
-                if let Some(fields) = node.presentation {
-                    presentation[*o.get()] = fields;
-                }
-            }
-        }
-        Entry::Vacant(v) => {
-            v.insert(nodes.len());
-            nodes.push(node.model);
-            #[cfg(feature = "presentation")]
-            if let Some(fields) = node.presentation {
-                presentation.push(fields);
-            }
-        }
+    if !index.contains_key(id) {
+        let slot = pending.len();
+        index.insert(id.to_owned(), slot);
+        pending.push(PendingStateNode::State(id.to_owned()));
     }
 }
 
-fn insert_generated_node_typed(
-    nodes: &mut Vec<StateNode>,
-    #[cfg(feature = "presentation")] presentation: &mut Vec<StateNodePresentation>,
+fn insert_generated_pending_node(
+    pending: &mut Vec<PendingStateNode>,
     index: &mut HashMap<String, usize>,
     reserved_ids: &HashSet<&str>,
     node: ConstructedStateNode,
@@ -858,12 +851,8 @@ fn insert_generated_node_typed(
             node.model.id
         )),
         Entry::Vacant(entry) => {
-            entry.insert(nodes.len());
-            nodes.push(node.model);
-            #[cfg(feature = "presentation")]
-            if let Some(fields) = node.presentation {
-                presentation.push(fields);
-            }
+            entry.insert(pending.len());
+            pending.push(PendingStateNode::Generated(Box::new(node)));
             Ok(())
         }
     }
@@ -1037,15 +1026,31 @@ fn build_state_graph(
             }
         }
     }
-    let mut nodes: Vec<StateNode> = Vec::new();
+    let mut pending_nodes: Vec<PendingStateNode> = Vec::new();
     let mut edges: Vec<StateEdge> = Vec::new();
-    #[cfg(feature = "presentation")]
-    let mut presentation = Vec::new();
     let mut node_index: HashMap<String, usize> = HashMap::new();
 
     let mut node_db: HashMap<String, NodeScratch> = HashMap::new();
     let mut graph_item_count: usize = 0;
     let mut containment = StateContainment::default();
+    #[cfg(feature = "presentation")]
+    let (wrapping_width, min_width) = if collect_presentation {
+        (
+            config_state_number(config, "wrappingWidth"),
+            config_state_number(config, "minNodeWidth"),
+        )
+    } else {
+        (None, None)
+    };
+    #[cfg(feature = "presentation")]
+    let flowchart_padding = collect_presentation
+        .then(|| {
+            config
+                .get_path(&["flowchart", "padding"])
+                .and_then(finite_number)
+        })
+        .flatten();
+    let is_shoal_layout = config.get_str("layout") == Some("shoal");
 
     struct StateGraphContext<'a, 'doc> {
         document: &'doc StateDocumentScratch,
@@ -1054,11 +1059,16 @@ fn build_state_graph(
         reserved_ids: &'a HashSet<&'a str>,
         classes: &'a IndexMap<String, StyleClass>,
         config: &'a MermaidConfig,
+        is_shoal_layout: bool,
         #[cfg(feature = "presentation")]
         collect_presentation: bool,
-        nodes: &'a mut Vec<StateNode>,
         #[cfg(feature = "presentation")]
-        presentation: &'a mut Vec<StateNodePresentation>,
+        wrapping_width: Option<f64>,
+        #[cfg(feature = "presentation")]
+        min_width: Option<f64>,
+        #[cfg(feature = "presentation")]
+        flowchart_padding: Option<f64>,
+        pending_nodes: &'a mut Vec<PendingStateNode>,
         node_index: &'a mut HashMap<String, usize>,
         edges: &'a mut Vec<StateEdge>,
         node_db: &'a mut HashMap<String, NodeScratch>,
@@ -1182,66 +1192,71 @@ fn build_state_graph(
         if id == "root" || id.is_empty() {
             return Ok(());
         }
-        let item_id = id.to_owned();
 
         let states = ctx.states;
         let classes = ctx.classes;
         let config = ctx.config;
+        let item_count = *ctx.graph_item_count;
 
-        let db_state = states.get(&item_id);
-        let class_str = db_state.map(|s| s.classes.join(" ")).unwrap_or_default();
-        let styles = db_state.map(|s| s.styles.clone()).unwrap_or_default();
-        #[cfg(feature = "presentation")]
-        let user_styled =
-            !class_str.trim_matches(is_ecmascript_whitespace).is_empty() || !styles.is_empty();
-        #[cfg(feature = "presentation")]
-        let (wrapping_width, min_width) = if ctx.collect_presentation {
-            (
-                config_state_number(config, "wrappingWidth"),
-                config_state_number(config, "minNodeWidth"),
-            )
-        } else {
-            (None, None)
-        };
         #[cfg(feature = "presentation")]
         let needs_color_slot = ctx.collect_presentation
             && parsed_item.doc.is_some()
-            && !ctx.container_color_index.contains_key(&item_id);
+            && !ctx.container_color_index.contains_key(id);
 
-        let entry = ctx.node_db.entry(item_id.clone()).or_insert_with(|| {
-            let mut css_classes = String::new();
-            if !class_str.trim_matches(is_ecmascript_whitespace).is_empty() {
-                css_classes.push_str(class_str.trim_matches(is_ecmascript_whitespace));
-                css_classes.push(' ');
-            }
-            css_classes.push_str(CSS_DIAGRAM_STATE);
-
-            let mut shape = SHAPE_STATE.to_string();
-            if parsed_item.start == Some(true) {
-                shape = SHAPE_START.to_string();
-            } else if parsed_item.start == Some(false) {
-                shape = SHAPE_END.to_string();
-            }
-            if parsed_item.ty != "default" {
-                shape = parsed_item.ty.clone();
-            }
-
-            NodeScratch {
-                id: item_id.clone(),
-                shape,
-                label: json!(sanitize_text(&item_id, config)),
-                css_classes,
-                css_styles: styles.clone(),
-                node_type: None,
-                dir: None,
-                explicit_dir: None,
-                is_group: false,
+        let entry = match ctx.node_db.get_mut(id) {
+            Some(entry) => entry,
+            None => {
+                let db_state = states.get(id);
+                let class_str = db_state.map(|s| s.classes.join(" ")).unwrap_or_default();
+                let styles = db_state.map(|s| s.styles.clone()).unwrap_or_default();
+                let trimmed_classes = class_str.trim_matches(is_ecmascript_whitespace);
                 #[cfg(feature = "presentation")]
-                color_index: None,
-                #[cfg(feature = "presentation")]
-                deferred_pseudostate: None,
+                let user_styled = !trimmed_classes.is_empty() || !styles.is_empty();
+
+                let mut css_classes = String::new();
+                if !trimmed_classes.is_empty() {
+                    css_classes.push_str(trimmed_classes);
+                    css_classes.push(' ');
+                }
+                css_classes.push_str(CSS_DIAGRAM_STATE);
+
+                let mut shape = SHAPE_STATE.to_string();
+                if parsed_item.start == Some(true) {
+                    shape = SHAPE_START.to_string();
+                } else if parsed_item.start == Some(false) {
+                    shape = SHAPE_END.to_string();
+                }
+                if parsed_item.ty != "default" {
+                    shape = parsed_item.ty.clone();
+                }
+
+                let owned_id = id.to_owned();
+                let scratch = NodeScratch {
+                    id: owned_id.clone(),
+                    shape,
+                    label: json!(sanitize_text(id, config)),
+                    css_classes,
+                    css_styles: styles,
+                    node_type: None,
+                    dir: None,
+                    explicit_dir: None,
+                    is_group: false,
+                    #[cfg(feature = "presentation")]
+                    user_styled,
+                    #[cfg(feature = "presentation")]
+                    color_index: None,
+                    #[cfg(feature = "presentation")]
+                    deferred_pseudostate: None,
+                    #[cfg(feature = "presentation")]
+                    last_graph_item_count: item_count,
+                };
+                ctx.node_db.entry(owned_id).or_insert(scratch)
             }
-        });
+        };
+        #[cfg(feature = "presentation")]
+        {
+            entry.last_graph_item_count = item_count;
+        }
 
         // Mermaid retains the shape of a transition placeholder on a later typed declaration.
         // Shoal applies pseudostate declarations to these placeholders. When parsing before
@@ -1250,7 +1265,7 @@ fn build_state_graph(
         if entry.shape == SHAPE_STATE
             && matches!(parsed_item.ty.as_str(), "choice" | "fork" | "join")
         {
-            if config.get_str("layout") == Some("shoal") {
+            if ctx.is_shoal_layout {
                 entry.shape.clone_from(&parsed_item.ty);
             } else {
                 #[cfg(feature = "presentation")]
@@ -1262,7 +1277,7 @@ fn build_state_graph(
 
         apply_state_descriptions(
             entry,
-            &item_id,
+            id,
             parsed_item.description.as_deref(),
             &parsed_item.descriptions,
             config,
@@ -1290,14 +1305,12 @@ fn build_state_graph(
             {
                 entry.deferred_pseudostate = None;
             }
-            let mut css = entry.css_classes.clone();
-            css.push(' ');
-            css.push_str(CSS_DIAGRAM_CLUSTER);
+            entry.css_classes.push(' ');
+            entry.css_classes.push_str(CSS_DIAGRAM_CLUSTER);
             if alt_flag {
-                css.push(' ');
-                css.push_str(CSS_DIAGRAM_CLUSTER_ALT);
+                entry.css_classes.push(' ');
+                entry.css_classes.push_str(CSS_DIAGRAM_CLUSTER_ALT);
             }
-            entry.css_classes = css;
         }
 
         if let Some(p) = parent
@@ -1308,88 +1321,38 @@ fn build_state_graph(
         }
 
         #[cfg(feature = "presentation")]
-        let entry = if needs_color_slot {
+        if needs_color_slot {
             let shape = entry.shape.clone();
+            let user_styled = entry.user_styled;
             let _ = entry;
             let color_index = color_slot_for(
                 &mut ctx.next_color_index,
                 &mut ctx.container_color_index,
                 &shape,
-                &item_id,
+                id,
                 parent,
                 user_styled,
             );
-            let entry = ctx
-                .node_db
-                .get_mut(&item_id)
-                .expect("state node inserted before color assignment");
-            entry.color_index = color_index;
-            entry
-        } else {
-            entry
-        };
-
-        let mut label = Some(entry.label.clone());
-        if entry.shape == SHAPE_DIVIDER {
-            label = Some(Value::String(String::new()));
+            if let Some(entry) = ctx.node_db.get_mut(id) {
+                entry.color_index = color_index;
+            }
         }
-
-        let mut model = StateNode {
-            id: entry.id.clone(),
-            label,
-            description: None,
-            is_group: entry.is_group,
-            node_type: entry.node_type.clone(),
-            parent_id: ctx
-                .containment
-                .parents
-                .get(item_id.as_str())
-                .map(|id| (*id).to_owned()),
-            css_classes: entry.css_classes.clone(),
-            css_compiled_styles: Vec::new(),
-            css_styles: entry.css_styles.clone(),
-            dir: entry.dir.clone(),
-            explicit_dir: entry.explicit_dir,
-            shape: entry.shape.clone(),
-            position: None,
-        };
-        model.css_compiled_styles = compiled_styles(&model.css_classes, classes);
-        let node = ConstructedStateNode {
-            model,
-            #[cfg(feature = "presentation")]
-            presentation: ctx.collect_presentation.then(|| StateNodePresentation {
-                dom_id: state_dom_id(&item_id, *ctx.graph_item_count, None),
-                padding: Some(8.0),
-                padding_is_parser_default: true,
-                rx: Some(10.0),
-                ry: Some(10.0),
-                color_index: entry.color_index,
-                wrapping_width,
-                min_width: (!entry.is_group).then_some(min_width).flatten(),
-                deferred_pseudostate: entry.deferred_pseudostate.clone(),
-            }),
-        };
 
         // Notes create a note node + note group + note edge
         if let Some(mut n) = parsed_item.note.clone() {
-            #[cfg(feature = "presentation")]
-            let flowchart_padding = ctx
-                .collect_presentation
-                .then(|| {
-                    config
-                        .get_path(&["flowchart", "padding"])
-                        .and_then(finite_number)
-                })
-                .flatten();
-
+            let owner_css_classes = ctx
+                .node_db
+                .get(id)
+                .map(|entry| entry.css_classes.clone())
+                .unwrap_or_default();
             n.text = sanitize_text(&n.text, config);
 
-            let note_id = format!("{item_id}{NOTE_ID}-{}", *ctx.graph_item_count);
-            let parent_base_id = format!("{item_id}{PARENT_ID}");
+            let note_id = format!("{id}{NOTE_ID}-{item_count}");
+            let parent_base_id = format!("{id}{PARENT_ID}");
             let parent_node_id = if ctx.node_index.contains_key(&parent_base_id)
                 || ctx.reserved_ids.contains(parent_base_id.as_str())
             {
-                format!("{parent_base_id}-{}", *ctx.graph_item_count)
+                format!("{parent_base_id}-{item_count}")
             } else {
                 parent_base_id
             };
@@ -1400,7 +1363,7 @@ fn build_state_graph(
                 is_group: true,
                 node_type: Some("group".to_string()),
                 parent_id: None,
-                css_classes: node.model.css_classes.clone(),
+                css_classes: owner_css_classes,
                 css_compiled_styles: Vec::new(),
                 css_styles: Vec::new(),
                 dir: None,
@@ -1413,27 +1376,25 @@ fn build_state_graph(
                 model: group_model,
                 #[cfg(feature = "presentation")]
                 presentation: ctx.collect_presentation.then(|| StateNodePresentation {
-                    dom_id: state_dom_id(&item_id, *ctx.graph_item_count, Some(PARENT)),
+                    dom_id: state_dom_id(id, item_count, Some(PARENT)),
                     padding: Some(16.0),
                     padding_is_parser_default: true,
                     rx: None,
                     ry: None,
                     color_index: None,
-                    wrapping_width,
+                    wrapping_width: ctx.wrapping_width,
                     min_width: None,
                     deferred_pseudostate: None,
                 }),
             };
 
-            insert_generated_node_typed(
-                ctx.nodes,
-                #[cfg(feature = "presentation")]
-                ctx.presentation,
+            insert_generated_pending_node(
+                ctx.pending_nodes,
                 ctx.node_index,
                 ctx.reserved_ids,
                 group_node,
                 "note group",
-                &item_id,
+                id,
             )?;
             ctx.control.checkpoint()?;
 
@@ -1459,37 +1420,29 @@ fn build_state_graph(
                 model: note_model,
                 #[cfg(feature = "presentation")]
                 presentation: ctx.collect_presentation.then(|| StateNodePresentation {
-                    dom_id: state_dom_id(&item_id, *ctx.graph_item_count, Some(NOTE)),
-                    padding: flowchart_padding,
+                    dom_id: state_dom_id(id, item_count, Some(NOTE)),
+                    padding: ctx.flowchart_padding,
                     padding_is_parser_default: false,
                     rx: None,
                     ry: None,
                     color_index: None,
-                    wrapping_width,
-                    min_width,
+                    wrapping_width: ctx.wrapping_width,
+                    min_width: ctx.min_width,
                     deferred_pseudostate: None,
                 }),
             };
 
-            insert_generated_node_typed(
-                ctx.nodes,
-                #[cfg(feature = "presentation")]
-                ctx.presentation,
+            insert_generated_pending_node(
+                ctx.pending_nodes,
                 ctx.node_index,
                 ctx.reserved_ids,
                 note_node,
                 "note",
-                &item_id,
+                id,
             )?;
-            upsert_node_typed(
-                ctx.nodes,
-                #[cfg(feature = "presentation")]
-                ctx.presentation,
-                ctx.node_index,
-                node,
-            );
+            ensure_state_slot(ctx.pending_nodes, ctx.node_index, id);
 
-            let (mut from, mut to) = (item_id.clone(), note_id);
+            let (mut from, mut to) = (id.to_owned(), note_id);
             if n.position.as_deref() == Some("left of") {
                 std::mem::swap(&mut from, &mut to);
             }
@@ -1503,13 +1456,7 @@ fn build_state_graph(
             });
             *ctx.graph_item_count += 1;
         } else {
-            upsert_node_typed(
-                ctx.nodes,
-                #[cfg(feature = "presentation")]
-                ctx.presentation,
-                ctx.node_index,
-                node,
-            );
+            ensure_state_slot(ctx.pending_nodes, ctx.node_index, id);
         }
 
         Ok(())
@@ -1523,11 +1470,16 @@ fn build_state_graph(
             reserved_ids: &reserved_ids,
             classes,
             config,
+            is_shoal_layout,
             #[cfg(feature = "presentation")]
             collect_presentation,
-            nodes: &mut nodes,
             #[cfg(feature = "presentation")]
-            presentation: &mut presentation,
+            wrapping_width,
+            #[cfg(feature = "presentation")]
+            min_width,
+            #[cfg(feature = "presentation")]
+            flowchart_padding,
+            pending_nodes: &mut pending_nodes,
             node_index: &mut node_index,
             edges: &mut edges,
             node_db: &mut node_db,
@@ -1543,31 +1495,90 @@ fn build_state_graph(
         }
     }
 
-    // Post-process label arrays into (label, description) like Mermaid's StateDB.extract().
-    for (index, node) in nodes.iter_mut().enumerate() {
+    // Materialize each unique state node once in insertion order (moving out of `node_db`)
+    // and split label arrays into `(label, description)` matching Mermaid's `StateDB.extract()`.
+    let mut nodes: Vec<StateNode> = Vec::with_capacity(pending_nodes.len());
+    #[cfg(feature = "presentation")]
+    let mut presentation: Vec<StateNodePresentation> = if collect_presentation {
+        Vec::with_capacity(pending_nodes.len())
+    } else {
+        Vec::new()
+    };
+    for (index, item) in pending_nodes.into_iter().enumerate() {
         if index.is_multiple_of(128) {
             control.checkpoint()?;
         }
-        let Some(label_val) = node.label.clone() else {
-            continue;
+        let mut model = match item {
+            PendingStateNode::Generated(constructed) => {
+                #[cfg(feature = "presentation")]
+                if let Some(fields) = constructed.presentation {
+                    presentation.push(fields);
+                }
+                constructed.model
+            }
+            PendingStateNode::State(id) => {
+                let entry = node_db
+                    .remove(&id)
+                    .expect("pending state id exists in node_db");
+                let label = if entry.shape == SHAPE_DIVIDER {
+                    Some(Value::String(String::new()))
+                } else {
+                    Some(entry.label)
+                };
+                let parent_id = containment
+                    .parents
+                    .get(entry.id.as_str())
+                    .map(|parent| (*parent).to_owned());
+                let css_compiled_styles = compiled_styles(&entry.css_classes, classes);
+                #[cfg(feature = "presentation")]
+                if collect_presentation {
+                    presentation.push(StateNodePresentation {
+                        dom_id: state_dom_id(&entry.id, entry.last_graph_item_count, None),
+                        padding: Some(8.0),
+                        padding_is_parser_default: true,
+                        rx: Some(10.0),
+                        ry: Some(10.0),
+                        color_index: entry.color_index,
+                        wrapping_width,
+                        min_width: (!entry.is_group).then_some(min_width).flatten(),
+                        deferred_pseudostate: entry.deferred_pseudostate,
+                    });
+                }
+                StateNode {
+                    id: entry.id,
+                    label,
+                    description: None,
+                    is_group: entry.is_group,
+                    node_type: entry.node_type,
+                    parent_id,
+                    css_classes: entry.css_classes,
+                    css_compiled_styles,
+                    css_styles: entry.css_styles,
+                    dir: entry.dir,
+                    explicit_dir: entry.explicit_dir,
+                    shape: entry.shape,
+                    position: None,
+                }
+            }
         };
-        let Some(arr) = label_val.as_array() else {
-            continue;
-        };
-        if arr.is_empty() {
-            continue;
+        if let Some(Value::Array(arr)) = model.label.as_mut()
+            && !arr.is_empty()
+        {
+            let mut iter = std::mem::take(arr).into_iter();
+            let label0 = iter.next().expect("non-empty array");
+            let rest: Vec<String> = iter
+                .filter_map(|v| match v {
+                    Value::String(s) => Some(s),
+                    _ => None,
+                })
+                .collect();
+            if model.is_group && !rest.is_empty() {
+                return Err("Group nodes can only have label".to_string().into());
+            }
+            model.label = Some(label0);
+            model.description = Some(rest);
         }
-        let label0 = arr[0].clone();
-        let rest: Vec<String> = arr
-            .iter()
-            .skip(1)
-            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-            .collect();
-        if node.is_group && !rest.is_empty() {
-            return Err("Group nodes can only have label".to_string().into());
-        }
-        node.label = Some(label0);
-        node.description = Some(rest);
+        nodes.push(model);
     }
 
     Ok(StateGraphConstruction {

@@ -14,7 +14,7 @@ use kurbo::Vec2;
 use merman_model::OperationPhase;
 use merman_render_core::graph_layout::axis_clearance::AxisClearance;
 pub(crate) use merman_render_core::route_paint::CanonicalPaintScratch;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::Range;
 
 #[cfg(any(
@@ -60,6 +60,12 @@ pub(crate) struct CanonicalRoutes {
         feature = "diagram-state"
     ))]
     pub(crate) title_cutouts: Vec<kurbo::Rect>,
+    #[cfg(any(
+        feature = "diagram-class",
+        feature = "diagram-er",
+        feature = "diagram-state"
+    ))]
+    pub(crate) struck_group_titles: FxHashSet<String>,
 }
 
 fn side_reach_key(endpoint: Endpoint, side: Side) -> (u64, u8) {
@@ -329,7 +335,31 @@ impl CanonicalRoutes {
                 feature = "diagram-state"
             ))]
             title_cutouts,
+            #[cfg(any(
+                feature = "diagram-class",
+                feature = "diagram-er",
+                feature = "diagram-state"
+            ))]
+            struck_group_titles: FxHashSet::default(),
         })
+    }
+
+    #[cfg(any(
+        feature = "diagram-class",
+        feature = "diagram-er",
+        feature = "diagram-state"
+    ))]
+    pub(crate) fn record_struck_group_titles<'a>(
+        &mut self,
+        solved: &SolvedGraph,
+        group_ids: impl Iterator<Item = &'a str>,
+    ) {
+        self.struck_group_titles.clear();
+        for (group, id) in solved.groups.iter().zip(group_ids) {
+            if group.title_struck {
+                self.struck_group_titles.insert(id.to_owned());
+            }
+        }
     }
 
     #[cfg(any(feature = "diagram-requirement", feature = "diagram-usecase"))]

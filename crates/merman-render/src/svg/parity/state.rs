@@ -8,7 +8,7 @@ use merman_render_core::{config::ConfigLookup, root_svg::RootedSvg, text::TextMe
 #[cfg(not(feature = "layout-shoal-flat"))]
 use merman_render_graph::state::render_state_diagram_svg_model as write_state_svg;
 #[cfg(feature = "layout-shoal-flat")]
-use merman_render_graph::state::render_state_diagram_svg_model_with_title_cutouts as write_state_svg;
+use merman_render_graph::state::render_state_diagram_svg_model_with_title_overlays as write_state_svg;
 use merman_render_graph::state::{
     StateLabelSidecar, StateStylePlan, StateSvgContext, StateSvgRoute,
 };
@@ -88,7 +88,7 @@ pub(super) fn render_state_diagram_svg_model(
     measurer: &dyn TextMeasurer,
     options: &SvgExecution<'_>,
 ) -> Result<RootedSvg> {
-    with_state_svg_context(routes, style_plan, options, |context, _title_cutouts| {
+    with_state_svg_context(routes, style_plan, options, |context, _title_overlays| {
         write_state_svg(
             layout,
             model,
@@ -99,13 +99,15 @@ pub(super) fn render_state_diagram_svg_model(
             measurer,
             context,
             #[cfg(feature = "layout-shoal-flat")]
-            _title_cutouts,
+            _title_overlays.0,
+            #[cfg(feature = "layout-shoal-flat")]
+            _title_overlays.1,
         )
     })
 }
 
 #[cfg(feature = "layout-shoal-flat")]
-type StateTitleCutouts<'a> = &'a [kurbo::Rect];
+type StateTitleCutouts<'a> = (&'a [kurbo::Rect], &'a rustc_hash::FxHashSet<String>);
 #[cfg(not(feature = "layout-shoal-flat"))]
 type StateTitleCutouts<'a> = &'a [()];
 
@@ -117,10 +119,19 @@ fn with_state_svg_context<T>(
 ) -> Result<T> {
     #[cfg(feature = "layout-shoal-flat")]
     let canonical_painter;
+    #[cfg(feature = "layout-shoal-flat")]
+    let empty_struck = rustc_hash::FxHashSet::default();
     let title_cutouts: StateTitleCutouts<'_>;
     let route = match routes {
         StateRoutes::Prepared(plan) => {
-            title_cutouts = &[];
+            #[cfg(feature = "layout-shoal-flat")]
+            {
+                title_cutouts = (&[], &empty_struck);
+            }
+            #[cfg(not(feature = "layout-shoal-flat"))]
+            {
+                title_cutouts = &[];
+            }
             StateSvgRoute::Prepared(plan)
         }
         #[cfg(feature = "layout-shoal-flat")]
@@ -130,7 +141,7 @@ fn with_state_svg_context<T>(
                 style_plan.compatibility().native_edge_style(),
                 options.work_meter(),
             );
-            title_cutouts = &routes.title_cutouts;
+            title_cutouts = (&routes.title_cutouts, &routes.struck_group_titles);
             StateSvgRoute::Canonical(&canonical_painter)
         }
     };
@@ -214,7 +225,7 @@ pub(crate) fn with_native_compact_scene<T>(
                 execution.text_measurer(),
                 context,
                 #[cfg(feature = "layout-shoal-flat")]
-                _title_cutouts,
+                _title_cutouts.0,
                 session.canvas_background(),
                 textured_canvas,
                 session.allows_trusted_theme_css(),

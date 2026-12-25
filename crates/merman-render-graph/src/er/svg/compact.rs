@@ -108,6 +108,8 @@ pub fn with_native_compact_scene<T>(
         context,
         #[cfg(feature = "layout-shoal")]
         request.title_cutouts,
+        #[cfg(feature = "layout-shoal")]
+        None,
         Some(&mut collector),
     )?;
     collector.visit(request.model, context.diagram_id, visit)

@@ -67,6 +67,9 @@ pub use svg::compact::{ErCompactRequest, with_native_compact_scene};
 #[doc(hidden)]
 pub use svg::render_er_diagram_svg_model_with_title_cutouts;
 #[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+pub use svg::render_er_diagram_svg_model_with_title_overlays;
+#[cfg(feature = "layout-shoal")]
 pub use svg::{ErCanonicalEdge, ErCanonicalEdgePainter};
 pub use svg::{ErPreparedSvgLayout, ErSvgContext, ErSvgRoute, render_er_diagram_svg_model};
 pub use swimlane::ErSwimlanePaintLayout;

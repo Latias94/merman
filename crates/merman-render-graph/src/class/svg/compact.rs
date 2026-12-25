@@ -119,6 +119,8 @@ pub fn with_native_compact_scene<T>(
         &mut ClassRenderDetails::default(),
         #[cfg(feature = "layout-shoal")]
         title_cutouts,
+        #[cfg(feature = "layout-shoal")]
+        None,
     )?;
     let mut scene = scene.into_inner();
     if let Some(title) = &view.title {

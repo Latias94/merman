@@ -783,6 +783,8 @@ pub(super) fn prepare_state_paint<'a>(
         canonical_routes,
         #[cfg(feature = "layout-shoal")]
         caption_cutouts: None,
+        #[cfg(feature = "layout-shoal")]
+        struck_group_titles: None,
         parent,
         security_level_loose: state_render_settings.security_level_loose,
         navigation_security: state_render_settings.navigation_security,
@@ -844,13 +846,71 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     options: &StateSvgContext<'_>,
     #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
 ) -> Result<root_svg::RootedSvg> {
+    render_state_diagram_svg_model_inner(
+        layout,
+        model,
+        label_sidecar,
+        style_plan,
+        effective_config,
+        diagram_title,
+        measurer,
+        options,
+        #[cfg(feature = "layout-shoal")]
+        title_cutouts,
+        #[cfg(feature = "layout-shoal")]
+        None,
+    )
+}
+
+#[cfg(feature = "layout-shoal")]
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn render_state_diagram_svg_model_with_title_overlays(
+    layout: &StateDiagramLayout,
+    model: &StateSvgModel,
+    label_sidecar: &crate::state::StateLabelSidecar,
+    style_plan: &crate::state::StateStylePlan,
+    effective_config: &dyn ConfigLookup,
+    diagram_title: Option<&str>,
+    measurer: &dyn TextMeasurer,
+    options: &StateSvgContext<'_>,
+    title_cutouts: &[kurbo::Rect],
+    struck_group_titles: &rustc_hash::FxHashSet<String>,
+) -> Result<root_svg::RootedSvg> {
+    render_state_diagram_svg_model_inner(
+        layout,
+        model,
+        label_sidecar,
+        style_plan,
+        effective_config,
+        diagram_title,
+        measurer,
+        options,
+        title_cutouts,
+        Some(struck_group_titles),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_state_diagram_svg_model_inner(
+    layout: &StateDiagramLayout,
+    model: &StateSvgModel,
+    label_sidecar: &crate::state::StateLabelSidecar,
+    style_plan: &crate::state::StateStylePlan,
+    effective_config: &dyn ConfigLookup,
+    diagram_title: Option<&str>,
+    measurer: &dyn TextMeasurer,
+    options: &StateSvgContext<'_>,
+    #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
+    #[cfg(feature = "layout-shoal")] struck_group_titles: Option<&rustc_hash::FxHashSet<String>>,
+) -> Result<root_svg::RootedSvg> {
     let timing = options.timing;
     let mut timings = super::timing::RenderTimings::default();
     let total_timer = timing.start();
     let diagram_id = options.diagram_id;
     let _g_build_ctx = timing.section(&mut timings.build_ctx);
     let svg_style_plan = style_plan.for_svg();
-    let (ctx, roots) = prepare_state_paint(
+    let (mut ctx, roots) = prepare_state_paint(
         layout,
         model,
         label_sidecar,
@@ -861,6 +921,11 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         #[cfg(feature = "layout-shoal")]
         title_cutouts,
     )?;
+    #[cfg(feature = "layout-shoal")]
+    {
+        ctx.struck_group_titles = struck_group_titles;
+    }
+    let ctx = ctx;
     drop(_g_build_ctx);
     let state_render_settings = crate::state::StateConfigView::new(effective_config)
         .render_settings(style_plan.compatibility());
@@ -1331,12 +1396,22 @@ fn open_state_root<'bucket, 'model>(
 
     // clusters
     let _g_clusters = detail_guard(timing, &mut details.clusters);
+    let mut struck_titles = String::new();
     if emits_svg {
         out.push_str(r#"<g class="clusters">"#);
     }
     let cluster_start = out.len();
     if let Some(root_id) = root {
-        render_state_cluster(out, ctx, root_id, origin_x, origin_y, pass, viewport)?;
+        render_state_cluster(
+            out,
+            ctx,
+            root_id,
+            origin_x,
+            origin_y,
+            pass,
+            viewport,
+            &mut struck_titles,
+        )?;
         out.checkpoint()?;
     }
 
@@ -1347,7 +1422,16 @@ fn open_state_root<'bucket, 'model>(
                 render_state_note_cluster(out, ctx, cluster_id, (origin_x, origin_y), viewport)?;
             }
         } else {
-            render_state_cluster(out, ctx, cluster_id, origin_x, origin_y, pass, viewport)?;
+            render_state_cluster(
+                out,
+                ctx,
+                cluster_id,
+                origin_x,
+                origin_y,
+                pass,
+                viewport,
+                &mut struck_titles,
+            )?;
             out.checkpoint()?;
         }
     }
@@ -1430,6 +1514,11 @@ fn open_state_root<'bucket, 'model>(
         }
         if emits_svg {
             out.push_str("</g>");
+            if !struck_titles.is_empty() {
+                out.push_str(r#"<g class="merman-struck-cluster-titles">"#);
+                out.push_str(&struck_titles);
+                out.push_str("</g>");
+            }
         }
         drop(_g_edge_labels);
     }
@@ -1650,6 +1739,7 @@ fn render_state_cluster(
     origin_y: f64,
     pass: StateRenderPass,
     viewport: &mut StateViewport<'_>,
+    struck_titles: &mut String,
 ) -> Result<()> {
     use crate::state::StateNodeKind;
 
@@ -2197,43 +2287,85 @@ fn render_state_cluster(
         state_svg_rect(title_x, title_y, title_width, title_height),
         0.0,
     )?;
-    if ctx.html_labels {
-        let positioning = if uses_canonical_routes {
-            "display: block; text-align: center;"
+    #[cfg(feature = "layout-shoal")]
+    let title_struck = emits_svg
+        && ctx
+            .struck_group_titles
+            .is_some_and(|titles| titles.contains(cluster_id));
+    #[cfg(not(feature = "layout-shoal"))]
+    let title_struck = false;
+    let halo_color = if title_struck {
+        let fallback = compatibility.composite_title_background.trim();
+        Some(if fallback.is_empty() {
+            "#ffffff"
         } else {
-            "display: table-cell;"
-        };
-        let label_div_style =
-            format!("{title_div_prefix}{positioning} white-space: nowrap; line-height: 1.5;");
-        let _ = write!(
-            out,
-            r#"<g class="cluster-label" style="{}" transform="translate({}, {})"><foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="{}">{}</div></foreignObject></g>"#,
-            escape_attr(title_style),
-            fmt(title_x),
-            fmt(title_y),
-            fmt(title_width),
-            fmt(title_height),
-            html_label_overflow_attr(true, title_width, title_height),
-            escape_attr(&label_div_style),
-            crate::state::label_svg::state_node_label_plain_html_with_style(
-                &title,
-                (!title_style.is_empty() && authored_header).then_some(title_style),
-            ),
-        );
+            fallback
+        })
     } else {
-        let title_dom = state_native_svg_text_label(
-            &title,
-            measured_title,
-            false,
-            (!title_style.is_empty()).then_some(title_style),
-        );
-        let _ = write!(
-            out,
-            r#"<g class="cluster-label" transform="translate({}, {})">{}</g>"#,
-            fmt(title_x),
-            fmt(title_y),
-            title_dom,
-        );
+        None
+    };
+    let emit_title = |dest: &mut String| {
+        if ctx.html_labels {
+            let positioning = if uses_canonical_routes {
+                "display: block; text-align: center;"
+            } else {
+                "display: table-cell;"
+            };
+            let halo_css = halo_color.map_or_else(String::new, |color| {
+                format!("-webkit-text-stroke:4px {color};paint-order:stroke fill;")
+            });
+            let label_div_style = format!(
+                "{title_div_prefix}{halo_css}{positioning} white-space: nowrap; line-height: 1.5;"
+            );
+            let struck_attr = halo_color.map_or_else(String::new, |color| {
+                format!(
+                    r#" data-merman-title-struck="true" stroke="{}" stroke-width="4" stroke-linejoin="round" paint-order="stroke""#,
+                    escape_attr(color),
+                )
+            });
+            let _ = write!(
+                dest,
+                r#"<g class="cluster-label" style="{}" transform="translate({}, {})"{struck_attr}><foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="{}">{}</div></foreignObject></g>"#,
+                escape_attr(title_style),
+                fmt(title_x),
+                fmt(title_y),
+                fmt(title_width),
+                fmt(title_height),
+                html_label_overflow_attr(true, title_width, title_height),
+                escape_attr(&label_div_style),
+                crate::state::label_svg::state_node_label_plain_html_with_style(
+                    &title,
+                    (!title_style.is_empty() && authored_header).then_some(title_style),
+                ),
+            );
+        } else {
+            let title_dom = state_native_svg_text_label(
+                &title,
+                measured_title,
+                false,
+                (!title_style.is_empty()).then_some(title_style),
+            );
+            let struck_attr = halo_color.map_or_else(String::new, |color| {
+                format!(
+                    r#" data-merman-title-struck="true" stroke="{}" stroke-width="4" stroke-linejoin="round" paint-order="stroke""#,
+                    escape_attr(color),
+                )
+            });
+            let _ = write!(
+                dest,
+                r#"<g class="cluster-label" transform="translate({}, {})"{struck_attr}>{}</g>"#,
+                fmt(title_x),
+                fmt(title_y),
+                title_dom,
+            );
+        }
+    };
+    if title_struck {
+        emit_title(struck_titles);
+    } else {
+        let mut buf = String::new();
+        emit_title(&mut buf);
+        out.push_str(&buf);
     }
     out.push_str(&inner_shape);
     out.push_str("</g>");
