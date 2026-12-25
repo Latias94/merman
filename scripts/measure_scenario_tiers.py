@@ -27,7 +27,7 @@ WEB_PROBE = ROOT / "scripts/scenario_tier_probe.mjs"
 DESCRIPTOR = ROOT / "capabilities/artifact-profiles-v2.json"
 FONTS = ROOT / "crates/merman-export/assets/fonts"
 WASM_TARGET = "wasm32-unknown-unknown"
-WASM_OPT_FLAGS = ("-O", "--skip-pass=constraint-analysis", "--inline-max-combined-binary-size=65536", "--strip-debug")
+WASM_OPT_FLAGS = ("-Oz", "--skip-pass=constraint-analysis", "--inline-max-combined-binary-size=4096", "--strip-debug")
 WASM_TOOLS = ("wasm-bindgen", "wasm-opt", "gzip", "brotli", "node")
 PROBE_FEATURES = ("analyze", "ascii", "draw-list", "lean-svg", "parity-svg", "auto-svg", "direct-export")
 SCHEMA = "scenario-tiers-v1"

@@ -58,7 +58,7 @@ all-diagrams = [
 test-support = []
 presentation-data = []
 compat-json = ["presentation-data"]
-html-entities = ["dep:htmlize"]
+html-entities = []
 terminal-text = ["dep:unicode-segmentation", "dep:unicode-width"]
 diagram-architecture = []
 diagram-c4 = []
@@ -113,7 +113,6 @@ system-timing = ["dep:web-time"]
 benchmark-stages = []
 
 [dependencies]
-htmlize = { workspace = true, optional = true }
 unicode-segmentation = { workspace = true, optional = true }
 unicode-width = { workspace = true, optional = true }
 indexmap = { workspace = true, features = ["serde"], optional = true }

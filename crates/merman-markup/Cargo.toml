@@ -18,17 +18,16 @@ artifact-profile-required = true
 [features]
 default = []
 plain-text = ["dep:merman-model"]
-html = ["dep:html5ever", "dep:htmlize", "dep:merman-model", "dep:serde_json"]
-url = ["dep:merman-model", "dep:url"]
+html = ["dep:html5ever", "dep:merman-model", "merman-model/html-entities", "dep:serde_json"]
+url = ["dep:merman-model"]
 color = ["dep:merman-model", "dep:ryu-js"]
 
 [dependencies]
 html5ever = { workspace = true, optional = true }
-htmlize = { workspace = true, optional = true }
 merman-model = { workspace = true, optional = true }
 ryu-js = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
-url = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json.workspace = true
+url.workspace = true

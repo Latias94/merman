@@ -1,11 +1,14 @@
 use std::sync::Arc;
 
 use merman_model::family::DiagramFamilyId;
+#[cfg(any(feature = "math-sha2", test))]
 use sha2::{Digest as _, Sha256};
 
 use crate::resources::{OperationWorkMeter, PreparedTextRetainedReservation};
 
+#[cfg(any(feature = "math-sha2", test))]
 const OCCURRENCE_KEY_DOMAIN: &[u8] = b"merman-prepared-math-occurrence-v1";
+#[cfg(any(feature = "math-sha2", test))]
 const PROJECTION_DOMAIN: &[u8] = b"merman-prepared-math-native-projection-v1";
 pub const PREPARED_MATH_NATIVE_CLASS: &str = "merman-prepared-math-native";
 
@@ -20,6 +23,7 @@ impl PreparedMathOccurrenceId {
         Self(Arc::from(format!("{}/{role}/{index}", family_id.as_str())))
     }
 
+    #[cfg(any(feature = "math-sha2", test))]
     pub fn keyed(family_id: DiagramFamilyId, role: &'static str, key: &str) -> Self {
         let mut hasher = Sha256::new();
         update_len_prefixed(&mut hasher, OCCURRENCE_KEY_DOMAIN);
@@ -47,6 +51,7 @@ impl PreparedMathOccurrenceId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PreparedMathProjectionFingerprint([u8; 32]);
 
+#[cfg(any(feature = "math-sha2", test))]
 impl PreparedMathProjectionFingerprint {
     pub fn from_projection(projection: &str) -> Self {
         let mut hasher = Sha256::new();
@@ -324,6 +329,7 @@ impl PreparedMathEvidenceLease {
     }
 }
 
+#[cfg(any(feature = "math-sha2", test))]
 pub(super) fn update_len_prefixed(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update((bytes.len() as u64).to_le_bytes());
     hasher.update(bytes);

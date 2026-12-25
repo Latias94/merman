@@ -402,9 +402,7 @@ impl AgentflowDiagramRenderModel {
             })
             .collect();
 
-        #[allow(unused_mut)]
         let mut label_sources = crate::families::flowchart::FlowchartRenderLabelSources::default();
-        #[cfg(feature = "html-entities")]
         {
             use crate::families::flowchart::{
                 FlowchartLabelSourceOwner, flowchart_svg_text_source,

@@ -117,13 +117,94 @@ pub fn restore_mermaid_entity_spelling(input: &str) -> Cow<'_, str> {
     Cow::Owned(s)
 }
 
+#[cfg(feature = "html-entities")]
+use super::html_entities_table;
+
+#[cfg(feature = "html-entities")]
+const ENTITY_MIN_LENGTH: usize = html_entities_table::ENTITY_MIN_LENGTH;
+#[cfg(feature = "html-entities")]
+const ENTITY_MAX_LENGTH: usize = html_entities_table::ENTITY_MAX_LENGTH;
+#[cfg(feature = "html-entities")]
+const BARE_ENTITY_MAX_LENGTH: usize = html_entities_table::BARE_ENTITY_MAX_LENGTH;
+
+#[cfg(not(feature = "html-entities"))]
+const ENTITY_MIN_LENGTH: usize = 3;
+#[cfg(not(feature = "html-entities"))]
+const ENTITY_MAX_LENGTH: usize = 6;
+#[cfg(not(feature = "html-entities"))]
+const BARE_ENTITY_MAX_LENGTH: usize = 5;
+
+#[cfg(feature = "html-entities")]
+#[inline]
+fn lookup_named_entity(entity: &[u8]) -> Option<&'static [u8]> {
+    html_entities_table::lookup(entity)
+}
+
+#[cfg(not(feature = "html-entities"))]
+#[inline]
+fn lookup_named_entity(entity: &[u8]) -> Option<&'static [u8]> {
+    match entity {
+        b"&amp;" | b"&AMP;" | b"&amp" | b"&AMP" => Some(b"&"),
+        b"&lt;" | b"&LT;" | b"&lt" | b"&LT" => Some(b"<"),
+        b"&gt;" | b"&GT;" | b"&gt" | b"&GT" => Some(b">"),
+        b"&quot;" | b"&QUOT;" | b"&quot" | b"&QUOT" => Some(b"\""),
+        b"&apos;" => Some(b"'"),
+        b"&nbsp;" | b"&nbsp" => Some("\u{a0}".as_bytes()),
+        _ => None,
+    }
+}
+
 /// Decodes browser-facing HTML entities into Unicode without Mermaid shorthand handling.
 pub fn decode_html_entities_to_unicode(input: &str) -> Cow<'_, str> {
+    decode_html_with_context(input, EntityContext::General)
+}
+
+/// Decodes browser-facing HTML character references using WHATWG attribute-value rules.
+///
+/// Named entities without a trailing semicolon are left unexpanded when immediately followed
+/// by an ASCII alphanumeric character or `=`.
+pub fn decode_html_attribute_entities_to_unicode(input: &str) -> Cow<'_, str> {
+    decode_html_with_context(input, EntityContext::Attribute)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EntityContext {
+    General,
+    Attribute,
+}
+
+fn decode_html_with_context(input: &str, context: EntityContext) -> Cow<'_, str> {
     if !input.contains('&') {
         return Cow::Borrowed(input);
     }
 
-    htmlize::unescape(input)
+    let bytes = input.as_bytes();
+    let mut scan = 0usize;
+    let mut copied = 0usize;
+    let mut out: Option<String> = None;
+    while scan < bytes.len() {
+        let Some(rel) = input[scan..].find('&') else {
+            break;
+        };
+        let amp = scan + rel;
+        if let Some(entity) = match_html_entity_in(&bytes[amp..], context) {
+            let buf = out.get_or_insert_with(|| String::with_capacity(input.len()));
+            buf.push_str(&input[copied..amp]);
+            entity.expansion.push_to(buf);
+            scan = amp + entity.consumed;
+            copied = scan;
+        } else {
+            scan = amp + 1;
+        }
+    }
+
+    match out {
+        Some(mut buf) => {
+            buf.push_str(&input[copied..]);
+            Cow::Owned(buf)
+        }
+        None => Cow::Borrowed(input),
+    }
 }
 
 /// Visits browser-facing HTML text as decoded Unicode without retaining an intermediate string.
@@ -327,6 +408,10 @@ struct NumericHtmlEntity {
 }
 
 fn match_html_entity(input: &[u8]) -> Option<HtmlEntityMatch> {
+    match_html_entity_in(input, EntityContext::General)
+}
+
+fn match_html_entity_in(input: &[u8], context: EntityContext) -> Option<HtmlEntityMatch> {
     debug_assert_eq!(input.first(), Some(&b'&'));
     if input.get(1) == Some(&b'#') {
         return match_numeric_html_entity(input);
@@ -334,31 +419,66 @@ fn match_html_entity(input: &[u8]) -> Option<HtmlEntityMatch> {
 
     let mut candidate_end = 1usize;
     while candidate_end < input.len()
-        && candidate_end < htmlize::ENTITY_MAX_LENGTH
+        && candidate_end < ENTITY_MAX_LENGTH
         && input[candidate_end].is_ascii_alphanumeric()
     {
         candidate_end += 1;
     }
-    let has_semicolon = input.get(candidate_end) == Some(&b';');
-    let closed_end = candidate_end + usize::from(has_semicolon);
-    if has_semicolon && let Some(&expansion) = htmlize::ENTITIES.get(&input[..closed_end]) {
-        return Some(HtmlEntityMatch {
-            consumed: closed_end,
-            expansion: HtmlEntityExpansion::Static(expansion),
-        });
-    }
 
-    let candidate = &input[..closed_end.min(input.len())];
-    let max_bare = candidate.len().min(htmlize::BARE_ENTITY_MAX_LENGTH);
-    for length in htmlize::ENTITY_MIN_LENGTH..=max_bare {
-        if let Some(&expansion) = htmlize::ENTITIES.get(&candidate[..length]) {
-            return Some(HtmlEntityMatch {
-                consumed: length,
-                expansion: HtmlEntityExpansion::Static(expansion),
-            });
+    match context {
+        EntityContext::General => {
+            let has_semicolon = input.get(candidate_end) == Some(&b';');
+            if has_semicolon {
+                let closed_end = candidate_end + 1;
+                if closed_end >= ENTITY_MIN_LENGTH
+                    && let Some(expansion) = lookup_named_entity(&input[..closed_end])
+                {
+                    return Some(HtmlEntityMatch {
+                        consumed: closed_end,
+                        expansion: HtmlEntityExpansion::Static(expansion),
+                    });
+                }
+            }
+
+            let max_bare = candidate_end.min(BARE_ENTITY_MAX_LENGTH);
+            for length in ENTITY_MIN_LENGTH..=max_bare {
+                if let Some(expansion) = lookup_named_entity(&input[..length]) {
+                    return Some(HtmlEntityMatch {
+                        consumed: length,
+                        expansion: HtmlEntityExpansion::Static(expansion),
+                    });
+                }
+            }
+            None
         }
+        EntityContext::Attribute => match input.get(candidate_end) {
+            Some(&b';') => {
+                let closed_end = candidate_end + 1;
+                if closed_end >= ENTITY_MIN_LENGTH
+                    && let Some(expansion) = lookup_named_entity(&input[..closed_end])
+                {
+                    return Some(HtmlEntityMatch {
+                        consumed: closed_end,
+                        expansion: HtmlEntityExpansion::Static(expansion),
+                    });
+                }
+                None
+            }
+            Some(&b'=') => None,
+            Some(byte) if byte.is_ascii_alphanumeric() => None,
+            _ => {
+                if candidate_end >= ENTITY_MIN_LENGTH
+                    && let Some(expansion) = lookup_named_entity(&input[..candidate_end])
+                {
+                    return Some(HtmlEntityMatch {
+                        consumed: candidate_end,
+                        expansion: HtmlEntityExpansion::Static(expansion),
+                    });
+                }
+                None
+            }
+        },
     }
-    None
 }
 
 fn match_numeric_html_entity(input: &[u8]) -> Option<HtmlEntityMatch> {
@@ -440,10 +560,10 @@ fn numeric_html_entity_value(significant_digits: &[u8], radix: u32) -> char {
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_entities_minimal, decode_html_entities_to_unicode,
-        decode_mermaid_entities_to_unicode, decode_mermaid_entity_placeholders,
-        restore_mermaid_entity_spelling, visit_decoded_html_entities,
-        visit_decoded_html_entity_fragments_with_checkpoints,
+        decode_entities_minimal, decode_html_attribute_entities_to_unicode,
+        decode_html_entities_to_unicode, decode_mermaid_entities_to_unicode,
+        decode_mermaid_entity_placeholders, restore_mermaid_entity_spelling,
+        visit_decoded_html_entities, visit_decoded_html_entity_fragments_with_checkpoints,
     };
 
     fn assert_streaming_html_decode_matches_owned(input: &str) {
@@ -489,8 +609,15 @@ mod tests {
             assert_streaming_html_decode_matches_owned(input);
         }
 
-        for (entity, _) in htmlize::ENTITIES.entries() {
-            let entity = std::str::from_utf8(entity).expect("HTML entity keys are ASCII");
+        #[cfg(feature = "html-entities")]
+        for (entity, expected) in super::html_entities_table::iter_entries() {
+            let entity = std::str::from_utf8(&entity).expect("HTML entity keys are ASCII");
+            let expected = std::str::from_utf8(expected).expect("HTML entity values are UTF-8");
+            assert_eq!(
+                decode_html_entities_to_unicode(entity),
+                expected,
+                "{entity:?}"
+            );
             assert_streaming_html_decode_matches_owned(entity);
             assert_streaming_html_decode_matches_owned(&format!("before{entity}after"));
             assert_streaming_html_decode_matches_owned(&format!("{entity}suffix"));
@@ -596,5 +723,57 @@ mod tests {
             entity.push_decoded_prefix(0, &mut out);
         }
         assert_eq!(out, "keep:");
+    }
+
+    #[test]
+    fn attribute_entity_decode_handles_core_and_numeric_references() {
+        assert_eq!(decode_html_attribute_entities_to_unicode("&lt;"), "<");
+        assert_eq!(decode_html_attribute_entities_to_unicode("&amp="), "&amp=");
+        assert_eq!(
+            decode_html_attribute_entities_to_unicode("a&ltX&gt;"),
+            "a&ltX>"
+        );
+        assert_eq!(decode_html_attribute_entities_to_unicode("&#39;"), "'");
+    }
+
+    #[cfg(feature = "html-entities")]
+    #[test]
+    fn attribute_entity_decode_follows_whatwg_rules() {
+        assert_eq!(decode_html_attribute_entities_to_unicode("&times"), "×");
+        assert_eq!(decode_html_attribute_entities_to_unicode("&times;X"), "×X");
+        assert_eq!(
+            decode_html_attribute_entities_to_unicode("&timesX"),
+            "&timesX"
+        );
+        assert_eq!(
+            decode_html_attribute_entities_to_unicode("&times="),
+            "&times="
+        );
+        assert_eq!(decode_html_attribute_entities_to_unicode("&times#"), "×#");
+        assert_eq!(
+            decode_html_attribute_entities_to_unicode("1&times2&lt;3"),
+            "1&times2<3"
+        );
+        assert_eq!(
+            decode_html_attribute_entities_to_unicode("1 &times 2 &lt; 3"),
+            "1 × 2 < 3"
+        );
+        assert_eq!(
+            decode_html_attribute_entities_to_unicode("&timesa;"),
+            "&timesa;"
+        );
+        assert_eq!(
+            decode_html_attribute_entities_to_unicode("&timesb&lt;"),
+            "&timesb<"
+        );
+        assert_eq!(
+            decode_html_attribute_entities_to_unicode("&CounterClockwiseContourIntegral;"),
+            "∳"
+        );
+        assert_eq!(decode_html_entities_to_unicode("&notit;"), "¬it;");
+        assert_eq!(
+            decode_html_attribute_entities_to_unicode("&notit;"),
+            "&notit;"
+        );
     }
 }

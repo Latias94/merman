@@ -109,7 +109,6 @@ ctrlc = "3.5.2"
 euclid = "0.22.14"
 flate2 = "1.1.11"
 fs2 = "0.4.3"
-htmlize = { version = "1.1.0", features = ["unescape"] }
 html5ever = "0.40.1"
 indexmap = "2.14.2"
 libc = "0.2.191"
@@ -118,10 +117,11 @@ libm = { version = "=0.2.16", default-features = false }
 memchr = "2"
 pulldown-cmark = { version = "0.13.6", default-features = false }
 ratex-font = "0.1.16"
-ratex-layout = "0.1.16"
-ratex-parser = "0.1.16"
-ratex-svg = { version = "0.1.16", default-features = false }
+ratex-katex-fonts = "0.1.16"
+ratex-layout = { version = "0.1.16", default-features = false }
+ratex-parser = { version = "0.1.16", default-features = false }
 ratex-types = "0.1.16"
+ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] }
 regex = "1.13.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["default-tls"] }
 rayon = "1.12.0"
@@ -173,7 +173,7 @@ syn = { version = "3.0.9", features = ["full", "parsing"] }
 usvg = { package = "merman-usvg", path = "vendor/usvg", version = "0.50.4", default-features = false }
 svgtypes = "0.16.2"
 tiny-skia = "0.12.0"
-krilla = { package = "merman-krilla", path = "vendor/krilla", version = "0.8.5", default-features = false }
+krilla = { package = "merman-krilla", path = "vendor/krilla", version = "0.8.6", default-features = false }
 krilla-svg = { package = "merman-krilla-svg", path = "vendor/krilla-svg", version = "0.8.2", default-features = false }
 unicode-width = { version = "0.2.3", default-features = false }
 unicode-linebreak = { package = "merman-unicode-linebreak", path = "crates/merman-unicode-linebreak", version = "0.13.1" }
@@ -242,17 +242,52 @@ debug = 0
 [profile.test.package.merman-layout-shoal]
 opt-level = 2
 
-# The profile that 'dist' will build with
+# The profile that 'dist' will build with.
+# Size-optimize cold diagram families and parsers while pinning compute-hot kernels to O3.
 [profile.dist]
 inherits = "release"
-lto = "thin"
+opt-level = "s"
+lto = true
 codegen-units = 1
 strip = "symbols"
 
+[profile.dist.package.merman-markup]
+opt-level = 3
+[profile.dist.package.merman-render-core]
+opt-level = 3
+[profile.dist.package.merman-layout-shoal]
+opt-level = 3
+[profile.dist.package.merman-core-flow]
+opt-level = 3
+[profile.dist.package.merman-render-flow]
+opt-level = 3
+[profile.dist.package.merman-core-sequence]
+opt-level = 3
+[profile.dist.package.merman-render-sequence]
+opt-level = 3
+[profile.dist.package.merman-core-preprocess]
+opt-level = 3
+[profile.dist.package.kurbo]
+opt-level = 3
+[profile.dist.package.ryu-js]
+opt-level = 3
+[profile.dist.package.memchr]
+opt-level = 3
+[profile.dist.package.rustc-hash]
+opt-level = 3
+[profile.dist.package.hashbrown]
+opt-level = 3
+[profile.dist.package.indexmap]
+opt-level = 3
+[profile.dist.package.ttf-parser]
+opt-level = 3
+[profile.dist.package.tiny-skia]
+opt-level = 3
+
 [profile.native-sdk]
 inherits = "release"
-opt-level = 3
-lto = "thin"
+opt-level = "s"
+lto = true
 codegen-units = 1
 debug = false
 strip = "debuginfo"
@@ -261,6 +296,39 @@ incremental = false
 debug-assertions = false
 overflow-checks = false
 rpath = false
+
+[profile.native-sdk.package.merman-markup]
+opt-level = 3
+[profile.native-sdk.package.merman-render-core]
+opt-level = 3
+[profile.native-sdk.package.merman-layout-shoal]
+opt-level = 3
+[profile.native-sdk.package.merman-core-flow]
+opt-level = 3
+[profile.native-sdk.package.merman-render-flow]
+opt-level = 3
+[profile.native-sdk.package.merman-core-sequence]
+opt-level = 3
+[profile.native-sdk.package.merman-render-sequence]
+opt-level = 3
+[profile.native-sdk.package.merman-core-preprocess]
+opt-level = 3
+[profile.native-sdk.package.kurbo]
+opt-level = 3
+[profile.native-sdk.package.ryu-js]
+opt-level = 3
+[profile.native-sdk.package.memchr]
+opt-level = 3
+[profile.native-sdk.package.rustc-hash]
+opt-level = 3
+[profile.native-sdk.package.hashbrown]
+opt-level = 3
+[profile.native-sdk.package.indexmap]
+opt-level = 3
+[profile.native-sdk.package.ttf-parser]
+opt-level = 3
+[profile.native-sdk.package.libmimalloc-sys]
+opt-level = 3
 
 [profile.node-release]
 inherits = "native-sdk"

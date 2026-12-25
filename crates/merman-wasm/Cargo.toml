@@ -20,9 +20,8 @@ artifact-profile-required = true
 
 [package.metadata.wasm-pack.profile.custom]
 # Binaryen 133 can assert in constraint-analysis on complex control flow (Binaryen PR 9258).
-# Keep the remaining -O passes and validation; remove this bypass after upgrading Binaryen.
-# Bound inlining growth in shared dispatchers to reduce browser first-execution compilation.
-wasm-opt = ["-O", "--skip-pass=constraint-analysis", "--inline-max-combined-binary-size=65536"]
+# Use -Oz with a 4 KiB combined-body inlining cap to trim code bloat and bound first-render JIT time.
+wasm-opt = ["-Oz", "--skip-pass=constraint-analysis", "--inline-max-combined-binary-size=4096"]
 
 [package.metadata.wasm-pack.profile.custom.wasm-bindgen]
 omit-default-module-path = true

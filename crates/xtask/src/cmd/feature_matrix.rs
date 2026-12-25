@@ -124,6 +124,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "presentation",
             "compat-json",
             "editor-facts",
+            "math-mhchem",
         ],
     ),
     ("merman-analysis", &["compat-json", "fixes"]),
@@ -221,7 +222,9 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
         "merman-render",
         &[
             "benchmark-stages",
+            "draw-list-decode",
             "markdown-labels",
+            "math-mhchem",
             "native-compact",
             "presets",
             "layout-shoal-flat",
@@ -425,6 +428,11 @@ const SCENE_FEATURE_REQUIREMENTS: &[(&str, &str, &[&str])] = &[
         "merman-render-core",
         "scene-svg-writer",
         &["lean-paint-scene", "svg-sink"],
+    ),
+    (
+        "merman-typst-plugin",
+        "svg",
+        &["merman-bindings-core/svg-slim"],
     ),
     (
         "merman-layout-shoal",
@@ -717,7 +725,6 @@ const FEATURE_FORWARDING_CONTRACTS: &[FeatureForwardingContract] = &[
             "layout-dagre",
             "layout-elk",
             "native-compact",
-            "svg",
         ],
     },
     FeatureForwardingContract {
@@ -1769,9 +1776,11 @@ impl FeatureGraph {
             let closure = self.local_closure(&package.name, [capability.id])?;
             for implication in capability.implications {
                 let implication_id = implication.id();
-                if package.features.contains_key(implication_id)
-                    && !closure.contains(implication_id)
-                {
+                let satisfied = closure.contains(implication_id)
+                    || (implication_id == "svg"
+                        && package.name == "merman-bindings-core"
+                        && closure.contains("svg-slim"));
+                if package.features.contains_key(implication_id) && !satisfied {
                     return Err(matrix_error(format!(
                         "{}: feature `{}` must imply this crate's `{}` feature",
                         package.manifest_path.display(),

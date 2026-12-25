@@ -26,7 +26,6 @@ mod labels;
 #[doc(hidden)]
 pub use labels::FlowchartLabelSourceOwner;
 pub use labels::FlowchartRenderLabelSources;
-#[cfg(feature = "html-entities")]
 #[doc(hidden)]
 pub use labels::flowchart_svg_text_source;
 

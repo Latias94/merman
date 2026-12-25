@@ -3,7 +3,6 @@
 //! URL normalization preserves the pinned sanitize-url behavior; SVG DOM URI admission remains
 //! a separate representation-aware contract in the HTML sanitizer.
 
-use ::url::Url;
 use merman_model::config::MermaidConfig;
 use std::convert::Infallible;
 
@@ -335,21 +334,479 @@ pub fn sanitize_url_with_checkpoints<E>(
     }
 
     if url_scheme == "http:" || url_scheme == "https:" {
-        let Ok(mut parsed) = Url::parse(&back_sanitized) else {
+        let Some(normalized) = normalize_http_url(&back_sanitized) else {
             return Ok(BLANK_URL.to_owned());
         };
-
-        let scheme = parsed.scheme().to_ascii_lowercase();
-        let _ = parsed.set_scheme(&scheme);
-        if let Some(host) = parsed.host_str() {
-            let lower_host = host.to_ascii_lowercase();
-            let _ = parsed.set_host(Some(&lower_host));
-        }
-
-        return Ok(parsed.to_string());
+        return Ok(normalized);
     }
 
     Ok(back_sanitized)
+}
+
+/// Deterministic WHATWG-compatible HTTP(S) URL normalizer without ICU4X/IDNA runtime tables.
+///
+/// Validates syntax, lowercases scheme and host, resolves dot segments, canonicalizes IPv4 and
+/// non-ASCII IDN labels via Punycode, and applies WHATWG percent-encoding for path, query,
+/// fragment, and userinfo components.
+fn normalize_http_url(input: &str) -> Option<String> {
+    let trimmed = input.trim_matches(|ch: char| ch <= '\u{0020}');
+    let cleaned_storage;
+    let cleaned = if trimmed.contains(['\t', '\n', '\r']) {
+        cleaned_storage = trimmed
+            .chars()
+            .filter(|&ch| !matches!(ch, '\t' | '\n' | '\r'))
+            .collect::<String>();
+        cleaned_storage.as_str()
+    } else {
+        trimmed
+    };
+
+    let (scheme, default_port, after_scheme) = if cleaned
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http:"))
+    {
+        ("http", 80u16, &cleaned[5..])
+    } else if cleaned
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https:"))
+    {
+        ("https", 443u16, &cleaned[6..])
+    } else {
+        return None;
+    };
+
+    let after_slashes = after_scheme.trim_start_matches('/');
+    let authority_end = after_slashes
+        .find(['/', '?', '#'])
+        .unwrap_or(after_slashes.len());
+    let authority = &after_slashes[..authority_end];
+    let remainder = &after_slashes[authority_end..];
+
+    let (userinfo, host_port) = match authority.rfind('@') {
+        Some(at) => (Some(&authority[..at]), &authority[at + 1..]),
+        None => (None, authority),
+    };
+
+    if host_port.is_empty() || host_port.starts_with('[') {
+        return None;
+    }
+
+    let (host_raw, port) = match host_port.rfind(':') {
+        Some(colon) => {
+            let port_str = &host_port[colon + 1..];
+            let port = if port_str.is_empty() {
+                None
+            } else {
+                if !port_str.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                let parsed = port_str.parse::<u16>().ok()?;
+                (parsed != default_port).then_some(parsed)
+            };
+            (&host_port[..colon], port)
+        }
+        None => (host_port, None),
+    };
+
+    let normalized_host = normalize_host(host_raw)?;
+
+    let (before_frag, fragment) = match remainder.find('#') {
+        Some(hash) => (&remainder[..hash], Some(&remainder[hash + 1..])),
+        None => (remainder, None),
+    };
+    let (path_raw, query) = match before_frag.find('?') {
+        Some(q) => (&before_frag[..q], Some(&before_frag[q + 1..])),
+        None => (before_frag, None),
+    };
+
+    let mut out = String::with_capacity(cleaned.len() + 8);
+    out.push_str(scheme);
+    out.push_str("://");
+
+    if let Some(userinfo) = userinfo {
+        match userinfo.find(':') {
+            Some(colon) => {
+                let user = &userinfo[..colon];
+                let pass = &userinfo[colon + 1..];
+                percent_encode_into(&mut out, user, is_userinfo_percent_encode);
+                if !pass.is_empty() {
+                    out.push(':');
+                    percent_encode_into(&mut out, pass, is_userinfo_percent_encode);
+                }
+                if !user.is_empty() || !pass.is_empty() {
+                    out.push('@');
+                }
+            }
+            None => {
+                if !userinfo.is_empty() {
+                    percent_encode_into(&mut out, userinfo, is_userinfo_percent_encode);
+                    out.push('@');
+                }
+            }
+        }
+    }
+
+    out.push_str(&normalized_host);
+    if let Some(port) = port {
+        use std::fmt::Write as _;
+        let _ = write!(out, ":{port}");
+    }
+
+    normalize_path_into(&mut out, path_raw);
+
+    if let Some(query) = query {
+        out.push('?');
+        percent_encode_into(&mut out, query, is_special_query_percent_encode);
+    }
+
+    if let Some(fragment) = fragment {
+        out.push('#');
+        percent_encode_into(&mut out, fragment, is_fragment_percent_encode);
+    }
+
+    Some(out)
+}
+
+fn is_forbidden_domain_char(ch: char) -> bool {
+    ch <= '\u{001F}'
+        || matches!(
+            ch,
+            ' ' | '#'
+                | '%'
+                | '/'
+                | ':'
+                | '<'
+                | '>'
+                | '?'
+                | '@'
+                | '['
+                | '\\'
+                | ']'
+                | '^'
+                | '|'
+                | '\u{007F}'
+        )
+}
+
+fn percent_decode_host(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (from_hex_byte(bytes[i + 1]), from_hex_byte(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+fn normalize_host(host_raw: &str) -> Option<String> {
+    if host_raw.is_empty() {
+        return None;
+    }
+    let decoded = percent_decode_host(host_raw)?;
+    if decoded.is_empty() || decoded.chars().any(is_forbidden_domain_char) {
+        return None;
+    }
+
+    let domain = if decoded.is_ascii() {
+        decoded.to_ascii_lowercase()
+    } else {
+        encode_idna_domain(&decoded)?
+    };
+
+    if domain.is_empty() || domain.chars().any(is_forbidden_domain_char) {
+        return None;
+    }
+
+    if ends_in_a_number(&domain) {
+        return parse_ipv4_host(&domain);
+    }
+
+    Some(domain)
+}
+
+fn encode_idna_domain(domain: &str) -> Option<String> {
+    let mut labels = Vec::new();
+    for raw_label in domain.split(['.', '\u{3002}', '\u{FF0E}', '\u{FF61}']) {
+        if raw_label.is_ascii() {
+            let lower = raw_label.to_ascii_lowercase();
+            if lower.contains(|ch: char| is_forbidden_domain_char(ch)) {
+                return None;
+            }
+            labels.push(lower);
+        } else {
+            let lowered: String = raw_label.chars().flat_map(char::to_lowercase).collect();
+            if lowered.chars().any(is_forbidden_domain_char) {
+                return None;
+            }
+            if lowered.is_ascii() {
+                labels.push(lowered);
+            } else {
+                let encoded = punycode_encode(&lowered)?;
+                labels.push(format!("xn--{encoded}"));
+            }
+        }
+    }
+    Some(labels.join("."))
+}
+
+fn punycode_encode(input: &str) -> Option<String> {
+    const BASE: u32 = 36;
+    const TMIN: u32 = 1;
+    const TMAX: u32 = 26;
+    const SKEW: u32 = 38;
+    const DAMP: u32 = 700;
+    const INITIAL_BIAS: u32 = 72;
+    const INITIAL_N: u32 = 128;
+
+    fn adapt(mut delta: u32, num_points: u32, first_time: bool) -> u32 {
+        delta = if first_time { delta / DAMP } else { delta / 2 };
+        delta += delta / num_points;
+        let mut k = 0;
+        while delta > ((BASE - TMIN) * TMAX) / 2 {
+            delta /= BASE - TMIN;
+            k += BASE;
+        }
+        k + ((BASE - TMIN + 1) * delta) / (delta + SKEW)
+    }
+
+    fn encode_digit(d: u32) -> char {
+        if d < 26 {
+            (b'a' + d as u8) as char
+        } else {
+            (b'0' + (d - 26) as u8) as char
+        }
+    }
+
+    let chars: Vec<char> = input.chars().collect();
+    let mut out = String::new();
+    for &ch in &chars {
+        if ch.is_ascii() {
+            out.push(ch);
+        }
+    }
+    let basic_len = out.len() as u32;
+    let mut handled = basic_len;
+    if basic_len > 0 {
+        out.push('-');
+    }
+
+    let mut n = INITIAL_N;
+    let mut delta = 0u32;
+    let mut bias = INITIAL_BIAS;
+    let total = chars.len() as u32;
+
+    while handled < total {
+        let m = chars
+            .iter()
+            .copied()
+            .map(u32::from)
+            .filter(|&cp| cp >= n)
+            .min()?;
+        delta = delta.checked_add((m - n).checked_mul(handled + 1)?)?;
+        n = m;
+
+        for &ch in &chars {
+            let cp = u32::from(ch);
+            if cp < n {
+                delta = delta.checked_add(1)?;
+            } else if cp == n {
+                let mut q = delta;
+                let mut k = BASE;
+                loop {
+                    let t = if k <= bias {
+                        TMIN
+                    } else if k >= bias + TMAX {
+                        TMAX
+                    } else {
+                        k - bias
+                    };
+                    if q < t {
+                        break;
+                    }
+                    out.push(encode_digit(t + ((q - t) % (BASE - t))));
+                    q = (q - t) / (BASE - t);
+                    k += BASE;
+                }
+                out.push(encode_digit(q));
+                bias = adapt(delta, handled + 1, handled == basic_len);
+                delta = 0;
+                handled += 1;
+            }
+        }
+        delta = delta.checked_add(1)?;
+        n = n.checked_add(1)?;
+    }
+    Some(out)
+}
+
+fn ends_in_a_number(domain: &str) -> bool {
+    let mut parts: Vec<&str> = domain.split('.').collect();
+    if parts.last() == Some(&"") {
+        parts.pop();
+    }
+    let Some(&last) = parts.last() else {
+        return false;
+    };
+    if last.is_empty() {
+        return false;
+    }
+    if last.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    parse_ipv4_number(last).is_some()
+}
+
+fn parse_ipv4_number(part: &str) -> Option<u64> {
+    if part.is_empty() {
+        return None;
+    }
+    let (radix, digits) =
+        if let Some(rest) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+            if rest.is_empty() {
+                return Some(0);
+            }
+            (16, rest)
+        } else if part.len() > 1 && part.starts_with('0') {
+            (8, &part[1..])
+        } else {
+            (10, part)
+        };
+    if !digits.bytes().all(|b| match radix {
+        16 => b.is_ascii_hexdigit(),
+        8 => matches!(b, b'0'..=b'7'),
+        _ => b.is_ascii_digit(),
+    }) {
+        return None;
+    }
+    u64::from_str_radix(digits, radix).ok()
+}
+
+fn parse_ipv4_host(domain: &str) -> Option<String> {
+    let mut parts: Vec<&str> = domain.split('.').collect();
+    if parts.last() == Some(&"") {
+        if parts.len() > 1 {
+            parts.pop();
+        } else {
+            return None;
+        }
+    }
+    if parts.is_empty() || parts.len() > 4 {
+        return None;
+    }
+    let mut numbers = Vec::with_capacity(parts.len());
+    for part in parts {
+        numbers.push(parse_ipv4_number(part)?);
+    }
+    for &n in &numbers[..numbers.len() - 1] {
+        if n > 255 {
+            return None;
+        }
+    }
+    let last = *numbers.last()?;
+    let shift = 8u32 * (5 - numbers.len() as u32);
+    if last >= (1u64 << shift) {
+        return None;
+    }
+    let mut ipv4 = last;
+    for (idx, &n) in numbers[..numbers.len() - 1].iter().enumerate() {
+        ipv4 += n << (8 * (3 - idx));
+    }
+    let [a, b, c, d] = (ipv4 as u32).to_be_bytes();
+    Some(format!("{a}.{b}.{c}.{d}"))
+}
+
+fn is_single_dot_segment(seg: &str) -> bool {
+    seg == "." || seg.eq_ignore_ascii_case("%2e")
+}
+
+fn is_double_dot_segment(seg: &str) -> bool {
+    seg == ".."
+        || seg.eq_ignore_ascii_case(".%2e")
+        || seg.eq_ignore_ascii_case("%2e.")
+        || seg.eq_ignore_ascii_case("%2e%2e")
+}
+
+fn normalize_path_into(out: &mut String, path_raw: &str) {
+    let trimmed = path_raw.strip_prefix('/').unwrap_or(path_raw);
+    if trimmed.is_empty() {
+        out.push('/');
+        return;
+    }
+
+    let raw_segments: Vec<&str> = trimmed.split('/').collect();
+    let last_idx = raw_segments.len() - 1;
+    let mut segments: Vec<String> = Vec::with_capacity(raw_segments.len());
+
+    for (idx, &seg) in raw_segments.iter().enumerate() {
+        if is_double_dot_segment(seg) {
+            segments.pop();
+            if idx == last_idx {
+                segments.push(String::new());
+            }
+        } else if is_single_dot_segment(seg) {
+            if idx == last_idx {
+                segments.push(String::new());
+            }
+        } else {
+            let mut encoded = String::with_capacity(seg.len());
+            percent_encode_into(&mut encoded, seg, is_path_percent_encode);
+            segments.push(encoded);
+        }
+    }
+
+    out.push('/');
+    for (idx, seg) in segments.iter().enumerate() {
+        if idx > 0 {
+            out.push('/');
+        }
+        out.push_str(seg);
+    }
+}
+
+fn is_c0_or_non_ascii(b: u8) -> bool {
+    b <= 0x1F || b > 0x7E
+}
+
+fn is_fragment_percent_encode(b: u8) -> bool {
+    is_c0_or_non_ascii(b) || matches!(b, b' ' | b'"' | b'<' | b'>' | b'`')
+}
+
+fn is_special_query_percent_encode(b: u8) -> bool {
+    is_c0_or_non_ascii(b) || matches!(b, b' ' | b'"' | b'#' | b'<' | b'>' | b'\'')
+}
+
+fn is_path_percent_encode(b: u8) -> bool {
+    is_fragment_percent_encode(b) || matches!(b, b'#' | b'?' | b'{' | b'}')
+}
+
+fn is_userinfo_percent_encode(b: u8) -> bool {
+    is_path_percent_encode(b)
+        || matches!(
+            b,
+            b'/' | b':' | b';' | b'=' | b'@' | b'[' | b'\\' | b']' | b'^' | b'|'
+        )
+}
+
+fn percent_encode_into(out: &mut String, input: &str, should_encode: fn(u8) -> bool) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for &b in input.as_bytes() {
+        if should_encode(b) {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0F) as usize] as char);
+        } else {
+            out.push(b as char);
+        }
+    }
 }
 
 pub fn format_url(link_str: &str, config: &MermaidConfig) -> Option<String> {
@@ -687,6 +1144,65 @@ mod tests {
             assert_eq!(
                 sanitize_url(&format!("http://example.com#{protocol}:foo")),
                 format!("http://example.com#{protocol}:foo")
+            );
+        }
+    }
+
+    #[test]
+    fn normalize_http_url_matches_reference_url_crate_across_whatwg_vectors() {
+        fn reference(input: &str) -> Option<String> {
+            let mut parsed = ::url::Url::parse(input).ok()?;
+            let scheme = parsed.scheme().to_ascii_lowercase();
+            let _ = parsed.set_scheme(&scheme);
+            if let Some(host) = parsed.host_str() {
+                let lower_host = host.to_ascii_lowercase();
+                let _ = parsed.set_host(Some(&lower_host));
+            }
+            Some(parsed.to_string())
+        }
+
+        let cases = [
+            "http://example.com",
+            "https://example.com",
+            "HTTPS://EXAMPLE.COM/Path/To/Page?A=1&b=two#Sec",
+            "http://example.com/",
+            "http://example.com/a/b/c",
+            "http://example.com/a/./b/../c",
+            "http://example.com/a/b/..",
+            "http://example.com/a/b/.",
+            "http://example.com/%2e/%2e%2e/x",
+            "http://example.com/../../x",
+            "http://example.com?q=1",
+            "http://example.com#frag",
+            "http://example.com/hello world?q=a'b\"c<d>#e `f`",
+            "https://example.com/中文/path?k=值#锚",
+            "http://user@EXAMPLE.COM/page",
+            "http://user%20name@EXAMPLE.COM/page",
+            "http://example.com:80/page",
+            "https://example.com:443/page",
+            "http://example.com:8080/page",
+            "http://127.0.0.1/status",
+            "http://0x7f.0.0.1/status",
+            "http://2130706433/status",
+            "http://127.1/status",
+            "https://bücher.example/path",
+            "http:example.com/path",
+            "http:/example.com/path",
+            "http:///example.com/path",
+            "https://",
+            "http://",
+            "http://bad host.example/path",
+            "http://bad%20host.example/path",
+            "http://127.0.0.999/bad",
+            "http://example.com:99999/bad",
+            "http://example.com:abc/bad",
+        ];
+
+        for case in cases {
+            assert_eq!(
+                normalize_http_url(case),
+                reference(case),
+                "mismatch for {case:?}"
             );
         }
     }

@@ -438,6 +438,8 @@ class VerificationCaseTests(unittest.TestCase):
         )
         for profile_id in ["rust-markup-full", "rust-render-native-svg", "rust-export-png"]:
             self.assertNotIn("html5ever", claims[profile_id].forbidden_packages)
+        self.assertIn("url", claims["rust-markup-full"].forbidden_packages)
+        for profile_id in ["rust-render-native-svg", "rust-export-png"]:
             self.assertNotIn("url", claims[profile_id].forbidden_packages)
         for profile_id in ["rust-static-svg", "web-ascii", "sdk-native-full"]:
             self.assertIsNone(cases[profile_id].normal_build_claim)
@@ -529,7 +531,7 @@ class VerificationCaseTests(unittest.TestCase):
                 if not profile_id.endswith("full"):
                     forbidden.extend(["merman-layout-elk", "merman-elk-layered"])
                 if profile_id.endswith("standard"):
-                    forbidden.extend(["ratex-layout", "ratex-parser", "ratex-svg", "ratex-types"])
+                    forbidden.extend(["ratex-katex-fonts", "ratex-layout", "ratex-parser", "ratex-types"])
                 if "-wasi-" in profile_id:
                     forbidden.extend(["fontique", "fontconfig-parser", "reqwest", "tokio", "async-std"])
                 for package in forbidden:

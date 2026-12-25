@@ -39,17 +39,22 @@ layout-swimlane = ["config", "resources", "dep:indexmap"]
 markdown-labels = ["html", "xhtml-labels", "dep:pulldown-cmark"]
 math = [
     "math-labels", "dep:kurbo", "dep:quick-xml", "dep:roxmltree",
-    "dep:ratex-font", "dep:ratex-layout", "dep:ratex-parser", "dep:ratex-svg", "dep:ratex-types",
-    "ratex-svg/embed-fonts",
+    "dep:ratex-font", "dep:ratex-katex-fonts", "dep:ratex-layout", "dep:ratex-parser",
+    "dep:ratex-types", "dep:ttf-parser",
 ]
-math-labels = ["math-services", "html", "text-layout"]
-math-services = ["lean-text-layout", "dep:sha2"]
+math-mhchem = ["math", "ratex-parser/mhchem", "ratex-layout/mhchem"]
+math-labels = ["math-services", "math-sha2", "html", "text-layout"]
+math-services = ["lean-text-layout"]
+math-sha2 = ["dep:sha2"]
 native-typography = ["css-style"]
 # Retain the published feature closure. Lean callers select the scene and writer independently.
-paint-scene = ["lean-paint-scene", "css-style", "scene-svg-writer", "svg-output"]
-lean-paint-scene = ["font-types", "resources", "dep:kurbo", "svg-bounds", "json-output", "number-format", "svg-id", "svg-profile"]
+paint-scene = ["lean-paint-scene", "lean-draw-list", "draw-list-binary", "css-style", "scene-svg-writer", "svg-output"]
+lean-paint-scene = ["font-types", "resources", "dep:kurbo", "svg-bounds", "number-format", "svg-id", "svg-profile"]
+lean-draw-list = ["lean-paint-scene", "json-output"]
+draw-list-binary = ["lean-draw-list"]
+draw-list-decode = ["lean-draw-list"]
 scene-svg-writer = ["lean-paint-scene", "svg-sink"]
-prepared-math-svg = ["math-labels", "svg-validation", "dep:roxmltree"]
+prepared-math-svg = ["math-labels", "math-sha2", "svg-validation", "dep:roxmltree"]
 resources = ["dep:merman-model", "dep:thiserror"]
 resources-agentflow = ["resources", "merman-model/diagram-agentflow"]
 resources-class = ["resources", "merman-model/diagram-class"]
@@ -73,14 +78,15 @@ svg-output = ["svg-sink", "entities", "json-output", "dep:merman-markup", "merma
 svg-sink = ["resources", "dep:memchr", "number-format", "svg-id", "svg-profile"]
 svg-id = ["resources"]
 svg-profile = []
-entities = ["resources", "merman-model/html-entities"]
+lean-entities = ["resources"]
+entities = ["lean-entities", "merman-model/html-entities"]
 json-output = ["resources", "dep:serde_json"]
 number-format = ["dep:ryu-js"]
 svg-parse = ["svg-output", "dep:quick-xml"]
 svg-identity = ["svg-parse", "dep:cssparser"]
 svg-safety = ["css-style", "html", "svg-parse", "dep:data-url"]
 svg-validation = ["svg-animation", "svg-safety"]
-test-support = []
+test-support = ["math-sha2"]
 text-layout = ["css-style", "lean-text-layout"]
 lean-text-layout = ["config", "font-types", "resources", "dep:unicode-segmentation", "dep:unicode-linebreak", "dep:unicode-width"]
 font-types = []
@@ -88,7 +94,7 @@ theme-elevation = ["theme-svg", "theme-elevation-geometry"]
 theme-elevation-geometry = ["theme-geometry", "dep:kurbo"]
 theme-label-background = ["theme-svg", "dep:kurbo", "dep:svgtypes"]
 theme-svg = ["theme-geometry", "svg-output"]
-theme-geometry = ["resources", "number-format", "entities", "dep:merman-theme-contract"]
+theme-geometry = ["resources", "number-format", "lean-entities", "dep:merman-theme-contract"]
 xhtml-labels = ["svg-parse", "text-layout"]
 
 [dependencies]
@@ -109,10 +115,11 @@ merman-theme-contract = { workspace = true, optional = true }
 pulldown-cmark = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
 ratex-font = { workspace = true, optional = true }
+ratex-katex-fonts = { workspace = true, optional = true }
 ratex-layout = { workspace = true, optional = true }
 ratex-parser = { workspace = true, optional = true }
-ratex-svg = { workspace = true, optional = true }
 ratex-types = { workspace = true, optional = true }
+ttf-parser = { workspace = true, optional = true }
 roxmltree = { workspace = true, optional = true }
 roughr = { workspace = true, optional = true }
 ryu-js = { workspace = true, optional = true }
@@ -128,3 +135,4 @@ unicode-width = { workspace = true, optional = true }
 [dev-dependencies]
 merman-core = { workspace = true, features = ["diagram-flowchart", "diagram-zenuml", "presentation", "test-support"] }
 roxmltree.workspace = true
+sha2.workspace = true

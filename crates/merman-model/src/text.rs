@@ -75,9 +75,9 @@ fn decode_stage2_quot_apos(text: &str) -> String {
     out
 }
 
-#[cfg(feature = "html-entities")]
 mod html;
 #[cfg(feature = "html-entities")]
+mod html_entities_table;
 pub use html::*;
 #[cfg(feature = "terminal-text")]
 pub mod terminal;

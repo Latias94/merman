@@ -1,4 +1,4 @@
-# merman-krilla 0.8.5
+# merman-krilla 0.8.6
 
 The runtime source and ICC profiles come from the crates.io `krilla` 0.8.2
 archive with SHA-256 `27da593198b20eeba65caeb73c2bbeec3e53ab08fa549898312ce81c4fce5e33`.
@@ -31,3 +31,5 @@ the CLI's `png` feature. Enabling `merman-krilla/png` only activates the `png` d
 `0.8.4` also replaces `chunks_exact` calls in `src/graphics/image.rs` with `as_chunks` to keep the vendored crate clippy-clean on Rust 1.94+.
 
 `0.8.5` migrates the optional `simple-text` shaper (`src/text/shape.rs`) from unmaintained `rustybuzz` (`RUSTSEC-2026-0206`) to zero-copy `harfrust 0.15` backed by `Data`'s shared `Arc`.
+
+`0.8.6` drops the unused optional `imagesize` dependency and aligns `base64` to `0.23` to eliminate duplicate runtime crates across workspace builds.
