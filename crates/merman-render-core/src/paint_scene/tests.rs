@@ -455,6 +455,7 @@ fn encode_paint_scene_binary_is_byte_identical_to_draw_list_roundtrip() {
             style: text_style,
             reserved_bounds: None,
         }),
+        #[cfg(feature = "lean-text-layout")]
         SceneItem::TextWithFontStack {
             text: SceneText {
                 text: "Custom stack",
