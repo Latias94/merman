@@ -41,10 +41,6 @@ macro_rules! export_operations {
         result { $($result:ident => $result_key:ident,)* }
     ) => {
         #[uniffi::export]
-        #[allow(
-            clippy::result_large_err,
-            reason = "UniFFI exports MermanError by value"
-        )]
         impl $client {
             $(
                 pub fn $text(

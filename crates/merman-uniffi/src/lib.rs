@@ -1,4 +1,10 @@
 #![forbid(unsafe_code)]
+// UniFFI exports one structured error by value across every generated method. Boxing it would
+// change the foreign-language API without reducing the serialized error payload.
+#![allow(
+    clippy::result_large_err,
+    reason = "UniFFI exports MermanError by value across every generated method"
+)]
 
 //! UniFFI bindings for `merman`.
 //!
@@ -217,37 +223,7 @@ impl From<uniffi::UnexpectedUniFFICallbackError> for MermanError {
     }
 }
 
-#[allow(
-    clippy::result_large_err,
-    reason = "UniFFI exports MermanError by value"
-)]
-mod resource_contract {
-    use super::MermanError;
-
-    include!("generated/resource_contract.rs");
-
-    #[cfg(test)]
-    pub(super) fn test_resource_override_value<T: TryFrom<u64>>(
-        value: u64,
-        target: &str,
-    ) -> Result<T, MermanError> {
-        resource_override_value(value, target)
-    }
-
-    #[cfg(test)]
-    pub(super) fn test_resource_override_host_value(value: u64) -> Result<usize, MermanError> {
-        resource_override_host_value(value)
-    }
-}
-pub use resource_contract::{
-    MermanResourceLimitOverride, MermanResourceOverrideId, MermanResourceProfile,
-    resource_options_json,
-};
-#[cfg(test)]
-use resource_contract::{
-    test_resource_override_host_value as resource_override_host_value,
-    test_resource_override_value as resource_override_value,
-};
+include!("generated/resource_contract.rs");
 
 #[derive(Debug, Default, uniffi::Object)]
 pub struct Merman;
@@ -507,10 +483,6 @@ pub struct MermanTextMeasureResult {
 /// Foreign implementations return ordinary errors through UniFFI's generated trampoline. They
 /// must not unwind, throw, or otherwise perform a non-local exit across that FFI boundary.
 #[uniffi::export(with_foreign)]
-#[allow(
-    clippy::result_large_err,
-    reason = "UniFFI exports MermanError by value"
-)]
 pub trait MermanTextMeasurer: Send + Sync {
     fn measure(
         &self,
@@ -573,10 +545,6 @@ impl MermanEngineServices {
 }
 
 #[uniffi::export]
-#[allow(
-    clippy::result_large_err,
-    reason = "UniFFI exports MermanError by value"
-)]
 impl MermanIconRegistry {
     /// Transactionally validates Iconify JSON packs and seals an immutable reusable registry.
     #[uniffi::constructor]
@@ -742,10 +710,6 @@ fn uniffi_lint_rule(rule: merman_bindings_core::RuleCatalogEntry) -> MermanLintR
 }
 
 #[uniffi::export]
-#[allow(
-    clippy::result_large_err,
-    reason = "UniFFI exports MermanError by value"
-)]
 impl Merman {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> {
@@ -924,10 +888,6 @@ impl Merman {
     }
 }
 
-#[allow(
-    clippy::result_large_err,
-    reason = "UniFFI exports MermanError by value"
-)]
 impl Merman {
     fn execute_data(&self, request: MermanOperationRequestV4) -> Result<Vec<u8>, MermanError> {
         native_artifact_contract()
@@ -940,10 +900,6 @@ operations::export_operations!(Merman);
 operations::export_operations!(MermanEngine);
 
 #[uniffi::export]
-#[allow(
-    clippy::result_large_err,
-    reason = "UniFFI exports MermanError by value"
-)]
 impl MermanEngine {
     #[uniffi::constructor]
     pub fn new(
@@ -994,10 +950,6 @@ impl MermanEngine {
     }
 }
 
-#[allow(
-    clippy::result_large_err,
-    reason = "UniFFI exports MermanError by value"
-)]
 impl MermanEngine {
     fn from_services(
         options_json: Option<&str>,
@@ -1031,10 +983,6 @@ impl MermanEngine {
     }
 }
 
-#[allow(
-    clippy::result_large_err,
-    reason = "UniFFI exports MermanError by value"
-)]
 fn uniffi_engine_services(
     services: Option<&MermanEngineServices>,
     admission: &Arc<BindingEngineAdmission>,
@@ -1129,10 +1077,6 @@ fn binding_operation_request(
     )
 }
 
-#[allow(
-    clippy::result_large_err,
-    reason = "UniFFI exports MermanError by value"
-)]
 fn operation_result(
     result: merman_bindings_core::BindingOperationResult,
 ) -> Result<MermanOperationResult, MermanError> {
@@ -1146,10 +1090,6 @@ fn operation_result(
     })
 }
 
-#[allow(
-    clippy::result_large_err,
-    reason = "UniFFI exports MermanError by value"
-)]
 fn uniffi_operation_metadata(
     metadata: BindingOperationMetadata,
 ) -> Result<MermanOperationMetadata, MermanError> {
@@ -1169,10 +1109,6 @@ fn uniffi_operation_metadata(
     })
 }
 
-#[allow(
-    clippy::result_large_err,
-    reason = "UniFFI exports MermanError by value"
-)]
 fn uniffi_output_plan(plan: &BindingOutputPlan) -> Result<MermanOutputPlan, MermanError> {
     let kind = plan.kind().to_string();
     let raw_json = serde_json::to_string(plan).map_err(|error| {
@@ -1254,29 +1190,17 @@ fn uniffi_ascii_output_plan(plan: &BindingAsciiOutputPlan) -> MermanAsciiOutputP
     }
 }
 
-#[allow(
-    clippy::result_large_err,
-    reason = "UniFFI exports MermanError by value"
-)]
 fn string_operation_output(result: Result<Vec<u8>, MermanError>) -> Result<String, MermanError> {
     String::from_utf8(result?)
         .map_err(|error| MermanError::internal(format!("operation output was not UTF-8: {error}")))
 }
 
-#[allow(
-    clippy::result_large_err,
-    reason = "UniFFI exports MermanError by value"
-)]
 fn string_output(result: Result<Vec<u8>, BindingError>) -> Result<String, MermanError> {
     let bytes = result.map_err(MermanError::from_binding)?;
     String::from_utf8(bytes)
         .map_err(|err| MermanError::internal(format!("binding output was not UTF-8: {err}")))
 }
 
-#[allow(
-    clippy::result_large_err,
-    reason = "UniFFI exports MermanError by value"
-)]
 fn validation_operation_output(
     result: Result<Vec<u8>, MermanError>,
 ) -> Result<MermanValidationResult, MermanError> {
@@ -1325,8 +1249,4 @@ fn cached_string_vec(
 uniffi::setup_scaffolding!();
 
 #[cfg(test)]
-#[allow(
-    clippy::result_large_err,
-    reason = "UniFFI exports MermanError by value"
-)]
 mod tests;
