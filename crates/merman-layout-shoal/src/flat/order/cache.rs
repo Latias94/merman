@@ -14,7 +14,7 @@ use crate::{
 use std::borrow::Cow;
 use std::mem::{swap, take};
 
-const ENTRY_WEIGHT: usize = 4240;
+const ENTRY_WEIGHT: usize = 4368;
 crate::scratch::retention_weights! {
     Entry => ENTRY_WEIGHT,
     crate::NodeSpec => 216,

@@ -60,6 +60,7 @@ fn spread_compresses_ports_before_coalescing_and_preserves_a_held_zero() {
     ] {
         let mut offsets = [0.0; 6];
         let markers = [0.0; 6];
+        let (mut free_edges, mut steps) = (Vec::new(), Vec::new());
         spread_face(
             &ids,
             &role,
@@ -67,6 +68,7 @@ fn spread_compresses_ports_before_coalescing_and_preserves_a_held_zero() {
             &mut offsets,
             span,
             &Spacing::default(),
+            (&mut free_edges, &mut steps),
             &mut Work::new(&mut NoopWorkControl),
         )
         .unwrap();
@@ -78,6 +80,7 @@ fn spread_compresses_ports_before_coalescing_and_preserves_a_held_zero() {
 fn eight_parallel_occurrences_keep_a_visible_pitch() {
     let ids = std::array::from_fn::<_, 8, _>(|index| index as u32);
     let mut offsets = [0.0; 8];
+    let (mut free_edges, mut steps) = (Vec::new(), Vec::new());
     spread_face(
         &ids,
         &[End::Arrives; 8],
@@ -85,6 +88,7 @@ fn eight_parallel_occurrences_keep_a_visible_pitch() {
         &mut offsets,
         28.0,
         &Spacing::default(),
+        (&mut free_edges, &mut steps),
         &mut Work::new(&mut NoopWorkControl),
     )
     .unwrap();
@@ -454,6 +458,7 @@ fn extreme_marker_width_with_side_hint_does_not_overflow_or_panic() {
     let ids = [0, 1, 2];
     let markers = [1e308; 3];
     let mut offsets = [0.0; 3];
+    let (mut free_edges, mut steps) = (Vec::new(), Vec::new());
     spread_face(
         &ids,
         &role,
@@ -461,6 +466,7 @@ fn extreme_marker_width_with_side_hint_does_not_overflow_or_panic() {
         &mut offsets,
         100.0,
         &Spacing::default(),
+        (&mut free_edges, &mut steps),
         &mut Work::new(&mut NoopWorkControl),
     )
     .unwrap();

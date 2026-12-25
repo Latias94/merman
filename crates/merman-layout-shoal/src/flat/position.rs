@@ -164,9 +164,15 @@ struct Ports {
     ends: Vec<End>,
     start_markers: Vec<f64>,
     end_markers: Vec<f64>,
+    free_edges: Vec<usize>,
+    steps: Vec<f64>,
     spine: SpinePorts,
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Reuses scratch buffers across every node face in one spread pass."
+)]
 fn spread_face(
     ids: &[u32],
     role: &[End],
@@ -174,6 +180,7 @@ fn spread_face(
     offsets: &mut [f64],
     span: f64,
     spacing: &Spacing,
+    (free_edges, steps): (&mut Vec<usize>, &mut Vec<f64>),
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     if ids.len() < 2 || span <= 0.0 {
@@ -218,9 +225,9 @@ fn spread_face(
         spacing.port_pitch.max(spacing.min_port_pitch)
     };
     let pitch = desired.min(span / units);
-    let mut free_edges = crate::work::reserved(gaps + 1)?;
+    clear_reserve(free_edges, gaps + 1)?;
     free_edges.extend(free());
-    let mut steps = crate::work::reserved(gaps)?;
+    clear_reserve(steps, gaps)?;
     work.visit(free_edges.len())?;
     for pair in free_edges.windows(2) {
         let factor = if role[pair[0]] != role[pair[1]] {
@@ -232,7 +239,7 @@ fn spread_face(
         };
         steps.push(factor * pitch);
     }
-    expand_marker_gaps(&mut steps, span, desired, None, |i| {
+    expand_marker_gaps(steps, span, desired, None, |i| {
         marker_pair_clearance(markers[free_edges[i]], markers[free_edges[i + 1]])
     });
     let total_width: f64 = steps.iter().sum();
@@ -260,6 +267,8 @@ fn spread(
         ends,
         start_markers,
         end_markers,
+        free_edges,
+        steps,
         spine,
     }: &mut Ports,
     work: &mut Work<'_>,
@@ -352,6 +361,7 @@ fn spread(
             source,
             span,
             spacing,
+            (free_edges, steps),
             work,
         )?;
         spread_face(
@@ -361,6 +371,7 @@ fn spread(
             target,
             span,
             spacing,
+            (free_edges, steps),
             work,
         )?;
     }
@@ -571,6 +582,9 @@ struct Blocks {
     root: Vec<u32>,
     shift: Vec<f64>,
     offsets: Vec<(f64, f32)>,
+    bundle_interval: Vec<[f64; 2]>,
+    bundle_stamp: Vec<u32>,
+    bundle_gen: u32,
 }
 
 impl Blocks {
@@ -582,6 +596,33 @@ impl Blocks {
         self.shift.resize(n, 0.0);
         Ok(())
     }
+
+    fn prepare_bundles(&mut self, edge_count: usize, work: &mut Work<'_>) -> LayoutResult<()> {
+        work.charge(
+            edge_count
+                .checked_mul(2)
+                .ok_or(WorkError::ArithmeticOverflow)?,
+        )?;
+        if self.bundle_stamp.len() < edge_count {
+            let added = edge_count - self.bundle_stamp.len();
+            self.bundle_stamp
+                .try_reserve(added)
+                .map_err(|_| LayoutError::AllocationLimit)?;
+            self.bundle_stamp.resize(edge_count, 0);
+            self.bundle_interval
+                .try_reserve(added)
+                .map_err(|_| LayoutError::AllocationLimit)?;
+            self.bundle_interval.resize(edge_count, [0.0; 2]);
+        }
+        match self.bundle_gen.checked_add(1) {
+            Some(epoch) => self.bundle_gen = epoch,
+            None => {
+                self.bundle_stamp.fill(0);
+                self.bundle_gen = 1;
+            }
+        }
+        Ok(())
+    }
 }
 
 impl Sweep<'_> {
@@ -589,7 +630,7 @@ impl Sweep<'_> {
         &self,
         edges: &[u32],
         median: usize,
-        offsets: &mut Vec<(f64, f32)>,
+        blocks: &mut Blocks,
         work: &mut Work<'_>,
     ) -> LayoutResult<f64> {
         let e = edges[median] as usize;
@@ -597,6 +638,17 @@ impl Sweep<'_> {
         let Some(fixed) = &self.fixed else {
             return Ok(delta(e));
         };
+        let cache_active = blocks.bundle_gen != 0 && e < blocks.bundle_stamp.len();
+        if cache_active && blocks.bundle_stamp[e] == blocks.bundle_gen {
+            let [lo, hi] = blocks.bundle_interval[e];
+            return Ok(if lo == hi {
+                lo
+            } else if lo.is_finite() {
+                finite(delta(e))?.clamp(lo, hi)
+            } else {
+                delta(e)
+            });
+        }
         let peer = self.peer[e];
         let matches = |edge: u32| self.peer[edge as usize] == peer;
         let mut first = median;
@@ -612,6 +664,7 @@ impl Sweep<'_> {
         if end - first == 1 {
             return Ok(delta(e));
         }
+        let offsets = &mut blocks.offsets;
         clear_reserve(offsets, end - first)?;
         work.visit(end - first)?;
         for &edge in &edges[first..end] {
@@ -621,29 +674,50 @@ impl Sweep<'_> {
                 offsets.push((finite(delta(edge))?, fixed.weights[edge]));
             }
         }
-        if offsets.len() < 2 {
-            return Ok(delta(e));
-        }
-        work.charge_sort(offsets.len())?;
-        offsets.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-        work.check()?;
-        work.visit(offsets.len())?;
-        let halfway = offsets.iter().map(|&(_, w)| f64::from(w)).sum::<f64>() * 0.5;
-        let mut sum = 0.0;
-        for (i, &(offset, weight)) in offsets.iter().enumerate() {
-            work.visit(1)?;
-            sum += f64::from(weight);
-            if sum >= halfway {
-                return Ok(if sum == halfway && i + 1 < offsets.len() {
-                    // Every value in this interval minimizes weighted deviation. Preserve
-                    // the sweep's selected alignment when possible to keep a shaft straight.
-                    finite(delta(e))?.clamp(offset, offsets[i + 1].0)
-                } else {
-                    offset
-                });
+        let interval = if offsets.len() < 2 {
+            [f64::NEG_INFINITY, f64::INFINITY]
+        } else {
+            work.charge_sort(offsets.len())?;
+            offsets.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+            work.check()?;
+            work.visit(offsets.len())?;
+            let halfway = offsets.iter().map(|&(_, w)| f64::from(w)).sum::<f64>() * 0.5;
+            let mut sum = 0.0;
+            let mut found = [f64::NEG_INFINITY, f64::INFINITY];
+            for (i, &(offset, weight)) in offsets.iter().enumerate() {
+                work.visit(1)?;
+                sum += f64::from(weight);
+                if sum >= halfway {
+                    found = if sum == halfway && i + 1 < offsets.len() {
+                        [offset, offsets[i + 1].0]
+                    } else {
+                        [offset, offset]
+                    };
+                    break;
+                }
+            }
+            found
+        };
+        if cache_active {
+            let epoch = blocks.bundle_gen;
+            for &edge in &edges[first..end] {
+                let edge = edge as usize;
+                if edge < blocks.bundle_stamp.len() {
+                    blocks.bundle_stamp[edge] = epoch;
+                    blocks.bundle_interval[edge] = interval;
+                }
             }
         }
-        Ok(delta(e))
+        let [lo, hi] = interval;
+        Ok(if lo == hi {
+            lo
+        } else if lo.is_finite() {
+            // Every value in this interval minimizes weighted deviation. Preserve
+            // the sweep's selected alignment when possible to keep a shaft straight.
+            finite(delta(e))?.clamp(lo, hi)
+        } else {
+            delta(e)
+        })
     }
 
     fn align(
@@ -651,11 +725,7 @@ impl Sweep<'_> {
         layers: &[Vec<u32>],
         top_down: bool,
         right: bool,
-        Blocks {
-            root,
-            shift,
-            offsets,
-        }: &mut Blocks,
+        blocks: &mut Blocks,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         // Every vertex occurs once in the layers, and any selected peer is in a
@@ -690,15 +760,15 @@ impl Sweep<'_> {
                         {
                             continue;
                         }
-                        root[slot] = root[other];
-                        shift[slot] =
-                            finite(shift[other] + self.offset(list, median, offsets, work)?)?;
+                        let offset = self.offset(list, median, blocks, work)?;
+                        blocks.root[slot] = blocks.root[other];
+                        blocks.shift[slot] = finite(blocks.shift[other] + offset)?;
                         previous = Some(place);
                         continue 'vertex;
                     }
                 }
-                root[slot] = v;
-                shift[slot] = 0.0;
+                blocks.root[slot] = v;
+                blocks.shift[slot] = 0.0;
             }
         }
         Ok(())
@@ -910,6 +980,8 @@ impl PositionScratch {
             + capacity_bytes(&self.ports.ends)
             + capacity_bytes(&self.ports.start_markers)
             + capacity_bytes(&self.ports.end_markers)
+            + capacity_bytes(&self.ports.free_edges)
+            + capacity_bytes(&self.ports.steps)
             + self.ports.spine.retained_bytes()
             + capacity_bytes(&self.conflicts.blocked)
             + capacity_bytes(&self.conflicts.anchors)
@@ -918,6 +990,8 @@ impl PositionScratch {
             + capacity_bytes(&self.blocks.root)
             + capacity_bytes(&self.blocks.shift)
             + capacity_bytes(&self.blocks.offsets)
+            + capacity_bytes(&self.blocks.bundle_interval)
+            + capacity_bytes(&self.blocks.bundle_stamp)
             + capacity_bytes(&self.compaction.edges)
             + capacity_bytes(&self.compaction.vertices)
             + capacity_bytes(&self.compaction.topo)
@@ -1127,9 +1201,13 @@ fn assign_with_scratch(
         &mut global
     };
     blocks.prepare(n, work)?;
+    let has_fixed_bundles = g.has_parallel_links && spread_ends.is_some();
     for (k, layout) in layouts.iter_mut().enumerate() {
         let top_down = k < 2;
         let right = k % 2 != 0;
+        if has_fixed_bundles && !right {
+            blocks.prepare_bundles(g.from.len(), work)?;
+        }
         let (list, peer, own, other) = if top_down {
             (&lists.pred, &g.from, target, source)
         } else {
@@ -1142,7 +1220,7 @@ fn assign_with_scratch(
             peer,
             own_offset: own,
             peer_offset: other,
-            fixed: (g.has_parallel_links && spread_ends.is_some()).then(|| {
+            fixed: has_fixed_bundles.then(|| {
                 let (own, peer) = if top_down {
                     (&ports.ends, &ports.starts)
                 } else {
