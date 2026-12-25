@@ -1309,7 +1309,7 @@ pub(super) fn prepare_non_class_render<'parsed>(
         }
         #[cfg(feature = "diagram-agentflow")]
         RenderSemanticModel::Agentflow(model) => {
-            let (flowchart, render_context) = model.to_flowchart_model();
+            let (render_graph, render_context) = model.to_render_graph();
             let mut projected_metadata = Box::new(meta.clone());
             projected_metadata.effective_config = project_agentflow_flowchart_config(
                 &meta.effective_config,
@@ -1317,7 +1317,7 @@ pub(super) fn prepare_non_class_render<'parsed>(
                 execution.work_meter_ref().control(),
             )?;
             let flow = prepare_projected_flowchart(
-                std::borrow::Cow::Owned(flowchart.into()),
+                std::borrow::Cow::Owned(render_graph),
                 std::borrow::Cow::Owned(render_context),
                 &projected_metadata,
                 &execution,

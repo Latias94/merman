@@ -278,145 +278,132 @@ impl AgentflowDiagramRenderModel {
         )
     }
 
-    /// Projects the domain graph into the shared flow layout model.
-    ///
-    /// Agentflow owns its semantic JSON and diagnostics, while Mermaid 12 uses the unified
-    /// flow renderer for node geometry and ELK/Dagre routing. Keeping this adapter explicit
-    /// prevents the compatibility model from silently acquiring Flowchart-only fields.
-    pub fn to_flowchart_model(
+    /// Projects the domain graph directly into the shared flow [`RenderGraph`] without
+    /// materializing an intermediate [`FlowchartModel`] DTO.
+    pub fn to_render_graph(
         &self,
     ) -> (
-        crate::families::flowchart::FlowchartModel,
+        crate::families::flowchart::render_graph::RenderGraph,
         crate::families::flowchart::FlowchartRenderContext,
     ) {
+        use crate::families::flowchart::render_graph::{RenderEdge, RenderGraph, RenderText};
         use crate::families::flowchart::{
-            FlowEdge, FlowEdgeMarker, FlowEdgeStroke, FlowEdgeVisibility, FlowSubgraph,
-            FlowchartModel, FlowchartRenderContext,
+            FlowEdgeMarker, FlowEdgeStroke, FlowEdgeVisibility, FlowSubgraph,
+            FlowchartRenderContext,
         };
-        let nodes = self
-            .vertices
-            .iter()
-            .map(|node| {
-                flow_node(
-                    &node.id,
-                    node.label.clone(),
-                    normalized_render_shape(node.shape.as_deref()),
-                    node.vertex_kind,
-                )
-            })
-            .chain(self.connectors.iter().map(|connector| {
-                flow_node(
-                    &connector.id,
-                    Some(
-                        connector
-                            .title
-                            .clone()
-                            .unwrap_or_else(|| connector.id.clone()),
-                    ),
-                    "roundedRect",
-                    AgentflowVertexKind::Connector,
-                )
-            }))
-            .collect();
-        let edges = self
-            .edges
-            .iter()
-            .enumerate()
-            .map(|(index, edge)| {
-                let (arrow, end_marker, stroke_kind) = match edge.edge_semantic {
-                    AgentflowEdgeSemantic::Sequence => {
-                        ("-->", FlowEdgeMarker::Point, FlowEdgeStroke::Normal)
-                    }
-                    AgentflowEdgeSemantic::Reference => {
-                        ("-.-", FlowEdgeMarker::None, FlowEdgeStroke::Dotted)
-                    }
-                    AgentflowEdgeSemantic::Failure => {
-                        ("--x", FlowEdgeMarker::Cross, FlowEdgeStroke::Normal)
-                    }
-                };
-                FlowEdge {
-                    id: edge.id.clone().unwrap_or_else(|| format!("edge-{index}")),
-                    from: edge.start.clone(),
-                    to: edge.end.clone(),
-                    label: edge.label.clone(),
-                    label_type: None,
-                    edge_type: Some(edge.edge_type.clone()),
-                    arrow: arrow.into(),
-                    start_marker: FlowEdgeMarker::None,
-                    end_marker,
-                    is_user_defined_id: edge.is_user_defined_id,
-                    stroke: Some(edge.stroke.clone()),
-                    stroke_kind,
-                    visibility: FlowEdgeVisibility::Visible,
-                    interpolate: None,
-                    classes: Vec::new(),
-                    style: Vec::new(),
-                    animate: None,
-                    animation: None,
-                    step: None,
-                    length: edge.length.max(1),
-                }
-            })
-            .collect();
+        let authored = &self.model.authored;
+        let mut nodes = Vec::with_capacity(self.vertices.len() + self.connectors.len());
+        for node in &self.vertices {
+            nodes.push(render_node(
+                &node.id,
+                node.label.as_deref().map(RenderText::from),
+                normalized_render_shape(node.shape.as_deref()),
+                node.vertex_kind,
+                authored.nodes.get(&node.id),
+            ));
+        }
+        for connector in &self.connectors {
+            let label = connector.title.as_deref().unwrap_or(connector.id.as_str());
+            nodes.push(render_node(
+                &connector.id,
+                Some(RenderText::from(label)),
+                "roundedRect",
+                AgentflowVertexKind::Connector,
+                authored.nodes.get(&connector.id),
+            ));
+        }
+
         let containment = self.containment();
-        let subgraphs = self
+        let mut edges = Vec::with_capacity(self.edges.len());
+        for (index, edge) in self.edges.iter().enumerate() {
+            let Some((from, to)) = containment.rendered_edge_endpoints(edge) else {
+                continue;
+            };
+            let (arrow, end_marker, stroke_kind) = match edge.edge_semantic {
+                AgentflowEdgeSemantic::Sequence => {
+                    ("-->", FlowEdgeMarker::Point, FlowEdgeStroke::Normal)
+                }
+                AgentflowEdgeSemantic::Reference => {
+                    ("-.-", FlowEdgeMarker::None, FlowEdgeStroke::Dotted)
+                }
+                AgentflowEdgeSemantic::Failure => {
+                    ("--x", FlowEdgeMarker::Cross, FlowEdgeStroke::Normal)
+                }
+            };
+            let id = match edge.id.as_deref() {
+                Some(id) => RenderText::from(id),
+                None => RenderText::from(format!("edge-{index}")),
+            };
+            let presentation = authored.edges.get(id.as_str());
+            edges.push(RenderEdge {
+                id,
+                from: RenderText::from(from),
+                to: RenderText::from(to),
+                label: edge.label.as_deref().map(RenderText::from),
+                label_type: presentation
+                    .and_then(|p| p.label_type.as_deref())
+                    .map(RenderText::from),
+                edge_type: Some(RenderText::from(edge.edge_type.as_str())),
+                arrow: RenderText::Static(arrow),
+                start_marker: FlowEdgeMarker::None,
+                end_marker,
+                is_user_defined_id: edge.is_user_defined_id,
+                stroke: Some(RenderText::from(edge.stroke.as_str())),
+                stroke_kind,
+                visibility: FlowEdgeVisibility::Visible,
+                interpolate: presentation
+                    .and_then(|p| p.interpolate.as_deref())
+                    .map(RenderText::from),
+                classes: presentation.map_or_else(Vec::new, |p| p.classes.clone()),
+                style: presentation.map_or_else(Vec::new, |p| p.styles.clone()),
+                animate: presentation.and_then(|p| p.animate),
+                animation: presentation
+                    .and_then(|p| p.animation.as_deref())
+                    .map(RenderText::from),
+                step: None,
+                length: edge.length.max(1),
+            });
+        }
+
+        let subgraphs: Vec<FlowSubgraph> = self
             .sub_graphs
             .iter()
-            .map(|graph| FlowSubgraph {
-                id: graph.id.clone(),
-                title: graph.title.clone().unwrap_or_default(),
-                dir: graph.direction.clone(),
-                has_explicit_dir: graph.direction.is_some(),
-                label_type: None,
-                classes: Vec::new(),
-                styles: Vec::new(),
-                nodes: graph
-                    .nodes
-                    .iter()
-                    .filter(|child| {
-                        // Hidden containers never enter Agentflow's parent database. Project only
-                        // admitted parent assignments so a backend cannot recreate a hidden parent.
-                        containment.parents.get(child.as_str()).copied() == Some(graph.id.as_str())
-                    })
-                    .cloned()
-                    .collect(),
-                metadata: (!graph.metadata.is_empty())
-                    .then(|| Value::Object(graph.metadata.clone())),
+            .map(|graph| {
+                // addNodeFromVertex overrides container CSS when the id also has a vertex record.
+                let (classes, styles) = if let Some(vertex) = authored.nodes.get(&graph.id) {
+                    (vertex.classes.clone(), vertex.styles.clone())
+                } else if let Some(classes) = authored.subgraph_classes.get(&graph.id) {
+                    (classes.clone(), Vec::new())
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                FlowSubgraph {
+                    id: graph.id.clone(),
+                    title: graph.title.clone().unwrap_or_default(),
+                    dir: graph.direction.clone(),
+                    has_explicit_dir: graph.direction.is_some(),
+                    label_type: authored.subgraph_label_types.get(&graph.id).cloned(),
+                    classes,
+                    styles,
+                    nodes: graph
+                        .nodes
+                        .iter()
+                        .filter(|child| {
+                            // Hidden containers never enter Agentflow's parent database. Project only
+                            // admitted parent assignments so a backend cannot recreate a hidden parent.
+                            containment.parents.get(child.as_str()).copied()
+                                == Some(graph.id.as_str())
+                        })
+                        .cloned()
+                        .collect(),
+                    metadata: (!graph.metadata.is_empty())
+                        .then(|| Value::Object(graph.metadata.clone())),
+                }
             })
             .collect();
-        let mut model = FlowchartModel {
-            keyword: "agentflow-beta".into(),
-            direction: Some(self.direction.clone()),
-            acc_title: self.acc_title.clone(),
-            acc_descr: self.acc_descr.clone(),
-            class_defs: Default::default(),
-            edge_defaults: None,
-            vertex_calls: Vec::new(),
-            nodes,
-            edges,
-            subgraphs,
-            dropped_subgraph_members: Vec::new(),
-            subgraph_vertex_styles: Default::default(),
-            label_sources: Default::default(),
-            tooltips: Default::default(),
-            warning_facts: Vec::new(),
-        };
-        self.model.authored.apply_to_flowchart(&mut model);
-        model.edges = self
-            .edges
-            .iter()
-            .zip(model.edges)
-            .filter_map(|(source, mut edge)| {
-                let (from, to) = containment.rendered_edge_endpoints(source)?;
-                if edge.from != from {
-                    from.clone_into(&mut edge.from);
-                }
-                if edge.to != to {
-                    to.clone_into(&mut edge.to);
-                }
-                Some(edge)
-            })
-            .collect();
+
+        #[allow(unused_mut)]
+        let mut label_sources = crate::families::flowchart::FlowchartRenderLabelSources::default();
         #[cfg(feature = "html-entities")]
         {
             use crate::families::flowchart::{
@@ -432,35 +419,36 @@ impl AgentflowDiagramRenderModel {
                     sources.insert_svg_text(owner, source);
                 }
             };
-            for node in &model.nodes {
+            for node in &nodes {
                 if let Some(label) = &node.label {
                     record(
-                        &mut model.label_sources,
-                        FlowchartLabelSourceOwner::Node(&node.id),
-                        label,
+                        &mut label_sources,
+                        FlowchartLabelSourceOwner::Node(node.id.as_str()),
+                        label.as_str(),
                         node.label_type.as_deref(),
                     );
                 }
             }
-            for (index, edge) in model.edges.iter().enumerate() {
+            for (index, edge) in edges.iter().enumerate() {
                 if let Some(label) = &edge.label {
                     record(
-                        &mut model.label_sources,
+                        &mut label_sources,
                         FlowchartLabelSourceOwner::Edge(index),
-                        label,
+                        label.as_str(),
                         edge.label_type.as_deref(),
                     );
                 }
             }
-            for (index, group) in model.subgraphs.iter().enumerate() {
+            for (index, group) in subgraphs.iter().enumerate() {
                 record(
-                    &mut model.label_sources,
+                    &mut label_sources,
                     FlowchartLabelSourceOwner::Subgraph(index, &group.id),
                     &group.title,
                     group.label_type.as_deref(),
                 );
             }
         }
+
         let collapsed = self
             .sub_graphs
             .iter()
@@ -468,10 +456,10 @@ impl AgentflowDiagramRenderModel {
             .map(|graph| graph.id.clone())
             .collect();
         let mut context = FlowchartRenderContext::new(
-            model.label_sources.clone(),
+            label_sources.clone(),
             Default::default(),
             collapsed,
-            &model.subgraphs,
+            &subgraphs,
         );
         context.set_node_dom_indices(
             self.visuals
@@ -490,7 +478,46 @@ impl AgentflowDiagramRenderModel {
             self.visuals.grid_placements.clone(),
             self.vertices.len(),
         );
-        (model, context)
+
+        let graph = RenderGraph {
+            keyword: "agentflow-beta".into(),
+            direction: Some(self.direction.clone()),
+            acc_title: self.acc_title.clone(),
+            acc_descr: self.acc_descr.clone(),
+            class_defs: authored.class_defs.clone(),
+            edge_defaults: authored.edge_defaults.clone(),
+            vertex_calls: Vec::new(),
+            nodes,
+            edges,
+            subgraphs,
+            dropped_subgraph_members: Vec::new(),
+            subgraph_vertex_styles: Default::default(),
+            label_sources,
+            tooltips: authored
+                .tooltips
+                .iter()
+                .map(|(id, text)| (id.clone(), text.clone()))
+                .collect(),
+            warning_facts: Vec::new(),
+            indexed_endpoints: None,
+            node_index: Default::default(),
+        };
+        (graph, context)
+    }
+
+    /// Projects the domain graph into the shared flow layout model.
+    ///
+    /// Agentflow owns its semantic JSON and diagnostics, while Mermaid 12 uses the unified
+    /// flow renderer for node geometry and ELK/Dagre routing. Keeping this adapter explicit
+    /// prevents the compatibility model from silently acquiring Flowchart-only fields.
+    pub fn to_flowchart_model(
+        &self,
+    ) -> (
+        crate::families::flowchart::FlowchartModel,
+        crate::families::flowchart::FlowchartRenderContext,
+    ) {
+        let (graph, context) = self.to_render_graph();
+        (graph.into(), context)
     }
 
     /// Borrows the exact labels and kinds selected by the concrete Flowchart adapter.
@@ -559,19 +586,41 @@ impl AgentflowRenderLabelSources<'_> {
     }
 }
 
-fn flow_node(
+fn render_node(
     id: &str,
-    label: Option<String>,
-    shape: &str,
+    label: Option<crate::families::flowchart::render_graph::RenderText>,
+    shape: &'static str,
     kind: AgentflowVertexKind,
-) -> crate::families::flowchart::FlowNode {
-    crate::families::flowchart::FlowNode {
-        id: id.to_string(),
+    presentation: Option<&AgentflowNodeAttributes>,
+) -> crate::families::flowchart::render_graph::RenderNode {
+    use crate::families::flowchart::render_graph::{RenderNode, RenderText};
+    let mut classes = Vec::with_capacity(1 + presentation.map_or(0, |p| p.classes.len()));
+    classes.push(kind.css_class().into());
+    let (label_type, styles, link, link_target, have_callback) = match presentation {
+        Some(pres) => {
+            classes.extend(pres.classes.iter().cloned());
+            (
+                Some(
+                    pres.label_type
+                        .as_deref()
+                        .map(RenderText::from)
+                        .unwrap_or(RenderText::Static("text")),
+                ),
+                pres.styles.clone(),
+                pres.link.as_deref().map(RenderText::from),
+                pres.link_target.as_deref().map(RenderText::from),
+                pres.have_callback,
+            )
+        }
+        None => (None, Vec::new(), None, None, false),
+    };
+    RenderNode {
+        id: RenderText::from(id),
         provenance: Default::default(),
         label,
-        label_type: None,
-        layout_shape: Some(shape.to_string()),
-        shape: Some(shape.to_string()),
+        label_type,
+        layout_shape: Some(RenderText::Static(shape)),
+        shape: Some(RenderText::Static(shape)),
         icon: None,
         form: None,
         pos: None,
@@ -579,10 +628,157 @@ fn flow_node(
         constraint: None,
         asset_width: None,
         asset_height: None,
-        classes: vec![kind.css_class().into()],
-        styles: Vec::new(),
-        link: None,
-        link_target: None,
-        have_callback: false,
+        classes,
+        styles,
+        link,
+        link_target,
+        have_callback,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Map, json};
+
+    #[test]
+    fn to_render_graph_matches_to_flowchart_model_projection() {
+        let mut authored = AgentflowAuthoredStyles::default();
+        authored.nodes.insert(
+            "a".into(),
+            AgentflowNodeAttributes {
+                label_type: Some("markdown".into()),
+                classes: vec!["highlight".into()],
+                styles: vec!["fill:#fff".into()],
+                link: Some("https://example.com".into()),
+                link_target: Some("_blank".into()),
+                have_callback: true,
+            },
+        );
+        authored.edges.insert(
+            "edge-0".into(),
+            AgentflowEdgeAttributes {
+                label_type: Some("text".into()),
+                classes: vec!["fast".into()],
+                styles: vec!["stroke:#111".into()],
+                interpolate: Some("linear".into()),
+                animate: Some(true),
+                animation: Some("fast".into()),
+            },
+        );
+        authored
+            .subgraph_classes
+            .insert("sg1".into(), vec!["group-cls".into()]);
+        authored
+            .subgraph_label_types
+            .insert("sg1".into(), "text".into());
+        authored
+            .tooltips
+            .insert("a".into(), "Node A tooltip".into());
+        let mut collapsed_meta = Map::new();
+        collapsed_meta.insert("view".into(), json!("collapsed"));
+
+        let render_model = AgentflowDiagramRenderModel {
+            model: AgentflowDiagramModel {
+                authored,
+                direction: "LR".into(),
+                diagnostics: Vec::new(),
+                warning_facts: Vec::new(),
+                vertices: vec![
+                    AgentflowNode {
+                        id: "a".into(),
+                        label: Some("Start & Go".into()),
+                        shape: Some("diamond".into()),
+                        vertex_kind: AgentflowVertexKind::Decision,
+                        metadata: Map::new(),
+                        parent_id: Some("sg1".into()),
+                    },
+                    AgentflowNode {
+                        id: "b".into(),
+                        label: Some("Hidden".into()),
+                        shape: Some("unknown-shape".into()),
+                        vertex_kind: AgentflowVertexKind::Action,
+                        metadata: Map::new(),
+                        parent_id: Some("sg2".into()),
+                    },
+                ],
+                edges: vec![
+                    AgentflowEdge {
+                        start: "a".into(),
+                        end: "b".into(),
+                        id: None,
+                        is_user_defined_id: false,
+                        label: Some("next".into()),
+                        edge_semantic: AgentflowEdgeSemantic::Sequence,
+                        edge_type: "arrow_point".into(),
+                        stroke: "normal".into(),
+                        length: 2,
+                        metadata: Map::new(),
+                    },
+                    AgentflowEdge {
+                        start: "b".into(),
+                        end: "c".into(),
+                        id: Some("e-fail".into()),
+                        is_user_defined_id: true,
+                        label: None,
+                        edge_semantic: AgentflowEdgeSemantic::Failure,
+                        edge_type: "arrow_cross".into(),
+                        stroke: "normal".into(),
+                        length: 1,
+                        metadata: Map::new(),
+                    },
+                ],
+                sub_graphs: vec![
+                    AgentflowSubGraph {
+                        id: "sg1".into(),
+                        title: Some("Group 1".into()),
+                        nodes: vec!["a".into()],
+                        sub_graph_type: "group".into(),
+                        direction: Some("TB".into()),
+                        metadata: Map::new(),
+                    },
+                    AgentflowSubGraph {
+                        id: "sg2".into(),
+                        title: Some("Collapsed".into()),
+                        nodes: vec!["b".into()],
+                        sub_graph_type: "group".into(),
+                        direction: None,
+                        metadata: collapsed_meta,
+                    },
+                ],
+                connectors: vec![AgentflowConnector {
+                    id: "c".into(),
+                    title: Some("Connector".into()),
+                    metadata: Map::new(),
+                }],
+                title: Some("Agent Title".into()),
+                acc_title: Some("Acc Title".into()),
+                acc_descr: Some("Acc Descr".into()),
+            },
+            visuals: AgentflowVisuals::from_node_dom_indices(HashMap::from([("a".into(), 0)])),
+        };
+
+        let (render_graph, render_ctx) = render_model.to_render_graph();
+        let (flowchart_model, flowchart_ctx) = render_model.to_flowchart_model();
+
+        assert_eq!(render_graph.nodes.len(), 3);
+        assert_eq!(render_graph.nodes[0].shape.as_deref(), Some("diamond"));
+        assert_eq!(render_graph.nodes[1].shape.as_deref(), Some("roundedRect"));
+        assert_eq!(render_graph.edges.len(), 2);
+        assert_eq!(render_graph.edges[0].to.as_str(), "sg2");
+        assert_eq!(render_graph.edges[1].from.as_str(), "sg2");
+        assert_eq!(render_graph.edges[1].arrow.as_str(), "--x");
+        assert_eq!(
+            serde_json::to_value(&render_graph).unwrap(),
+            serde_json::to_value(&flowchart_model).unwrap(),
+        );
+        assert_eq!(
+            render_ctx.node_dom_index("a"),
+            flowchart_ctx.node_dom_index("a")
+        );
+        assert_eq!(
+            render_ctx.collapsed_replacement("b"),
+            flowchart_ctx.collapsed_replacement("b")
+        );
     }
 }
