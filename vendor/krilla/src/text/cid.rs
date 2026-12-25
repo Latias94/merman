@@ -339,7 +339,6 @@ impl CIDFont {
         flags.set(FontFlags::FIXED_PITCH, self.font.is_monospaced());
         flags.set(FontFlags::ITALIC, self.font.italic_angle() != 0.0);
         flags.insert(FontFlags::SYMBOLIC);
-        flags.insert(FontFlags::SMALL_CAP);
 
         let bbox = {
             Rect::from_ltrb(
@@ -418,6 +417,10 @@ impl CIDFont {
 
 fn base_font_name(font: &Font, tag: &[u8; CID_SUBSET_TAG_LEN]) -> String {
     const REST_LEN: usize = CID_SUBSET_TAG_LEN + 1 + 1 + IDENTITY_H.len();
+
+    // TODO: Name non-default instances of variable fonts after the instance (Adobe Technical
+    // Note #5902). The name ID 6 in the embedded font program must be updated as well, since
+    // the base font name should match it.
     let postscript_name = font.postscript_name().unwrap_or("unknown");
     let trimmed = &postscript_name[..postscript_name.floor_char_boundary(127 - REST_LEN)];
     let mut name = String::with_capacity(CID_SUBSET_TAG_LEN + 1 + trimmed.len());

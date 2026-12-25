@@ -2,10 +2,12 @@ use std::cell::{RefCell, RefMut};
 use std::ops::Range;
 use std::rc::Rc;
 
+use float_cmp::approx_eq;
+
 use crate::color::rgb;
 use crate::text::type3::ColoredGlyph;
 use crate::text::Glyph;
-use crate::text::{FontContainer, FontIdentifier};
+use crate::text::{FontContainer, FontIdentifier, PDFGlyph, Palette};
 
 pub(crate) enum GlyphSpan<'a, T>
 where
@@ -57,6 +59,7 @@ where
 {
     slice: &'a [T],
     context_color: rgb::Color,
+    font_palette: Option<&'a Palette>,
     reversed: bool,
     forbid_invalid_codepoints: bool,
     font_container: Rc<RefCell<FontContainer>>,
@@ -73,11 +76,13 @@ where
         reversed: bool,
         forbid_invalid_codepoints: bool,
         context_color: rgb::Color,
+        font_palette: Option<&'a Palette>,
         font_container: Rc<RefCell<FontContainer>>,
     ) -> Self {
         Self {
             slice,
             context_color,
+            font_palette,
             reversed,
             forbid_invalid_codepoints,
             text,
@@ -97,6 +102,7 @@ where
         fn func<U>(
             g: &U,
             context_color: rgb::Color,
+            font_palette: Option<&Palette>,
             previous_range: Option<Range<usize>>,
             forbid_invalid_codepoints: bool,
             mut font_container: RefMut<FontContainer>,
@@ -105,14 +111,23 @@ where
         where
             U: Glyph,
         {
-            let (identifier, pdf_glyph) =
-                font_container.add_glyph(ColoredGlyph::new(g.glyph_id(), context_color));
+            let (identifier, pdf_glyph) = font_container.add_glyph(ColoredGlyph::new(
+                g.glyph_id(),
+                context_color,
+                font_palette.cloned(),
+            ));
             let pdf_font = font_container
                 .get_from_identifier_mut(identifier.clone())
                 .unwrap();
 
             let range = g.text_range().clone();
             let text = &text[range.clone()];
+            // The `.notdef` glyph has no fixed Unicode mapping, so it never gets a `ToUnicode`
+            // entry and needs to be spanned instead.
+            if matches!(pdf_glyph, PDFGlyph::Cid(0)) {
+                return (range, !text.is_empty());
+            }
+
             let codepoints = pdf_font.get_codepoints(pdf_glyph);
             // Check if the glyph has already been assigned codepoints that don't match the
             // one we are seeing right now.
@@ -152,6 +167,7 @@ where
         let (first_range, first_incompatible) = func(
             iter.next()?,
             self.context_color,
+            self.font_palette,
             None,
             self.forbid_invalid_codepoints,
             self.font_container.borrow_mut(),
@@ -164,6 +180,7 @@ where
             let (next_range, next_incompatible) = func(
                 next,
                 self.context_color,
+                self.font_palette,
                 Some(prev_range.clone()),
                 self.forbid_invalid_codepoints,
                 self.font_container.borrow_mut(),
@@ -295,6 +312,7 @@ where
 {
     font_container: Rc<RefCell<FontContainer>>,
     context_color: rgb::Color,
+    font_palette: Option<&'a Palette>,
     slice: &'a [T],
 }
 
@@ -305,11 +323,13 @@ where
     pub fn new(
         font_container: Rc<RefCell<FontContainer>>,
         context_color: rgb::Color,
+        font_palette: Option<&'a Palette>,
         slice: &'a [T],
     ) -> Self {
         Self {
             font_container,
             context_color,
+            font_palette,
             slice,
         }
     }
@@ -332,6 +352,7 @@ where
             let first = get_glyph_props(
                 iter.next()?,
                 self.context_color,
+                self.font_palette,
                 &mut self.font_container.borrow_mut(),
             );
 
@@ -339,12 +360,13 @@ where
                 let temp_glyph = get_glyph_props(
                     next,
                     self.context_color,
+                    self.font_palette,
                     &mut self.font_container.borrow_mut(),
                 );
 
                 // If either of those is different, we need to start a new subrun.
                 if first.font_identifier != temp_glyph.font_identifier
-                    || first.y_offset != temp_glyph.y_offset
+                    || !approx_eq!(f32, first.y_offset, temp_glyph.y_offset, epsilon = 1e-4)
                     || first.y_advance != 0.0
                     || temp_glyph.y_advance != 0.0
                 {
@@ -375,6 +397,7 @@ pub(crate) struct GlyphProps {
 pub(crate) fn get_glyph_props<U>(
     g: &U,
     context_color: rgb::Color,
+    font_palette: Option<&Palette>,
     font_container: &mut FontContainer,
 ) -> GlyphProps
 where
@@ -382,7 +405,11 @@ where
 {
     // Safe because we've already added all glyphs in the text spanner.
     let font_identifier = font_container
-        .font_identifier(ColoredGlyph::new(g.glyph_id(), context_color))
+        .font_identifier(ColoredGlyph::new(
+            g.glyph_id(),
+            context_color,
+            font_palette.cloned(),
+        ))
         .unwrap();
 
     GlyphProps {
@@ -396,6 +423,7 @@ pub fn use_text_spanner(
     glyphs: &[impl Glyph],
     text: &str,
     context_color: rgb::Color,
+    font_palette: Option<&Palette>,
     font_container: &mut FontContainer,
 ) -> bool {
     if glyphs.is_empty() {
@@ -416,7 +444,14 @@ pub fn use_text_spanner(
         // The only reason we keep going and don't early abort is in order to fully
         // check the `do_glyph_grouping` property.
         if !*do_text_span {
-            check_text_span_prop(glyph, text, context_color, font_container, do_text_span);
+            check_text_span_prop(
+                glyph,
+                text,
+                context_color,
+                font_palette,
+                font_container,
+                do_text_span,
+            );
         }
     };
 
@@ -440,17 +475,27 @@ fn check_text_span_prop(
     glyph: &impl Glyph,
     text: &str,
     context_color: rgb::Color,
+    font_palette: Option<&Palette>,
     font_container: &mut FontContainer,
     do_text_span: &mut bool,
 ) {
-    let (identifier, pdf_glyph) =
-        font_container.add_glyph(ColoredGlyph::new(glyph.glyph_id(), context_color));
+    let (identifier, pdf_glyph) = font_container.add_glyph(ColoredGlyph::new(
+        glyph.glyph_id(),
+        context_color,
+        font_palette.cloned(),
+    ));
     let pdf_font = font_container
         .get_from_identifier_mut(identifier.clone())
         .unwrap();
 
     let range = glyph.text_range().clone();
     let text = &text[range.clone()];
+
+    if matches!(pdf_glyph, PDFGlyph::Cid(0)) {
+        *do_text_span |= !text.is_empty();
+        return;
+    }
+
     let codepoints = pdf_font.get_codepoints(pdf_glyph);
 
     if codepoints.is_some_and(|t| t != text) {

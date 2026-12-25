@@ -6,6 +6,8 @@
 
 use std::num::NonZeroU64;
 
+use pdf_writer::Name;
+
 use crate::chunk_container::ChunkContainer;
 use crate::color::rgb;
 use crate::configure::validate::VersionedFeature;
@@ -23,7 +25,9 @@ use crate::graphics::image::Image;
 use crate::graphics::mask::Mask;
 use crate::graphics::paint::{Fill, FillRule, Stroke};
 use crate::graphics::shading_function::ShadingFunction;
-use crate::interchange::tagging::{ContentTag, Identifier, PageTagIdentifier};
+use crate::interchange::tagging::{
+    ContentTag, Identifier, PageTagIdentifier, XObjectTagIdentifier,
+};
 use crate::num::NormalizedF32;
 use crate::paint::{InnerPaint, Paint};
 #[cfg(feature = "pdf")]
@@ -32,7 +36,7 @@ use crate::serialize::SerializeContext;
 use crate::stream::{Stream, StreamBuilder};
 use crate::tagging::ArtifactType;
 use crate::text::Font;
-use crate::text::{draw_glyph, Glyph};
+use crate::text::{draw_glyph, Glyph, Palette};
 #[cfg(feature = "simple-text")]
 use crate::text::{shape::naive_shape, TextDirection};
 
@@ -74,6 +78,7 @@ pub struct Surface<'a> {
     pub(crate) chunk_container: &'a mut ChunkContainer,
     fill: Option<Fill>,
     stroke: Option<Stroke>,
+    font_palette: Option<Palette>,
     bd: Builders,
     push_instructions: Vec<PushInstruction>,
     page_identifier: Option<PageTagIdentifier>,
@@ -85,16 +90,18 @@ impl<'a> Surface<'a> {
         sc: &'a mut SerializeContext,
         chunk_container: &'a mut ChunkContainer,
         root_builder: ContentBuilder,
+        base_transform: Transform,
         page_identifier: Option<PageTagIdentifier>,
         finish_fn: Box<dyn FnMut(Stream, i32) + 'a>,
     ) -> Surface<'a> {
         Self {
             sc,
             chunk_container,
-            bd: Builders::new(root_builder),
+            bd: Builders::new(root_builder, base_transform),
             page_identifier,
             fill: None,
             stroke: None,
+            font_palette: None,
             push_instructions: vec![],
             finish_fn,
         }
@@ -102,16 +109,23 @@ impl<'a> Surface<'a> {
 
     /// Return a `StreamBuilder` to allow drawing on a sub-context.
     pub fn stream_builder(&mut self) -> StreamBuilder<'_> {
-        StreamBuilder::new(self.sc, self.chunk_container)
+        let base_transform = self.ctm();
+        StreamBuilder::new(self.sc, self.chunk_container, base_transform)
     }
 
     /// Set the fill that should be used for the next drawing operation.
     ///
     /// You can set it to `None` if you want to disable filling (though
-    /// if there is no active stroke, than krilla will choose to fill
+    /// if there is no active stroke, then krilla will choose to fill
     /// with black by default).
     pub fn set_fill(&mut self, fill: Option<Fill>) {
-        self.fill = fill;
+        self.fill = fill.map(|mut fill| {
+            if let Some(stop) = fill.paint.single_stop().cloned() {
+                fill.paint = stop.color.into();
+                fill.opacity = fill.opacity * stop.opacity;
+            }
+            fill
+        });
     }
 
     /// Get the currently active fill.
@@ -123,12 +137,30 @@ impl<'a> Surface<'a> {
     ///
     /// You can set it to `None` if you want to disable stroking.
     pub fn set_stroke(&mut self, stroke: Option<Stroke>) {
-        self.stroke = stroke;
+        self.stroke = stroke.map(|mut stroke| {
+            if let Some(stop) = stroke.paint.single_stop().cloned() {
+                stroke.paint = stop.color.into();
+                stroke.opacity = stroke.opacity * stop.opacity;
+            }
+            stroke
+        });
     }
 
     /// Get the currently active stroke.
     pub fn get_stroke(&mut self) -> Option<&Stroke> {
         self.stroke.as_ref()
+    }
+
+    /// Set the font palette that should be used for color glyph drawing operations.
+    ///
+    /// You can set it to `None` to use the default (first) palette.
+    pub fn set_font_palette(&mut self, font_palette: Option<Palette>) {
+        self.font_palette = font_palette;
+    }
+
+    /// Get the currently active font palette.
+    pub fn get_font_palette(&self) -> Option<&Palette> {
+        self.font_palette.as_ref()
     }
 
     /// Draw a path using the currently active fill and/or stroke.
@@ -173,10 +205,18 @@ impl<'a> Surface<'a> {
     /// Start a new tagged content section.
     ///
     /// # Panics
-    /// Panics if a tagged section has already been started.
+    /// Panics if a tagged section has already been started (either via this function or via
+    /// [`Surface::start_variable_text`]).
     /// Panics if an artifact with a required bbox has none.
     pub fn start_tagged(&mut self, tag: ContentTag) -> Identifier {
         if let Some(id) = &mut self.page_identifier {
+            // Marked content can't be nested, not even across layers. For structure content
+            // items, this is also required by ISO 32000-2, 14.7.5.2, since a form XObject
+            // containing them must not be painted from within one.
+            if self.bd.has_active_marked_content() {
+                panic!("can't start marked content twice");
+            }
+
             match tag {
                 // An artifact is actually not really part of tagged PDF and doesn't have
                 // a marked content identifier, so we need to return a dummy one here. It's just
@@ -213,12 +253,20 @@ impl<'a> Surface<'a> {
                     Identifier::dummy()
                 }
                 ContentTag::Span(_) | ContentTag::Other => {
-                    self.bd.get_mut().start_marked_content_with_properties(
-                        self.sc,
-                        Some(id.mcid),
-                        tag,
-                    );
-                    id.bump().into()
+                    let builder = self.bd.get_mut();
+                    let (mcid, identifier) = match &mut builder.xobject_identifier {
+                        Some(xi) => {
+                            let xi = xi.bump();
+                            (xi.mcid, xi.into())
+                        }
+                        None => {
+                            let pi = id.bump();
+                            (pi.mcid, pi.into())
+                        }
+                    };
+
+                    builder.start_marked_content_with_properties(self.sc, Some(mcid), tag);
+                    identifier
                 }
             }
         } else {
@@ -236,6 +284,25 @@ impl<'a> Surface<'a> {
         }
     }
 
+    /// Start a new variable text marked section.
+    ///
+    /// # Panics
+    /// Panics if a tagged/marked section has already been started (either via this function or via
+    /// [`Surface::start_tagged`]).
+    pub fn start_variable_text(&mut self) {
+        self.bd.get_mut().active_variable_text = true;
+        self.bd.get_mut().start_marked_content(Name(b"Tx"));
+    }
+
+    /// End the current variable text marked section.
+    ///
+    /// # Panics
+    /// Panics if no variable text marked section has been started.
+    pub fn end_variable_text(&mut self) {
+        self.bd.get_mut().end_marked_content();
+        self.bd.get_mut().active_variable_text = false;
+    }
+
     fn outline_glyphs(
         &mut self,
         glyphs: &[impl Glyph],
@@ -244,12 +311,12 @@ impl<'a> Surface<'a> {
         font: Font,
         font_size: f32,
     ) {
-        let (mut cur_x, y) = (start.x, start.y);
+        let (mut cur_x, mut cur_y) = (start.x, start.y);
 
         for glyph in glyphs {
             let mut base_transform = tiny_skia_path::Transform::from_translate(
                 cur_x + glyph.x_offset(font_size),
-                y - glyph.y_offset(font_size),
+                cur_y - glyph.y_offset(font_size),
             );
             base_transform = base_transform.pre_concat(tiny_skia_path::Transform::from_scale(
                 font_size / font.units_per_em(),
@@ -264,6 +331,7 @@ impl<'a> Surface<'a> {
             );
 
             cur_x += glyph.x_advance(font_size);
+            cur_y -= glyph.y_advance(font_size);
         }
     }
 
@@ -281,6 +349,10 @@ impl<'a> Surface<'a> {
         font_size: f32,
         outlined: bool,
     ) {
+        if !font_size.is_finite() {
+            return;
+        }
+
         let context_color = self.context_color();
         if outlined {
             self.outline_glyphs(glyphs, context_color, start, font, font_size);
@@ -297,6 +369,7 @@ impl<'a> Surface<'a> {
                             Some(f),
                             None,
                             context_color,
+                            self.font_palette.as_ref(),
                             glyphs,
                             font.clone(),
                             text,
@@ -312,6 +385,7 @@ impl<'a> Surface<'a> {
                             Some(f),
                             Some(s),
                             context_color,
+                            self.font_palette.as_ref(),
                             glyphs,
                             font,
                             text,
@@ -327,6 +401,7 @@ impl<'a> Surface<'a> {
                         None,
                         Some(s),
                         context_color,
+                        self.font_palette.as_ref(),
                         glyphs,
                         font,
                         text,
@@ -341,6 +416,7 @@ impl<'a> Surface<'a> {
                         Some(f),
                         None,
                         context_color,
+                        self.font_palette.as_ref(),
                         glyphs,
                         font,
                         text,
@@ -356,6 +432,7 @@ impl<'a> Surface<'a> {
                         Some(&Fill::default()),
                         None,
                         context_color,
+                        self.font_palette.as_ref(),
                         glyphs,
                         font,
                         text,
@@ -403,9 +480,19 @@ impl<'a> Surface<'a> {
         self.sc.reset_location();
     }
 
-    /// Return the current transformation matrix.
+    /// Return the current transformation matrix, relative to the outermost surface, usually the
+    /// page.
+    ///
+    /// This also accounts for the transforms that the current content stream will be drawn with,
+    /// for example inside of [`Surface::push_mask`], [`Surface::push_opacity`] or
+    /// [`Surface::push_isolated`]. It is useful for determining at which resolution content
+    /// should be rasterized.
+    ///
+    /// Inside of a surface created with [`Surface::stream_builder`], it is assumed that the
+    /// stream will be drawn with the transformation matrix the builder was created at, which
+    /// is not accurate if the stream is drawn somewhere else, for example as a pattern.
     pub fn ctm(&self) -> Transform {
-        self.bd.get().cur_transform()
+        self.bd.ctm()
     }
 
     /// Concatenate a new transform to the current transformation matrix.
@@ -432,9 +519,7 @@ impl<'a> Surface<'a> {
     pub fn push_mask(&mut self, mask: Mask) {
         self.push_instructions
             .push(PushInstruction::Mask(Box::new(mask)));
-        self.bd
-            .sub_builders
-            .push(ContentBuilder::new(Transform::identity(), true, self.sc));
+        self.push_sub_builder();
     }
 
     #[cfg(feature = "pdf")]
@@ -478,30 +563,48 @@ impl<'a> Surface<'a> {
             .push(PushInstruction::Opacity(opacity));
 
         if opacity != NormalizedF32::ONE {
-            self.bd
-                .sub_builders
-                .push(ContentBuilder::new(Transform::identity(), true, self.sc));
+            self.push_sub_builder();
         }
     }
 
     /// Push a new isolated layer.
     pub fn push_isolated(&mut self) {
         self.push_instructions.push(PushInstruction::Isolated);
-        self.bd
-            .sub_builders
-            .push(ContentBuilder::new(Transform::identity(), true, self.sc));
+        self.push_sub_builder();
+    }
+
+    fn pop_sub_builder(&mut self) -> Stream {
+        let builder = self.bd.pop();
+
+        if builder.active_marked_content {
+            panic!("can't pop a layer while marked content inside of it is still active");
+        }
+
+        builder.finish(self.sc)
+    }
+
+    fn push_sub_builder(&mut self) {
+        let mut builder = ContentBuilder::new(Transform::identity(), true, self.sc);
+        // The content of the layer ends up in its own form XObject, whose marked-content
+        // sequences have their own MCIDs and parent tree entry (ISO 32000-2, 14.7.5.4).
+        builder.xobject_identifier = self
+            .page_identifier
+            .map(|pi| XObjectTagIdentifier::new(pi.page_index, self.sc.xobject_tags.new_id()));
+        self.bd.push(builder);
     }
 
     /// Pop the last `push` instruction.
     ///
     /// # Panics
     /// Panics if the there wasn't a corresponding `push` to the `pop`.
+    /// Panics if a tagged section that was started after the corresponding opacity, mask or
+    /// isolated `push` hasn't been ended yet.
     pub fn pop(&mut self) {
         match self.push_instructions.pop().unwrap() {
             PushInstruction::Transform => self.bd.get_mut().restore_graphics_state(),
             PushInstruction::Opacity(o) => {
                 if o != NormalizedF32::ONE {
-                    let stream = self.bd.sub_builders.pop().unwrap().finish(self.sc);
+                    let stream = self.pop_sub_builder();
                     self.bd
                         .get_mut()
                         .draw_opacified(self.sc, self.chunk_container, o, stream);
@@ -510,13 +613,13 @@ impl<'a> Surface<'a> {
             PushInstruction::ClipPath => self.bd.get_mut().pop_clip_path(),
             PushInstruction::BlendMode => self.bd.get_mut().restore_graphics_state(),
             PushInstruction::Mask(mask) => {
-                let stream = self.bd.sub_builders.pop().unwrap().finish(self.sc);
+                let stream = self.pop_sub_builder();
                 self.bd
                     .get_mut()
                     .draw_masked(self.sc, self.chunk_container, *mask, stream)
             }
             PushInstruction::Isolated => {
-                let stream = self.bd.sub_builders.pop().unwrap().finish(self.sc);
+                let stream = self.pop_sub_builder();
                 self.bd
                     .get_mut()
                     .draw_isolated(self.sc, self.chunk_container, stream);
@@ -561,11 +664,6 @@ impl<'a> Surface<'a> {
         self.bd
             .get_mut()
             .draw_opacified(self.sc, self.chunk_container, opacity, stream)
-    }
-
-    /// Return the current transformation matrix of the surface.
-    pub fn cur_transform(&self) -> Transform {
-        self.bd.get().cur_transform()
     }
 
     fn context_color(&self) -> rgb::Color {
@@ -633,14 +731,38 @@ impl Drop for Surface<'_> {
 struct Builders {
     pub(crate) root_builder: ContentBuilder,
     pub(crate) sub_builders: Vec<ContentBuilder>,
+    /// The transform that the root builder will be drawn with, relative to the outermost surface.
+    root_base_transform: Transform,
+    /// The transforms that each sub builder will be drawn with, relative to the outermost surface.
+    sub_base_transforms: Vec<Transform>,
 }
 
 impl Builders {
-    fn new(root_builder: ContentBuilder) -> Self {
+    fn new(root_builder: ContentBuilder, root_base_transform: Transform) -> Self {
         Self {
             root_builder,
             sub_builders: vec![],
+            root_base_transform,
+            sub_base_transforms: vec![],
         }
+    }
+
+    /// Push a new sub builder, whose content will be drawn with the current transform.
+    fn push(&mut self, builder: ContentBuilder) {
+        self.sub_base_transforms.push(self.ctm());
+        self.sub_builders.push(builder);
+    }
+
+    fn pop(&mut self) -> ContentBuilder {
+        self.sub_base_transforms.pop();
+        self.sub_builders.pop().unwrap()
+    }
+
+    fn ctm(&self) -> Transform {
+        self.sub_base_transforms
+            .last()
+            .unwrap_or(&self.root_base_transform)
+            .pre_concat(self.get().cur_transform())
     }
 
     fn get_mut(&mut self) -> &mut ContentBuilder {
@@ -651,6 +773,14 @@ impl Builders {
 
     fn get(&self) -> &ContentBuilder {
         self.sub_builders.last().unwrap_or(&self.root_builder)
+    }
+
+    // TODO: This is linear in the number of nested layers. Could be made O(1) by computing
+    // the state of the enclosing builders once when a layer is pushed.
+    fn has_active_marked_content(&self) -> bool {
+        std::iter::once(&self.root_builder)
+            .chain(&self.sub_builders)
+            .any(|b| b.active_marked_content)
     }
 }
 

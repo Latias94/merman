@@ -437,6 +437,68 @@ impl<'a> SpanTag<'a> {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct XObjectTagId(pub(crate) usize);
+
+#[derive(Default)]
+pub(crate) struct XObjectTags {
+    next_id: usize,
+    refs: HashMap<XObjectTagId, Ref>,
+}
+
+impl XObjectTags {
+    pub(crate) fn new_id(&mut self) -> XObjectTagId {
+        let id = XObjectTagId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    pub(crate) fn insert_ref(&mut self, id: XObjectTagId, xobject_ref: Ref) {
+        self.refs.insert(id, xobject_ref);
+    }
+
+    pub(crate) fn get_ref(&self, id: XObjectTagId) -> Option<Ref> {
+        self.refs.get(&id).copied()
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct XObjectTagIdentifier {
+    pub(crate) page_index: usize,
+    pub(crate) xobject_tag_id: XObjectTagId,
+    pub(crate) mcid: i32,
+}
+
+impl XObjectTagIdentifier {
+    pub(crate) fn new(page_index: usize, xobject_tag_id: XObjectTagId) -> Self {
+        Self {
+            page_index,
+            xobject_tag_id,
+            mcid: 0,
+        }
+    }
+
+    pub(crate) fn bump(&mut self) -> XObjectTagIdentifier {
+        let old = *self;
+
+        self.mcid = self.mcid.checked_add(1).unwrap();
+
+        old
+    }
+}
+
+impl From<XObjectTagIdentifier> for IdentifierType {
+    fn from(value: XObjectTagIdentifier) -> Self {
+        IdentifierType::XObjectIdentifier(value)
+    }
+}
+
+impl From<XObjectTagIdentifier> for Identifier {
+    fn from(value: XObjectTagIdentifier) -> Self {
+        Identifier(IdentifierInner::Real(value.into()))
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PageTagIdentifier {
     pub(crate) page_index: usize,
     pub(crate) mcid: i32,
@@ -496,9 +558,11 @@ impl AnnotationIdentifier {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+#[allow(clippy::enum_variant_names)]
 pub(crate) enum IdentifierType {
     PageIdentifier(PageTagIdentifier),
     AnnotationIdentifier(AnnotationIdentifier),
+    XObjectIdentifier(XObjectTagIdentifier),
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -567,11 +631,10 @@ impl TagKind {
             Self::Formula(_) => write_kind_compat(sc, struct_elem, StructRole2::Formula),
             Self::Form(_) => write_kind_compat(sc, struct_elem, StructRole2::Form),
             Self::NonStruct(_) => write_kind_compat(sc, struct_elem, StructRole2::NonStruct),
-            // Custom structure roles that are registered in the `RoleMap`.
-            Self::Datetime(_) => write_kind_custom(sc, struct_elem, Name(b"Datetime")),
-            Self::Terms(_) => write_kind_custom(sc, struct_elem, Name(b"Terms")),
-            Self::Title(_) => write_kind_custom(sc, struct_elem, Name(b"Title")),
             // PDF 2.0 structure roles that are conditionally registered.
+            Self::Title(_) => write_kind_rolemapped(sc, struct_elem, StructRole2::Title),
+            Self::Strong(_) => write_kind_rolemapped(sc, struct_elem, StructRole2::Strong),
+            Self::Em(_) => write_kind_rolemapped(sc, struct_elem, StructRole2::Em),
             Self::Hn(tag) => {
                 let role2 = StructRole2::Heading(tag.level());
                 if pdf_version < PdfVersion::Pdf20 {
@@ -584,20 +647,6 @@ impl TagKind {
                     struct_elem.custom_kind(role2.to_name(&mut [0; 6]));
                 } else {
                     struct_elem.kind_2(role2, sc.pdf2_ns.ssn_ref);
-                }
-            }
-            Self::Strong(_) => {
-                if pdf_version < PdfVersion::Pdf20 {
-                    struct_elem.custom_kind(Name(b"Strong"));
-                } else {
-                    struct_elem.kind_2(StructRole2::Strong, sc.pdf2_ns.ssn_ref);
-                }
-            }
-            Self::Em(_) => {
-                if pdf_version < PdfVersion::Pdf20 {
-                    struct_elem.custom_kind(Name(b"Em"));
-                } else {
-                    struct_elem.kind_2(StructRole2::Em, sc.pdf2_ns.ssn_ref);
                 }
             }
         };
@@ -642,8 +691,6 @@ impl TagKind {
             Self::Formula(_) => PdfVersion::Pdf14,
             Self::Form(_) => PdfVersion::Pdf14,
             Self::NonStruct(_) => PdfVersion::Pdf14,
-            Self::Datetime(_) => PdfVersion::Pdf14,
-            Self::Terms(_) => PdfVersion::Pdf14,
             Self::Title(_) => PdfVersion::Pdf14,
             Self::Strong(_) => PdfVersion::Pdf14,
             Self::Em(_) => PdfVersion::Pdf14,
@@ -664,7 +711,7 @@ fn write_kind_1_7(struct_elem: &mut StructElement, role: StructRole) {
 }
 
 /// If serializing a PDF 2.0 document, write a PDF 2.0 structure role, otherwise
-/// fall back to the compatible PDF 1.7 role.
+/// fall back to a compatible PDF 1.7 role.
 fn write_kind_compat(
     sc: &mut SerializeContext,
     struct_elem: &mut StructElement,
@@ -678,12 +725,18 @@ fn write_kind_compat(
     }
 }
 
-/// Write a custom role-mapped structure role. If serializing a PDF 2.0 document
-/// also write the custom krilla namespace.
-fn write_kind_custom(sc: &mut SerializeContext, struct_elem: &mut StructElement, name: Name) {
-    struct_elem.custom_kind(name);
-    if sc.serialize_settings().pdf_version() >= PdfVersion::Pdf20 {
-        struct_elem.namespace(sc.pdf2_ns.krilla_ref);
+/// If serializing a PDF 2.0 document, write a PDF 2.0 structure role, otherwise
+/// write a PDF 1.7 role-mapped structure role. The role-map has to be manually
+/// registered in the `SerializeContext::serialize_tag_tree()` function.
+fn write_kind_rolemapped(
+    sc: &mut SerializeContext,
+    struct_elem: &mut StructElement,
+    role: StructRole2,
+) {
+    if sc.serialize_settings().pdf_version() < PdfVersion::Pdf20 {
+        struct_elem.custom_kind(role.to_name(&mut [0; 6]));
+    } else {
+        struct_elem.kind_2(role, sc.pdf2_ns.ssn_ref);
     }
 }
 
@@ -946,7 +999,7 @@ impl TagGroup {
                             sc.page_infos().len()
                         );
                     };
-                    let transform = page_root_transform(page_info.size().height());
+                    let transform = page_root_transform(page_info.height());
                     let actual_rect = rect.transform(transform).unwrap();
                     layout_attributes.bbox(actual_rect.to_pdf_rect());
                 }
@@ -1188,7 +1241,7 @@ impl TagTree {
         }
 
         let mut struct_elem = struct_elems.indirect(root_ref).start::<StructElement>();
-        struct_elem.kind(StructRole::Document);
+        write_kind_compat(sc, &mut struct_elem, StructRole2::Document);
         struct_elem.parent(struct_tree_ref);
         if let Some(lang) = &self.lang {
             if sc.serialize_settings().pdf_version() >= PdfVersion::Pdf14 {
@@ -1300,6 +1353,36 @@ fn serialize_children(
                         .object_ref()
                         .page(page_ref)
                         .object(*annotation_ref);
+                }
+                IdentifierType::XObjectIdentifier(xi) => {
+                    let page_ref = sc
+                        .page_infos()
+                        .get(xi.page_index)
+                        .unwrap_or_else(|| panic!(
+                            "tag tree contains xobject identifier from page {}, but document only has {} pages",
+                            xi.page_index + 1,
+                            sc.page_infos().len()
+                        ))
+                        .ref_();
+
+                    let xobj_ref =
+                        sc.xobject_tags
+                            .get_ref(xi.xobject_tag_id)
+                            .unwrap_or_else(|| {
+                                panic!("tag tree contains unknown xobject identifier {xi:?}")
+                            });
+
+                    if parent_tree_map.contains_key(&xi.into()) {
+                        panic!("identifier {xi:?} appears twice in the tag tree");
+                    }
+
+                    parent_tree_map.insert(xi.into(), parent_ref);
+
+                    struct_children
+                        .marked_content_ref()
+                        .marked_content_id(xi.mcid)
+                        .page(page_ref)
+                        .stream(xobj_ref);
                 }
             },
         }

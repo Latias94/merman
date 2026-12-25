@@ -15,44 +15,30 @@ pub(crate) fn render(
     surface: &mut Surface,
     process_context: &ProcessContext,
 ) -> Option<()> {
-    let group_bbox = group.layer_bounding_box()?;
+    let group_layer_bbox = group.layer_bounding_box()?;
     let abs_layer_bbox = group.abs_layer_bounding_box()?;
-    let group_transform = group.transform();
-    let layer_bbox = group_bbox.transform(group_transform)?;
+    let layer_bbox = group_layer_bbox.transform(group.transform())?;
+
+    let filter_settings = process_context.svg_settings.filter;
 
     let raster_scale = {
         // Find out what dimensions the SVG will actually have in user space units inside of the
-        // PDF.
-        // Note that this is not a 100% accurate, because the `cur_transform` method of surface will
-        // only return the transform in the current content stream, so it's not accurate in case we
-        // are currently in a XObject. But it's as good as it gets.
-        let actual_transform = surface
-            .cur_transform()
-            .to_usvg()
-            .pre_concat(group_transform);
-        let actual_bbox = group_bbox.transform(actual_transform)?;
-        // Calculate the necessary scale in the x/y direction, and take the maximum of that.
-        let scale = {
-            let (x_scale, y_scale) = (
-                (actual_bbox.width() / layer_bbox.width()),
-                (actual_bbox.height() / layer_bbox.height()),
-            );
-            x_scale.max(y_scale) * process_context.svg_settings.filter_scale
-        };
+        // PDF by composing the parent CTM and group transform before transforming the bbox.
+        let actual_transform = surface.ctm().to_usvg().pre_concat(group.transform());
+        let actual_bbox = group_layer_bbox.transform(actual_transform)?;
+        let scale = (actual_bbox.width() / layer_bbox.width())
+            .max(actual_bbox.height() / layer_bbox.height())
+            * filter_settings.dpi
+            / 72.0;
 
-        let max_scale = {
-            // Let's try to avoid generating images that have more than 5000 pixels in either direction.
-            const PIXEL_THRESHOLD: f32 = 5000.0;
-            let (x_scale, y_scale) = (
-                (PIXEL_THRESHOLD / layer_bbox.width()),
-                (PIXEL_THRESHOLD / layer_bbox.height()),
-            );
-            // Take the minimum of that.
-            x_scale.min(y_scale)
-        };
-
-        // Take whichever is smaller.
-        scale.min(max_scale)
+        match filter_settings.max_size {
+            Some(max_size) => {
+                let max_size = max_size as f32;
+                let max_scale = (max_size / layer_bbox.width()).min(max_size / layer_bbox.height());
+                scale.min(max_scale)
+            }
+            None => scale,
+        }
     };
 
     let pixmap_size = Size::from_wh(
@@ -66,7 +52,9 @@ pub(crate) fn render(
 
     let initial_transform = Transform::from_scale(raster_scale, raster_scale)
         .pre_concat(Transform::from_translate(-layer_bbox.x(), -layer_bbox.y()))
-        // Cancel render_node's offset because this pixmap uses parent coordinates.
+        // This one is a hack because resvg::render_node will take the absolute layer bbox into consideration
+        // and translate by -layer_bbox.x() and -layer_bbox.y(), but we don't want that, so we
+        // inverse it.
         .pre_concat(Transform::from_translate(
             abs_layer_bbox.x(),
             abs_layer_bbox.y(),

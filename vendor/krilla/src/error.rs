@@ -7,14 +7,15 @@ use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 use std::sync::Arc;
 
-use crate::configure::{ValidationError, Validators};
+use crate::configure::ValidationReport;
 #[cfg(feature = "raster-images")]
 use crate::graphics::image::Image;
+use crate::interchange::metadata::xmp::XmpError;
 #[cfg(feature = "pdf")]
 use crate::pdf::{PdfDocument, PdfError};
 use crate::surface::Location;
 use crate::tagging::TagId;
-use crate::text::Font;
+use crate::text::{Font, StandardFont};
 
 /// A wrapper type for krilla errors.
 pub type KrillaResult<T> = Result<T, KrillaError>;
@@ -24,11 +25,12 @@ pub type KrillaResult<T> = Result<T, KrillaError>;
 pub enum KrillaError {
     /// An error while attempting to embed a font.
     Font(Font, String),
-    /// A list of validation errors. Can only occur if you set the `validator` in
-    /// the [`SerializeSettings`] to something else than the dummy validator.
+    /// A list of validation errors. Can only occur if you configure a validator in
+    /// the [`SerializeSettings`] and export with [`Document::finish`].
     ///
     /// [`SerializeSettings`]: crate::SerializeSettings
-    Validation(Vec<(ValidationError, Validators)>),
+    /// [`Document::finish`]: crate::Document::finish
+    Validation(ValidationReport),
     /// A hard limit of the selected PDF version was exceeded.
     Limit(LimitError),
     /// The same destination name has been associated with two different destinations,
@@ -42,6 +44,11 @@ pub enum KrillaError {
     ///
     /// [`TagTree`]: crate::interchange::tagging::TagTree
     UnknownTagId(TagId, Option<Location>),
+    /// An invalid set of custom XMP properties was provided in the
+    /// [`Metadata`].
+    ///
+    /// [`Metadata`]: crate::metadata::Metadata
+    Xmp(XmpError),
     /// An image couldn't be processed properly.
     ///
     /// The third argument contains the error message.
@@ -54,12 +61,17 @@ pub enum KrillaError {
     /// supported by the used PDF version (only available in PDF 1.5+).
     #[cfg(feature = "raster-images")]
     SixteenBitImage(Image, Option<Location>),
+    /// A standard font was used in PDF 2.0, which krilla doesn't support yet.
+    StandardFont(StandardFont),
 }
 
 impl Display for KrillaError {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
-            KrillaError::Font(_, message) => write!(f, "failed to embed font: {message}"),
+            KrillaError::Font(font, message) => match font.postscript_name() {
+                Some(name) => write!(f, "failed to embed font {name}: {message}"),
+                None => write!(f, "failed to embed font: {message}"),
+            },
             KrillaError::Validation(errors) => {
                 let count = errors.len();
                 write!(
@@ -79,6 +91,9 @@ impl Display for KrillaError {
             KrillaError::UnknownTagId(id, location) => {
                 write!(f, "unknown tag id {id:?}")?;
                 write_location(f, *location)
+            }
+            KrillaError::Xmp(error) => {
+                write!(f, "invalid custom XMP metadata: {error}")
             }
             #[cfg(feature = "raster-images")]
             KrillaError::Image(_, location, message) => {
@@ -100,6 +115,11 @@ impl Display for KrillaError {
                 )?;
                 write_location(f, *location)
             }
+            KrillaError::StandardFont(font) => write!(
+                f,
+                "krilla doesn't support the standard font {} in PDF 2.0",
+                font.base_font()
+            ),
         }
     }
 }
@@ -108,6 +128,7 @@ impl Error for KrillaError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             KrillaError::Limit(error) => Some(error),
+            KrillaError::Xmp(error) => Some(error),
             #[cfg(feature = "pdf")]
             KrillaError::Pdf(_, error, _) => Some(error),
             _ => None,

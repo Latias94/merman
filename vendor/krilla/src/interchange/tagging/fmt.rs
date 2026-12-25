@@ -95,6 +95,15 @@ impl Output for Node {
                     ai.page_index, ai.annot_index
                 )
             }
+            Node::Leaf(Identifier(IdentifierInner::Real(IdentifierType::XObjectIdentifier(
+                xi,
+            )))) => {
+                writeln!(
+                    f,
+                    "{indent}- XObject: page={} tag_id={} mcid={}",
+                    xi.page_index, xi.xobject_tag_id.0, xi.mcid
+                )
+            }
             Node::Leaf(Identifier(IdentifierInner::Dummy)) => writeln!(f, "{indent}- Artifact"),
         }
     }
@@ -153,8 +162,6 @@ impl Output for TagKind {
             TagKind::Formula(_) => write!(f, "Formula"),
             TagKind::Form(_) => write!(f, "Form"),
             TagKind::NonStruct(_) => write!(f, "NonStruct"),
-            TagKind::Datetime(_) => write!(f, "Datetime"),
-            TagKind::Terms(_) => write!(f, "Terms"),
             TagKind::Title(_) => write!(f, "Title"),
             TagKind::Strong(_) => write!(f, "Strong"),
             TagKind::Em(_) => write!(f, "Em"),

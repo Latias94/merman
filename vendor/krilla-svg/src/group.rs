@@ -21,7 +21,7 @@ pub(crate) fn render(
     pop_count += 1;
 
     if let Some(clip_path) = group.clip_path() {
-        pop_count += clip_path::render(group, clip_path, surface, process_context);
+        pop_count += clip_path::render(clip_path, surface, process_context);
     }
 
     if let Some(mask) = group.mask() {

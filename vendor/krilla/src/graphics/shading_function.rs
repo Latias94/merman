@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use bumpalo::Bump;
 use pdf_writer::types::{FunctionShadingType, PostScriptOp};
-use pdf_writer::{Chunk, Finish, Ref};
+use pdf_writer::{Chunk, Finish, Name, Ref};
 use tiny_skia_path::Point;
 
 use crate::chunk_container::ChunkContainer;
@@ -19,7 +19,6 @@ use crate::resource;
 use crate::resource::Resourceable;
 use crate::serialize::{Cacheable, MaybeDeviceColorSpace, SerializeContext};
 use crate::stream::FilterStreamBuilder;
-use crate::util::set_colorspace;
 
 #[derive(Debug, Hash, Eq, PartialEq, Clone, Copy)]
 pub(crate) enum GradientType {
@@ -68,13 +67,27 @@ impl Eq for PostScriptGradient {}
 
 impl Hash for PostScriptGradient {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.min.to_bits().hash(state);
-        self.max.to_bits().hash(state);
-        self.stops.hash(state);
-        self.domain.hash(state);
-        self.spread_method.hash(state);
-        self.gradient_type.hash(state);
-        self.anti_alias.hash(state);
+        let Self {
+            min,
+            max,
+            cx,
+            cy,
+            stops,
+            domain,
+            spread_method,
+            gradient_type,
+            anti_alias,
+        } = self;
+
+        min.to_bits().hash(state);
+        max.to_bits().hash(state);
+        cx.to_bits().hash(state);
+        cy.to_bits().hash(state);
+        stops.hash(state);
+        domain.hash(state);
+        spread_method.hash(state);
+        gradient_type.hash(state);
+        anti_alias.hash(state);
     }
 }
 
@@ -82,26 +95,6 @@ impl Hash for PostScriptGradient {
 pub(crate) enum GradientProperties {
     RadialAxialGradient(RadialAxialGradient),
     PostScriptGradient(PostScriptGradient),
-}
-
-impl GradientProperties {
-    // Check if the gradient could be encoded as a solid fill instead.
-    pub(crate) fn single_stop_color(&self) -> Option<(&Color, NormalizedF32)> {
-        match self {
-            GradientProperties::RadialAxialGradient(rag) => {
-                if rag.stops.len() == 1 {
-                    return Some((&rag.stops[0].color, rag.stops[0].opacity));
-                }
-            }
-            GradientProperties::PostScriptGradient(psg) => {
-                if psg.stops.len() == 1 {
-                    return Some((&psg.stops[0].color, psg.stops[0].opacity));
-                }
-            }
-        }
-
-        None
-    }
 }
 
 pub(crate) trait GradientPropertiesExt {
@@ -301,7 +294,7 @@ fn serialize_postscript_shading(
     let mut shading = chunk.function_shading(root_ref);
     shading.shading_type(FunctionShadingType::Function);
 
-    set_colorspace(cs, shading.deref_mut());
+    cs.write(shading.deref_mut().insert(Name(b"ColorSpace")));
 
     // Write the identity matrix, because ghostscript has a bug where
     // it thinks the entry is mandatory.
@@ -330,7 +323,7 @@ fn serialize_axial_radial_shading(
         shading.shading_type(FunctionShadingType::Axial);
     }
 
-    set_colorspace(cs, shading.deref_mut());
+    cs.write(shading.deref_mut().insert(Name(b"ColorSpace")));
 
     shading.anti_alias(radial_axial_gradient.anti_alias);
     shading.function(function_ref);

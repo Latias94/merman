@@ -27,8 +27,8 @@ use crate::graphics::shading_function::{
 };
 use crate::graphics::shading_pattern::ShadingPattern;
 use crate::graphics::tiling_pattern::TilingPattern;
-use crate::graphics::xobject::XObject;
-use crate::interchange::tagging::ContentTag;
+use crate::graphics::xobject::{GroupColorSpace, XObject};
+use crate::interchange::tagging::{ContentTag, XObjectTagIdentifier};
 use crate::num::NormalizedF32;
 use crate::resource;
 use crate::resource::{Resource, ResourceDictionaryBuilder};
@@ -37,7 +37,7 @@ use crate::stream::Stream;
 use crate::text::group::{use_text_spanner, GlyphGroup, GlyphGrouper, GlyphSpan, GlyphSpanner};
 use crate::text::type3::ColoredGlyph;
 use crate::text::{Font, FontContainer, FontIdentifier, PdfFont, PDF_UNITS_PER_EM};
-use crate::text::{Glyph, GlyphId};
+use crate::text::{Glyph, GlyphId, Palette};
 use crate::util::{calculate_stroke_bbox, NameExt};
 
 pub(crate) struct ContentBuilder {
@@ -50,20 +50,39 @@ pub(crate) struct ContentBuilder {
     uses_mask: bool,
     // Calculating the bbox of text is expensive, so we should avoid doing it if not needed.
     // The only time we really need it is if we are currently inside of an XObject, where we
-    // need to provide a bbox of all its contents. If we are on the main page stream, we only
-    // need it if automatic size detection is enabled.
+    // need to provide a bbox of all its contents.
     bbox_important: bool,
     /// A temporary buffer that's reused across the builder.
     scratch: Vec<u8>,
     pub(crate) active_marked_content: bool,
+    pub(crate) active_variable_text: bool,
+    pub(crate) xobject_identifier: Option<XObjectTagIdentifier>,
 }
 
 /// Stores either a device-specific color space,
 /// or the name of a different colorspace (e.g. ICCBased) stored in
 /// the current resource dictionary
-enum ContentColorSpace {
+pub(crate) enum ContentColorSpace {
     Device,
     Named(String),
+}
+
+impl ContentColorSpace {
+    pub(crate) fn from_color_space(
+        sc: &mut SerializeContext,
+        chunk_container: &mut ChunkContainer,
+        rd_builder: &mut ResourceDictionaryBuilder,
+        cs: ColorSpace,
+    ) -> ContentColorSpace {
+        match sc.register_colorspace(chunk_container, cs) {
+            MaybeDeviceColorSpace::ColorSpace(s) => {
+                ContentColorSpace::Named(rd_builder.register_resource(s))
+            }
+            MaybeDeviceColorSpace::DeviceGray => ContentColorSpace::Device,
+            MaybeDeviceColorSpace::DeviceRgb => ContentColorSpace::Device,
+            MaybeDeviceColorSpace::DeviceCMYK => ContentColorSpace::Device,
+        }
+    }
 }
 
 impl ContentBuilder {
@@ -83,6 +102,8 @@ impl ContentBuilder {
             bbox: None,
             scratch: Vec::new(),
             active_marked_content: false,
+            active_variable_text: false,
+            xobject_identifier: None,
         }
     }
 
@@ -100,12 +121,13 @@ impl ContentBuilder {
         sc.register_limits(buf.limits());
 
         Stream::new(
-            buf.to_vec(),
+            buf.into_vec(),
             self.bbox
                 .unwrap_or(Rect::from_xywh(0.0, 0.0, 1.0, 1.0).unwrap()),
             self.validation_errors.into_iter().collect(),
             self.rd_builder.finish(),
             self.uses_mask,
+            self.xobject_identifier.filter(|xi| xi.mcid > 0),
         )
     }
 
@@ -195,17 +217,23 @@ impl ContentBuilder {
     pub(crate) fn draw_path(
         &mut self,
         path: &Path,
-        mut fill: Option<&Fill>,
+        fill: Option<&Fill>,
         stroke: Option<&Stroke>,
         sc: &mut SerializeContext,
         chunk_container: &mut ChunkContainer,
     ) {
+        let mut fill = fill.filter(|f| !f.paint.is_empty_gradient());
+        let stroke = stroke.filter(|s| !s.paint.is_empty_gradient());
+
         if fill.is_none() && stroke.is_none() {
             return;
         }
 
         // Zero-size geometry, don't draw.
-        if path.bounds().width() == 0.0 && path.bounds().height() == 0.0 {
+        if path.bounds().width() == 0.0
+            && path.bounds().height() == 0.0
+            && stroke.is_none_or(|stroke| stroke.width == 0.0 || stroke.line_cap != LineCap::Round)
+        {
             return;
         }
 
@@ -388,11 +416,15 @@ impl ContentBuilder {
         fill: Option<&Fill>,
         stroke: Option<&Stroke>,
         context_color: rgb::Color,
+        font_palette: Option<&Palette>,
         glyphs: &[impl Glyph],
         font: Font,
         text: &str,
         font_size: f32,
     ) {
+        let fill = fill.filter(|f| !f.paint.is_empty_gradient());
+        let stroke = stroke.filter(|s| !s.paint.is_empty_gradient());
+
         if fill.is_none() && stroke.is_none() {
             return;
         }
@@ -475,6 +507,7 @@ impl ContentBuilder {
                     glyphs,
                     font.clone(),
                     context_color,
+                    font_palette,
                     text,
                     font_size,
                 );
@@ -494,6 +527,7 @@ impl ContentBuilder {
                     glyphs,
                     font.clone(),
                     context_color,
+                    font_palette,
                     text,
                     font_size,
                 );
@@ -513,6 +547,7 @@ impl ContentBuilder {
                     glyphs,
                     font.clone(),
                     context_color,
+                    font_palette,
                     text,
                     font_size,
                 );
@@ -536,6 +571,7 @@ impl ContentBuilder {
         pdf_font: &dyn PdfFont,
         size: f32,
         context_color: rgb::Color,
+        font_palette: Option<&Palette>,
         glyphs: &[impl Glyph],
         text: &str,
     ) {
@@ -565,7 +601,7 @@ impl ContentBuilder {
         // only if `TJ` is used. With `Tj`, it's fine.
         if let [glyph] = glyphs {
             if approx_eq!(f32, glyph.x_offset(1.0), 0.0, epsilon = 0.001) {
-                self.encode_single_glyph(cur_x, pdf_font, size, context_color, glyph);
+                self.encode_single_glyph(cur_x, pdf_font, size, context_color, font_palette, glyph);
                 return;
             }
         }
@@ -575,6 +611,7 @@ impl ContentBuilder {
             pdf_font,
             size,
             context_color,
+            font_palette,
             glyphs,
         );
     }
@@ -585,10 +622,15 @@ impl ContentBuilder {
         pdf_font: &dyn PdfFont,
         size: f32,
         context_color: rgb::Color,
+        font_palette: Option<&Palette>,
         glyph: &impl Glyph,
     ) {
         let pdf_glyph = pdf_font
-            .get_gid(ColoredGlyph::new(glyph.glyph_id(), context_color))
+            .get_gid(ColoredGlyph::new(
+                glyph.glyph_id(),
+                context_color,
+                font_palette.cloned(),
+            ))
             .unwrap();
         self.scratch.clear();
         let encoded = &mut self.scratch;
@@ -603,6 +645,7 @@ impl ContentBuilder {
         pdf_font: &dyn PdfFont,
         size: f32,
         context_color: rgb::Color,
+        font_palette: Option<&Palette>,
         glyphs: &[impl Glyph],
     ) {
         self.scratch.clear();
@@ -614,7 +657,11 @@ impl ContentBuilder {
 
         for glyph in glyphs {
             let pdf_glyph = pdf_font
-                .get_gid(ColoredGlyph::new(glyph.glyph_id(), context_color))
+                .get_gid(ColoredGlyph::new(
+                    glyph.glyph_id(),
+                    context_color,
+                    font_palette.cloned(),
+                ))
                 .unwrap();
 
             let scale = |val| val * pdf_font.units_per_em();
@@ -671,6 +718,7 @@ impl ContentBuilder {
         glyphs: &[impl Glyph],
         font: Font,
         context_color: rgb::Color,
+        font_palette: Option<&Palette>,
         text: &str,
         font_size: f32,
     ) {
@@ -700,6 +748,7 @@ impl ContentBuilder {
                         glyphs,
                         text,
                         context_color,
+                        font_palette,
                         &mut font_container.borrow_mut(),
                     );
 
@@ -714,6 +763,7 @@ impl ContentBuilder {
                             .validators()
                             .requires_codepoint_mappings(),
                         context_color,
+                        font_palette,
                         font_container.clone(),
                     );
 
@@ -726,6 +776,7 @@ impl ContentBuilder {
                             fill_render_mode,
                             font_container.clone(),
                             context_color,
+                            font_palette,
                             text,
                             font_size,
                             reversed,
@@ -742,6 +793,7 @@ impl ContentBuilder {
                         fill_render_mode,
                         font_container.clone(),
                         context_color,
+                        font_palette,
                         text,
                         font_size,
                         reversed,
@@ -765,6 +817,7 @@ impl ContentBuilder {
         fill_render_mode: TextRenderingMode,
         font_container: Rc<RefCell<FontContainer>>,
         context_color: rgb::Color,
+        font_palette: Option<&Palette>,
         text: &str,
         font_size: f32,
         reversed: bool,
@@ -782,7 +835,12 @@ impl ContentBuilder {
 
         // Segment into glyph runs that can be encoded in one go using a PDF
         // text showing operator (i.e. no y shift, same Type3 font, etc.)
-        let segmented = GlyphGrouper::new(font_container.clone(), context_color, fragment.glyphs());
+        let segmented = GlyphGrouper::new(
+            font_container.clone(),
+            context_color,
+            font_palette,
+            fragment.glyphs(),
+        );
 
         for glyph_group in segmented {
             self.fill_stroke_glyph_group(
@@ -793,6 +851,7 @@ impl ContentBuilder {
                 fill_render_mode,
                 font_container.clone(),
                 context_color,
+                font_palette,
                 text,
                 font_size,
             )
@@ -817,6 +876,7 @@ impl ContentBuilder {
         fill_render_mode: TextRenderingMode,
         font_container: Rc<RefCell<FontContainer>>,
         context_color: rgb::Color,
+        font_palette: Option<&Palette>,
         text: &str,
         font_size: f32,
     ) {
@@ -844,6 +904,7 @@ impl ContentBuilder {
             pdf_font,
             font_size,
             context_color,
+            font_palette,
             glyph_group.glyphs,
             text,
         );
@@ -908,7 +969,7 @@ impl ContentBuilder {
     ) {
         let state = ExtGState::new().mask(mask, sc, chunk_container);
         self.uses_mask = true;
-        let x_object = XObject::new(stream, false, true, None);
+        let x_object = XObject::new(stream, false, Some(GroupColorSpace::Rgb), None);
         self.draw_xobject(sc, chunk_container, x_object, &state);
     }
 
@@ -922,7 +983,7 @@ impl ContentBuilder {
         let state = ExtGState::new()
             .stroking_alpha(opacity)
             .non_stroking_alpha(opacity);
-        let x_object = XObject::new(stream, true, false, None);
+        let x_object = XObject::new(stream, true, None, None);
         self.draw_xobject(sc, chunk_container, x_object, &state);
     }
 
@@ -933,7 +994,7 @@ impl ContentBuilder {
         stream: Stream,
     ) {
         let state = ExtGState::new();
-        let x_object = XObject::new(stream, true, false, None);
+        let x_object = XObject::new(stream, true, None, None);
         self.draw_xobject(sc, chunk_container, x_object, &state);
     }
 
@@ -1052,54 +1113,50 @@ impl ContentBuilder {
              chunk_container: &mut ChunkContainer,
              transform: Transform,
              content_builder: &mut ContentBuilder| {
-                if let Some((color, opacity)) = gradient_props.single_stop_color() {
-                    // Write gradients with one stop as a solid color fill.
-                    content_builder.set_fill_opacity(opacity);
-                    let cs = color.color_space(sc);
-                    let color_space_resource =
-                        Self::cs_to_content_cs(content_builder, sc, chunk_container, cs);
-                    set_solid_fn(&mut content_builder.content, color_space_resource, color);
-                } else {
-                    let shading_mask = Mask::new_from_shading(
-                        gradient_props.clone(),
-                        transform,
-                        bounds,
-                        sc,
-                        chunk_container,
+                let shading_mask = Mask::new_from_shading(
+                    gradient_props.clone(),
+                    transform,
+                    bounds,
+                    sc,
+                    chunk_container,
+                );
+
+                let shading_pattern = ShadingPattern::new(
+                    gradient_props,
+                    content_builder
+                        .cur_transform_with_root_transform()
+                        .pre_concat(transform),
+                );
+                let color_space = content_builder
+                    .rd_builder
+                    .register_resource::<resource::Pattern>(
+                        sc.register_resourceable(chunk_container, shading_pattern),
                     );
 
-                    let shading_pattern = ShadingPattern::new(
-                        gradient_props,
-                        content_builder
-                            .cur_transform_with_root_transform()
-                            .pre_concat(transform),
-                    );
-                    let color_space = content_builder
+                if let Some(shading_mask) = shading_mask {
+                    let state = ExtGState::new().mask(shading_mask, sc, chunk_container);
+                    content_builder.uses_mask = true;
+
+                    let ext = content_builder
                         .rd_builder
-                        .register_resource::<resource::Pattern>(
-                            sc.register_resourceable(chunk_container, shading_pattern),
+                        .register_resource::<resource::ExtGState>(
+                            sc.register_resourceable(chunk_container, state),
                         );
-
-                    if let Some(shading_mask) = shading_mask {
-                        let state = ExtGState::new().mask(shading_mask, sc, chunk_container);
-                        content_builder.uses_mask = true;
-
-                        let ext = content_builder
-                            .rd_builder
-                            .register_resource::<resource::ExtGState>(
-                                sc.register_resourceable(chunk_container, state),
-                            );
-                        content_builder.content.set_parameters(ext.to_pdf_name());
-                    }
-
-                    set_pattern_fn(&mut content_builder.content, color_space);
+                    content_builder.content.set_parameters(ext.to_pdf_name());
                 }
+
+                set_pattern_fn(&mut content_builder.content, color_space);
             };
 
         match &paint.0 {
             InnerPaint::Color(c) => {
-                let cs = c.color_space(sc);
-                let color_space_resource = Self::cs_to_content_cs(self, sc, chunk_container, cs);
+                let cs = self.get_color_space(sc, c);
+                let color_space_resource = ContentColorSpace::from_color_space(
+                    sc,
+                    chunk_container,
+                    &mut self.rd_builder,
+                    cs,
+                );
                 set_solid_fn(&mut self.content, color_space_resource, c);
             }
             InnerPaint::LinearGradient(lg) => {
@@ -1136,22 +1193,6 @@ impl ContentBuilder {
         }
     }
 
-    fn cs_to_content_cs(
-        content_builder: &mut ContentBuilder,
-        sc: &mut SerializeContext,
-        chunk_container: &mut ChunkContainer,
-        cs: ColorSpace,
-    ) -> ContentColorSpace {
-        match sc.register_colorspace(chunk_container, cs) {
-            MaybeDeviceColorSpace::ColorSpace(s) => {
-                ContentColorSpace::Named(content_builder.rd_builder.register_resource(s))
-            }
-            MaybeDeviceColorSpace::DeviceGray => ContentColorSpace::Device,
-            MaybeDeviceColorSpace::DeviceRgb => ContentColorSpace::Device,
-            MaybeDeviceColorSpace::DeviceCMYK => ContentColorSpace::Device,
-        }
-    }
-
     fn content_set_fill_properties(
         &mut self,
         bounds: Rect,
@@ -1164,31 +1205,6 @@ impl ContentBuilder {
             content.set_fill_pattern(None, color_space.to_pdf_name());
         }
 
-        fn set_solid_fn(content: &mut Content, color_space: ContentColorSpace, color: &Color) {
-            match color_space {
-                ContentColorSpace::Device => match color {
-                    Color::Regular(crate::color::RegularColor::Rgb(r)) => {
-                        let comps = r.to_pdf_color();
-                        content.set_fill_rgb(comps[0], comps[1], comps[2]);
-                    }
-                    Color::Regular(crate::color::RegularColor::Luma(l)) => {
-                        content.set_fill_gray(l.to_pdf_color());
-                    }
-                    Color::Regular(crate::color::RegularColor::Cmyk(c)) => {
-                        let comps = c.to_pdf_color();
-                        content.set_fill_cmyk(comps[0], comps[1], comps[2], comps[3]);
-                    }
-                    Color::Special(_) => {
-                        panic!("Device color space cannot be used with special colors")
-                    }
-                },
-                ContentColorSpace::Named(n) => {
-                    content.set_fill_color_space(n.to_pdf_name());
-                    content.set_fill_color(color.to_pdf_color());
-                }
-            }
-        }
-
         self.content_set_fill_stroke_properties(
             bounds,
             &fill.paint,
@@ -1196,7 +1212,7 @@ impl ContentBuilder {
             serializer_context,
             chunk_container,
             set_pattern_fn,
-            set_solid_fn,
+            set_solid_fill,
         );
     }
 
@@ -1314,39 +1330,83 @@ impl ContentBuilder {
             };
         }
     }
+
+    fn get_color_space(&self, sc: &mut SerializeContext, color: &Color) -> ColorSpace {
+        // Adobe Acrobat does not render the appearance stream of textboxes and
+        // choice fields in interactive mode if they use a non-device color space.
+        // In read-only/print mode, non-device color spaces are rendered correctly.
+        // Therefore, we provide a best-effort workaround by preferring device color spaces
+        // even when no_device_cs is true in `SerializeSettings`.
+        // This is still PDF/A compliant due to the sRGB OutputIntent.
+        // NOTE: this needs to be revisited once CMYK or custom RBG output intents are supported.
+        if self.active_variable_text {
+            color.color_space_prefer_device(sc)
+        } else {
+            color.color_space(sc)
+        }
+    }
 }
 
-// Note that this isn't a 100% accurate calculation, it can overestimate (and in a few cases
-// even underestimate), but it should be good enough for the majority of the cases.
-// TODO: Improve this so that `zalgo_text` test case shows up fully in the reference image.
+// Note that this isn't a 100% accurate calculation, since it uses the font bbox instead of the
+// bbox of each glyph, but it always covers the glyphs.
 fn get_glyphs_bbox(glyphs: &[impl Glyph], x: f32, y: f32, size: f32, font: Font) -> Rect {
-    let font_bbox = font.bbox();
-    let (mut bl, mut bt, mut br, mut bb) = font_bbox
+    let font_bbox = font
+        .bbox()
         .transform(Transform::from_scale(
             size / font.units_per_em(),
             -size / font.units_per_em(),
         ))
-        .and_then(|b| b.transform(Transform::from_translate(x, y)))
-        .map(|b| (b.left(), b.top(), b.right(), b.bottom()))
-        .unwrap_or((x, y, x + 1.0, y + 1.0));
+        // Fonts with zero units per em are rejected when loading them and `Surface::draw_glyphs`
+        // skips non-finite font sizes, so the scale is always finite.
+        .unwrap();
+
+    let (mut bl, mut bt, mut br, mut bb) = (
+        x + font_bbox.left(),
+        y + font_bbox.top(),
+        x + font_bbox.right(),
+        y + font_bbox.bottom(),
+    );
 
     let mut x = x;
     let mut y = y;
 
     for glyph in glyphs {
-        let xo = glyph.x_offset(size);
-        let xa = glyph.x_advance(size);
-        let yo = glyph.y_offset(size);
-        let ya = glyph.y_advance(size);
+        let glyph_x = x + glyph.x_offset(size);
+        let glyph_y = y - glyph.y_offset(size);
 
-        x += xa;
-        y -= ya;
+        bl = bl.min(glyph_x + font_bbox.left());
+        br = br.max(glyph_x + font_bbox.right());
+        bt = bt.min(glyph_y + font_bbox.top());
+        bb = bb.max(glyph_y + font_bbox.bottom());
 
-        bl = bl.min(x + xo);
-        br = br.max(x + xo);
-        bt = bt.min(y - yo);
-        bb = bb.max(y - yo);
+        x += glyph.x_advance(size);
+        y -= glyph.y_advance(size);
     }
 
     Rect::from_ltrb(bl, bt, br, bb).unwrap()
+}
+
+pub(crate) fn set_solid_fill(content: &mut Content, color_space: ContentColorSpace, color: &Color) {
+    match color_space {
+        ContentColorSpace::Device => match color {
+            Color::Regular(crate::color::RegularColor::Rgb(r)) => {
+                let comps = r.to_pdf_color();
+                content.set_fill_rgb(comps[0], comps[1], comps[2]);
+            }
+            Color::Regular(crate::color::RegularColor::Luma(l)) => {
+                content.set_fill_gray(l.to_pdf_color());
+            }
+            Color::Regular(crate::color::RegularColor::Cmyk(c)) => {
+                let comps = c.to_pdf_color();
+                content.set_fill_cmyk(comps[0], comps[1], comps[2], comps[3]);
+            }
+            Color::Special(_) => {
+                panic!("Special colors cannot be used with device color space")
+            }
+        },
+        ContentColorSpace::Named(n) => {
+            content.set_fill_color_space(n.to_pdf_name());
+            content.set_fill_color(color.to_pdf_color());
+        }
+    }
 }

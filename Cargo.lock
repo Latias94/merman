@@ -1100,12 +1100,6 @@ dependencies = [
 
 [[package]]
 name = "fearless_simd"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
-
-[[package]]
-name = "fearless_simd"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
@@ -1136,7 +1130,7 @@ version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db6d702fd6fdb7ee6853aa518ede0e9eeb872f3ae0808e461d9f9c0ab2b851dc"
 dependencies = [
- "fearless_simd 1.3.0",
+ "fearless_simd",
  "filtra_core",
  "filtra_types",
 ]
@@ -1234,7 +1228,7 @@ dependencies = [
 name = "fonttide"
 version = "0.5.0"
 dependencies = [
- "harfrust 0.16.2",
+ "harfrust",
  "libloading",
  "objc2-core-foundation",
  "objc2-core-text",
@@ -1452,19 +1446,6 @@ dependencies = [
 
 [[package]]
 name = "harfrust"
-version = "0.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "865dcc4105d51c323d8fedbb2d75b5e9c8ecddf5613f74c82f851d0afbc97114"
-dependencies = [
- "bitflags",
- "bytemuck",
- "read-fonts 0.46.0",
- "smallvec",
- "yoke",
-]
-
-[[package]]
-name = "harfrust"
 version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
@@ -1495,39 +1476,35 @@ dependencies = [
 
 [[package]]
 name = "hayro-ccitt"
-version = "0.4.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2866f0d976e76497480b853d5e258dab6e4b89ecfe991124e08f15dfa8fd03ad"
+checksum = "7386a71562102ab9cdf8c0d48b30112f0fcd44660539c6b671a1d48a91c58833"
 
 [[package]]
 name = "hayro-jbig2"
-version = "0.3.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "000e025850f4592ddcaee85640db70704151f2bafd43b6f431aa5b6a2c6a35a9"
+checksum = "6401fb0161ebf988b07b23e5b65589f130b3aa4cc812d474af5792729f468af6"
 dependencies = [
- "fearless_simd 1.3.0",
  "hayro-ccitt",
 ]
 
 [[package]]
 name = "hayro-jpeg2000"
-version = "0.3.5"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c75ab947623ef4ccaa7acf0579edf7cbb5a73838e3839a7be73335e522f433a1"
-dependencies = [
- "fearless_simd 0.4.1",
-]
+checksum = "a290bb5f51468fc428edf8099674e85ce10fdf5257d9b3cc144a3b7eb94f1776"
 
 [[package]]
 name = "hayro-syntax"
-version = "0.7.2"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0edeafd70aa2db743de8ede8637d07ec87db05efe69cde371d03f1b185fcef27"
+checksum = "c55fe29b7de834c2dd0f248c06ac6f2d67e6943ddfecfc409bdba7d58fdc4f9e"
 dependencies = [
- "flate2",
+ "hayro-ccitt",
  "hayro-jbig2",
  "hayro-jpeg2000",
- "memchr",
+ "miniz_oxide 0.8.9",
  "rustc-hash 2.1.4",
  "smallvec",
  "zune-jpeg",
@@ -1535,13 +1512,14 @@ dependencies = [
 
 [[package]]
 name = "hayro-write"
-version = "0.7.0"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0b3db92c4917aad24ff30d61413a9a7509ae88b27aee1ae34eff881e1d2723a"
+checksum = "1104fd75c1c07694f8ba3bb86da1312754776f6da2009b190f7451208203c53b"
 dependencies = [
  "flate2",
  "hayro-syntax",
  "pdf-writer",
+ "rustc-hash 2.1.4",
 ]
 
 [[package]]
@@ -2265,7 +2243,7 @@ dependencies = [
  "base64",
  "criterion",
  "dhat",
- "harfrust 0.16.2",
+ "harfrust",
  "merman-analysis",
  "merman-ascii",
  "merman-ascii-test-contracts",
@@ -2556,7 +2534,7 @@ dependencies = [
  "cssparser",
  "data-url",
  "fonttide",
- "harfrust 0.16.2",
+ "harfrust",
  "image",
  "merman-krilla",
  "merman-krilla-svg",
@@ -2631,15 +2609,16 @@ dependencies = [
 
 [[package]]
 name = "merman-krilla"
-version = "0.8.6"
+version = "0.9.0"
 dependencies = [
  "base64",
  "bumpalo",
  "comemo",
+ "crc32fast",
  "flate2",
  "float-cmp",
  "gif",
- "harfrust 0.15.0",
+ "harfrust",
  "hayro-write",
  "image-webp",
  "indexmap",
@@ -2648,10 +2627,11 @@ dependencies = [
  "rayon",
  "rustc-hash 2.1.4",
  "siphasher",
- "skrifa 0.42.1",
+ "skrifa 0.50.0",
  "smallvec",
  "subsetter",
  "tiny-skia-path",
+ "xmlwriter",
  "xmp-writer",
  "yoke",
  "zune-jpeg",
@@ -2659,12 +2639,14 @@ dependencies = [
 
 [[package]]
 name = "merman-krilla-svg"
-version = "0.8.2"
+version = "0.9.0"
 dependencies = [
  "flate2",
  "merman-krilla",
  "merman-resvg",
  "merman-usvg",
+ "skrifa 0.50.0",
+ "smallvec",
  "tiny-skia",
 ]
 
@@ -3010,7 +2992,7 @@ dependencies = [
  "filtra_types",
  "flate2",
  "fontdb",
- "harfrust 0.16.2",
+ "harfrust",
  "imagesize",
  "kurbo",
  "log",
@@ -3426,9 +3408,9 @@ dependencies = [
 
 [[package]]
 name = "pdf-writer"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f5e456864a7a304047bff84977dc6fb162bd956475d40ba50b2dcecaada7f753"
+checksum = "4ebae694e2aa3805ba367e04697e9b41ebe8954ef86ae32b69534f4829899f3d"
 dependencies = [
  "bitflags",
  "itoa",
@@ -5965,9 +5947,9 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xmp-writer"
-version = "0.3.3"
+version = "0.3.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9440ea3e5aeabb0ac63af70daf835274065238cdd0cec83418f417eae38bacee"
+checksum = "5a9ad9395d31fa8d98f36d24dd4385da5ddf54e17dfa2a1a95e3cc5036e9b9a2"
 
 [[package]]
 name = "xtask"
