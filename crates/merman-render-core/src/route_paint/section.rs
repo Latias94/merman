@@ -174,12 +174,13 @@ impl<'a> RoutePaintRequest<'a> {
             clearance,
             budget,
         };
-        let (knots, body, spline_points) = (
-            &mut scratch.knots,
-            &mut scratch.body,
-            &mut scratch.spline_points,
-        );
-        if let Some(batch) = scratch.candidates.first_mut() {
+        let mut buffers = SectionBuffers {
+            route: &mut scratch.knots,
+            body: &mut scratch.body,
+            spline_points: &mut scratch.spline_points,
+            batches: &mut scratch.candidates,
+        };
+        if let Some(batch) = buffers.batches.first_mut() {
             batch.regions.count = 0;
         }
         let mut begin = 0;
@@ -196,10 +197,7 @@ impl<'a> RoutePaintRequest<'a> {
                     (begin == 0).then_some(&start),
                     (finish == last).then_some(&end),
                 ),
-                knots,
-                body,
-                spline_points,
-                &mut scratch.candidates,
+                &mut buffers,
                 (style == RouteStyle::Curved && finish < last).then(|| FollowingSections {
                     points,
                     stitches: &stitches[index + 1..],
@@ -345,6 +343,13 @@ fn line_bounds(from: Point, to: Point) -> Rect {
     Rect::from_points(svg_point(from), svg_point(to))
 }
 
+pub(super) struct SectionBuffers<'a> {
+    pub(super) route: &'a mut Vec<RoutePoint>,
+    pub(super) body: &'a mut Vec<RoutePoint>,
+    pub(super) spline_points: &'a mut Vec<Point>,
+    pub(super) batches: &'a mut Vec<SectionCandidates>,
+}
+
 pub(super) struct SectionPainter<'output, 'scratch, 'work, E> {
     pub(super) pen: Pen<'output, 'work, E>,
     pub(super) style: RouteStyle,
@@ -357,12 +362,15 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         &mut self,
         points: &[RoutePoint],
         terminals: Terminals<'_>,
-        route: &mut Vec<RoutePoint>,
-        body: &mut Vec<RoutePoint>,
-        spline_points: &mut Vec<Point>,
-        batches: &mut Vec<SectionCandidates>,
+        buffers: &mut SectionBuffers<'_>,
         following: Option<FollowingSections<'_>>,
     ) -> Result<(), RouteCommandError<E>> {
+        let SectionBuffers {
+            route,
+            body,
+            spline_points,
+            batches,
+        } = buffers;
         let work = self.budget.work;
         let style = self.style;
         let clearance = self.clearance;

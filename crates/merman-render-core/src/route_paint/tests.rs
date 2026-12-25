@@ -1808,16 +1808,18 @@ fn a_captioned_step_between_borders_uses_one_clear_crossbar() {
         clearance: Some(guard(&unblocked)),
         budget: &mut DetourBudget::new(UNMETERED, false),
     };
+    let mut route = Vec::new();
+    let mut body = Vec::new();
+    let mut spline_points = Vec::new();
+    let mut batches = Vec::new();
+    let mut buffers = section::SectionBuffers {
+        route: &mut route,
+        body: &mut body,
+        spline_points: &mut spline_points,
+        batches: &mut batches,
+    };
     painter
-        .draw_section(
-            &points,
-            (None, None),
-            &mut Vec::new(),
-            &mut Vec::new(),
-            &mut Vec::new(),
-            &mut Vec::new(),
-            None,
-        )
+        .draw_section(&points, (None, None), &mut buffers, None)
         .unwrap();
     painter.pen.finish().unwrap();
     assert_eq!(svg, "M0,0L0,42L36,42L36,90");
