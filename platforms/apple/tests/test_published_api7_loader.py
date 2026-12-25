@@ -37,7 +37,7 @@ def _swift_version() -> str:
         check=True,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
     )
     return completed.stdout.strip()
 
