@@ -527,6 +527,7 @@ impl BindingEngine {
             | crate::OperationKey::Pdf
             | crate::OperationKey::LayoutJson
             | crate::OperationKey::DrawListJson
+            | crate::OperationKey::DrawListBin
             | crate::OperationKey::EdgeGeometryJson => {
                 #[cfg(feature = "svg-slim")]
                 {
@@ -551,6 +552,13 @@ impl BindingEngine {
                             .map(BindingOperationOutput::plain),
                         crate::OperationKey::DrawListJson => render
                             .draw_list(source, control.clone(), mode)
+                            .map(BindingOperationOutput::plain),
+                        crate::OperationKey::DrawListBin => render
+                            .draw_list(
+                                source,
+                                control.clone(),
+                                crate::operation::RenderOutputMode::DrawListBinary,
+                            )
                             .map(BindingOperationOutput::plain),
                         crate::OperationKey::EdgeGeometryJson => render
                             .edge_geometry_json(source, control.clone())
@@ -611,6 +619,10 @@ impl BindingEngine {
                         }
                         crate::OperationKey::DrawListJson => Err(common::feature_required_error(
                             "draw_list_json",
+                            "draw-list",
+                        )),
+                        crate::OperationKey::DrawListBin => Err(common::feature_required_error(
+                            "draw_list_binary",
                             "draw-list",
                         )),
                         crate::OperationKey::EdgeGeometryJson => {

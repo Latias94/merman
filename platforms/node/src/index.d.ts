@@ -467,6 +467,10 @@ type PreparedSvgRequest = Omit<RenderSvgOptions, "signal" | "options" | "layout"
   layout?: Pick<PreparedLayoutOptions, "prefer_shoal">;
 };
 
+export type PreparedDrawListRequest = Omit<DiagramOperationOptions, "signal" | "options"> & {
+  options?: PreparedOutputOptions;
+};
+
 /**
  * Retains a parsed diagram and its output defaults independently of its parent engine.
  * Source and parse-time settings, including `compatibility` and `layout.backend`, are fixed at preparation.
@@ -474,6 +478,8 @@ type PreparedSvgRequest = Omit<RenderSvgOptions, "signal" | "options" | "layout"
 export interface MermanPreparedSource {
   renderSvgSync(options?: PreparedSvgRequest): string;
   renderSvgBufferSync(options?: PreparedSvgRequest): MermanSvgBuffer;
+  drawListJsonSync(options?: PreparedDrawListRequest): string;
+  drawListBinarySync(options?: PreparedDrawListRequest): MermanBuffer;
   // Wide overloads retained for 0.13.x source compatibility; parse-time options are rejected at runtime.
   renderSvgSync(options?: Omit<RenderSvgOptions, "signal" | "layout">): string;
   renderSvgBufferSync(options?: Omit<RenderSvgOptions, "signal" | "layout">): MermanSvgBuffer;

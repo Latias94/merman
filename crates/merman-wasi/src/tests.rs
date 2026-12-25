@@ -621,3 +621,60 @@ fn descriptor_status_is_not_a_native_or_binding_status_alias() {
     assert_eq!(fields(&runtime, result)[2], wire::STATUS_ERROR);
     assert_ne!(wire::STATUS_ERROR, error.status().code() as u32);
 }
+
+#[cfg(all(
+    feature = "native-fonts",
+    feature = "draw-list",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre"
+))]
+#[test]
+fn draw_list_json_and_bin_execute_with_expected_media_types() {
+    let source = include_bytes!("../../../fixtures/bindings/draw-list-flowchart.mmd");
+    let options = Some(serde_json::json!({"draw_list": {"expand_markers": true}}));
+    let mut runtime = Runtime::default();
+    let (engine, constructor) = new_engine(&mut runtime, None, false);
+    runtime.result_free(constructor);
+
+    let json_result = execute(
+        &mut runtime,
+        engine,
+        "draw-list-json",
+        source,
+        options.clone(),
+    );
+    assert_eq!(
+        fields(&runtime, json_result)[2],
+        0,
+        "{}",
+        String::from_utf8_lossy(segment(&runtime, json_result, 8))
+    );
+    assert_eq!(segment(&runtime, json_result, 4), b"application/json");
+    let parsed: Value = serde_json::from_slice(segment(&runtime, json_result, 6)).unwrap();
+    assert_eq!(parsed["schemaVersion"], 1);
+    assert_eq!(parsed["markers"], serde_json::json!([]));
+    runtime.result_free(json_result);
+
+    let result = execute(&mut runtime, engine, "draw-list-bin", source, options);
+    assert_eq!(
+        fields(&runtime, result)[2],
+        0,
+        "{}",
+        String::from_utf8_lossy(segment(&runtime, result, 8))
+    );
+    assert_eq!(
+        segment(&runtime, result, 4),
+        b"application/vnd.merman.draw-list+bin"
+    );
+    let bytes = segment(&runtime, result, 6);
+    assert!(bytes.starts_with(b"MDLB"));
+    let decoded = merman::DrawList::from_binary(bytes).unwrap();
+    assert_eq!(decoded.family(), "flowchart");
+    assert!(decoded.markers().is_empty());
+    assert_eq!(
+        serde_json::to_value(&decoded).unwrap()["groups"],
+        parsed["groups"]
+    );
+    runtime.result_free(result);
+    runtime.engine_close(engine);
+}

@@ -344,6 +344,7 @@ Register-ArgumentCompleter -Native -CommandName 'merman-cli' -ScriptBlock {
             [CompletionResult]::new('--resource-profile', '--resource-profile', [CompletionResultType]::ParameterName, 'Resource policy for input, semantic models, output, and CLI acquisition')
             [CompletionResult]::new('--resource-limit', '--resource-limit', [CompletionResultType]::ParameterName, 'Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated')
             [CompletionResult]::new('--operation-timeout-ms', '--operation-timeout-ms', [CompletionResultType]::ParameterName, 'Cancel the complete command operation after this many milliseconds')
+            [CompletionResult]::new('--draw-list-expand-markers', '--draw-list-expand-markers', [CompletionResultType]::ParameterName, 'Bake endpoint markers and edge overlays into DrawList paths')
             [CompletionResult]::new('--prefer-shoal', '--prefer-shoal', [CompletionResultType]::ParameterName, 'Prefer Shoal where supported, including with --compat mermaid12. Explicit layouts win')
             [CompletionResult]::new('--no-prefer-shoal', '--no-prefer-shoal', [CompletionResultType]::ParameterName, 'Use family defaults unless --layout or the diagram selects a layout')
             [CompletionResult]::new('--explain-layout', '--explain-layout', [CompletionResultType]::ParameterName, 'Explain the layout backend, its source and SVG profile on stderr for each diagram')

@@ -619,6 +619,8 @@ pub enum RenderTarget {
     Svg(SvgRequest),
     #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
     DrawListJson(DrawListRequest),
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
+    DrawListBinary(DrawListRequest),
     #[cfg(feature = "lean-compact-svg")]
     CompactSvg(SceneRequest),
     #[cfg(feature = "svg")]
@@ -805,7 +807,7 @@ impl RenderTarget {
             #[cfg(feature = "lean-compact-svg")]
             Self::CompactSvg(_) => true,
             #[cfg(all(feature = "lean-draw-list", not(feature = "native-compact")))]
-            Self::DrawListJson(_) => true,
+            Self::DrawListJson(_) | Self::DrawListBinary(_) => true,
             // Prepared sources in a lean-only build use the same appearance as direct output.
             #[cfg(not(feature = "presentation"))]
             Self::Presentation => true,
@@ -832,7 +834,7 @@ impl RenderTarget {
             | Self::EdgeGeometryJson(request)
             | Self::SvgPlan(request) => Some(input_policy(request)),
             #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
-            Self::DrawListJson(request) => {
+            Self::DrawListJson(request) | Self::DrawListBinary(request) => {
                 Some(*request.environment.resource_policy().input_policy())
             }
             #[cfg(feature = "lean-compact-svg")]
@@ -1350,6 +1352,16 @@ impl<'a> RenderRequest<'a> {
         Self::new(source, RenderTarget::DrawListJson(request), control)
     }
 
+    /// Requests bounded DrawListBin v1 (`MDLB`) bytes for an admitted compact diagram.
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
+    pub fn draw_list_binary(
+        source: &'a str,
+        control: OperationControl,
+        request: DrawListRequest,
+    ) -> Self {
+        Self::new(source, RenderTarget::DrawListBinary(request), control)
+    }
+
     /// Requests one completed graphical document that can project every enabled native target.
     #[cfg(feature = "svg")]
     pub fn document(source: &'a str, control: OperationControl, request: SvgRequest) -> Self {
@@ -1434,7 +1446,9 @@ impl<'a> RenderRequest<'a> {
             feature = "svg",
             any(feature = "native-compact", feature = "lean-draw-list")
         ))]
-        if let RenderTarget::DrawListJson(request) = &mut self.target {
+        if let RenderTarget::DrawListJson(request) | RenderTarget::DrawListBinary(request) =
+            &mut self.target
+        {
             request.environment.native_theme = Some(theme);
             return self;
         }
@@ -1466,6 +1480,8 @@ pub enum RenderOutput {
     Svg(Option<SvgOutput>),
     #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
     DrawListJson(Option<String>),
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
+    DrawListBinary(Option<Vec<u8>>),
     #[cfg(feature = "lean-compact-svg")]
     CompactSvg(Option<String>),
     #[cfg(feature = "svg")]
@@ -1841,8 +1857,14 @@ impl Renderer {
         request: DrawListRequest,
         control: OperationControl,
     ) -> Result<Vec<u8>, RenderError> {
-        let project = project_draw_list_binary(request.expand_markers());
-        self.with_draw_list(source, request.with_expand_markers(false), control, project)
+        let request = self.with_ergonomic_input_defaults(RenderRequest::draw_list_binary(
+            source, control, request,
+        ));
+        match self.render(request)? {
+            RenderOutput::DrawListBinary(Some(bytes)) => Ok(bytes),
+            RenderOutput::DrawListBinary(None) => Err(RenderError::NoDiagram),
+            _ => unreachable!("a DrawListBinary target returns DrawListBinary"),
+        }
     }
 
     /// Writes compact JSON after byte admission and cancellation checks. Once writing starts,
@@ -2353,6 +2375,12 @@ impl PresentationArtifact {
                 render_draw_list_target(self, request, project_draw_list_json)
                     .map(|json| RenderOutput::DrawListJson(Some(json)))
             }
+            #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
+            RenderTarget::DrawListBinary(request) => {
+                let project = project_draw_list_binary(request.expand_markers());
+                render_draw_list_target(self, request.with_expand_markers(false), project)
+                    .map(|bytes| RenderOutput::DrawListBinary(Some(bytes)))
+            }
             #[cfg(feature = "lean-compact-svg")]
             RenderTarget::CompactSvg(request) => render_lean_compact_svg_target(self, request)
                 .map(|svg| RenderOutput::CompactSvg(Some(svg))),
@@ -2574,6 +2602,8 @@ impl RenderOutput {
             RenderTarget::Svg(_) => Self::Svg(None),
             #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
             RenderTarget::DrawListJson(_) => Self::DrawListJson(None),
+            #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
+            RenderTarget::DrawListBinary(_) => Self::DrawListBinary(None),
             #[cfg(feature = "lean-compact-svg")]
             RenderTarget::CompactSvg(_) => Self::CompactSvg(None),
             #[cfg(feature = "svg")]

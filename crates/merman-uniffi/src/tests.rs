@@ -1887,6 +1887,42 @@ fn both_clients_route_draw_list_json() {
     }
 }
 
+#[cfg(any(
+    not(feature = "draw-list"),
+    all(feature = "diagram-flowchart", feature = "layout-dagre")
+))]
+#[test]
+fn both_clients_route_draw_list_binary() {
+    let source = include_str!("../../../fixtures/bindings/draw-list-flowchart.mmd");
+    let options = r#"{"draw_list":{"expand_markers":true}}"#;
+    let reusable = MermanEngine::new(None, None).unwrap();
+    let once = engine().draw_list_binary(source.to_owned(), Some(options.to_owned()));
+    let retained = reusable.draw_list_binary(source.to_owned(), Some(options.to_owned()));
+    #[cfg(feature = "draw-list")]
+    {
+        let once = once.unwrap();
+        assert_eq!(retained.unwrap(), once);
+        assert!(once.starts_with(b"MDLB"));
+        let decoded = merman::DrawList::from_binary(&once).unwrap();
+        assert_eq!(decoded.family(), "flowchart");
+        assert!(decoded.markers().is_empty());
+    }
+    #[cfg(not(feature = "draw-list"))]
+    {
+        for error in [once.unwrap_err(), retained.unwrap_err()] {
+            let MermanError::Binding {
+                code,
+                kind,
+                capability_id,
+                ..
+            } = error;
+            assert_eq!(code, BindingStatus::UnsupportedOperation.code());
+            assert_eq!(kind, MermanErrorKind::MissingCapability);
+            assert_eq!(capability_id.as_deref(), Some("draw-list"));
+        }
+    }
+}
+
 #[cfg(feature = "svg")]
 #[test]
 fn engine_returns_edge_geometry_json() {

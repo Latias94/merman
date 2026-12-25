@@ -434,7 +434,7 @@ fn ascii_capability_document() -> AsciiCapabilityDocument {
 
 fn output_view(output: &descriptor::OutputDescriptor) -> OutputView<'_> {
     match output.id {
-        "ascii" | "draw-list-json" | "svg" => OutputView {
+        "ascii" | "draw-list-bin" | "draw-list-json" | "svg" => OutputView {
             id: output.id,
             description: output.description,
             media_type: output.media_type,

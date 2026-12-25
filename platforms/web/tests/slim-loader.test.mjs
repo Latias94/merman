@@ -498,3 +498,132 @@ test("explicit Shoal on Sequence preserves full renderer rejection", async () =>
   });
   await assert.rejects(engine.renderSvg(sequence, { layout: { backend: "shoal" } }), failure);
 });
+
+test("slim engine routes drawListJson and drawListBinary on slim sessions when supported", async () => {
+  const mdlb = new Uint8Array([0x4d, 0x44, 0x4c, 0x42, 0x01]);
+  const calls = [];
+  using engine = createSlimEngine({
+    loadFlowchartSlim: () => ({
+      renderSvg: assert.fail,
+      drawListJson(source, json) {
+        calls.push(["json", source, JSON.parse(json)]);
+        return '{"schemaVersion":1,"markers":[]}';
+      },
+      drawListBinary(source, json) {
+        calls.push(["bin", source, JSON.parse(json)]);
+        return mdlb;
+      },
+    }),
+    loadSequenceSlim: assert.fail,
+    loadFull: assert.fail,
+    onUpgrade: assert.fail,
+  });
+  assert.deepEqual(await engine.drawListJson(flow, { drawList: { expandMarkers: true } }), {
+    json: '{"schemaVersion":1,"markers":[]}',
+    tier: "slim-flowchart",
+    upgraded: false,
+    reason: "flat-flowchart",
+  });
+  assert.deepEqual(await engine.drawListBinary(flow, { draw_list: { expand_markers: false } }), {
+    bytes: mdlb,
+    tier: "slim-flowchart",
+    upgraded: false,
+    reason: "flat-flowchart",
+  });
+  assert.deepEqual(calls, [
+    ["json", flow, { draw_list: { expand_markers: true } }],
+    ["bin", flow, { draw_list: { expand_markers: false } }],
+  ]);
+  await assert.rejects(
+    engine.drawListJson(flow, { drawList: { expandMarkers: true }, draw_list: { expand_markers: true } }),
+    TypeError,
+  );
+});
+
+test("slim engine lazily upgrades to full when slim sessions lack DrawList or reject at runtime", async () => {
+  const mdlb = new Uint8Array([0x4d, 0x44, 0x4c, 0x42]);
+  const events = [];
+  const runtimeError = { code_name: "MERMAN_UNSUPPORTED_OPERATION", kind: "missing-capability", capability_id: "draw-list" };
+  using engine = createSlimEngine({
+    loadFlowchartSlim: () => ({
+      renderSvg: () => svg,
+      drawListJson() { throw runtimeError; },
+    }),
+    loadFull: () => ({
+      renderSvg: assert.fail,
+      drawListJson(source, json) {
+        assert.equal(source, flow);
+        assert.deepEqual(JSON.parse(json), { draw_list: { expand_markers: true } });
+        return '{"schemaVersion":1}';
+      },
+      drawListBinary(source, json) {
+        assert.equal(source, flow);
+        assert.deepEqual(JSON.parse(json), {});
+        return mdlb;
+      },
+    }),
+    onUpgrade: event => events.push(event),
+  });
+  assert.deepEqual(await engine.drawListJson(flow, { drawList: { expandMarkers: true } }), {
+    json: '{"schemaVersion":1}',
+    tier: "full",
+    upgraded: true,
+    reason: "runtime-fallback",
+  });
+  assert.deepEqual(await engine.drawListBinary(flow), {
+    bytes: mdlb,
+    tier: "full",
+    upgraded: true,
+    reason: "draw-list-unsupported",
+  });
+  assert.deepEqual(events, [
+    { from: "slim-flowchart", to: "full", reason: "runtime-fallback", error: runtimeError },
+    { from: "slim-flowchart", to: "full", reason: "draw-list-unsupported" },
+  ]);
+});
+
+test("slim drawListBinary routes host services and propagates missing full capability cleanly", async () => {
+  const mdlb = new Uint8Array([0x4d, 0x44, 0x4c, 0x42]);
+  const pack = { json: "{}", registrationName: "brand" };
+  const measure = () => undefined;
+  const freed = [];
+  using fullWithServices = createSlimEngine({
+    loadFull: () => ({
+      RenderSession: class {
+        constructor(packs) { this.packs = packs; }
+        renderSvg = assert.fail;
+        drawListBinaryWithTextMeasurer(source, json, callback) {
+          assert.equal(source, flow);
+          assert.equal(callback, measure);
+          assert.equal(this.packs, JSON.stringify([pack]));
+          assert.deepEqual(JSON.parse(json), { draw_list: { expand_markers: true } });
+          return mdlb;
+        }
+        free() { freed.push(this.packs); }
+      },
+    }),
+  });
+  assert.deepEqual(await fullWithServices.drawListBinary(flow, {
+    drawList: { expandMarkers: true },
+    hostTextMeasurer: measure,
+    iconPacks: [pack],
+  }), {
+    bytes: mdlb,
+    tier: "full",
+    upgraded: true,
+    reason: "icon-packs",
+  });
+  assert.deepEqual(freed, [JSON.stringify([pack])]);
+
+  const upgradeEvents = [];
+  using fullMissingBinary = createSlimEngine({
+    loadFlowchartSlim: () => ({ renderSvg: () => svg }),
+    loadFull: () => ({ renderSvg: () => svg }),
+    onUpgrade: event => upgradeEvents.push(event),
+  });
+  await assert.rejects(
+    fullMissingBinary.drawListBinary(flow),
+    error => error instanceof Error && error.code_name === "MERMAN_UNSUPPORTED_OPERATION" && error.capability_id === "draw-list",
+  );
+  assert.deepEqual(upgradeEvents, [{ from: "slim-flowchart", to: "full", reason: "draw-list-unsupported" }]);
+});

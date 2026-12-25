@@ -13,11 +13,16 @@ import 'package:merman/src/merman_ffi.dart'
 import 'package:test/test.dart';
 
 void main() {
-  test('DrawList projects ABI operation code 20', () {
+  test('DrawList projects ABI operation codes 20 and 21', () {
     expect(MermanOperation.fromNativeCode(20), MermanOperation.drawListJson);
     expect(
       MermanOperation.fromOperationId('draw-list-json'),
       MermanOperation.drawListJson,
+    );
+    expect(MermanOperation.fromNativeCode(21), MermanOperation.drawListBin);
+    expect(
+      MermanOperation.fromOperationId('draw-list-bin'),
+      MermanOperation.drawListBin,
     );
   });
 
@@ -258,6 +263,20 @@ Alpha --> Beta''';
         expect(
           (jsonDecode(expanded) as Map<String, Object?>)['markers'],
           isEmpty,
+        );
+        final binResult = client.drawListBinaryResult(
+          drawListSource,
+          optionsJson: markerOptions,
+        );
+        expect(binResult.operation, MermanOperation.drawListBin);
+        expect(
+          binResult.mediaType,
+          native.MERMAN_NATIVE_OPERATION_MEDIA_TYPE_DRAW_LIST_BIN,
+        );
+        expect(utf8.decode(binResult.bytes.sublist(0, 4)), 'MDLB');
+        expect(
+          engine.drawListBinary(drawListSource, optionsJson: markerOptions),
+          binResult.bytes,
         );
       });
 

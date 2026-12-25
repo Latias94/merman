@@ -110,6 +110,14 @@ class MermanEngine @JvmOverloads constructor(
         executeText(MermanBindingOperationId.DRAW_LIST_JSON, source, optionsJson)
 
     @JvmOverloads
+    fun drawListBinary(source: String, optionsJson: String? = null): ByteArray =
+        drawListBinaryResult(source, optionsJson).data
+
+    @JvmOverloads
+    fun drawListBinaryResult(source: String, optionsJson: String? = null): MermanOperationResult =
+        execute(MermanBindingOperationId.DRAW_LIST_BIN, source, optionsJson)
+
+    @JvmOverloads
     fun analyzeJson(source: String, optionsJson: String? = null): String =
         executeText(MermanBindingOperationId.ANALYSIS_JSON, source, optionsJson)
 

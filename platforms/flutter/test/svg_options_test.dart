@@ -71,4 +71,81 @@ void main() {
       'layout': {'backend': 'shoal'},
     });
   });
+
+  test('typed compatibility, drawList, theme, background, fitWidth and baseOptionsJson merge cleanly', () {
+    const base =
+        '{"svg":{"diagram_id":"preview"},"layout":{"container_width":640},"site_config":{"theme":"neutral"}}';
+    const configured = MermanSvgOptions.configured(
+      profile: MermanSvgProfile.compact,
+      layoutBackend: MermanLayoutBackend.shoal,
+      preferShoal: true,
+      compatibilityPolicy: MermanCompatibility.mermaid12,
+      drawListExpandMarkers: true,
+      theme: 'studio',
+      background: 'transparent',
+      fitWidth: true,
+      baseOptionsJson: base,
+    );
+    expect(jsonDecode(configured.toOptionsJson()), {
+      'version': 4,
+      'compatibility': 'mermaid-12',
+      'theme': 'studio',
+      'background': 'transparent',
+      'svg': {'diagram_id': 'preview', 'profile': 'compact'},
+      'layout': {
+        'container_width': 640,
+        'backend': 'shoal',
+        'prefer_shoal': true,
+        'adaptation': 'fit-width',
+      },
+      'draw_list': {'expand_markers': true},
+      'site_config': {'theme': 'neutral'},
+    });
+
+    const mixed = MermanSvgOptions.mixedFamily(
+      preferShoal: false,
+      compatibilityPolicy: MermanCompatibility.mermaid13,
+      fitWidth: false,
+    );
+    expect(jsonDecode(mixed.toOptionsJson()), {
+      'version': 4,
+      'compatibility': 'mermaid-13',
+      'svg': {'profile': 'auto'},
+      'layout': {'prefer_shoal': false, 'adaptation': 'none'},
+    });
+    expect(
+      jsonDecode(
+        const MermanSvgOptions(profile: MermanSvgProfile.auto)
+            .toOptionsJson(baseOptionsJson: base),
+      ),
+      {
+        'version': 4,
+        'svg': {'diagram_id': 'preview', 'profile': 'auto'},
+        'layout': {'container_width': 640},
+        'site_config': {'theme': 'neutral'},
+      },
+    );
+
+    expect(
+      () => const MermanSvgOptions.mixedFamily(
+        compatibility: 'mermaid-12',
+        compatibilityPolicy: MermanCompatibility.mermaid12,
+      ).toOptionsJson(),
+      throwsArgumentError,
+    );
+    for (final invalid in ['[]', '{"version":3}', '{"version":4.0}', '{"svg":[]}', '{"draw_list":1}']) {
+      expect(
+        () => MermanSvgOptions.configured(
+          profile: MermanSvgProfile.auto,
+          drawListExpandMarkers: true,
+          baseOptionsJson: invalid,
+        ).toOptionsJson(),
+        throwsArgumentError,
+      );
+    }
+    expect(
+      () => const MermanSvgOptions.configured(baseOptionsJson: '{').toOptionsJson(),
+      throwsFormatException,
+    );
+  });
 }

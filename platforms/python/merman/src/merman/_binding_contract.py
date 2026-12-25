@@ -171,6 +171,13 @@ BINDING_OPERATION_RELATION_SPECS = (
         "compiled_prerequisite_ids": (),
     },
     {
+        "operation_id": "draw-list-bin",
+        "maturity": "stable",
+        "availability_capability_id": "draw-list",
+        "output_id": None,
+        "compiled_prerequisite_ids": ("svg",),
+    },
+    {
         "operation_id": "draw-list-json",
         "maturity": "stable",
         "availability_capability_id": "draw-list",

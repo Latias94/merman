@@ -403,6 +403,19 @@ int merman_c_consumer_smoke(
             return 37;
         }
         api.result_free(&result);
+        request.operation = MERMAN_NATIVE_OPERATION_DRAW_LIST_BIN;
+        result = empty_result();
+        status = api.execute_collect(engine, &request, &result);
+        if (status != MERMAN_NATIVE_STATUS_OK || result.status != status ||
+            result.operation != request.operation ||
+            result.data.len < 4 || memcmp(result.data.data, "MDLB", 4) != 0 ||
+            !bytes_contain(result.media_type.data, result.media_type.len,
+                           MERMAN_NATIVE_OPERATION_MEDIA_TYPE_DRAW_LIST_BIN)) {
+            api.result_free(&result);
+            api.engine_try_close(engine);
+            return 38;
+        }
+        api.result_free(&result);
         request.source = borrowed_slice(source, sizeof(source) - 1);
         request.options_json = borrowed_slice(NULL, 0);
     }

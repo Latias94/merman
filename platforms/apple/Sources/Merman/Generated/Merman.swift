@@ -679,6 +679,8 @@ public protocol MermanProtocol: AnyObject, Sendable {
 
     func diagramFamilyCapabilities()  -> [MermanDiagramFamilyCapability]
 
+    func drawListBinary(source: String, optionsJson: String?) throws  -> Data
+
     func drawListJson(source: String, optionsJson: String?) throws  -> String
 
     func edgeGeometryJson(source: String, optionsJson: String?) throws  -> String
@@ -886,6 +888,17 @@ open func diagramFamilyCapabilities() -> [MermanDiagramFamilyCapability]  {
         uniffiCallStatus in
     uniffi_merman_uniffi_fn_method_merman_diagram_family_capabilities(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+
+open func drawListBinary(source: String, optionsJson: String?)throws  -> Data  {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeMermanError_lift) {
+        uniffiCallStatus in
+    uniffi_merman_uniffi_fn_method_merman_draw_list_binary(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(source),
+        FfiConverterOptionString.lower(optionsJson),uniffiCallStatus
     )
 })
 }
@@ -1235,6 +1248,8 @@ public protocol MermanEngineProtocol: AnyObject, Sendable {
      */
     func close() throws
 
+    func drawListBinary(source: String, optionsJson: String?) throws  -> Data
+
     func drawListJson(source: String, optionsJson: String?) throws  -> String
 
     func edgeGeometryJson(source: String, optionsJson: String?) throws  -> String
@@ -1412,6 +1427,17 @@ open func close()throws   {try rustCallWithError(FfiConverterTypeMermanError_lif
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
+}
+
+open func drawListBinary(source: String, optionsJson: String?)throws  -> Data  {
+    return try  FfiConverterData.lift(try rustCallWithError(FfiConverterTypeMermanError_lift) {
+        uniffiCallStatus in
+    uniffi_merman_uniffi_fn_method_mermanengine_draw_list_binary(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(source),
+        FfiConverterOptionString.lower(optionsJson),uniffiCallStatus
+    )
+})
 }
 
 open func drawListJson(source: String, optionsJson: String?)throws  -> String  {
@@ -5715,6 +5741,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_merman_uniffi_checksum_method_merman_diagram_family_capabilities() != 56691) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_merman_uniffi_checksum_method_merman_draw_list_binary() != 59156) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_merman_uniffi_checksum_method_merman_draw_list_json() != 48199) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -5800,6 +5829,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_merman_uniffi_checksum_method_mermanengine_close() != 61679) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_merman_uniffi_checksum_method_mermanengine_draw_list_binary() != 23399) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_merman_uniffi_checksum_method_mermanengine_draw_list_json() != 46378) {

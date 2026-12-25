@@ -720,6 +720,41 @@ impl NativePreparedSource {
         Ok(svg_buffer(self.render(options_json, timeout_ms)?))
     }
 
+    #[napi(js_name = "drawListJsonSync")]
+    pub fn draw_list_json_sync(
+        &self,
+        options_json: Option<JsString<'_>>,
+        timeout_ms: Option<u32>,
+    ) -> napi::Result<SvgResult<String>> {
+        let prepared = self
+            .prepared
+            .as_ref()
+            .ok_or_else(|| napi_binding_error(wire::disposed_error()))?;
+        let options_json = read_svg_options(options_json)?;
+        Ok(svg_result(wire::render_prepared_draw_list_json(
+            prepared,
+            options_json.as_deref(),
+            timeout_ms,
+        )))
+    }
+
+    #[cfg(feature = "draw-list")]
+    #[napi(js_name = "drawListBinarySync")]
+    pub fn draw_list_binary_sync(
+        &self,
+        options_json: Option<JsString<'_>>,
+        timeout_ms: Option<u32>,
+    ) -> napi::Result<Buffer> {
+        let prepared = self
+            .prepared
+            .as_ref()
+            .ok_or_else(|| napi_binding_error(wire::disposed_error()))?;
+        let options_json = read_svg_options(options_json)?;
+        wire::render_prepared_draw_list_binary(prepared, options_json.as_deref(), timeout_ms)
+            .map(Buffer::from)
+            .map_err(napi_binding_error)
+    }
+
     #[napi]
     pub fn dispose(&mut self) {
         self.prepared.take();

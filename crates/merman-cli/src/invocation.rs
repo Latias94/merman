@@ -337,6 +337,11 @@ pub(crate) enum ResolvedOutput {
         destination: ResolvedDestination,
         expand_markers: bool,
     },
+    #[cfg(feature = "draw-list")]
+    DrawListBin {
+        destination: ResolvedDestination,
+        expand_markers: bool,
+    },
     #[cfg(feature = "outlined-svg")]
     OutlinedSvg { destination: ResolvedDestination },
     #[cfg(feature = "ascii")]
@@ -369,7 +374,9 @@ impl ResolvedOutput {
             #[cfg(feature = "svg")]
             Self::Svg { destination, .. } => destination,
             #[cfg(feature = "draw-list")]
-            Self::DrawListJson { destination, .. } => destination,
+            Self::DrawListJson { destination, .. } | Self::DrawListBin { destination, .. } => {
+                destination
+            }
             #[cfg(feature = "outlined-svg")]
             Self::OutlinedSvg { destination } => destination,
             #[cfg(feature = "ascii")]
@@ -389,9 +396,9 @@ impl ResolvedOutput {
             #[cfg(feature = "svg")]
             Self::Svg { .. } => RenderFormat::Svg,
             #[cfg(feature = "draw-list")]
-            Self::DrawListJson { .. } => {
-                unreachable!("batch normalization rejects DrawList JSON output")
-            }
+            Self::DrawListJson { .. } => RenderFormat::DrawListJson,
+            #[cfg(feature = "draw-list")]
+            Self::DrawListBin { .. } => RenderFormat::DrawListBin,
             #[cfg(feature = "outlined-svg")]
             Self::OutlinedSvg { .. } => RenderFormat::Svg,
             #[cfg(feature = "ascii")]

@@ -553,20 +553,15 @@ impl RenderRequestPlan {
         control: OperationControl,
     ) -> Result<Vec<u8>, BindingError> {
         let request = self.draw_list_request()?;
-        // The ergonomic source helper allows missing diagrams. Prepare once with the
-        // binding's strict RenderRequest parse options and input policy instead.
-        let parsed;
-        let (renderer, prepared) = match input {
-            RenderInput::Source(source) => {
-                let renderer = self.renderer_for(self.layout_backend);
-                parsed = self.prepare_source_with(renderer, source, control.clone())?;
-                (renderer, &parsed)
-            }
-            RenderInput::Prepared(prepared) => (&self.renderer, prepared),
+        let RenderOutput::DrawListBinary(bytes) = self.render_input(
+            input,
+            merman::RenderTarget::DrawListBinary(request),
+            control,
+        )?
+        else {
+            return Err(unexpected_render_output("draw-list-bin"));
         };
-        renderer
-            .render_prepared_draw_list_binary(prepared, request, control)
-            .map_err(|error| self.classify_failure(error, input, self.layout_backend, false))
+        bytes.ok_or_else(no_diagram_error)
     }
 
     #[cfg(feature = "draw-list")]

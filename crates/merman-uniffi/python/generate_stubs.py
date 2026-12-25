@@ -125,7 +125,7 @@ def generate(module_dir, managed_shim):
         shim_imports = []
         local_stubs = {}
         for node in shim.body:
-            if isinstance(node, ast.ImportFrom) and node.module == "typing":
+            if isinstance(node, ast.ImportFrom) and node.module in ("enum", "typing"):
                 shim_imports.append(ast.unparse(node))
             elif (
                 isinstance(node, ast.Assign)

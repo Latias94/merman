@@ -129,6 +129,7 @@ const SVG_LAYOUT_BACKENDS = new Set(["dagre", "elk", "cose-bilkent", "cytoscape"
 const SVG_PROFILES = new Set(["parity", "compact", "auto"]);
 const SVG_TYPED_REQUEST_FIELDS = new Set(["diagramId", "timeoutMs", "svg", "layout", "signal", "options", "optionsJson"]);
 const SVG_EXPECTATION = OPERATION_EXPECTATION_BY_ID.get("svg");
+const DRAW_LIST_EXPECTATION = OPERATION_EXPECTATION_BY_ID.get("draw-list-json");
 const ICON_PACK_ENTRY_JSON_FRAME_BYTES = '{"json":}'.length;
 const ICON_PACK_REGISTRATION_NAME_KEY_BYTES = ',"registrationName":'.length;
 const ICON_PACK_ENVELOPE_MIN_ENTRY_BYTES = '{"json":""}'.length;
@@ -530,6 +531,31 @@ export class MermanEngine {
       const svg = this.#invokeDirect(() => handle.renderSvgSync(payload, timeoutMs), timeoutMs);
       return buffer ? Buffer.from(svg, "utf8") : svg;
     };
+    const renderDrawList = (options, binary) => {
+      if (!handle) throw new MermanDisposedError();
+      const method = binary ? "drawListBinarySync" : "drawListJsonSync";
+      if (!this.#operationIds.has("draw-list-json") || typeof handle[method] !== "function") {
+        throw new MermanOperationError({
+          code: 7, code_name: "MERMAN_UNSUPPORTED_OPERATION", kind: "missing-capability",
+          capability_id: "draw-list",
+          message: binary
+            ? "This Node producer lacks prepared binary DrawList support. Upgrade the producer or use drawListJsonSync()."
+            : "This Node producer lacks prepared DrawList support. Upgrade the producer or use drawListJsonSync().",
+        });
+      }
+      if (options.diagramId !== undefined) {
+        throw new TypeError("diagramId is only supported by renderSvg() and renderSvgSync().");
+      }
+      const { timeoutMs } = options;
+      validateOperationTimeout(timeoutMs);
+      const optionsJson = encodeRequestOptions(options);
+      const prepared = { request: { operation_id: "draw-list-json" }, value: { optionsJson }, sourceByteBound: 0 };
+      const payload = prepareDirectOperationOptions(prepared, timeoutMs, DRAW_LIST_REQUEST_FRAME_BYTES);
+      if (!handle) throw new MermanDisposedError();
+      return this.#invokeDirect(
+        () => handle[method](payload, timeoutMs), timeoutMs, binary, DRAW_LIST_EXPECTATION,
+      );
+    };
     const dispose = () => {
       const owned = handle;
       handle = null;
@@ -542,6 +568,8 @@ export class MermanEngine {
     return Object.freeze({
       renderSvgSync: (options = {}) => render(options, false),
       renderSvgBufferSync: (options = {}) => render(options, true),
+      drawListJsonSync: (options = {}) => renderDrawList(options, false),
+      drawListBinarySync: (options = {}) => renderDrawList(options, true),
       dispose,
       [Symbol.dispose]: dispose,
     });

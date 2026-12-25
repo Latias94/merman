@@ -1155,7 +1155,12 @@ fn every_compiled_operation_shares_one_shot_and_reusable_result_contracts() {
 
     for operation in BindingOperationKind::all().filter(|operation| operation.is_compiled()) {
         let input = match operation.input_kind() {
-            "mermaid-source" if operation.key() == OperationKey::DrawListJson => {
+            "mermaid-source"
+                if matches!(
+                    operation.key(),
+                    OperationKey::DrawListJson | OperationKey::DrawListBin
+                ) =>
+            {
                 include_bytes!("../../../../fixtures/bindings/draw-list-flowchart.mmd").as_slice()
             }
             "mermaid-source" => b"flowchart TD\nA --> B".as_slice(),

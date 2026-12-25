@@ -152,7 +152,12 @@ pub(super) fn normalize_render(
         }
     }
     let destination = resolve_single_destination(args.output, &input, format);
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "draw-list"
+    ))]
     validate_binary_stdout(format, &destination, facts)?;
     let output = resolved_native_output(format, destination, &args.options, facts)?;
     let graphical = args.options.graphical;
@@ -278,6 +283,12 @@ pub(super) fn normalize_batch(
         args.options.graphical.svg_pipeline,
         &mut args.options.graphical.render.fonts,
     )?;
+    #[cfg(feature = "draw-list")]
+    validate_draw_list_output_options(
+        render_format,
+        args.options.draw_list_expand_markers,
+        &args.options.graphical,
+    )?;
     validate_graphical_output_options(render_format, &args.options.graphical)?;
     let output_path = output_dir.join(&source_file_name);
     let cwd = working_directory(facts)?;
@@ -286,11 +297,23 @@ pub(super) fn normalize_batch(
         &output_path,
         cwd,
     )?;
-    let output = resolved_graphical_output(
-        render_format,
-        ResolvedDestination::File(output_path),
-        &args.options.graphical,
-    )?;
+    let output = match render_format {
+        #[cfg(feature = "draw-list")]
+        RenderFormat::DrawListJson => ResolvedOutput::DrawListJson {
+            destination: ResolvedDestination::File(output_path),
+            expand_markers: args.options.draw_list_expand_markers,
+        },
+        #[cfg(feature = "draw-list")]
+        RenderFormat::DrawListBin => ResolvedOutput::DrawListBin {
+            destination: ResolvedDestination::File(output_path),
+            expand_markers: args.options.draw_list_expand_markers,
+        },
+        other => resolved_graphical_output(
+            other,
+            ResolvedDestination::File(output_path),
+            &args.options.graphical,
+        )?,
+    };
     #[cfg(feature = "parallel-markdown")]
     let jobs = resolve_parallel_jobs(args.jobs, &resources)?;
     #[cfg(feature = "native-fonts")]
@@ -417,7 +440,12 @@ pub(super) fn normalize_mmdc(
         ));
     }
     validate_mmdc_output_options(format, &args)?;
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "draw-list"
+    ))]
     validate_binary_stdout(format, &destination, facts)?;
     let output_is_stdout = matches!(destination, ResolvedDestination::Stdout);
     let output = resolved_mmdc_output(format, destination, &args)?;
@@ -538,8 +566,10 @@ pub(super) fn infer_native_format(
         .and_then(OsStr::to_str)
         .map(str::to_ascii_lowercase)
         .as_deref()
-        .and_then(crate::cli::render_format_spec)
-        .filter(|format| format.feature != "draw-list");
+        .and_then(|ext| {
+            crate::cli::render_format_spec(ext)
+                .filter(|format| format.feature != "draw-list" || ext == "mdlb")
+        });
     match (requested, inferred) {
         (Some(requested), Some(inferred)) if inferred.compiled() != Some(requested) => {
             let value = requested
@@ -615,7 +645,12 @@ fn resolve_single_destination(
     }
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "draw-list"
+))]
 fn validate_binary_stdout(
     format: RenderFormat,
     destination: &ResolvedDestination,
@@ -623,7 +658,7 @@ fn validate_binary_stdout(
 ) -> Result<(), CliError> {
     if facts.stdout_is_terminal
         && matches!(destination, ResolvedDestination::Stdout)
-        && format.requires_svg_encoding()
+        && format.is_binary()
     {
         return Err(CliError::InvalidInput(format!(
             "cannot write binary {} output to a terminal; use --output <file> or redirect stdout",
@@ -645,6 +680,11 @@ fn resolved_native_output(
     match format {
         #[cfg(feature = "draw-list")]
         RenderFormat::DrawListJson => Ok(ResolvedOutput::DrawListJson {
+            destination,
+            expand_markers: options.draw_list_expand_markers,
+        }),
+        #[cfg(feature = "draw-list")]
+        RenderFormat::DrawListBin => Ok(ResolvedOutput::DrawListBin {
             destination,
             expand_markers: options.draw_list_expand_markers,
         }),
@@ -696,8 +736,8 @@ fn resolved_graphical_output(
             pipeline: options.svg_pipeline,
         },
         #[cfg(feature = "draw-list")]
-        RenderFormat::DrawListJson => {
-            unreachable!("DrawList JSON options are resolved only for native render")
+        RenderFormat::DrawListJson | RenderFormat::DrawListBin => {
+            unreachable!("DrawList options are resolved before graphical output")
         }
         #[cfg(feature = "ascii")]
         RenderFormat::Ascii | RenderFormat::Unicode => {
@@ -939,7 +979,9 @@ fn resolved_mmdc_output(
         #[cfg(feature = "ascii")]
         RenderFormat::Ascii | RenderFormat::Unicode => unreachable!("mmdc has no text output"),
         #[cfg(feature = "draw-list")]
-        RenderFormat::DrawListJson => unreachable!("mmdc has no DrawList JSON output"),
+        RenderFormat::DrawListJson | RenderFormat::DrawListBin => {
+            unreachable!("mmdc has no DrawList output")
+        }
         #[cfg(feature = "png")]
         RenderFormat::Png => ResolvedOutput::Png {
             destination,
@@ -1207,7 +1249,11 @@ fn resolve_mermaid_font_context_inner(
 
     let deterministic_default = format == RenderFormat::Svg && !outlined_svg;
     #[cfg(feature = "draw-list")]
-    let deterministic_default = deterministic_default || format == RenderFormat::DrawListJson;
+    let deterministic_default = deterministic_default
+        || matches!(
+            format,
+            RenderFormat::DrawListJson | RenderFormat::DrawListBin
+        );
     let explicit = !args.sources.is_empty();
     let automatic = !deterministic_default && !explicit && args.measurement.is_none();
     let requested_system = args.system.filter(|kind| *kind != FontSystemKind::Off);
@@ -1386,25 +1432,46 @@ fn embedded_image_options_are_configured(args: &EmbeddedImageCliArgs) -> bool {
         || args.embedded_images_unbounded
 }
 
+#[cfg(feature = "draw-list")]
+fn validate_draw_list_output_options(
+    format: RenderFormat,
+    expand_markers: bool,
+    graphical: &crate::cli::GraphicalRenderCliArgs,
+) -> Result<(), CliError> {
+    if matches!(
+        format,
+        RenderFormat::DrawListJson | RenderFormat::DrawListBin
+    ) {
+        if graphical.css_file.is_some() || graphical.render.svg_id.is_some() {
+            let name = match format {
+                RenderFormat::DrawListJson => "draw-list-json",
+                RenderFormat::DrawListBin => "draw-list-bin",
+                _ => unreachable!(),
+            };
+            return Err(CliError::InvalidInput(format!(
+                "--css-file and --svg-id are unavailable with --format {name}"
+            )));
+        }
+    } else if expand_markers {
+        return Err(CliError::InvalidInput(
+            "--draw-list-expand-markers requires --format draw-list-json or --format draw-list-bin"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(any(feature = "svg", feature = "ascii"))]
 fn validate_native_output_options(
     format: RenderFormat,
     options: &NativeRenderOptions,
 ) -> Result<(), CliError> {
     #[cfg(feature = "draw-list")]
-    if format == RenderFormat::DrawListJson {
-        if options.graphical.css_file.is_some() || options.graphical.render.svg_id.is_some() {
-            return Err(CliError::InvalidInput(
-                "--css-file and --svg-id are unavailable with --format draw-list-json".to_owned(),
-            ));
-        }
-    } else {
-        if options.draw_list_expand_markers {
-            return Err(CliError::InvalidInput(
-                "--draw-list-expand-markers requires --format draw-list-json".to_owned(),
-            ));
-        }
-    }
+    validate_draw_list_output_options(
+        format,
+        options.draw_list_expand_markers,
+        &options.graphical,
+    )?;
     validate_graphical_output_options(format, &options.graphical)?;
 
     #[cfg(feature = "ascii")]

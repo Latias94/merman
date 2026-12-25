@@ -718,6 +718,24 @@ export const BINDING_OPERATION_EXPECTATIONS = [
     }
   },
   {
+    "operation_id": "draw-list-bin",
+    "maturity": "stable",
+    "output_id": null,
+    "media_type": "application/vnd.merman.draw-list+bin",
+    "metadata_schema_version": 1,
+    "requires_uri": false,
+    "availability_capability_id": "draw-list",
+    "compiled_prerequisite_ids": [
+      "svg"
+    ],
+    "unavailable": {
+      "status_code": 7,
+      "status_name": "MERMAN_UNSUPPORTED_OPERATION",
+      "error_kind": "missing-capability",
+      "capability_id": "draw-list"
+    }
+  },
+  {
     "operation_id": "draw-list-json",
     "maturity": "stable",
     "output_id": "draw-list-json",

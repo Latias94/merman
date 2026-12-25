@@ -31,7 +31,11 @@ export 'src/operation_metadata.dart'
         MermanRasterOutputPlan,
         MermanUnknownOutputPlan;
 export 'src/svg_options.dart'
-    show MermanLayoutBackend, MermanSvgOptions, MermanSvgProfile;
+    show
+        MermanCompatibility,
+        MermanLayoutBackend,
+        MermanSvgOptions,
+        MermanSvgProfile;
 export 'src/merman_ffi.dart'
     show
         Merman,

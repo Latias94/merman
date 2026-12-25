@@ -183,6 +183,35 @@ impl WasmPreparedSource {
             .map_err(wasm_binding_error)
     }
 
+    #[wasm_bindgen(js_name = "drawListJsonSync")]
+    pub fn draw_list_json_sync(
+        &self,
+        options_json: Option<String>,
+        timeout_ms: Option<u32>,
+    ) -> Result<String, JsValue> {
+        let prepared = self
+            .prepared
+            .as_ref()
+            .ok_or_else(|| wasm_binding_error(wire::disposed_error()))?;
+        wire::render_prepared_draw_list_json(prepared, options_json.as_deref(), timeout_ms)
+            .map_err(wasm_binding_error)
+    }
+
+    #[cfg(feature = "draw-list")]
+    #[wasm_bindgen(js_name = "drawListBinarySync")]
+    pub fn draw_list_binary_sync(
+        &self,
+        options_json: Option<String>,
+        timeout_ms: Option<u32>,
+    ) -> Result<Vec<u8>, JsValue> {
+        let prepared = self
+            .prepared
+            .as_ref()
+            .ok_or_else(|| wasm_binding_error(wire::disposed_error()))?;
+        wire::render_prepared_draw_list_binary(prepared, options_json.as_deref(), timeout_ms)
+            .map_err(wasm_binding_error)
+    }
+
     pub fn dispose(&mut self) {
         self.prepared.take();
     }
@@ -219,6 +248,17 @@ mod tests {
                 .draw_list_binary(source.as_bytes())
                 .unwrap()
         );
+        let prepared = engine.prepare_source(source.to_owned()).unwrap();
+        let json = prepared
+            .draw_list_json_sync(
+                Some(r#"{"draw_list":{"expand_markers":true}}"#.to_owned()),
+                None,
+            )
+            .unwrap();
+        assert!(json.contains(r#""schemaVersion":1"#));
+        assert!(json.contains(r#""markers":[]"#));
+        let prepared_bytes = prepared.draw_list_binary_sync(None, None).unwrap();
+        assert_eq!(prepared_bytes, bytes);
     }
 
     #[test]
