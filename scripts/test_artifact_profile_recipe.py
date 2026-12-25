@@ -165,12 +165,13 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
         with (repo_root / "Cargo.toml").open("rb") as handle:
             workspace = tomllib.load(handle)
 
+        native_sdk = workspace["profile"]["native-sdk"]
         self.assertEqual(
-            workspace["profile"]["native-sdk"],
+            {key: value for key, value in native_sdk.items() if key != "package"},
             {
                 "inherits": "release",
-                "opt-level": 3,
-                "lto": "thin",
+                "opt-level": "s",
+                "lto": True,
                 "codegen-units": 1,
                 "debug": False,
                 "strip": "debuginfo",
@@ -181,6 +182,21 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
                 "rpath": False,
             },
         )
+        package_overrides = native_sdk["package"]
+        for hot_crate in (
+            "merman",
+            "merman-core",
+            "merman-render",
+            "merman-render-core",
+            "merman-layout-shoal",
+        ):
+            self.assertEqual(package_overrides.get(hot_crate), {"opt-level": 3})
+        for crate_name, override in package_overrides.items():
+            self.assertEqual(
+                override,
+                {"opt-level": 3},
+                f"unexpected native-sdk package override for {crate_name}",
+            )
         self.assertEqual(
             workspace["profile"]["native-distribution"],
             {
