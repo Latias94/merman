@@ -72,8 +72,12 @@ fn probe(context: &NativeFontContext, label: &str, style: &TextStyle) -> usvg::T
         style.font_style.as_deref().unwrap(),
     );
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
-    usvg::Tree::from_str(&source, &options).expect("independent export text")
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
+    usvg::Tree::from_str(&source, &options, &resolvers).expect("independent export text")
 }
 
 fn svg_advance(tree: &usvg::Tree) -> f64 {
@@ -222,12 +226,16 @@ fn variable_weight_uses_css_normal_for_advance_and_ink() {
     let mut style = style("Merman Variable Weight");
     style.font_size = 32.0;
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
     let geometry = |font_attributes: &str| {
         let source = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="240" height="100"><g font-family="Merman Variable Weight" font-size="32" {font_attributes}><text id="left" x="100" y="75">AV</text><text id="right" x="100" y="75" text-anchor="end">AV</text></g></svg>"#
         );
-        let tree = usvg::Tree::from_str(&source, &options).unwrap();
+        let tree = usvg::Tree::from_str(&source, &options, &resolvers).unwrap();
         let Some(usvg::Node::Text(text)) = tree.node_by_id("left") else {
             panic!("variable font must produce a text node");
         };
@@ -273,9 +281,13 @@ fn collection_index_is_used_for_measurement_and_export_face_selection() {
         .iter()
         .flat_map(|span| &span.positioned_glyphs)
     {
-        let face = tree.fontdb().face(glyph.font).unwrap();
-        assert_eq!(face.index, 1);
-        assert_eq!(face.style, usvg::fontdb::Style::Italic);
+        let data = tree.font(glyph.font).unwrap();
+        assert_eq!(data.index, 1);
+        let face = skrifa::FontRef::from_index(data.as_bytes(), data.index).unwrap();
+        assert_eq!(
+            skrifa::MetadataProvider::attributes(&face).style,
+            skrifa::attribute::Style::Italic
+        );
     }
     assert!((advance(&context, "AV", &style) - svg_advance(&tree)).abs() < 0.001);
     assert!(
@@ -549,8 +561,12 @@ fn native_html_fallback_routes_literal_markup_preserved_spaces_and_soft_hyphens(
             expected_lines.len()
         );
         let mut options = usvg::Options::default();
-        context.apply_to_usvg_options(&mut options);
-        let tree = usvg::Tree::from_str(&svg, &options).unwrap();
+        let font_resolver = context.apply_to_usvg_options(&mut options);
+        let resolvers = usvg::Resolvers {
+            font: font_resolver.as_ref(),
+            ..Default::default()
+        };
+        let tree = usvg::Tree::from_str(&svg, &options, &resolvers).unwrap();
         let mut lines = Vec::new();
         drawn_lines(tree.root(), &mut lines);
         assert_eq!(lines, expected_lines, "HTML={html:?}, width={width}");

@@ -17,8 +17,8 @@ Merman independently implements Mermaid-compatible behavior while translating se
 
 roxmltree identifies its tree structure as derived from ego-tree under ISC. This notice supplements the roxmltree crate licenses listed in the Rust dependency report.
 
-- Version: `roxmltree 0.21.2`
-- Source: https://github.com/RazrFalcon/roxmltree @ `b04f75f6a0d17c6248de3eb1b1013bf1bbac44ae`
+- Version: `roxmltree 0.21.3`
+- Source: https://github.com/RazrFalcon/roxmltree @ `0aa28fcc127d6a938e222830a6c90e4276bd3adf`
 - Relationship: `linked`
 - License: `ISC`
 - Legal file: `THIRD_PARTY_LICENSES/roxmltree-ego-tree/LICENSE-ISC`

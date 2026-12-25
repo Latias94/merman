@@ -389,7 +389,14 @@ mod tests {
             merman_render::svg::extract_svg_root_metadata(&output),
             (Some("A & B".to_owned()), Some("<label>".to_owned()))
         );
-        assert!(usvg::Tree::from_str(&output, &usvg::Options::default()).is_ok());
+        assert!(
+            usvg::Tree::from_str(
+                &output,
+                &usvg::Options::default(),
+                &usvg::Resolvers::default()
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -455,7 +462,12 @@ mod tests {
             !output.contains("matrix(0 0 0 0"),
             "tiny root scale must not round to a singular matrix: {output}"
         );
-        let reparsed = usvg::Tree::from_str(&output, &usvg::Options::default()).unwrap();
+        let reparsed = usvg::Tree::from_str(
+            &output,
+            &usvg::Options::default(),
+            &usvg::Resolvers::default(),
+        )
+        .unwrap();
         assert!(reparsed.root().abs_bounding_box().unwrap().width() > 0.0);
     }
 

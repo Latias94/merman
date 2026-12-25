@@ -175,7 +175,6 @@
       "extends": [],
       "components": [
         "resvg",
-        "resvg-iir-blur",
         "roxmltree-ego-tree",
         "usvg"
       ]
@@ -1004,11 +1003,11 @@
     {
       "id": "krilla",
       "name": "Krilla",
-      "version": "0.8.2 with CID font subset naming backport",
+      "version": "0.9.0 with CID font subset naming and GIF first-frame validation",
       "source": {
         "repository": "https://github.com/LaurenzV/krilla",
-        "ref": "crates.io:krilla@0.8.2",
-        "commit": "3ffdf0588cf98050aad6edba51ca70162e1fb5b5",
+        "ref": "main",
+        "commit": "8b288fdbc79a672290dbe133789a09bb86d6a87e",
         "path": "crates/krilla"
       },
       "relationships": [
@@ -1025,14 +1024,14 @@
         {
           "path": "THIRD_PARTY_LICENSES/krilla/LICENSE-APACHE",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-          "source_url": "https://raw.githubusercontent.com/LaurenzV/krilla/3ffdf0588cf98050aad6edba51ca70162e1fb5b5/LICENSE_APACHE",
+          "source_url": "https://raw.githubusercontent.com/LaurenzV/krilla/8b288fdbc79a672290dbe133789a09bb86d6a87e/LICENSE_APACHE",
           "source_path": "LICENSE_APACHE",
           "role": "license"
         },
         {
           "path": "THIRD_PARTY_LICENSES/krilla/LICENSE-MIT",
           "sha256": "9d1eb142840c7acfd5511b4dd298cece3f0053f5809228906445cd8a3365592f",
-          "source_url": "https://raw.githubusercontent.com/LaurenzV/krilla/3ffdf0588cf98050aad6edba51ca70162e1fb5b5/LICENSE_MIT",
+          "source_url": "https://raw.githubusercontent.com/LaurenzV/krilla/8b288fdbc79a672290dbe133789a09bb86d6a87e/LICENSE_MIT",
           "source_path": "LICENSE_MIT",
           "role": "license"
         }
@@ -1041,19 +1040,19 @@
         {
           "type": "pinned-file",
           "path": "vendor/krilla/UPSTREAM.md",
-          "sha256": "341ffca4840929583005d2463acd7d2cb4bcd454f44c7011dbd9d54f23b3dc42"
+          "sha256": "96cbdc083972fe8d6a00e5fce7175d484037d50ae8080683ae89895a9100aff3"
         }
       ],
-      "notice": "Merman PDF builds link the Krilla 0.8.2 fork, which assigns distinct names to CID font subsets."
+      "notice": "Merman PDF builds link the Krilla 0.9.0 fork, which assigns distinct names to CID font subsets."
     },
     {
       "id": "krilla-icc-profiles",
       "name": "Compact ICC Profiles bundled by Krilla",
-      "version": "krilla@0.8.2",
+      "version": "krilla@0.9.0",
       "source": {
         "repository": "https://github.com/LaurenzV/krilla",
-        "ref": "crates.io:krilla@0.8.2",
-        "commit": "3ffdf0588cf98050aad6edba51ca70162e1fb5b5",
+        "ref": "main",
+        "commit": "8b288fdbc79a672290dbe133789a09bb86d6a87e",
         "path": "crates/krilla/icc"
       },
       "relationships": [
@@ -1068,7 +1067,7 @@
         {
           "path": "THIRD_PARTY_LICENSES/krilla/LICENSE-ICC",
           "sha256": "469d87b5fa48f8aaf69e25f4fcac3a309c97dbb7d561b917638abdb640e004d9",
-          "source_url": "https://raw.githubusercontent.com/LaurenzV/krilla/3ffdf0588cf98050aad6edba51ca70162e1fb5b5/crates/krilla/icc/LICENSE",
+          "source_url": "https://raw.githubusercontent.com/LaurenzV/krilla/8b288fdbc79a672290dbe133789a09bb86d6a87e/crates/krilla/icc/LICENSE",
           "source_path": "crates/krilla/icc/LICENSE",
           "role": "license"
         }
@@ -1077,7 +1076,7 @@
         {
           "type": "pinned-file",
           "path": "vendor/krilla/UPSTREAM.md",
-          "sha256": "341ffca4840929583005d2463acd7d2cb4bcd454f44c7011dbd9d54f23b3dc42"
+          "sha256": "96cbdc083972fe8d6a00e5fce7175d484037d50ae8080683ae89895a9100aff3"
         }
       ],
       "notice": "Krilla includes Compact ICC Profiles for grayscale and RGB PDF output, distributed under CC0-1.0."
@@ -1085,11 +1084,11 @@
     {
       "id": "krilla-svg",
       "name": "krilla-svg",
-      "version": "0.8.1 with shared font instance support",
+      "version": "0.9.0 with shared font instance support",
       "source": {
         "repository": "https://github.com/LaurenzV/krilla",
-        "ref": "crates.io:krilla-svg@0.8.1",
-        "commit": "3ffdf0588cf98050aad6edba51ca70162e1fb5b5",
+        "ref": "main",
+        "commit": "8b288fdbc79a672290dbe133789a09bb86d6a87e",
         "path": "crates/krilla-svg"
       },
       "relationships": [
@@ -1106,14 +1105,14 @@
         {
           "path": "THIRD_PARTY_LICENSES/krilla/LICENSE-APACHE",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-          "source_url": "https://raw.githubusercontent.com/LaurenzV/krilla/3ffdf0588cf98050aad6edba51ca70162e1fb5b5/LICENSE_APACHE",
+          "source_url": "https://raw.githubusercontent.com/LaurenzV/krilla/8b288fdbc79a672290dbe133789a09bb86d6a87e/LICENSE_APACHE",
           "source_path": "LICENSE_APACHE",
           "role": "license"
         },
         {
           "path": "THIRD_PARTY_LICENSES/krilla/LICENSE-MIT",
           "sha256": "9d1eb142840c7acfd5511b4dd298cece3f0053f5809228906445cd8a3365592f",
-          "source_url": "https://raw.githubusercontent.com/LaurenzV/krilla/3ffdf0588cf98050aad6edba51ca70162e1fb5b5/LICENSE_MIT",
+          "source_url": "https://raw.githubusercontent.com/LaurenzV/krilla/8b288fdbc79a672290dbe133789a09bb86d6a87e/LICENSE_MIT",
           "source_path": "LICENSE_MIT",
           "role": "license"
         }
@@ -1122,7 +1121,7 @@
         {
           "type": "pinned-file",
           "path": "vendor/krilla-svg/UPSTREAM.md",
-          "sha256": "5f9ef60fd5c88bdf8df8a06b61b46342f8305c49825cefcb7b9d73e31f7c5fbe"
+          "sha256": "7e64da2937cf38171a46f51b00aaa8eaad92dd2ee46f18a1c819303ae1b371af"
         }
       ],
       "notice": "The Merman PDF adapter consumes the same SVG tree and resolved font instances as the rasterizer."
@@ -1448,11 +1447,11 @@
     {
       "id": "resvg",
       "name": "resvg",
-      "version": "0.50.0 with Merman usvg integration",
+      "version": "0.51.0 with Merman usvg integration",
       "source": {
         "repository": "https://github.com/linebender/resvg",
-        "ref": "v0.50.0",
-        "commit": "5bdbae64eefadc4bf0caa56dcf91702037929086",
+        "ref": "main",
+        "commit": "d08bae066591076d8a77abf5b834ad19b91ea9c2",
         "path": "crates/resvg"
       },
       "relationships": [
@@ -1469,14 +1468,14 @@
         {
           "path": "THIRD_PARTY_LICENSES/usvg/LICENSE-APACHE",
           "sha256": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
-          "source_url": "https://raw.githubusercontent.com/linebender/resvg/5bdbae64eefadc4bf0caa56dcf91702037929086/crates/resvg/LICENSE-APACHE",
+          "source_url": "https://raw.githubusercontent.com/linebender/resvg/d08bae066591076d8a77abf5b834ad19b91ea9c2/crates/resvg/LICENSE-APACHE",
           "source_path": "crates/resvg/LICENSE-APACHE",
           "role": "license"
         },
         {
           "path": "THIRD_PARTY_LICENSES/usvg/LICENSE-MIT",
           "sha256": "f5d934dc281b44e0003ee461ac740b18b6629a454decd872c774d34e4ee0b21d",
-          "source_url": "https://raw.githubusercontent.com/linebender/resvg/5bdbae64eefadc4bf0caa56dcf91702037929086/crates/resvg/LICENSE-MIT",
+          "source_url": "https://raw.githubusercontent.com/linebender/resvg/d08bae066591076d8a77abf5b834ad19b91ea9c2/crates/resvg/LICENSE-MIT",
           "source_path": "crates/resvg/LICENSE-MIT",
           "role": "license"
         }
@@ -1485,56 +1484,19 @@
         {
           "type": "pinned-file",
           "path": "vendor/resvg/UPSTREAM.md",
-          "sha256": "ba2956c7f3aa593e13594b54658ac51e7c999bd19fe4837b4b0ff6fbc7608457"
+          "sha256": "4a07d54e1f99b1be230f361a7062a3f87ed832619a0ca2106ae0b03cc2cf07eb"
         }
       ],
       "notice": "The Merman SVG rasterizer links the Merman usvg fork to share SVG tree and font identities."
     },
     {
-      "id": "resvg-iir-blur",
-      "name": "Pascal Getreuer's Gaussian convolution in resvg",
-      "version": "gaussian_20131215, as adapted in resvg 0.50.0",
-      "source": {
-        "repository": "https://github.com/linebender/resvg",
-        "ref": "v0.50.0",
-        "commit": "5bdbae64eefadc4bf0caa56dcf91702037929086",
-        "path": "crates/resvg/src/filter/iir_blur.rs"
-      },
-      "relationships": [
-        "copied",
-        "modified",
-        "linked"
-      ],
-      "local_paths": [
-        "vendor/resvg/src/filter/iir_blur.rs"
-      ],
-      "license_expression": "BSD-2-Clause",
-      "license_files": [
-        {
-          "path": "THIRD_PARTY_LICENSES/resvg-iir-blur/LICENSE",
-          "sha256": "a9371cfa1c4d8146817a501ef944663b8a40ee684f767b21ccb1c7047ac7cf00",
-          "source_url": "https://www.ipol.im/pub/art/2013/87/gaussian_20131215.tgz",
-          "source_path": "gaussian_20131215/BSD_simplified.txt",
-          "role": "license"
-        }
-      ],
-      "locks": [
-        {
-          "type": "pinned-file",
-          "path": "vendor/resvg/LICENSE-BSD-2-Clause",
-          "sha256": "a9371cfa1c4d8146817a501ef944663b8a40ee684f767b21ccb1c7047ac7cf00"
-        }
-      ],
-      "notice": "The resvg IIR Gaussian blur credits Pascal Getreuer's Simplified BSD implementation. The copyright notice from `gaussian_conv_am.c` and the license from `BSD_simplified.txt` come from the [original Gaussian convolution source archive](https://www.ipol.im/pub/art/2013/87/gaussian_20131215.tgz)."
-    },
-    {
       "id": "rough-rs",
       "name": "rough-rs roughr",
-      "version": "0.12.0",
+      "version": "0.14.0 (through 0e66e76)",
       "source": {
         "repository": "https://github.com/orhanbalci/rough-rs.git",
-        "ref": "roughr@0.12.0",
-        "commit": "b1c2d96c944da4e74275aa09892be14e2d54445a",
+        "ref": "main",
+        "commit": "0e66e76c66722942302762ab7971f4e2b4c32d1a",
         "path": "roughr"
       },
       "relationships": [
@@ -1549,7 +1511,7 @@
         {
           "path": "THIRD_PARTY_LICENSES/rough-rs/LICENSE",
           "sha256": "0bef4264af5b4af4de4b01700f27afb7bdaf7498949692ff272ebf24489b0531",
-          "source_url": "https://raw.githubusercontent.com/orhanbalci/rough-rs/b1c2d96c944da4e74275aa09892be14e2d54445a/LICENSE",
+          "source_url": "https://raw.githubusercontent.com/orhanbalci/rough-rs/0e66e76c66722942302762ab7971f4e2b4c32d1a/LICENSE",
           "source_path": "LICENSE",
           "role": "license"
         }
@@ -1557,7 +1519,7 @@
       "locks": [
         {
           "type": "pinned-source",
-          "evidence": "roughr@0.12.0 peeled Git tag and the original local fork commit"
+          "evidence": "roughr@0.14.0 through main commit 0e66e76c66722942302762ab7971f4e2b4c32d1a"
         }
       ],
       "notice": "roughr-merman is a modified in-tree fork of the rough-rs roughr crate."
@@ -2169,11 +2131,11 @@
     {
       "id": "roxmltree-ego-tree",
       "name": "ego-tree code in roxmltree",
-      "version": "roxmltree 0.21.2",
+      "version": "roxmltree 0.21.3",
       "source": {
         "repository": "https://github.com/RazrFalcon/roxmltree",
-        "ref": "crates.io:roxmltree@0.21.2",
-        "commit": "b04f75f6a0d17c6248de3eb1b1013bf1bbac44ae",
+        "ref": "crates.io:roxmltree@0.21.3",
+        "commit": "0aa28fcc127d6a938e222830a6c90e4276bd3adf",
         "path": "src/lib.rs"
       },
       "relationships": [
@@ -2201,8 +2163,8 @@
           "type": "cargo",
           "path": "Cargo.lock",
           "package": "roxmltree",
-          "version": "0.21.2",
-          "checksum": "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+          "version": "0.21.3",
+          "checksum": "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
         }
       ],
       "notice": "roxmltree identifies its tree structure as derived from ego-tree under ISC. This notice supplements the roxmltree crate licenses listed in the Rust dependency report."
@@ -2210,11 +2172,11 @@
     {
       "id": "usvg",
       "name": "usvg",
-      "version": "0.50.0 with contextual fallback and font instances",
+      "version": "0.51.0 with contextual fallback and font instances",
       "source": {
         "repository": "https://github.com/linebender/resvg",
-        "ref": "v0.50.0",
-        "commit": "5bdbae64eefadc4bf0caa56dcf91702037929086",
+        "ref": "main",
+        "commit": "d08bae066591076d8a77abf5b834ad19b91ea9c2",
         "path": "crates/usvg"
       },
       "relationships": [
@@ -2231,14 +2193,14 @@
         {
           "path": "THIRD_PARTY_LICENSES/usvg/LICENSE-APACHE",
           "sha256": "a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9",
-          "source_url": "https://raw.githubusercontent.com/linebender/resvg/5bdbae64eefadc4bf0caa56dcf91702037929086/crates/usvg/LICENSE-APACHE",
+          "source_url": "https://raw.githubusercontent.com/linebender/resvg/d08bae066591076d8a77abf5b834ad19b91ea9c2/crates/usvg/LICENSE-APACHE",
           "source_path": "crates/usvg/LICENSE-APACHE",
           "role": "license"
         },
         {
           "path": "THIRD_PARTY_LICENSES/usvg/LICENSE-MIT",
           "sha256": "f5d934dc281b44e0003ee461ac740b18b6629a454decd872c774d34e4ee0b21d",
-          "source_url": "https://raw.githubusercontent.com/linebender/resvg/5bdbae64eefadc4bf0caa56dcf91702037929086/crates/usvg/LICENSE-MIT",
+          "source_url": "https://raw.githubusercontent.com/linebender/resvg/d08bae066591076d8a77abf5b834ad19b91ea9c2/crates/usvg/LICENSE-MIT",
           "source_path": "crates/usvg/LICENSE-MIT",
           "role": "license"
         }
@@ -2247,7 +2209,7 @@
         {
           "type": "pinned-file",
           "path": "vendor/usvg/UPSTREAM.md",
-          "sha256": "0674b0963895def3d9683b353a098dae286bba0f286b37d614fba5c359f0f275"
+          "sha256": "3b8e99fa2cfd2a35b31f6d4241ca58c40f95263bcc1c196a82acedae880580d8"
         }
       ],
       "notice": "The Merman SVG parser retains the selected native font instance in shaping, outlines, and export evidence."

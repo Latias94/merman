@@ -67,7 +67,6 @@ class PackageLegalMaterialTests(unittest.TestCase):
 
     def test_pinned_archive_licenses_require_upstream_bytes(self) -> None:
         for crate_name, expression, pinned in (
-            ("resvg", "(MIT OR Apache-2.0) AND BSD-2-Clause", "LICENSE-BSD-2-Clause"),
             ("krilla", "MIT OR Apache-2.0", "icc/LICENSE"),
         ):
             with self.subTest(crate=crate_name):

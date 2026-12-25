@@ -21,13 +21,13 @@ Components: `beautiful-mermaid`, `grok-build`, `mermaid`, `mermaid-ascii`, `merm
 
 The source-default CLI feature closure including ELK without RaTeX math/font support.
 
-Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `eclipse-elk`, `elkjs`, `fmin`, `graphlib`, `krilla`, `krilla-icc-profiles`, `krilla-svg`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `non-layered-tidy-tree-layout`, `resvg`, `resvg-iir-blur`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
+Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `eclipse-elk`, `elkjs`, `fmin`, `graphlib`, `krilla`, `krilla-icc-profiles`, `krilla-svg`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `non-layered-tidy-tree-layout`, `resvg`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
 
 ### `cli-release`
 
 The published complete CLI release closure, including explicit ELK and RaTeX math/font support.
 
-Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `eclipse-elk`, `elkjs`, `fmin`, `graphlib`, `katex-fonts`, `krilla`, `krilla-icc-profiles`, `krilla-svg`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `non-layered-tidy-tree-layout`, `ratex`, `resvg`, `resvg-iir-blur`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
+Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `eclipse-elk`, `elkjs`, `fmin`, `graphlib`, `katex-fonts`, `krilla`, `krilla-icc-profiles`, `krilla-svg`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `non-layered-tidy-tree-layout`, `ratex`, `resvg`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
 
 ### `elk-render`
 
@@ -39,7 +39,7 @@ Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent
 
 PDF output using the Merman Krilla and krilla-svg forks with embedded ICC profiles and resvg filter rasterization.
 
-Components: `krilla`, `krilla-icc-profiles`, `krilla-svg`, `resvg`, `resvg-iir-blur`, `roxmltree-ego-tree`, `usvg`.
+Components: `krilla`, `krilla-icc-profiles`, `krilla-svg`, `resvg`, `roxmltree-ego-tree`, `usvg`.
 
 ### `playground-reference`
 
@@ -51,7 +51,7 @@ Components: `d3-path`, `d3-sankey`, `d3-shape`, `dompurify`, `elkjs`, `mermaid`,
 
 Raster output using the Merman resvg and usvg forks.
 
-Components: `resvg`, `resvg-iir-blur`, `roxmltree-ego-tree`, `usvg`.
+Components: `resvg`, `roxmltree-ego-tree`, `usvg`.
 
 ### `ratex-render`
 
@@ -69,43 +69,43 @@ Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent
 
 WASI full SDK legal closure, including RaTeX and ELK.
 
-Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `eclipse-elk`, `elkjs`, `fmin`, `graphlib`, `katex-fonts`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `non-layered-tidy-tree-layout`, `ratex`, `resvg`, `resvg-iir-blur`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `sdk-cousine`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
+Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `eclipse-elk`, `elkjs`, `fmin`, `graphlib`, `katex-fonts`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `non-layered-tidy-tree-layout`, `ratex`, `resvg`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `sdk-cousine`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
 
 ### `sdk-math`
 
 WASI math SDK legal closure, including RaTeX and its fonts.
 
-Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `fmin`, `graphlib`, `katex-fonts`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `non-layered-tidy-tree-layout`, `ratex`, `resvg`, `resvg-iir-blur`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `sdk-cousine`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
+Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `fmin`, `graphlib`, `katex-fonts`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `non-layered-tidy-tree-layout`, `ratex`, `resvg`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `sdk-cousine`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
 
 ### `sdk-native-full`
 
 Native C full SDK, including its ASCII and PDF notices.
 
-Components: `beautiful-mermaid`, `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `eclipse-elk`, `elkjs`, `fmin`, `graphlib`, `grok-build`, `katex-fonts`, `krilla`, `krilla-icc-profiles`, `krilla-svg`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `mermaid-ascii`, `mermaid-rs-renderer`, `non-layered-tidy-tree-layout`, `ratex`, `resvg`, `resvg-iir-blur`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `sdk-cousine`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
+Components: `beautiful-mermaid`, `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `eclipse-elk`, `elkjs`, `fmin`, `graphlib`, `grok-build`, `katex-fonts`, `krilla`, `krilla-icc-profiles`, `krilla-svg`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `mermaid-ascii`, `mermaid-rs-renderer`, `non-layered-tidy-tree-layout`, `ratex`, `resvg`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `sdk-cousine`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
 
 ### `sdk-native-math`
 
 Native C math SDK, including its ASCII and PDF notices.
 
-Components: `beautiful-mermaid`, `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `fmin`, `graphlib`, `grok-build`, `katex-fonts`, `krilla`, `krilla-icc-profiles`, `krilla-svg`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `mermaid-ascii`, `mermaid-rs-renderer`, `non-layered-tidy-tree-layout`, `ratex`, `resvg`, `resvg-iir-blur`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `sdk-cousine`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
+Components: `beautiful-mermaid`, `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `fmin`, `graphlib`, `grok-build`, `katex-fonts`, `krilla`, `krilla-icc-profiles`, `krilla-svg`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `mermaid-ascii`, `mermaid-rs-renderer`, `non-layered-tidy-tree-layout`, `ratex`, `resvg`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `sdk-cousine`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
 
 ### `sdk-native-standard`
 
 Native C standard SDK, including its ASCII and PDF notices.
 
-Components: `beautiful-mermaid`, `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `fmin`, `graphlib`, `grok-build`, `krilla`, `krilla-icc-profiles`, `krilla-svg`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `mermaid-ascii`, `mermaid-rs-renderer`, `non-layered-tidy-tree-layout`, `resvg`, `resvg-iir-blur`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `sdk-cousine`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
+Components: `beautiful-mermaid`, `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `fmin`, `graphlib`, `grok-build`, `krilla`, `krilla-icc-profiles`, `krilla-svg`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `mermaid-ascii`, `mermaid-rs-renderer`, `non-layered-tidy-tree-layout`, `resvg`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `sdk-cousine`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
 
 ### `sdk-standard`
 
 WASI standard SDK legal closure, including the PNG renderer and bundled font.
 
-Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `fmin`, `graphlib`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `non-layered-tidy-tree-layout`, `resvg`, `resvg-iir-blur`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `sdk-cousine`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
+Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `fmin`, `graphlib`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `non-layered-tidy-tree-layout`, `resvg`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `sdk-cousine`, `unicode-linebreak`, `usvg`, `venn-js`, `zenuml-core`.
 
 ### `source-archive`
 
 Conservative repository source archive inventory covering every translated, copied, linked, embedded, fixture, and behavior-reference component recorded here.
 
-Components: `beautiful-mermaid`, `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `eclipse-elk`, `elkjs`, `fmin`, `graphlib`, `grok-build`, `krilla`, `krilla-icc-profiles`, `krilla-svg`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `mermaid-ascii`, `mermaid-rs-renderer`, `monaqa-tree-sitter-mermaid`, `non-layered-tidy-tree-layout`, `pappasam-tree-sitter-mermaid`, `resvg`, `resvg-iir-blur`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `singularity-tree-sitter-mermaid`, `tree-sitter-generator`, `tree-sitter-mermaid-mermaid-12-new-families`, `tree-sitter-mermaid-mermaid-baseline`, `tree-sitter-mermaid-zenuml-baseline`, `tree-sitter-templates`, `unicode-linebreak`, `usvg`, `venn-js`, `wasm-minimal-protocol`, `zenuml-core`.
+Components: `beautiful-mermaid`, `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `eclipse-elk`, `elkjs`, `fmin`, `graphlib`, `grok-build`, `krilla`, `krilla-icc-profiles`, `krilla-svg`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `mermaid-ascii`, `mermaid-rs-renderer`, `monaqa-tree-sitter-mermaid`, `non-layered-tidy-tree-layout`, `pappasam-tree-sitter-mermaid`, `resvg`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `singularity-tree-sitter-mermaid`, `tree-sitter-generator`, `tree-sitter-mermaid-mermaid-12-new-families`, `tree-sitter-mermaid-mermaid-baseline`, `tree-sitter-mermaid-zenuml-baseline`, `tree-sitter-templates`, `unicode-linebreak`, `usvg`, `venn-js`, `wasm-minimal-protocol`, `zenuml-core`.
 
 ### `tree-sitter-mermaid-source`
 
@@ -445,12 +445,12 @@ The RaTeX SVG backend embeds twenty KaTeX TrueType fonts; those font bytes are l
 
 ### Krilla (`krilla`)
 
-Merman PDF builds link the Krilla 0.8.2 fork, which assigns distinct names to CID font subsets.
+Merman PDF builds link the Krilla 0.9.0 fork, which assigns distinct names to CID font subsets.
 
-- Version: `0.8.2 with CID font subset naming backport`
+- Version: `0.9.0 with CID font subset naming and GIF first-frame validation`
 - Source: <https://github.com/LaurenzV/krilla>
-- Source ref: `crates.io:krilla@0.8.2`
-- Source commit: `3ffdf0588cf98050aad6edba51ca70162e1fb5b5`
+- Source ref: `main`
+- Source commit: `8b288fdbc79a672290dbe133789a09bb86d6a87e`
 - Source path: `crates/krilla`
 - Relationship: `copied`, `linked`, `modified`
 - License expression: `Apache-2.0 OR MIT`
@@ -465,10 +465,10 @@ Merman PDF builds link the Krilla 0.8.2 fork, which assigns distinct names to CI
 
 Krilla includes Compact ICC Profiles for grayscale and RGB PDF output, distributed under CC0-1.0.
 
-- Version: `krilla@0.8.2`
+- Version: `krilla@0.9.0`
 - Source: <https://github.com/LaurenzV/krilla>
-- Source ref: `crates.io:krilla@0.8.2`
-- Source commit: `3ffdf0588cf98050aad6edba51ca70162e1fb5b5`
+- Source ref: `main`
+- Source commit: `8b288fdbc79a672290dbe133789a09bb86d6a87e`
 - Source path: `crates/krilla/icc`
 - Relationship: `copied`, `embedded`
 - License expression: `CC0-1.0`
@@ -481,10 +481,10 @@ Krilla includes Compact ICC Profiles for grayscale and RGB PDF output, distribut
 
 The Merman PDF adapter consumes the same SVG tree and resolved font instances as the rasterizer.
 
-- Version: `0.8.1 with shared font instance support`
+- Version: `0.9.0 with shared font instance support`
 - Source: <https://github.com/LaurenzV/krilla>
-- Source ref: `crates.io:krilla-svg@0.8.1`
-- Source commit: `3ffdf0588cf98050aad6edba51ca70162e1fb5b5`
+- Source ref: `main`
+- Source commit: `8b288fdbc79a672290dbe133789a09bb86d6a87e`
 - Source path: `crates/krilla-svg`
 - Relationship: `copied`, `linked`, `modified`
 - License expression: `Apache-2.0 OR MIT`
@@ -644,10 +644,10 @@ Optional math rendering links the RaTeX 0.1.16 crate family; its separately lice
 
 The Merman SVG rasterizer links the Merman usvg fork to share SVG tree and font identities.
 
-- Version: `0.50.0 with Merman usvg integration`
+- Version: `0.51.0 with Merman usvg integration`
 - Source: <https://github.com/linebender/resvg>
-- Source ref: `v0.50.0`
-- Source commit: `5bdbae64eefadc4bf0caa56dcf91702037929086`
+- Source ref: `main`
+- Source commit: `d08bae066591076d8a77abf5b834ad19b91ea9c2`
 - Source path: `crates/resvg`
 - Relationship: `copied`, `linked`, `modified`
 - License expression: `Apache-2.0 OR MIT`
@@ -658,30 +658,14 @@ The Merman SVG rasterizer links the Merman usvg fork to share SVG tree and font 
   - [`THIRD_PARTY_LICENSES/usvg/LICENSE-APACHE`](THIRD_PARTY_LICENSES/usvg/LICENSE-APACHE) (license, SHA-256 `a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9`)
   - [`THIRD_PARTY_LICENSES/usvg/LICENSE-MIT`](THIRD_PARTY_LICENSES/usvg/LICENSE-MIT) (license, SHA-256 `f5d934dc281b44e0003ee461ac740b18b6629a454decd872c774d34e4ee0b21d`)
 
-### Pascal Getreuer's Gaussian convolution in resvg (`resvg-iir-blur`)
-
-The resvg IIR Gaussian blur credits Pascal Getreuer's Simplified BSD implementation. The copyright notice from `gaussian_conv_am.c` and the license from `BSD_simplified.txt` come from the [original Gaussian convolution source archive](https://www.ipol.im/pub/art/2013/87/gaussian_20131215.tgz).
-
-- Version: `gaussian_20131215, as adapted in resvg 0.50.0`
-- Source: <https://github.com/linebender/resvg>
-- Source ref: `v0.50.0`
-- Source commit: `5bdbae64eefadc4bf0caa56dcf91702037929086`
-- Source path: `crates/resvg/src/filter/iir_blur.rs`
-- Relationship: `copied`, `linked`, `modified`
-- License expression: `BSD-2-Clause`
-- Artifact scopes: `cli-default`, `cli-release`, `pdf-export`, `raster-export`, `sdk-full`, `sdk-math`, `sdk-native-full`, `sdk-native-math`, `sdk-native-standard`, `sdk-standard`, `source-archive`
-- Local evidence: `vendor/resvg/src/filter/iir_blur.rs`
-- Legal files:
-  - [`THIRD_PARTY_LICENSES/resvg-iir-blur/LICENSE`](THIRD_PARTY_LICENSES/resvg-iir-blur/LICENSE) (license, SHA-256 `a9371cfa1c4d8146817a501ef944663b8a40ee684f767b21ccb1c7047ac7cf00`)
-
 ### rough-rs roughr (`rough-rs`)
 
 roughr-merman is a modified in-tree fork of the rough-rs roughr crate.
 
-- Version: `0.12.0`
+- Version: `0.14.0 (through 0e66e76)`
 - Source: <https://github.com/orhanbalci/rough-rs.git>
-- Source ref: `roughr@0.12.0`
-- Source commit: `b1c2d96c944da4e74275aa09892be14e2d54445a`
+- Source ref: `main`
+- Source commit: `0e66e76c66722942302762ab7971f4e2b4c32d1a`
 - Source path: `roughr`
 - Relationship: `copied`, `modified`
 - License expression: `MIT`
@@ -710,10 +694,10 @@ The roughr fork aligns its randomization and drawing-operation semantics with Ro
 
 roxmltree identifies its tree structure as derived from ego-tree under ISC. This notice supplements the roxmltree crate licenses listed in the Rust dependency report.
 
-- Version: `roxmltree 0.21.2`
+- Version: `roxmltree 0.21.3`
 - Source: <https://github.com/RazrFalcon/roxmltree>
-- Source ref: `crates.io:roxmltree@0.21.2`
-- Source commit: `b04f75f6a0d17c6248de3eb1b1013bf1bbac44ae`
+- Source ref: `crates.io:roxmltree@0.21.3`
+- Source commit: `0aa28fcc127d6a938e222830a6c90e4276bd3adf`
 - Source path: `src/lib.rs`
 - Relationship: `linked`
 - License expression: `ISC`
@@ -870,10 +854,10 @@ merman-unicode-linebreak is an Apache-2.0 fork of unicode-linebreak 0.1.5, prese
 
 The Merman SVG parser retains the selected native font instance in shaping, outlines, and export evidence.
 
-- Version: `0.50.0 with contextual fallback and font instances`
+- Version: `0.51.0 with contextual fallback and font instances`
 - Source: <https://github.com/linebender/resvg>
-- Source ref: `v0.50.0`
-- Source commit: `5bdbae64eefadc4bf0caa56dcf91702037929086`
+- Source ref: `main`
+- Source commit: `d08bae066591076d8a77abf5b834ad19b91ea9c2`
 - Source path: `crates/usvg`
 - Relationship: `copied`, `linked`, `modified`
 - License expression: `Apache-2.0 OR MIT`

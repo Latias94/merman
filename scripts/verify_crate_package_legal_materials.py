@@ -15,7 +15,6 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 PINNED_LICENSES = {
-    "merman-resvg": ("LICENSE-BSD-2-Clause", "THIRD_PARTY_LICENSES/resvg-iir-blur/LICENSE"),
     "merman-krilla": ("icc/LICENSE", "THIRD_PARTY_LICENSES/krilla/LICENSE-ICC"),
 }
 

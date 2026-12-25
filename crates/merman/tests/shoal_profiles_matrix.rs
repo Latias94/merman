@@ -196,9 +196,10 @@ fn sketch_fit_width_is_resvg_safe_in_both_appearances() {
                 "{case}"
             );
             let picture =
-                usvg::Tree::from_str(svg, &usvg::Options::default()).unwrap_or_else(|err| {
-                    panic!("{case}: Typst-compatible SVG failed to import: {err}")
-                });
+                usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default())
+                    .unwrap_or_else(|err| {
+                        panic!("{case}: Typst-compatible SVG failed to import: {err}")
+                    });
             assert!(
                 !picture.root().children().is_empty(),
                 "{case}: importer found no paint"

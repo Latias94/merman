@@ -145,7 +145,12 @@ fn sequence_carbon_copy_margin_rule_keeps_its_one_pixel_pen() {
             .with_native_theme(ThemeSelection::preset(BuiltinPreset::CarbonCopy, None)),
     )
     .unwrap();
-    let svg = usvg::Tree::from_str(output.svg(), &usvg::Options::default()).unwrap();
+    let svg = usvg::Tree::from_str(
+        output.svg(),
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .unwrap();
     assert_eq!(margin_width(svg.root()), Some(1.0));
 }
 

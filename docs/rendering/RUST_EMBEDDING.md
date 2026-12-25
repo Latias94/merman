@@ -528,7 +528,8 @@ database. SVG references fonts by name.
 
 In development builds after `0.11.0`, hosts that use Merman's parser can import `usvg` from
 `merman_export::usvg` or `merman::svg::export::usvg`. Call
-`fonts.apply_to_usvg_options(&mut options)` with that parser's `Options` before
+`let font_resolver = fonts.apply_to_usvg_options(&mut options);` and pass
+`usvg::Resolvers { font: font_resolver.as_ref(), ..Default::default() }` alongside `&options` to
 `usvg::Tree::from_str`. The re-export shares the `merman-usvg` package identity with the context
 and exporters. With published `0.11.0`, the equivalent in-process API uses the upstream `usvg`
 `0.47` dependency.

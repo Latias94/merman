@@ -5,7 +5,7 @@
     "version": "0.9.3",
     "command_profile": "workspace-all-features-runtime",
     "offline": true,
-    "third_party_cargo_lock_sha256": "ff9e2593994fb07405783876fa524bf8b7a6397c375a908f2546d9c7d415e0af",
+    "third_party_cargo_lock_sha256": "e768e08ca5f2b5b9f6ee1e469321c248582412e52a0438c0c1927804d15d597d",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4"
   },
   "licenses": [
@@ -163,6 +163,48 @@
           "repository": "https://github.com/image-rs/fdeflate"
         },
         {
+          "name": "fearless_simd",
+          "version": "1.3.0",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "license_expression": "Apache-2.0 OR MIT",
+          "authors": [
+            "Raph Levien <raph.levien@gmail.com>"
+          ],
+          "repository": "https://github.com/linebender/fearless_simd"
+        },
+        {
+          "name": "filtra",
+          "version": "0.1.1",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "license_expression": "Apache-2.0 OR MIT",
+          "authors": [],
+          "repository": "https://github.com/LaurenzV/filtra"
+        },
+        {
+          "name": "filtra_core",
+          "version": "0.1.1",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "license_expression": "Apache-2.0 OR MIT",
+          "authors": [],
+          "repository": "https://github.com/LaurenzV/filtra"
+        },
+        {
+          "name": "filtra_kernels",
+          "version": "0.1.1",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "license_expression": "Apache-2.0 OR MIT",
+          "authors": [],
+          "repository": "https://github.com/LaurenzV/filtra"
+        },
+        {
+          "name": "filtra_types",
+          "version": "0.1.1",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "license_expression": "Apache-2.0 OR MIT",
+          "authors": [],
+          "repository": "https://github.com/LaurenzV/filtra"
+        },
+        {
           "name": "granit-parser",
           "version": "3.1.1",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
@@ -177,7 +219,7 @@
         },
         {
           "name": "hayro-syntax",
-          "version": "0.7.2",
+          "version": "0.10.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "Apache-2.0 OR MIT",
           "authors": [
@@ -187,7 +229,7 @@
         },
         {
           "name": "hayro-write",
-          "version": "0.7.0",
+          "version": "0.11.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "Apache-2.0 OR MIT",
           "authors": [
@@ -311,7 +353,7 @@
         },
         {
           "name": "pdf-writer",
-          "version": "0.15.0",
+          "version": "0.16.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -714,7 +756,7 @@
         },
         {
           "name": "xmp-writer",
-          "version": "0.3.3",
+          "version": "0.3.4",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -2059,7 +2101,7 @@
         },
         {
           "name": "roxmltree",
-          "version": "0.21.2",
+          "version": "0.21.3",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -2259,19 +2301,6 @@
             "Amanieu d'Antras <amanieu@gmail.com>"
           ],
           "repository": "https://github.com/Amanieu/thread_local-rs"
-        },
-        {
-          "name": "ttf-parser",
-          "version": "0.25.1",
-          "source": "registry+https://github.com/rust-lang/crates.io-index",
-          "license_expression": "MIT OR Apache-2.0",
-          "authors": [
-            "Caleb Maclennan <caleb@alerque.com>",
-            "Laurenz Stampfl <laurenz.stampfl@gmail.com>",
-            "Yevhenii Reizner <razrfalcon@gmail.com>",
-            "\u062e\u0627\u0644\u062f \u062d\u0633\u0646\u064a (Khaled Hosny) <khaled@aliftype.com>"
-          ],
-          "repository": "https://github.com/harfbuzz/ttf-parser"
         },
         {
           "name": "ucd-trie",
@@ -3079,7 +3108,7 @@
         },
         {
           "name": "read-fonts",
-          "version": "0.46.0",
+          "version": "0.47.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [],
@@ -3087,7 +3116,7 @@
         },
         {
           "name": "skrifa",
-          "version": "0.49.0",
+          "version": "0.50.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [],
@@ -3851,7 +3880,7 @@
       "packages": [
         {
           "name": "harfrust",
-          "version": "0.15.0",
+          "version": "0.16.2",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT",
           "authors": [],

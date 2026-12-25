@@ -22,9 +22,22 @@ fn catalog(explicit: Option<&str>) -> NativeFontContext {
     options.load_platform(&OperationControl::new()).unwrap()
 }
 
+fn face_post_script_name(tree: &usvg::Tree, key: usvg::FontKey) -> String {
+    let data = tree.font(key).expect("used font data");
+    let face = skrifa::FontRef::from_index(data.as_bytes(), data.index).expect("valid font");
+    skrifa::MetadataProvider::localized_strings(&face, skrifa::string::StringId::POSTSCRIPT_NAME)
+        .next()
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
 fn selected(context: &NativeFontContext, family: &str, text: &str, language: &str) -> Vec<String> {
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
     let family = if family.is_empty() {
         String::new()
     } else {
@@ -33,7 +46,7 @@ fn selected(context: &NativeFontContext, family: &str, text: &str, language: &st
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><text id="label" y="30"{family} xml:lang="{language}">{text}</text></svg>"#
     );
-    let tree = usvg::Tree::from_str(&svg, &options).unwrap();
+    let tree = usvg::Tree::from_str(&svg, &options, &resolvers).unwrap();
     context.check().unwrap();
     let Some(usvg::Node::Text(label)) = tree.node_by_id("label") else {
         return Vec::new();
@@ -44,11 +57,7 @@ fn selected(context: &NativeFontContext, family: &str, text: &str, language: &st
         .flat_map(|span| &span.positioned_glyphs)
         .map(|glyph| {
             assert_ne!(glyph.id.0, 0);
-            tree.fontdb()
-                .face(glyph.font)
-                .unwrap()
-                .post_script_name
-                .clone()
+            face_post_script_name(&tree, glyph.font)
         })
         .collect()
 }
@@ -982,11 +991,15 @@ fn replace_table(mut font: Vec<u8>, tag: &[u8; 4], table: &[u8]) -> Vec<u8> {
 
 fn variable_geometry(context: &NativeFontContext, language: &str, settings: &str) -> (f32, f32) {
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="50"><text id="label" y="30" font-family="Merman Variable Weight" font-variation-settings="{settings}" xml:lang="{language}">AV</text></svg>"#
     );
-    let tree = usvg::Tree::from_str(&svg, &options).unwrap();
+    let tree = usvg::Tree::from_str(&svg, &options, &resolvers).unwrap();
     context.check().unwrap();
     let Some(usvg::Node::Text(label)) = tree.node_by_id("label") else {
         panic!("variable fixture did not shape");
@@ -1000,9 +1013,12 @@ fn variable_geometry(context: &NativeFontContext, language: &str, settings: &str
         panic!("variable fixture did not shape both glyphs");
     };
     for glyph in &glyphs {
-        let face = tree.fontdb().face(glyph.font).unwrap();
-        assert_eq!(face.index, 0);
-        assert_eq!(face.post_script_name, "MermanVariableWeight-Thin");
+        let data = tree.font(glyph.font).unwrap();
+        assert_eq!(data.index, 0);
+        assert_eq!(
+            face_post_script_name(&tree, glyph.font),
+            "MermanVariableWeight-Thin"
+        );
     }
     (
         last.transform().tx - first.transform().tx,

@@ -1,27 +1,132 @@
 #![cfg(feature = "native-fonts")]
 
+use std::cell::RefCell;
 use std::sync::Arc;
-use usvg::fontdb::{Database, ID, Source};
+use usvg::{Font, FontData, FontInstance, FontKey, FontResolver, Options, Resolvers};
 
 const BASE: &[u8] = include_bytes!("fonts/MermanProbeBase.ttf");
 const FULL: &[u8] = include_bytes!("fonts/MermanProbeFull.ttf");
 
-fn load(db: &mut Database, data: &[u8]) -> ID {
-    db.load_font_source(Source::Binary(Arc::new(data.to_vec())))[0]
+type ScalarFallbackFn = Box<dyn Fn(char, &[FontKey], &TestOptions) -> Option<FontKey>>;
+type ClusterFallbackFn = Box<
+    dyn Fn(
+        &Font,
+        &str,
+        Option<&str>,
+        bool,
+        &[FontInstance],
+        &TestOptions,
+    ) -> Option<(FontKey, f32)>,
+>;
+
+struct TestOptions {
+    options: Options,
+    faces: RefCell<Vec<FontData>>,
+    primary: RefCell<FontKey>,
+    default_language: Option<String>,
+    scalar_fallback: Option<ScalarFallbackFn>,
+    cluster_fallback: Option<ClusterFallbackFn>,
 }
 
-fn options(primary: &[u8]) -> usvg::Options<'static> {
-    let mut options = usvg::Options::default();
-    let primary = load(options.fontdb_mut(), primary);
-    options.font_resolver.select_font = Box::new(move |_, _| Some(primary));
-    options
+impl TestOptions {
+    fn new(primary: &[u8]) -> Self {
+        let faces = RefCell::new(vec![FontData::new(primary.to_vec(), 0)]);
+        Self {
+            options: Options::default(),
+            faces,
+            primary: RefCell::new(FontKey(0)),
+            default_language: None,
+            scalar_fallback: None,
+            cluster_fallback: None,
+        }
+    }
+
+    fn load(&self, data: &[u8]) -> FontKey {
+        let mut faces = self.faces.borrow_mut();
+        let key = FontKey(faces.len() as u64);
+        faces.push(FontData::new(data.to_vec(), 0));
+        key
+    }
+
+    fn set_primary(&self, key: FontKey) {
+        *self.primary.borrow_mut() = key;
+    }
+
+    fn primary_key(&self) -> FontKey {
+        *self.primary.borrow()
+    }
+
+    fn set_text_fallback(&mut self, language: Option<String>, fallback: Option<ClusterFallbackFn>) {
+        self.default_language = language;
+        self.cluster_fallback = fallback;
+    }
+
+    fn resolvers(&self) -> Resolvers<'_> {
+        Resolvers {
+            font: self,
+            ..Resolvers::default()
+        }
+    }
+
+    fn parse(&self, svg: &str) -> usvg::Tree {
+        usvg::Tree::from_str(svg, &self.options, &self.resolvers()).unwrap()
+    }
 }
 
-fn render(options: &usvg::Options, content: &str) -> usvg::Tree {
+impl FontResolver for TestOptions {
+    fn select_font(&self, _font: &Font) -> Option<FontKey> {
+        Some(*self.primary.borrow())
+    }
+
+    fn select_fallback(&self, c: char, _font: &Font, used: &[FontKey]) -> Option<FontKey> {
+        self.scalar_fallback.as_ref().and_then(|f| f(c, used, self))
+    }
+
+    fn load(&self, key: FontKey) -> Option<FontData> {
+        self.faces
+            .borrow()
+            .get(usize::try_from(key.0).ok()?)
+            .cloned()
+    }
+
+    fn default_language(&self) -> Option<&str> {
+        self.default_language.as_deref()
+    }
+
+    fn select_cluster_fallback(
+        &self,
+        font: &Font,
+        text: &str,
+        language: Option<&str>,
+        rtl: bool,
+        used: &[FontInstance],
+    ) -> Option<FontInstance> {
+        if let Some(fallback) = &self.cluster_fallback {
+            fallback(font, text, language, rtl, used, self)
+                .map(|(key, scale)| (key, scale, Vec::new()))
+        } else {
+            let ch = text.chars().next()?;
+            let keys: Vec<FontKey> = used.iter().map(|(key, _, _)| *key).collect();
+            self.select_fallback(ch, font, &keys)
+                .filter(|key| !keys.contains(key))
+                .map(|key| (key, 1.0, Vec::new()))
+        }
+    }
+
+    fn uses_cluster_fallback(&self) -> bool {
+        self.cluster_fallback.is_some()
+    }
+}
+
+fn options(primary: &[u8]) -> TestOptions {
+    TestOptions::new(primary)
+}
+
+fn render(options: &TestOptions, content: &str) -> usvg::Tree {
     let source = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><text id="t" x="10" y="60" font-size="20">{content}</text></svg>"#
     );
-    usvg::Tree::from_str(&source, options).unwrap()
+    options.parse(&source)
 }
 
 fn text(tree: &usvg::Tree) -> &usvg::Text {
@@ -31,7 +136,7 @@ fn text(tree: &usvg::Tree) -> &usvg::Text {
     text
 }
 
-fn glyphs(tree: &usvg::Tree) -> Vec<(ID, u32, &str)> {
+fn glyphs(tree: &usvg::Tree) -> Vec<(FontKey, u32, &str)> {
     text(tree)
         .layouted()
         .iter()
@@ -49,8 +154,8 @@ fn transforms(tree: &usvg::Tree) -> Vec<usvg::Transform> {
         .collect()
 }
 
-fn fixed_fallback(options: &mut usvg::Options, bytes: &[u8], scale: f32) -> ID {
-    let face = load(options.fontdb_mut(), bytes);
+fn fixed_fallback(options: &mut TestOptions, bytes: &[u8], scale: f32) -> FontKey {
+    let face = options.load(bytes);
     options.set_text_fallback(
         None,
         Some(Box::new(move |_, _, _, _, _, _| Some((face, scale)))),
@@ -61,7 +166,7 @@ fn fixed_fallback(options: &mut usvg::Options, bytes: &[u8], scale: f32) -> ID {
 #[test]
 fn adjacent_fallback_clusters_share_ligatures_and_preserve_primary_glyphs() {
     let mut options = options(include_bytes!("fonts/NotoSansSC-subset.ttf"));
-    let primary = options.fontdb.faces().next().unwrap().id;
+    let primary = options.primary_key();
     let full = fixed_fallback(&mut options, FULL, 1.5);
     let tree = render(&options, r#"中f<tspan fill="red">i✓</tspan>中"#);
     let spans = text(&tree).layouted();
@@ -100,7 +205,7 @@ fn adjacent_fallback_clusters_share_ligatures_and_preserve_primary_glyphs() {
 fn rtl_fallback_matches_direct_shaping_across_a_paint_boundary() {
     let mut options = options(BASE);
     let data = std::fs::read("/System/Library/Fonts/GeezaPro.ttc").unwrap();
-    let geeza = load(options.fontdb_mut(), &data);
+    let geeza = options.load(&data);
     options.set_text_fallback(
         None,
         Some(Box::new(move |_, _, _, rtl, _, _| {
@@ -110,7 +215,7 @@ fn rtl_fallback_matches_direct_shaping_across_a_paint_boundary() {
     );
     let markup = r#"<tspan fill="red">ل</tspan>ام"#;
     let fallback = render(&options, markup);
-    options.font_resolver.select_font = Box::new(move |_, _| Some(geeza));
+    options.set_primary(geeza);
     let direct = render(&options, markup);
     assert_eq!(
         glyphs(&direct).iter().map(|g| g.2).collect::<Vec<_>>(),
@@ -143,7 +248,7 @@ fn fallback_kerning_matches_the_same_face_used_directly() {
         1.0,
     );
     let fallback = render(&options, "AV");
-    options.font_resolver.select_font = Box::new(move |_, _| Some(latin));
+    options.set_primary(latin);
     let direct = render(&options, "AV");
     assert_eq!(glyphs(&fallback), glyphs(&direct));
     assert_eq!(text(&fallback).bounding_box(), text(&direct).bounding_box());
@@ -160,7 +265,7 @@ fn rtl_combining_marks_keep_the_base_characters_paint_and_offsets() {
     );
     let markup = r#"א<tspan fill="red">ב</tspan>&#x5B8;ל"#;
     let fallback = render(&options, markup);
-    options.font_resolver.select_font = Box::new(move |_, _| Some(cousine));
+    options.set_primary(cousine);
     let direct = render(&options, markup);
     assert_eq!(text(&fallback).layouted()[1].positioned_glyphs.len(), 2);
     assert_eq!(glyphs(&fallback), glyphs(&direct));
@@ -175,7 +280,7 @@ fn rtl_direction_orders_mixed_runs_and_anchors_to_the_right() {
         let source = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><g style="direction:{direction}"><text id="t" x="200" y="60" font-size="20">abc אבג!</text></g></svg>"#
         );
-        usvg::Tree::from_str(&source, &options).unwrap()
+        options.parse(&source)
     };
     let ltr = render("ltr");
     let rtl = render(" RTL ");
@@ -199,7 +304,7 @@ fn rtl_direction_orders_mixed_runs_and_anchors_to_the_right() {
             .unwrap()
             .contains("direction=\"rtl\"")
     );
-    let replayed = usvg::Tree::from_str(&serialized, &options).unwrap();
+    let replayed = options.parse(&serialized);
     assert_eq!(glyphs(&replayed), glyphs(&rtl));
     assert_eq!(transforms(&replayed), transforms(&rtl));
 }
@@ -211,7 +316,7 @@ fn rtl_chunks_advance_from_the_right_and_ignore_plain_tspan_direction() {
         let source = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><g direction="rtl"><text id="t" direction="invalid" {position} writing-mode="{writing_mode}" text-anchor="{anchor}" font-size="20">{content}</text></g></svg>"#
         );
-        usvg::Tree::from_str(&source, &options).unwrap()
+        options.parse(&source)
     };
     let horizontal = render(
         "horizontal-tb",
@@ -249,7 +354,7 @@ fn one_fallback_face_can_use_different_shaping_scripts_in_the_same_direction() {
     let data = std::fs::read("/System/Library/Fonts/Kohinoor.ttc").unwrap();
     let kohinoor = fixed_fallback(&mut options, &data, 1.0);
     let fallback = render(&options, "fi·कि");
-    options.font_resolver.select_font = Box::new(move |_, _| Some(kohinoor));
+    options.set_primary(kohinoor);
     let direct = render(&options, r#"fi·<tspan xml:lang="hi">कि</tspan>"#);
     assert_eq!(glyphs(&fallback), glyphs(&direct));
     assert_eq!(transforms(&fallback), transforms(&direct));
@@ -259,9 +364,9 @@ fn one_fallback_face_can_use_different_shaping_scripts_in_the_same_direction() {
 fn a_change_of_fallback_face_or_scale_breaks_the_ligature() {
     for change_face in [true, false] {
         let mut options = options(include_bytes!("fonts/NotoSansSC-subset.ttf"));
-        let full = load(options.fontdb_mut(), FULL);
+        let full = options.load(FULL);
         let (other, scale) = if change_face {
-            (load(options.fontdb_mut(), BASE), 1.0)
+            (options.load(BASE), 1.0)
         } else {
             (full, 1.5)
         };
@@ -285,11 +390,13 @@ fn a_change_of_fallback_face_or_scale_breaks_the_ligature() {
 fn a_lazily_discovered_scalar_face_can_repair_an_earlier_cluster() {
     for content in ["✓f中", "中f✓"] {
         let mut options = options(BASE);
-        let primary = options.fontdb.faces().next().unwrap().id;
-        options.font_resolver.select_fallback =
-            Box::new(|character, _, db| (character == '中').then(|| load(Arc::make_mut(db), FULL)));
+        let primary = options.primary_key();
+        options.scalar_fallback = Some(Box::new(|character, _, store| {
+            (character == '中').then(|| store.load(FULL))
+        }));
         let tree = render(&options, content);
-        let full = tree.fontdb().faces().find(|f| f.id != primary).unwrap().id;
+        let full = FontKey(1);
+        assert!(tree.font(full).is_some());
         let glyphs = glyphs(&tree);
         assert_eq!(glyphs.len(), 3);
         for (face, id, source) in glyphs {
@@ -303,7 +410,7 @@ fn a_lazily_discovered_scalar_face_can_repair_an_earlier_cluster() {
 fn repeated_clusters_reuse_the_selected_face_across_primary_glyphs() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let mut options = options(BASE);
-    let full = load(options.fontdb_mut(), FULL);
+    let full = options.load(FULL);
     let calls = Arc::new(AtomicUsize::new(0));
     let recorded = Arc::clone(&calls);
     options.set_text_fallback(
@@ -342,11 +449,8 @@ fn equivalent_inherited_and_default_languages_keep_the_ligature() {
 #[test]
 fn inherited_and_overridden_languages_select_their_own_fallbacks() {
     let mut options = options(BASE);
-    let inherited = load(options.fontdb_mut(), FULL);
-    let overridden = load(
-        options.fontdb_mut(),
-        include_bytes!("fonts/NotoSansSC-subset.ttf"),
-    );
+    let inherited = options.load(FULL);
+    let overridden = options.load(include_bytes!("fonts/NotoSansSC-subset.ttf"));
     options.set_text_fallback(
         Some("ja".into()),
         Some(Box::new(move |_, cluster, language, _, _, _| {
@@ -388,7 +492,7 @@ fn fallback_receives_well_formed_language_tags() {
         ("sgn-BE-FR", Some("sgn-BE-FR")),
     ] {
         let mut options = options(BASE);
-        let full = load(options.fontdb_mut(), FULL);
+        let full = options.load(FULL);
         options.set_text_fallback(
             Some("fr".into()),
             Some(Box::new(move |_, _, lang, _, _, _| {

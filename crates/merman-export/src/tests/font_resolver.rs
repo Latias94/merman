@@ -105,35 +105,56 @@ fn controlled_fontdb() -> (Arc<usvg::fontdb::Database>, usvg::fontdb::ID) {
 }
 
 fn selected_font_id(fontdb: Arc<usvg::fontdb::Database>, font_family: &str) -> usvg::fontdb::ID {
-    let selected = Arc::new(Mutex::new(Vec::new()));
-    let selected_for_resolver = Arc::clone(&selected);
-    let resolver =
-        browser_like_font_resolver(Arc::new(FontSelectionPolicy::from_database(&fontdb)));
-    let select_font = resolver.select_font;
-    let options = usvg::Options {
-        fontdb,
-        font_resolver: usvg::FontResolver {
-            select_font: Box::new(move |font, fontdb| {
-                let id = select_font(font, fontdb);
-                if let Some(id) = id {
-                    selected_for_resolver
-                        .lock()
-                        .expect("selected-font recorder lock")
-                        .push(id);
-                }
-                id
-            }),
-            select_fallback: resolver.select_fallback,
-        },
+    struct RecordingResolver {
+        inner: BrowserLikeFontResolver,
+        selected: Mutex<Vec<usvg::fontdb::ID>>,
+    }
+
+    impl usvg::FontResolver for RecordingResolver {
+        fn select_font(&self, font: &usvg::Font) -> Option<usvg::FontKey> {
+            let key = self.inner.select_font(font)?;
+            if let Some(id) = self.inner.store.id(key) {
+                self.selected
+                    .lock()
+                    .expect("selected-font recorder lock")
+                    .push(id);
+            }
+            Some(key)
+        }
+
+        fn select_fallback(
+            &self,
+            character: char,
+            font: &usvg::Font,
+            used: &[usvg::FontKey],
+        ) -> Option<usvg::FontKey> {
+            self.inner.select_fallback(character, font, used)
+        }
+
+        fn load(&self, key: usvg::FontKey) -> Option<usvg::FontData> {
+            self.inner.load(key)
+        }
+    }
+
+    let policy = Arc::new(FontSelectionPolicy::from_database(&fontdb));
+    let resolver = RecordingResolver {
+        inner: BrowserLikeFontResolver::new(fontdb, policy, None),
+        selected: Mutex::new(Vec::new()),
+    };
+    let options = usvg::Options::default();
+    let resolvers = usvg::Resolvers {
+        font: &resolver,
         ..Default::default()
     };
 
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60"><text x="10" y="40" font-size="24" style="font-family: {font_family};">A</text></svg>"#
     );
-    usvg::Tree::from_str(&svg, &options).expect("parse test SVG with native font resolver");
+    usvg::Tree::from_str(&svg, &options, &resolvers)
+        .expect("parse test SVG with native font resolver");
 
-    selected
+    resolver
+        .selected
         .lock()
         .expect("selected-font recorder lock")
         .first()

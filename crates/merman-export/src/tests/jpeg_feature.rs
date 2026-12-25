@@ -25,7 +25,12 @@ fn jpeg_leaf_encodes_a_sealed_svg() {
 #[test]
 fn jpeg_projection_matches_staged_rgb_bytes() {
     let svg = compatible_svg();
-    let tree = usvg::Tree::from_str(svg.as_str(), &usvg::Options::default()).expect("parsed SVG");
+    let tree = usvg::Tree::from_str(
+        svg.as_str(),
+        &usvg::Options::default(),
+        &usvg::Resolvers::default(),
+    )
+    .expect("parsed SVG");
     let (width, height) = (13, 11);
     let mut options = fixture_raster_options();
 

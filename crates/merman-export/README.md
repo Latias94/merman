@@ -150,8 +150,9 @@ to both the cluster metrics and the painted glyphs.
 
 SVG text inherits `xml:lang`, and each `<tspan>` can override it. Library users can set
 the default for Mermaid measurement and untagged SVG with
-`NativeFontContext::with_language`. Hosts that configure the parser directly can use
-`merman_export::usvg::Options` with `NativeFontContext::apply_to_usvg_options`.
+`NativeFontContext::with_language`. Hosts that configure the parser directly can pass `merman_export::usvg::Options` to
+`NativeFontContext::apply_to_usvg_options` and supply the returned
+`Box<dyn merman_export::usvg::FontResolver>` via `merman_export::usvg::Resolvers`.
 
 For explicit font files or memory buffers without system discovery, fallback visits
 admitted faces in source order, skipping previously tried, unsuitable, and incompatible

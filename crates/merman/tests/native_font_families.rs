@@ -781,8 +781,12 @@ fn mindmap_icon_label_viewports_contain_the_selected_font_glyphs() {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512">{probe}</svg>"#
         );
         let mut options = usvg::Options::default();
-        context.apply_to_usvg_options(&mut options);
-        let tree = usvg::Tree::from_str(&probe, &options).unwrap();
+        let font_resolver = context.apply_to_usvg_options(&mut options);
+        let resolvers = usvg::Resolvers {
+            font: font_resolver.as_ref(),
+            ..Default::default()
+        };
+        let tree = usvg::Tree::from_str(&probe, &options, &resolvers).unwrap();
         let bounds = tree
             .node_by_id("mindmap-font-probe")
             .expect("selected font must actually paint the label")
@@ -808,8 +812,22 @@ fn rich_text_fallback_shapes_selected_faces_without_svg_only_style_interference(
         &merman::svg::DeterministicTextMeasurer::default(),
     );
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
-    let tree = usvg::Tree::from_str(&fallback, &options).expect("fallback SVG parses");
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(&fallback, &options, &resolvers).expect("fallback SVG parses");
+    fn font_post_script_name(tree: &usvg::Tree, key: usvg::FontKey) -> String {
+        let data = tree.font(key).expect("used font data");
+        let mut db = usvg::fontdb::Database::new();
+        db.load_font_source(usvg::fontdb::Source::Binary(data.data.clone()));
+        db.faces()
+            .find(|face| face.index == data.index)
+            .expect("used font face")
+            .post_script_name
+            .clone()
+    }
     fn inspect(
         group: &usvg::Group,
         faces: &mut std::collections::BTreeSet<String>,
@@ -830,13 +848,7 @@ fn rich_text_fallback_shapes_selected_faces_without_svg_only_style_interference(
                     }
                     for span in text.layouted() {
                         for glyph in &span.positioned_glyphs {
-                            faces.insert(
-                                tree.fontdb()
-                                    .face(glyph.font)
-                                    .unwrap()
-                                    .post_script_name
-                                    .clone(),
-                            );
+                            faces.insert(font_post_script_name(tree, glyph.font));
                         }
                     }
                 }
@@ -876,7 +888,8 @@ fn standalone_svg_label_ink_fits_the_visible_viewport_with_matching_faces() {
     let context = font_context();
     // The standalone consumer also has its own sans-serif substitute. A web CSS alias
     // missing from its font database could select that face even with Cousine loaded.
-    let mut paint = usvg::Options::default();
+    let paint = usvg::Options::default();
+    let mut fontdb = usvg::fontdb::Database::new();
     let fonts =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../merman-export/tests/fonts");
     for file in [
@@ -884,11 +897,14 @@ fn standalone_svg_label_ink_fits_the_visible_viewport_with_matching_faces() {
         "Cousine-Regular.ttf",
         "Cousine-Bold.ttf",
     ] {
-        paint.fontdb_mut().load_font_file(fonts.join(file)).unwrap();
+        fontdb.load_font_file(fonts.join(file)).unwrap();
     }
-    paint
-        .fontdb_mut()
-        .set_sans_serif_family("Merman Symbolic Test");
+    fontdb.set_sans_serif_family("Merman Symbolic Test");
+    let paint_font_resolver = usvg::FontdbResolver::new(move || fontdb);
+    let paint_resolvers = usvg::Resolvers {
+        font: &paint_font_resolver,
+        ..Default::default()
+    };
     let cases: &[(&str, &[&str])] = &[
         #[cfg(feature = "diagram-class")]
         (
@@ -925,7 +941,7 @@ fn standalone_svg_label_ink_fits_the_visible_viewport_with_matching_faces() {
             .unwrap()
             .selected_faces();
         let xml = roxmltree::Document::parse(output.svg()).unwrap();
-        let tree = usvg::Tree::from_str(output.svg(), &paint).unwrap();
+        let tree = usvg::Tree::from_str(output.svg(), &paint, &paint_resolvers).unwrap();
         for &label in labels {
             let expected_face = match label {
                 "Animal" | "Vache" => "Cousine-Bold",
@@ -942,14 +958,21 @@ fn standalone_svg_label_ink_fits_the_visible_viewport_with_matching_faces() {
                 .iter()
                 .flat_map(|span| &span.positioned_glyphs)
                 .map(|glyph| {
-                    tree.fontdb()
-                        .face(glyph.font)
-                        .unwrap()
+                    let data = tree.font(glyph.font).expect("used font data");
+                    let mut db = usvg::fontdb::Database::new();
+                    db.load_font_source(usvg::fontdb::Source::Binary(data.data.clone()));
+                    db.faces()
+                        .find(|face| face.index == data.index)
+                        .expect("used font face")
                         .post_script_name
-                        .as_str()
+                        .clone()
                 })
                 .collect();
-            assert_eq!(faces, [expected_face].into_iter().collect(), "{label}");
+            assert_eq!(
+                faces,
+                [expected_face.to_owned()].into_iter().collect(),
+                "{label}"
+            );
 
             let viewport = xml
                 .descendants()

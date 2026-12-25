@@ -8,7 +8,7 @@ use super::ExportError;
     ),
     test
 ))]
-use super::font_selection::FontSelectionPolicy;
+use super::font_selection::{FontKeyStore, FontSelectionPolicy};
 use super::{OperationControl, Result, export_checkpoint};
 #[cfg(any(all(feature = "system-fonts", not(target_family = "wasm")), test))]
 use merman_render::text::{FontCatalog, FontSource, FontSourcePolicy};
@@ -117,17 +117,17 @@ struct FontResolutionRecorder {
 
 pub(crate) struct ExportFontPlanSeed {
     source_mode: ExportFontMode,
-    system_fonts: Arc<usvg::fontdb::Database>,
+    system_faces: BTreeSet<usvg::FontKey>,
     recorder: Arc<FontResolutionRecorder>,
     #[cfg(feature = "native-fonts")]
     native_export: Option<crate::fonts::NativeExportFontObserver>,
 }
 
 impl ExportFontPlanSeed {
-    pub(crate) fn fontless(options: &usvg::Options<'_>) -> Self {
+    pub(crate) fn fontless() -> Self {
         Self {
             source_mode: ExportFontMode::SystemOnly,
-            system_fonts: Arc::clone(&options.fontdb),
+            system_faces: BTreeSet::new(),
             recorder: Arc::new(FontResolutionRecorder::default()),
             #[cfg(feature = "native-fonts")]
             native_export: None,
@@ -136,15 +136,13 @@ impl ExportFontPlanSeed {
 
     #[cfg(feature = "native-fonts")]
     pub(crate) fn from_context(
-        context: &crate::NativeFontContext,
         observer: crate::fonts::NativeExportFontObserver,
         source_mode: ExportFontMode,
     ) -> Self {
         Self {
             source_mode,
-            // Native contexts classify faces through the operation-local observer, including
-            // COW-installed discovery faces that are absent from this initial database snapshot.
-            system_fonts: context.fontdb_for_export(),
+            // Native contexts classify faces through the operation-local observer.
+            system_faces: BTreeSet::new(),
             recorder: Arc::new(FontResolutionRecorder::default()),
             native_export: Some(observer),
         }
@@ -158,11 +156,11 @@ impl ExportFontPlanSeed {
         export_checkpoint(control)?;
         #[cfg(feature = "native-fonts")]
         let evidence = self.native_export.as_ref().map_or_else(
-            || FinalTreeFontEvidence::collect(tree, &self.system_fonts, control),
+            || FinalTreeFontEvidence::collect(tree, &self.system_faces, control),
             |observer| FinalTreeFontEvidence::collect_native(tree, observer, control),
         )?;
         #[cfg(not(feature = "native-fonts"))]
-        let evidence = FinalTreeFontEvidence::collect(tree, &self.system_fonts, control)?;
+        let evidence = FinalTreeFontEvidence::collect(tree, &self.system_faces, control)?;
         #[cfg(feature = "native-fonts")]
         let native_facts = self.native_export.as_ref().map(|observer| {
             (
@@ -205,16 +203,16 @@ struct FinalTreeFontEvidence {
 impl FinalTreeFontEvidence {
     fn collect(
         tree: &usvg::Tree,
-        system_fonts: &usvg::fontdb::Database,
+        system_faces: &BTreeSet<usvg::FontKey>,
         control: &OperationControl,
     ) -> Result<Self> {
         // Keep the existing Export checkpoint for every live face before walking the tree.
-        for _ in 0..system_fonts.len() {
+        for _ in 0..system_faces.len() {
             export_checkpoint(control)?;
         }
         Self::collect_admitted(
             tree,
-            SystemFaceMembership::Database(system_fonts),
+            SystemFaceMembership::Borrowed(system_faces),
             BTreeSet::new(),
             control,
         )
@@ -233,21 +231,21 @@ impl FinalTreeFontEvidence {
         let system_faces = BTreeSet::new();
         let mut caller_faces = BTreeSet::new();
         let faces = observer.admitted_faces()?;
-        for (&id, source) in faces.iter() {
+        for (&key, source) in faces.iter() {
             export_checkpoint(control)?;
             match source {
                 #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
                 crate::fonts::NativeExportFontSource::System => {
-                    system_faces.insert(id);
+                    system_faces.insert(key);
                 }
                 crate::fonts::NativeExportFontSource::Caller => {
-                    caller_faces.insert(id);
+                    caller_faces.insert(key);
                 }
             }
         }
         Self::collect_admitted(
             tree,
-            SystemFaceMembership::Observed(system_faces),
+            SystemFaceMembership::Owned(system_faces),
             caller_faces,
             control,
         )
@@ -256,7 +254,7 @@ impl FinalTreeFontEvidence {
     fn collect_admitted(
         tree: &usvg::Tree,
         system_faces: SystemFaceMembership<'_>,
-        caller_faces: BTreeSet<usvg::fontdb::ID>,
+        caller_faces: BTreeSet<usvg::FontKey>,
         control: &OperationControl,
     ) -> Result<Self> {
         let mut walk = FinalTreeFontWalk {
@@ -274,17 +272,17 @@ impl FinalTreeFontEvidence {
 }
 
 enum SystemFaceMembership<'a> {
-    Database(&'a usvg::fontdb::Database),
+    Borrowed(&'a BTreeSet<usvg::FontKey>),
     #[cfg(feature = "native-fonts")]
-    Observed(BTreeSet<usvg::fontdb::ID>),
+    Owned(BTreeSet<usvg::FontKey>),
 }
 
 impl SystemFaceMembership<'_> {
-    fn contains(&self, id: usvg::fontdb::ID) -> bool {
+    fn contains(&self, key: usvg::FontKey) -> bool {
         match self {
-            Self::Database(database) => database.face(id).is_some(),
+            Self::Borrowed(faces) => faces.contains(&key),
             #[cfg(feature = "native-fonts")]
-            Self::Observed(faces) => faces.contains(&id),
+            Self::Owned(faces) => faces.contains(&key),
         }
     }
 }
@@ -292,8 +290,8 @@ impl SystemFaceMembership<'_> {
 struct FinalTreeFontWalk<'a> {
     evidence: FinalTreeFontEvidence,
     system_faces: SystemFaceMembership<'a>,
-    caller_faces: BTreeSet<usvg::fontdb::ID>,
-    unclassified_faces: HashSet<usvg::fontdb::ID>,
+    caller_faces: BTreeSet<usvg::FontKey>,
+    unclassified_faces: HashSet<usvg::FontKey>,
     visited_resources: HashSet<*const usvg::Group>,
     control: &'a OperationControl,
 }
@@ -436,59 +434,30 @@ impl FinalTreeFontWalk<'_> {
         stack: &mut Vec<FontWalkFrame<'tree>>,
         filter: &'tree usvg::filter::Filter,
     ) -> Result<()> {
-        use usvg::filter::{Input, Kind};
+        use usvg::filtra_types::{Input, Primitive};
 
-        // usvg resolves omitted inputs to the previous result or SourceGraphic. Walk
-        // back from the final output so each name binds to the nearest preceding result,
-        // and only inspect images that can contribute to that output.
-        let mut needed_results = HashSet::new();
+        let nodes = filter.nodes();
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let mut needed = vec![false; nodes.len()];
+        needed[nodes.len() - 1] = true;
         let mut image_roots = Vec::new();
-        for (offset, primitive) in filter.primitives().iter().rev().enumerate() {
+        for (index, node) in nodes.iter().enumerate().rev() {
             export_checkpoint(self.control)?;
-            if offset != 0 && !needed_results.remove(primitive.result()) {
+            if !needed[index] {
                 continue;
             }
-            let mut require_input = |input: &'tree Input| {
-                if let Input::Reference(name) = input {
-                    needed_results.insert(name.as_str());
-                }
-            };
-            match primitive.kind() {
-                Kind::Image(image) => {
-                    image_roots.push(image.root());
-                }
-                Kind::Blend(fe) => {
-                    require_input(fe.input1());
-                    require_input(fe.input2());
-                }
-                Kind::Composite(fe) => {
-                    require_input(fe.input1());
-                    require_input(fe.input2());
-                }
-                Kind::DisplacementMap(fe) => {
-                    require_input(fe.input1());
-                    require_input(fe.input2());
-                }
-                Kind::Merge(fe) => {
-                    for input in fe.inputs() {
-                        export_checkpoint(self.control)?;
-                        require_input(input);
-                    }
-                }
-                Kind::ColorMatrix(fe) => require_input(fe.input()),
-                Kind::ComponentTransfer(fe) => require_input(fe.input()),
-                Kind::ConvolveMatrix(fe) => require_input(fe.input()),
-                Kind::DiffuseLighting(fe) => require_input(fe.input()),
-                Kind::DropShadow(fe) => require_input(fe.input()),
-                Kind::GaussianBlur(fe) => require_input(fe.input()),
-                Kind::Morphology(fe) => require_input(fe.input()),
-                Kind::Offset(fe) => require_input(fe.input()),
-                Kind::SpecularLighting(fe) => require_input(fe.input()),
-                Kind::Tile(fe) => require_input(fe.input()),
-                Kind::Flood(_) | Kind::Turbulence(_) => {}
+            if let Primitive::Image(root) = &node.primitive {
+                image_roots.push(root);
             }
-            if needed_results.is_empty() {
-                break;
+            for input in &node.inputs {
+                export_checkpoint(self.control)?;
+                if let Input::Result(dep) = *input
+                    && dep < index
+                {
+                    needed[dep] = true;
+                }
             }
         }
         for root in image_roots.into_iter().rev() {
@@ -563,10 +532,71 @@ impl FinalTreeFontWalk<'_> {
     ),
     test
 ))]
+pub(crate) struct SystemFontResolver {
+    store: FontKeyStore,
+    selection: Arc<FontSelectionPolicy>,
+    recorder: Arc<FontResolutionRecorder>,
+}
+
+#[cfg(any(
+    all(
+        feature = "system-fonts",
+        not(feature = "native-fonts"),
+        not(target_family = "wasm")
+    ),
+    test
+))]
+impl usvg::FontResolver for SystemFontResolver {
+    fn select_font(&self, font: &usvg::Font) -> Option<usvg::FontKey> {
+        let db = self.store.database();
+        if let Some(id) = self.selection.requested(font, db) {
+            return self.store.key_of(id);
+        }
+        if let Some(id) = self.selection.fallback(font, db) {
+            self.recorder
+                .family_fallback_used
+                .store(true, Ordering::Relaxed);
+            return self.store.key_of(id);
+        }
+        None
+    }
+
+    fn select_fallback(
+        &self,
+        character: char,
+        _font: &usvg::Font,
+        used: &[usvg::FontKey],
+    ) -> Option<usvg::FontKey> {
+        let excluded: Vec<_> = used.iter().filter_map(|&key| self.store.id(key)).collect();
+        let selected = self
+            .selection
+            .glyph_fallback(character, &excluded, self.store.database());
+        if selected.is_some() {
+            self.recorder
+                .glyph_fallback_used
+                .store(true, Ordering::Relaxed);
+        }
+        selected.and_then(|id| self.store.key_of(id))
+    }
+
+    fn load(&self, key: usvg::FontKey) -> Option<usvg::FontData> {
+        self.store.load(key)
+    }
+}
+
+#[cfg(any(
+    all(
+        feature = "system-fonts",
+        not(feature = "native-fonts"),
+        not(target_family = "wasm")
+    ),
+    test
+))]
 pub(crate) struct ExportFontEnvironment {
+    #[cfg(test)]
     pub(crate) fontdb: Arc<usvg::fontdb::Database>,
     pub(crate) default_family: String,
-    pub(crate) resolver: usvg::FontResolver<'static>,
+    pub(crate) resolver: SystemFontResolver,
     pub(crate) plan: ExportFontPlanSeed,
 }
 
@@ -579,11 +609,12 @@ pub(crate) struct ExportFontEnvironment {
     test
 ))]
 impl ExportFontEnvironment {
-    pub(crate) fn install(self, options: &mut usvg::Options<'_>) -> ExportFontPlanSeed {
-        options.fontdb = self.fontdb;
+    pub(crate) fn install(
+        self,
+        options: &mut usvg::Options,
+    ) -> (ExportFontPlanSeed, Box<dyn usvg::FontResolver>) {
         options.font_family = self.default_family;
-        options.font_resolver = self.resolver;
-        self.plan
+        (self.plan, Box::new(self.resolver))
     }
 
     #[cfg(test)]
@@ -606,62 +637,27 @@ impl ExportFontEnvironment {
         }
         let recorder = Arc::new(FontResolutionRecorder::default());
         let default_family = selection.default_family(&fontdb).unwrap_or_default();
-        let resolver = system_font_resolver(Arc::clone(&fontdb), selection, Arc::clone(&recorder));
+        let store = FontKeyStore::new(Arc::clone(&fontdb));
+        let system_faces = store.all_keys();
+        let resolver = SystemFontResolver {
+            store,
+            selection,
+            recorder: Arc::clone(&recorder),
+        };
 
         Ok(Self {
-            fontdb: Arc::clone(&fontdb),
+            #[cfg(test)]
+            fontdb,
             default_family,
             resolver,
             plan: ExportFontPlanSeed {
                 source_mode: ExportFontMode::SystemOnly,
-                system_fonts: fontdb,
+                system_faces,
                 recorder,
                 #[cfg(feature = "native-fonts")]
                 native_export: None,
             },
         })
-    }
-}
-
-#[cfg(any(
-    all(
-        feature = "system-fonts",
-        not(feature = "native-fonts"),
-        not(target_family = "wasm")
-    ),
-    test
-))]
-fn system_font_resolver(
-    fontdb: Arc<usvg::fontdb::Database>,
-    selection: Arc<FontSelectionPolicy>,
-    recorder: Arc<FontResolutionRecorder>,
-) -> usvg::FontResolver<'static> {
-    let select_fontdb = Arc::clone(&fontdb);
-    let select_recorder = Arc::clone(&recorder);
-    let fallback_selection = Arc::clone(&selection);
-
-    usvg::FontResolver {
-        select_font: Box::new(move |font, combined_db| {
-            if let Some(id) = selection.requested(font, &select_fontdb) {
-                debug_assert!(combined_db.face(id).is_some());
-                return Some(id);
-            }
-            if let Some(id) = selection.fallback(font, &select_fontdb) {
-                debug_assert!(combined_db.face(id).is_some());
-                select_recorder
-                    .family_fallback_used
-                    .store(true, Ordering::Relaxed);
-                return Some(id);
-            }
-            None
-        }),
-        select_fallback: Box::new(move |character, excluded, combined_db| {
-            let selected = fallback_selection.glyph_fallback(character, excluded, combined_db);
-            if selected.is_some() {
-                recorder.glyph_fallback_used.store(true, Ordering::Relaxed);
-            }
-            selected
-        }),
     }
 }
 
@@ -884,24 +880,27 @@ mod tests {
             let selection = FontSelectionPolicy::from_database(&database);
             selection.configure_generics(&mut database);
             let database = Arc::new(database);
-            let options = usvg::Options {
-                fontdb: Arc::clone(&database),
-                font_resolver: system_font_resolver(
-                    database,
-                    Arc::new(selection),
-                    Arc::new(FontResolutionRecorder::default()),
-                ),
+            let font_resolver = SystemFontResolver {
+                store: FontKeyStore::new(Arc::clone(&database)),
+                selection: Arc::new(selection),
+                recorder: Arc::new(FontResolutionRecorder::default()),
+            };
+            let symbol_key = font_resolver.store.key_of(symbol_id).unwrap();
+            let serif_key = font_resolver.store.key_of(serif_id).unwrap();
+            let options = usvg::Options::default();
+            let resolvers = usvg::Resolvers {
+                font: &font_resolver,
                 ..Default::default()
             };
             for (family, expected) in [
-                ("serif", serif_id),
-                ("sans-serif", serif_id),
-                (symbol.as_str(), symbol_id),
+                ("serif", serif_key),
+                ("sans-serif", serif_key),
+                (symbol.as_str(), symbol_key),
             ] {
                 let source = format!(
                     r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="80"><text x="0" y="40" font-family="{family}">am</text></svg>"#
                 );
-                let tree = usvg::Tree::from_str(&source, &options).unwrap();
+                let tree = usvg::Tree::from_str(&source, &options, &resolvers).unwrap();
                 let usvg::Node::Text(text) = &tree.root().children()[0] else {
                     panic!("text must be painted");
                 };
@@ -946,10 +945,23 @@ mod tests {
                 )
                 .unwrap();
                 let mut options = usvg::Options::default();
-                let seed = environment.install(&mut options);
+                let ps_names: std::collections::HashMap<usvg::FontKey, String> = environment
+                    .fontdb
+                    .faces()
+                    .enumerate()
+                    .map(|(index, face)| {
+                        (usvg::FontKey(index as u64), face.post_script_name.clone())
+                    })
+                    .collect();
+                let (seed, font_resolver) = environment.install(&mut options);
+                let resolvers = usvg::Resolvers {
+                    font: font_resolver.as_ref(),
+                    ..Default::default()
+                };
                 let tree = usvg::Tree::from_str(
                     r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="80"><text id="probe" x="0" y="40" font-family="Noto Sans">Aam</text></svg>"#,
                     &options,
+                    &resolvers,
                 ).unwrap();
                 let Some(usvg::Node::Text(text)) = tree.node_by_id("probe") else {
                     panic!("partial text must still be painted");
@@ -965,13 +977,7 @@ mod tests {
                     .collect();
                 let selected: std::collections::BTreeSet<_> = glyphs
                     .iter()
-                    .map(|glyph| {
-                        tree.fontdb()
-                            .face(glyph.font)
-                            .unwrap()
-                            .post_script_name
-                            .as_str()
-                    })
+                    .map(|glyph| ps_names.get(&glyph.font).unwrap().as_str())
                     .collect();
                 assert_eq!(selected, expected);
                 let plan = seed
@@ -1045,15 +1051,16 @@ mod tests {
                 },
             )
             .unwrap();
-            let options = usvg::Options {
-                fontdb: Arc::clone(&database),
-                font_resolver: environment.resolver,
-                ..usvg::Options::default()
+            let target_key = environment.resolver.store.key_of(target_id).unwrap();
+            let options = usvg::Options::default();
+            let resolvers = usvg::Resolvers {
+                font: &environment.resolver,
+                ..Default::default()
             };
             let source = format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><text x="0" y="40" font-family="{family}" font-weight="700">Browse Products</text></svg>"#
             );
-            let tree = usvg::Tree::from_str(&source, &options).unwrap();
+            let tree = usvg::Tree::from_str(&source, &options, &resolvers).unwrap();
             let text = tree
                 .root()
                 .children()
@@ -1073,8 +1080,8 @@ mod tests {
                 .collect::<Vec<_>>();
             assert!(!glyphs.is_empty());
             assert!(
-                glyphs.iter().all(|glyph| glyph.font == target_id),
-                "requested stack must select its named face: {family}; expected {target_id:?}, actual {:?}",
+                glyphs.iter().all(|glyph| glyph.font == target_key),
+                "requested stack must select its named face: {family}; expected {target_key:?}, actual {:?}",
                 glyphs.iter().map(|glyph| glyph.font).collect::<Vec<_>>()
             );
             boxes.push(text.bounding_box());
@@ -1095,17 +1102,17 @@ mod tests {
     #[test]
     fn native_tree_classifies_system_and_unadmitted_faces_and_missing_glyphs() {
         let environment = fixture_font_environment();
-        let options = usvg::Options {
-            fontdb: Arc::clone(&environment.fontdb),
-            font_resolver: environment.resolver,
-            ..usvg::Options::default()
+        let options = usvg::Options::default();
+        let resolvers = usvg::Resolvers {
+            font: &environment.resolver,
+            ..Default::default()
         };
         let source = r#"<svg xmlns="http://www.w3.org/2000/svg" width="500" height="100">
             <text x="0" y="20" font-family="DejaVu Serif">Request Volume</text>
             <text x="0" y="50" font-family="DejaVu Sans" font-weight="700">Browse Products</text>
             <text x="0" y="80" font-family="DejaVu Sans" font-weight="700">Browse Products</text>
         </svg>"#;
-        let tree = usvg::Tree::from_str(source, &options).unwrap();
+        let tree = usvg::Tree::from_str(source, &options, &resolvers).unwrap();
         let plan = environment
             .plan
             .finish_with_tree(&tree, &OperationControl::new())
@@ -1116,33 +1123,29 @@ mod tests {
         assert_eq!(plan.notdef_glyph_count(), 0);
         assert!(!plan.unresolved_glyph_fallback());
 
-        let unadmitted = FinalTreeFontEvidence::collect(
-            &tree,
-            &usvg::fontdb::Database::new(),
-            &OperationControl::new(),
-        )
-        .unwrap();
+        let unadmitted =
+            FinalTreeFontEvidence::collect(&tree, &BTreeSet::new(), &OperationControl::new())
+                .unwrap();
         assert!(!unadmitted.used_system_fonts);
         assert_eq!(unadmitted.unclassified_face_count, 2);
 
-        let mut admitted = environment.fontdb.as_ref().clone();
-        let sans = admitted
+        let sans_id = environment
+            .fontdb
             .faces()
             .find(|face| face.weight == usvg::fontdb::Weight::BOLD)
             .unwrap()
-            .clone();
-        let old_id = sans.id;
-        admitted.remove_face(old_id);
-        let replacement = admitted.push_face_info(sans);
-        assert_ne!(old_id, replacement);
-        assert!(tree.fontdb().face(old_id).is_some());
+            .id;
+        let old_key = environment.resolver.store.key_of(sans_id).unwrap();
+        let mut admitted = environment.plan.system_faces.clone();
+        assert!(admitted.remove(&old_key));
+        assert!(tree.font(old_key).is_some());
         let reused = FinalTreeFontEvidence::collect(&tree, &admitted, &OperationControl::new())
-            .expect("classify against the admitted database");
+            .expect("classify against the admitted face set");
         assert!(reused.used_system_fonts);
         assert_eq!(reused.unclassified_face_count, 1);
 
         let missing_source = source.replace("Request Volume", "Request Volume&#x10ffff;");
-        let missing_tree = usvg::Tree::from_str(&missing_source, &options).unwrap();
+        let missing_tree = usvg::Tree::from_str(&missing_source, &options, &resolvers).unwrap();
         let missing = environment
             .plan
             .finish_with_tree(&missing_tree, &OperationControl::new())
@@ -1307,10 +1310,14 @@ mod tests {
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="60">{body}</svg>"#
             );
             let mut options = usvg::Options::default();
-            let observer = context.apply_to_usvg_options_for_export(&mut options, &control);
-            let seed =
-                ExportFontPlanSeed::from_context(context, observer, ExportFontMode::NativeContext);
-            let tree = usvg::Tree::from_str(&source, &options).unwrap();
+            let (font_resolver, observer) =
+                context.apply_to_usvg_options_for_export(&mut options, &control);
+            let resolvers = usvg::Resolvers {
+                font: font_resolver.as_ref(),
+                ..Default::default()
+            };
+            let seed = ExportFontPlanSeed::from_context(observer, ExportFontMode::NativeContext);
+            let tree = usvg::Tree::from_str(&source, &options, &resolvers).unwrap();
             let plan = seed.finish_with_tree(&tree, &control).unwrap();
             assert_eq!(plan.notdef_glyph_count(), 0, "{body}");
             assert_eq!(
@@ -1338,16 +1345,16 @@ mod tests {
     #[test]
     fn final_glyph_evidence_observes_cancellation_inside_a_text_run() {
         let environment = fixture_font_environment();
-        let options = usvg::Options {
-            fontdb: Arc::clone(&environment.fontdb),
-            font_resolver: environment.resolver,
-            ..usvg::Options::default()
+        let options = usvg::Options::default();
+        let resolvers = usvg::Resolvers {
+            font: &environment.resolver,
+            ..Default::default()
         };
         let source = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="5000" height="100"><text x="0" y="30" font-family="DejaVu Serif">{}</text></svg>"#,
             "Visible glyphs ".repeat(20),
         );
-        let tree = usvg::Tree::from_str(&source, &options).unwrap();
+        let tree = usvg::Tree::from_str(&source, &options, &resolvers).unwrap();
         let glyphs = tree
             .root()
             .children()
@@ -1379,21 +1386,22 @@ mod tests {
     #[test]
     fn system_font_evidence_preserves_one_checkpoint_per_live_face() {
         let mut environment = fixture_font_environment();
-        let mut sparse = environment.fontdb.as_ref().clone();
-        let removed = sparse.faces().next().unwrap().id;
-        sparse.remove_face(removed);
+        let mut sparse = environment.plan.system_faces.clone();
+        let removed = *sparse.iter().next().unwrap();
+        sparse.remove(&removed);
         assert_eq!(sparse.len(), 1);
         let tree = usvg::Tree::from_str(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#,
             &usvg::Options::default(),
+            &usvg::Resolvers::default(),
         )
         .unwrap();
         assert!(tree.root().children().is_empty());
 
-        for database in [usvg::fontdb::Database::new(), sparse] {
+        for faces in [BTreeSet::new(), sparse] {
             // One visit to the root and the two surrounding finish checks.
-            let checks = database.len() + 3;
-            environment.plan.system_fonts = Arc::new(database);
+            let checks = faces.len() + 3;
+            environment.plan.system_faces = faces;
             for successful_checks in 0..checks {
                 let control = OperationControl::new();
                 control.cancel_after_checkpoints(successful_checks);
@@ -1419,6 +1427,7 @@ mod tests {
         let tree = usvg::Tree::from_str(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#,
             &usvg::Options::default(),
+            &usvg::Resolvers::default(),
         )
         .unwrap();
         let control = OperationControl::new();
@@ -1447,16 +1456,16 @@ mod tests {
     #[test]
     fn author_ids_do_not_change_native_font_classification() {
         let environment = fixture_font_environment();
-        let options = usvg::Options {
-            fontdb: Arc::clone(&environment.fontdb),
-            font_resolver: environment.resolver,
-            ..usvg::Options::default()
+        let options = usvg::Options::default();
+        let resolvers = usvg::Resolvers {
+            font: &environment.resolver,
+            ..Default::default()
         };
         let plan = |id| {
             let source = format!(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="500" height="100"><text id="{id}" x="0" y="20" font-family="DejaVu Serif">Request Volume</text></svg>"#,
             );
-            let tree = usvg::Tree::from_str(&source, &options).unwrap();
+            let tree = usvg::Tree::from_str(&source, &options, &resolvers).unwrap();
             environment
                 .plan
                 .finish_with_tree(&tree, &OperationControl::new())
@@ -1485,12 +1494,17 @@ mod tests {
         )
         .expect("explicit fixture font loads");
         let mut options = usvg::Options::default();
-        let observer = context.apply_to_usvg_options_for_export(&mut options, &control);
-        let seed =
-            ExportFontPlanSeed::from_context(&context, observer, ExportFontMode::NativeContext);
+        let (font_resolver, observer) =
+            context.apply_to_usvg_options_for_export(&mut options, &control);
+        let resolvers = usvg::Resolvers {
+            font: font_resolver.as_ref(),
+            ..Default::default()
+        };
+        let seed = ExportFontPlanSeed::from_context(observer, ExportFontMode::NativeContext);
         let tree = usvg::Tree::from_str(
             r#"<svg xmlns="http://www.w3.org/2000/svg"><text x="0" y="20" font-family="Cousine">native context</text></svg>"#,
             &options,
+            &resolvers,
         )
         .expect("explicit native context parses text");
         let glyph_count = tree

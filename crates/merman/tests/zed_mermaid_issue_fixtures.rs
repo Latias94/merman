@@ -361,7 +361,7 @@ fn issue_89_class_fallback_resolves_mermaid_typography_before_zed_css_injection(
     }
 
     let options = usvg::Options::default();
-    usvg::Tree::from_str(&svg, &options)
+    usvg::Tree::from_str(&svg, &options, &usvg::Resolvers::default())
         .unwrap_or_else(|error| panic!("issue #89 output must remain usvg-parseable: {error}"));
 }
 

@@ -1,5 +1,6 @@
 fn path_fill(svg: &str, id: &str) -> (usvg::Paint, f32) {
-    let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).unwrap();
+    let tree =
+        usvg::Tree::from_str(svg, &usvg::Options::default(), &usvg::Resolvers::default()).unwrap();
     let usvg::Node::Path(path) = tree.node_by_id(id).unwrap() else {
         panic!("expected path")
     };

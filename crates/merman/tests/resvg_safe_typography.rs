@@ -124,11 +124,16 @@ fn fallback_text_style(svg: &str, label: &str) -> String {
 }
 
 fn assert_usvg_parseable(svg: &str) {
-    let options = usvg_options_with_system_sans_serif();
-    usvg::Tree::from_str(svg, &options).expect("resvg-safe SVG should remain usvg-parseable");
+    let (options, font_resolver) = usvg_options_with_system_sans_serif();
+    let resolvers = usvg::Resolvers {
+        font: &font_resolver,
+        ..Default::default()
+    };
+    usvg::Tree::from_str(svg, &options, &resolvers)
+        .expect("resvg-safe SVG should remain usvg-parseable");
 }
 
-fn usvg_options_with_system_sans_serif() -> usvg::Options<'static> {
+fn usvg_options_with_system_sans_serif() -> (usvg::Options, usvg::FontdbResolver) {
     const PREFERRED_FAMILIES: &[&str] = &[
         "DejaVu Sans",
         "Liberation Sans",
@@ -138,8 +143,8 @@ fn usvg_options_with_system_sans_serif() -> usvg::Options<'static> {
     ];
 
     let mut options = usvg::Options::default();
+    let mut fontdb = usvg::fontdb::Database::new();
     let fallback_family = {
-        let fontdb = options.fontdb_mut();
         fontdb.load_system_fonts();
         PREFERRED_FAMILIES
             .iter()
@@ -158,7 +163,7 @@ fn usvg_options_with_system_sans_serif() -> usvg::Options<'static> {
     }
     .expect("usvg typography assertions require at least one system font");
     options.font_family = fallback_family.clone();
-    options.fontdb_mut().set_sans_serif_family(fallback_family);
+    fontdb.set_sans_serif_family(fallback_family);
     // Inline code defaults to the generic monospace family. Fontdb's platform default may name
     // an absent face even when system sans-serif fonts exist, so give it checked-in test assets.
     for bytes in [
@@ -166,10 +171,10 @@ fn usvg_options_with_system_sans_serif() -> usvg::Options<'static> {
         include_bytes!("../../merman-export/tests/fonts/Cousine-Bold.ttf").as_slice(),
         include_bytes!("../../merman-export/tests/fonts/Cousine-Italic.ttf").as_slice(),
     ] {
-        options.fontdb_mut().load_font_data(bytes.to_vec());
+        fontdb.load_font_data(bytes.to_vec());
     }
-    options.fontdb_mut().set_monospace_family("Cousine");
-    options
+    fontdb.set_monospace_family("Cousine");
+    (options, usvg::FontdbResolver::new(move || fontdb))
 }
 
 #[cfg(all(feature = "png", feature = "native-fonts"))]
@@ -185,10 +190,16 @@ fn native_export_fonts() -> merman::svg::export::NativeFontContext {
 #[test]
 fn native_zero_fonts_cover_stylesheets_inline_styles_and_presentation_attributes() {
     let mut options = usvg::Options::default();
-    options.fontdb_mut().load_font_data(
+    let mut fontdb = usvg::fontdb::Database::new();
+    fontdb.load_font_data(
         include_bytes!("../../merman-export/tests/fonts/Cousine-Regular.ttf").to_vec(),
     );
     options.font_family = "Cousine".to_owned();
+    let font_resolver = usvg::FontdbResolver::new(move || fontdb);
+    let resolvers = usvg::Resolvers {
+        font: &font_resolver,
+        ..Default::default()
+    };
     let session = merman_render::environment::RenderEnvironment::deterministic()
         .begin_session()
         .unwrap();
@@ -232,7 +243,7 @@ fn native_zero_fonts_cover_stylesheets_inline_styles_and_presentation_attributes
         let svg = SvgPipeline::resvg_safe()
             .process_to_string(&source, &session)
             .unwrap();
-        let tree = usvg::Tree::from_str(&svg, &options).unwrap();
+        let tree = usvg::Tree::from_str(&svg, &options, &resolvers).unwrap();
         assert_eq!(
             tree.root().children().is_empty(),
             hidden,
@@ -408,8 +419,13 @@ fn usvg_fallback_text_span(svg: &str, label: &str) -> usvg::TextSpan {
         None
     }
 
-    let options = usvg_options_with_system_sans_serif();
-    let tree = usvg::Tree::from_str(svg, &options).expect("resvg-safe output should parse in usvg");
+    let (options, font_resolver) = usvg_options_with_system_sans_serif();
+    let resolvers = usvg::Resolvers {
+        font: &font_resolver,
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(svg, &options, &resolvers)
+        .expect("resvg-safe output should parse in usvg");
     find_span(tree.root(), label)
         .unwrap_or_else(|| panic!("expected usvg text span for {label:?}: {svg}"))
 }
@@ -474,8 +490,13 @@ fn usvg_fallback_text_fill(svg: &str, label: &str) -> Option<(u8, u8, u8)> {
         None
     }
 
-    let options = usvg_options_with_system_sans_serif();
-    let tree = usvg::Tree::from_str(svg, &options).expect("resvg-safe output should parse in usvg");
+    let (options, font_resolver) = usvg_options_with_system_sans_serif();
+    let resolvers = usvg::Resolvers {
+        font: &font_resolver,
+        ..Default::default()
+    };
+    let tree = usvg::Tree::from_str(svg, &options, &resolvers)
+        .expect("resvg-safe output should parse in usvg");
     find_fill(tree.root(), label)
 }
 
@@ -954,10 +975,18 @@ fn discretionary_hyphen_survives_usvg_glyph_conversion() {
     let source = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"48\"><foreignObject width=\"60\" height=\"48\"><div style=\"white-space:break-spaces;width:60px\">alpha\u{00ad}beta</div></foreignObject></svg>";
     let svg = foreign_object_label_fallback_svg_text(source, measurer.as_ref());
     assert!(svg.contains(">alpha-</text>"), "{svg}");
-    let options = usvg_options_with_system_sans_serif();
-    let with_hyphen = usvg::Tree::from_str(&svg, &options).unwrap();
-    let without_hyphen =
-        usvg::Tree::from_str(&svg.replace(">alpha-</text>", ">alpha</text>"), &options).unwrap();
+    let (options, font_resolver) = usvg_options_with_system_sans_serif();
+    let resolvers = usvg::Resolvers {
+        font: &font_resolver,
+        ..Default::default()
+    };
+    let with_hyphen = usvg::Tree::from_str(&svg, &options, &resolvers).unwrap();
+    let without_hyphen = usvg::Tree::from_str(
+        &svg.replace(">alpha-</text>", ">alpha</text>"),
+        &options,
+        &resolvers,
+    )
+    .unwrap();
     assert!(
         first_text_glyph_width(with_hyphen.root()).unwrap()
             > first_text_glyph_width(without_hyphen.root()).unwrap(),

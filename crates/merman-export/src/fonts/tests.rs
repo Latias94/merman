@@ -3,6 +3,15 @@ use merman_render::environment::TextMeasurementPhase;
 use merman_render::text::{TextStyle, WrapMode};
 use std::path::Path;
 
+pub(super) fn face_post_script_name(tree: &usvg::Tree, key: usvg::FontKey) -> String {
+    let data = tree.font(key).expect("used font data");
+    let face = skrifa::FontRef::from_index(data.as_bytes(), data.index).expect("valid font");
+    skrifa::MetadataProvider::localized_strings(&face, skrifa::string::StringId::POSTSCRIPT_NAME)
+        .next()
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
 #[test]
 fn acquisition_requires_an_explicit_nonempty_font_set() {
     assert!(matches!(
@@ -23,7 +32,11 @@ fn one_shape_preserves_two_anchor_rounding_and_bounds() {
         .unwrap()
         .with_strict_glyph_coverage(true);
     let mut options = usvg::Options::default();
-    context.apply_to_usvg_options(&mut options);
+    let font_resolver = context.apply_to_usvg_options(&mut options);
+    let resolvers = usvg::Resolvers {
+        font: font_resolver.as_ref(),
+        ..Default::default()
+    };
     for (family, text, preserve, tspan) in [
         ("Noto Sans", "AVA fi", false, false),
         ("Noto Sans", "  AV\u{a0}  ", true, false),
@@ -54,7 +67,7 @@ fn one_shape_preserves_two_anchor_rounding_and_bounds() {
         let source = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><g font-family="{family}" font-size="31.125" font-weight="400" font-style="normal" xml:space="{space}" text-decoration="{decoration}"><text id="start" x="0" y="0" text-anchor="start">{payload}</text><text id="end" x="0" y="0" text-anchor="end">{payload}</text></g></svg>"#,
         );
-        let tree = usvg::Tree::from_str(&source, &options).unwrap();
+        let tree = usvg::Tree::from_str(&source, &options, &resolvers).unwrap();
         let (Some(usvg::Node::Text(start)), Some(usvg::Node::Text(end))) =
             (tree.node_by_id("start"), tree.node_by_id("end"))
         else {
@@ -134,11 +147,16 @@ fn partial_fallback_with_different_ligatures_resolves_matching_clusters() {
         assert_eq!(width, 42.0);
 
         let mut options = usvg::Options::default();
-        let observer = context.apply_to_usvg_options_for_export(&mut options, &control);
+        let (font_resolver, observer) =
+            context.apply_to_usvg_options_for_export(&mut options, &control);
+        let resolvers = usvg::Resolvers {
+            font: font_resolver.as_ref(),
+            ..Default::default()
+        };
         let source = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="50"><text id="probe" x="0" y="40" font-family="MermanProbeBase" font-size="28">{text}</text></svg>"#
         );
-        let tree = usvg::Tree::from_str(&source, &options).unwrap();
+        let tree = usvg::Tree::from_str(&source, &options, &resolvers).unwrap();
         let Some(usvg::Node::Text(text)) = tree.node_by_id("probe") else {
             panic!("expected a laid-out text node");
         };
@@ -148,14 +166,13 @@ fn partial_fallback_with_different_ligatures_resolves_matching_clusters() {
             .flat_map(|span| &span.positioned_glyphs)
             .map(|glyph| {
                 assert_ne!(glyph.id.0, 0);
-                tree.fontdb()
-                    .face(glyph.font)
-                    .unwrap()
-                    .post_script_name
-                    .as_str()
+                face_post_script_name(&tree, glyph.font)
             })
             .collect();
-        assert_eq!(faces, expected);
+        assert_eq!(
+            faces.iter().map(String::as_str).collect::<Vec<_>>(),
+            expected
+        );
         assert!(observer.glyph_fallback_used());
         context.check().unwrap();
     }
@@ -175,17 +192,23 @@ fn native_export_glyph_fallback_filters_symbols_and_records_the_outcome() {
             let control = OperationControl::new();
             let context = fonts.load(&control).unwrap();
             let mut options = usvg::Options::default();
-            let observer = context.apply_to_usvg_options_for_export(&mut options, &control);
+            let (font_resolver, observer) =
+                context.apply_to_usvg_options_for_export(&mut options, &control);
+            let resolvers = usvg::Resolvers {
+                font: font_resolver.as_ref(),
+                ..Default::default()
+            };
             let tree = usvg::Tree::from_str(
                 r#"<svg xmlns="http://www.w3.org/2000/svg" width="300" height="80"><text id="probe" x="0" y="40" font-family="Noto Sans">Aam</text></svg>"#,
                 &options,
+                &resolvers,
             ).unwrap();
             let Some(usvg::Node::Text(text)) = tree.node_by_id("probe") else {
                 panic!("partial text must still be painted");
             };
-            let mut expected = BTreeSet::from(["NotoSans-Regular"]);
+            let mut expected = BTreeSet::from(["NotoSans-Regular".to_owned()]);
             if include_text_fallback {
-                expected.insert("Cousine-Regular");
+                expected.insert("Cousine-Regular".to_owned());
             }
             let glyphs: Vec<_> = text
                 .layouted()
@@ -198,13 +221,7 @@ fn native_export_glyph_fallback_filters_symbols_and_records_the_outcome() {
             }));
             let selected: BTreeSet<_> = glyphs
                 .iter()
-                .map(|glyph| {
-                    tree.fontdb()
-                        .face(glyph.font)
-                        .unwrap()
-                        .post_script_name
-                        .as_str()
-                })
+                .map(|glyph| face_post_script_name(&tree, glyph.font))
                 .collect();
             assert_eq!(selected, expected);
             assert_eq!(observer.glyph_fallback_used(), include_text_fallback);
@@ -249,13 +266,8 @@ fn export_font_observer_propagates_poison_error() {
     ));
     #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
     {
-        let mut db = usvg::fontdb::Database::new();
-        let font_path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/NotoSans-Latin-subset.ttf");
-        db.load_font_file(font_path).unwrap();
-        let face_id = db.faces().next().unwrap().id;
         assert!(matches!(
-            observer.admit(face_id, NativeExportFontSource::System),
+            observer.admit(usvg::FontKey(0), NativeExportFontSource::System),
             Err(NativeFontError::Measurement(_))
         ));
     }
@@ -850,8 +862,12 @@ fn default_svg_whitespace_matches_independent_text_probes() {
             escape_xml(label)
         );
         let mut options = usvg::Options::default();
-        context.apply_to_usvg_options(&mut options);
-        let tree = usvg::Tree::from_str(&source, &options).unwrap();
+        let font_resolver = context.apply_to_usvg_options(&mut options);
+        let resolvers = usvg::Resolvers {
+            font: font_resolver.as_ref(),
+            ..Default::default()
+        };
+        let tree = usvg::Tree::from_str(&source, &options, &resolvers).unwrap();
         let Some(usvg::Node::Text(text)) = tree.node_by_id("independent") else {
             panic!("probe text missing");
         };
@@ -930,8 +946,12 @@ fn preserved_tspan_requests_use_distinct_native_cache_entries() {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="100"><text id="probe" x="0" y="0" font-family="Cousine" font-size="20"><tspan xml:space="{space}">{label}</tspan></text></svg>"#
         );
         let mut options = usvg::Options::default();
-        context.apply_to_usvg_options(&mut options);
-        let tree = usvg::Tree::from_str(&source, &options).unwrap();
+        let font_resolver = context.apply_to_usvg_options(&mut options);
+        let resolvers = usvg::Resolvers {
+            font: font_resolver.as_ref(),
+            ..Default::default()
+        };
+        let tree = usvg::Tree::from_str(&source, &options, &resolvers).unwrap();
         let Some(usvg::Node::Text(text)) = tree.node_by_id("probe") else {
             panic!("missing probe")
         };

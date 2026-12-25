@@ -220,8 +220,8 @@ Merman's Mindmap tidy-tree layout is a modified Rust translation of the non-laye
 
 roughr-merman is a modified in-tree fork of the rough-rs roughr crate.
 
-- Version: `0.12.0`
-- Source: https://github.com/orhanbalci/rough-rs.git @ `b1c2d96c944da4e74275aa09892be14e2d54445a`
+- Version: `0.14.0 (through 0e66e76)`
+- Source: https://github.com/orhanbalci/rough-rs.git @ `0e66e76c66722942302762ab7971f4e2b4c32d1a`
 - Source path: `roughr`
 - Relationship: `copied`, `modified`
 - License: `MIT`
@@ -244,8 +244,8 @@ The roughr fork aligns its randomization and drawing-operation semantics with Ro
 
 roxmltree identifies its tree structure as derived from ego-tree under ISC. This notice supplements the roxmltree crate licenses listed in the Rust dependency report.
 
-- Version: `roxmltree 0.21.2`
-- Source: https://github.com/RazrFalcon/roxmltree @ `b04f75f6a0d17c6248de3eb1b1013bf1bbac44ae`
+- Version: `roxmltree 0.21.3`
+- Source: https://github.com/RazrFalcon/roxmltree @ `0aa28fcc127d6a938e222830a6c90e4276bd3adf`
 - Source path: `src/lib.rs`
 - Relationship: `linked`
 - License: `ISC`

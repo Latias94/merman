@@ -19,7 +19,15 @@ use merman_render::text::{
 };
 use sha2::{Digest, Sha256};
 use std::borrow::{Borrow, Cow};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg",
+    all(not(target_family = "wasm"), any(test, feature = "system-fonts"))
+))]
+use std::collections::BTreeMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::hash::{BuildHasherDefault, Hash, Hasher};
 use std::path::PathBuf;
@@ -237,7 +245,7 @@ pub struct NativeFontContext(Arc<FontContextInner>);
 ))]
 #[derive(Clone)]
 pub(crate) struct NativeExportFontObserver {
-    admitted_faces: Arc<Mutex<BTreeMap<usvg::fontdb::ID, NativeExportFontSource>>>,
+    admitted_faces: Arc<Mutex<BTreeMap<usvg::FontKey, NativeExportFontSource>>>,
     family_fallback: Arc<AtomicBool>,
     glyph_fallback: Arc<AtomicBool>,
 }
@@ -276,7 +284,8 @@ impl NativeExportFontObserver {
             admitted_faces: Arc::new(Mutex::new(
                 database
                     .faces()
-                    .map(|face| (face.id, NativeExportFontSource::Caller))
+                    .enumerate()
+                    .map(|(index, _)| (usvg::FontKey(index as u64), NativeExportFontSource::Caller))
                     .collect(),
             )),
             family_fallback: Arc::new(AtomicBool::new(false)),
@@ -287,14 +296,14 @@ impl NativeExportFontObserver {
     #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
     pub(crate) fn admit(
         &self,
-        id: usvg::fontdb::ID,
+        key: usvg::FontKey,
         source: NativeExportFontSource,
     ) -> Result<(), NativeFontError> {
         let mut faces = self.admitted_faces.lock().map_err(|_| {
             NativeFontError::Measurement("font admission observer state is poisoned".to_owned())
         })?;
         // A system catalog can point at an already-explicit face. Its caller ownership wins.
-        faces.entry(id).or_insert(source);
+        faces.entry(key).or_insert(source);
         Ok(())
     }
 
@@ -308,7 +317,7 @@ impl NativeExportFontObserver {
     pub(crate) fn admitted_faces(
         &self,
     ) -> Result<
-        std::sync::MutexGuard<'_, BTreeMap<usvg::fontdb::ID, NativeExportFontSource>>,
+        std::sync::MutexGuard<'_, BTreeMap<usvg::FontKey, NativeExportFontSource>>,
         NativeFontError,
     > {
         self.admitted_faces.lock().map_err(|_| {
@@ -712,32 +721,50 @@ impl NativeFontContext {
         }
     }
 
-    /// Installs this context into the Merman SVG parser.
-    /// Use [`crate::usvg::Options`] to share the parser type with this crate.
-    pub fn apply_to_usvg_options(&self, options: &mut usvg::Options<'_>) {
-        self.apply_to_usvg_options_controlled(options, &self.0.control);
+    /// Configures `options` with this context's default font family and returns a
+    /// [`usvg::FontResolver`] backed by this context for use in [`usvg::Resolvers`].
+    /// Use [`crate::usvg::Options`] and [`crate::usvg::Resolvers`] to share parser types with
+    /// this crate.
+    pub fn apply_to_usvg_options(
+        &self,
+        options: &mut usvg::Options,
+    ) -> Box<dyn usvg::FontResolver> {
+        Box::new(self.usvg_resolver_controlled(options, &self.0.control))
     }
 
+    #[cfg(all(test, not(target_family = "wasm")))]
     pub(crate) fn apply_to_usvg_options_controlled(
         &self,
-        options: &mut usvg::Options<'_>,
+        options: &mut usvg::Options,
         control: &OperationControl,
-    ) {
-        options.fontdb = Arc::clone(&self.0.database);
+    ) -> Box<dyn usvg::FontResolver> {
+        Box::new(self.usvg_resolver_controlled(options, control))
+    }
+
+    fn usvg_resolver_controlled(
+        &self,
+        options: &mut usvg::Options,
+        control: &OperationControl,
+    ) -> NativeUsvgResolver {
         options.font_family.clone_from(&self.0.default_family);
         #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
         if self.uses_system_fonts() {
-            resolver::install_resolver(options, self.clone(), control.clone(), None);
-            return;
+            return NativeUsvgResolver::Discovery(resolver::DiscoveryFontResolver::new(
+                self.clone(),
+                control.clone(),
+                None,
+            ));
         }
-        options.font_resolver = super::browser_like_font_resolver(Arc::clone(&self.0.selection));
-        options.set_text_fallback(self.0.language.clone(), None);
-        options.set_font_instances(None, None);
         #[cfg(not(all(feature = "system-fonts", not(target_family = "wasm"))))]
         let _ = control;
+        NativeUsvgResolver::Explicit(super::BrowserLikeFontResolver::new(
+            Arc::clone(&self.0.database),
+            Arc::clone(&self.0.selection),
+            self.0.language.clone(),
+        ))
     }
 
-    /// Installs this context once for export and returns evidence from that same resolver.
+    /// Configures `options` and returns an observed font resolver for export.
     #[cfg(any(
         feature = "png",
         feature = "jpeg",
@@ -747,44 +774,29 @@ impl NativeFontContext {
     ))]
     pub(crate) fn apply_to_usvg_options_for_export(
         &self,
-        options: &mut usvg::Options<'_>,
+        options: &mut usvg::Options,
         control: &OperationControl,
-    ) -> NativeExportFontObserver {
+    ) -> (Box<dyn usvg::FontResolver>, NativeExportFontObserver) {
         let observer = NativeExportFontObserver::new(&self.0.database);
-        options.fontdb = Arc::clone(&self.0.database);
         options.font_family.clone_from(&self.0.default_family);
         #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
         if self.uses_system_fonts() {
-            resolver::install_resolver(
-                options,
+            let font_resolver = resolver::DiscoveryFontResolver::new(
                 self.clone(),
                 control.clone(),
                 Some(observer.clone()),
             );
-            return observer;
+            return (Box::new(font_resolver), observer);
         }
-        options.font_resolver =
-            native_export_font_resolver(observer.clone(), Arc::clone(&self.0.selection));
-        options.set_text_fallback(self.0.language.clone(), None);
-        options.set_font_instances(None, None);
         #[cfg(not(all(feature = "system-fonts", not(target_family = "wasm"))))]
         let _ = control;
-        observer
-    }
-
-    /// Shares the exact database installed into an export's usvg options with its receipt.
-    /// The caller must still install the matching resolver through
-    /// [`Self::apply_to_usvg_options_controlled`]; this accessor exists only so the receipt can
-    /// classify faces from that same parse, never from a second font database.
-    #[cfg(any(
-        feature = "png",
-        feature = "jpeg",
-        feature = "pdf",
-        feature = "outlined-svg",
-        all(test, feature = "system-fonts", not(target_family = "wasm"))
-    ))]
-    pub(crate) fn fontdb_for_export(&self) -> Arc<usvg::fontdb::Database> {
-        Arc::clone(&self.0.database)
+        let font_resolver = NativeExportFontResolver {
+            store: super::font_selection::FontKeyStore::new(Arc::clone(&self.0.database)),
+            observer: observer.clone(),
+            selection: Arc::clone(&self.0.selection),
+            default_language: self.0.language.clone(),
+        };
+        (Box::new(font_resolver), observer)
     }
 
     /// Reuses font metadata without inheriting operation failures or measurement counts.
@@ -927,6 +939,96 @@ impl FontContextInner {
     }
 }
 
+enum NativeUsvgResolver {
+    Explicit(super::BrowserLikeFontResolver),
+    #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+    Discovery(resolver::DiscoveryFontResolver),
+}
+
+impl NativeUsvgResolver {
+    fn face_label(&self, key: usvg::FontKey) -> Option<String> {
+        match self {
+            Self::Explicit(resolver) => resolver.face_label(key),
+            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+            Self::Discovery(resolver) => resolver.face_label(key),
+        }
+    }
+}
+
+impl usvg::FontResolver for NativeUsvgResolver {
+    fn select_font(&self, font: &usvg::Font) -> Option<usvg::FontKey> {
+        match self {
+            Self::Explicit(resolver) => resolver.select_font(font),
+            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+            Self::Discovery(resolver) => resolver.select_font(font),
+        }
+    }
+
+    fn select_fallback(
+        &self,
+        c: char,
+        font: &usvg::Font,
+        used: &[usvg::FontKey],
+    ) -> Option<usvg::FontKey> {
+        match self {
+            Self::Explicit(resolver) => resolver.select_fallback(c, font, used),
+            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+            Self::Discovery(resolver) => resolver.select_fallback(c, font, used),
+        }
+    }
+
+    fn load(&self, key: usvg::FontKey) -> Option<usvg::FontData> {
+        match self {
+            Self::Explicit(resolver) => resolver.load(key),
+            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+            Self::Discovery(resolver) => resolver.load(key),
+        }
+    }
+
+    fn default_language(&self) -> Option<&str> {
+        match self {
+            Self::Explicit(resolver) => resolver.default_language(),
+            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+            Self::Discovery(resolver) => resolver.default_language(),
+        }
+    }
+
+    fn select_font_instance(&self, font: &usvg::Font) -> Option<usvg::FontInstance> {
+        match self {
+            Self::Explicit(resolver) => resolver.select_font_instance(font),
+            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+            Self::Discovery(resolver) => resolver.select_font_instance(font),
+        }
+    }
+
+    fn select_cluster_fallback(
+        &self,
+        font: &usvg::Font,
+        text: &str,
+        language: Option<&str>,
+        rtl: bool,
+        used: &[usvg::FontInstance],
+    ) -> Option<usvg::FontInstance> {
+        match self {
+            Self::Explicit(resolver) => {
+                resolver.select_cluster_fallback(font, text, language, rtl, used)
+            }
+            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+            Self::Discovery(resolver) => {
+                resolver.select_cluster_fallback(font, text, language, rtl, used)
+            }
+        }
+    }
+
+    fn uses_cluster_fallback(&self) -> bool {
+        match self {
+            Self::Explicit(resolver) => resolver.uses_cluster_fallback(),
+            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+            Self::Discovery(resolver) => resolver.uses_cluster_fallback(),
+        }
+    }
+}
+
 #[cfg(any(
     feature = "png",
     feature = "jpeg",
@@ -934,31 +1036,55 @@ impl FontContextInner {
     feature = "outlined-svg",
     all(test, not(target_family = "wasm"))
 ))]
-fn native_export_font_resolver(
+struct NativeExportFontResolver {
+    store: super::font_selection::FontKeyStore,
     observer: NativeExportFontObserver,
     selection: Arc<FontSelectionPolicy>,
-) -> usvg::FontResolver<'static> {
-    let select_observer = observer.clone();
-    let fallback_observer = observer.clone();
-    let fallback_selection = Arc::clone(&selection);
-    usvg::FontResolver {
-        select_font: Box::new(move |font, fontdb| {
-            if let Some(id) = selection.requested(font, fontdb.as_ref()) {
-                return Some(id);
-            }
-            let selected = selection.fallback(font, fontdb.as_ref());
-            if selected.is_some() {
-                select_observer.mark_family_fallback();
-            }
-            selected
-        }),
-        select_fallback: Box::new(move |character, excluded, fontdb| {
-            let selected = fallback_selection.glyph_fallback(character, excluded, fontdb);
-            if selected.is_some() {
-                fallback_observer.mark_glyph_fallback();
-            }
-            selected
-        }),
+    default_language: Option<String>,
+}
+
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg",
+    all(test, not(target_family = "wasm"))
+))]
+impl usvg::FontResolver for NativeExportFontResolver {
+    fn select_font(&self, font: &usvg::Font) -> Option<usvg::FontKey> {
+        let db = self.store.database();
+        if let Some(id) = self.selection.requested(font, db) {
+            return self.store.key_of(id);
+        }
+        let selected = self.selection.fallback(font, db);
+        if selected.is_some() {
+            self.observer.mark_family_fallback();
+        }
+        selected.and_then(|id| self.store.key_of(id))
+    }
+
+    fn select_fallback(
+        &self,
+        character: char,
+        _font: &usvg::Font,
+        used: &[usvg::FontKey],
+    ) -> Option<usvg::FontKey> {
+        let excluded: Vec<_> = used.iter().filter_map(|&key| self.store.id(key)).collect();
+        let selected = self
+            .selection
+            .glyph_fallback(character, &excluded, self.store.database());
+        if selected.is_some() {
+            self.observer.mark_glyph_fallback();
+        }
+        selected.and_then(|id| self.store.key_of(id))
+    }
+
+    fn load(&self, key: usvg::FontKey) -> Option<usvg::FontData> {
+        self.store.load(key)
+    }
+
+    fn default_language(&self) -> Option<&str> {
+        self.default_language.as_deref()
     }
 }
 
@@ -1541,12 +1667,17 @@ impl NativeFontContext {
             )
         };
         let mut options = usvg::Options::default();
-        self.apply_to_usvg_options_controlled(&mut options, control);
+        let font_resolver = self.usvg_resolver_controlled(&mut options, control);
+        let resolvers = usvg::Resolvers {
+            font: &font_resolver,
+            ..Default::default()
+        };
         let (tree, end_x) = parse_text_probe(
             svg,
             &nodes,
             baseline.is_none().then_some(payload.as_str()),
             &options,
+            &resolvers,
         )
         .map_err(|error| NativeFontError::Measurement(error.to_string()))?;
         if let Some(error) = self.0.fatal.get() {
@@ -1571,8 +1702,8 @@ impl NativeFontContext {
             .iter()
             .flat_map(|span| &span.positioned_glyphs)
         {
-            if let Some(face) = tree.fontdb().face(glyph.font) {
-                selected_faces.push(format!("{}#{}", face.post_script_name, face.index));
+            if let Some(label) = font_resolver.face_label(glyph.font) {
+                selected_faces.push(label);
             }
         }
         let metric = start.bounding_box();
@@ -1629,19 +1760,20 @@ fn parse_text_probe(
     svg: impl Fn(&str) -> String,
     start: &str,
     anchor_payload: Option<&str>,
-    options: &usvg::Options<'_>,
+    options: &usvg::Options,
+    resolvers: &usvg::Resolvers<'_>,
 ) -> Result<AnchorProbe, usvg::Error> {
     let Some(payload) = anchor_payload else {
-        return usvg::Tree::from_str(&svg(start), options).map(|tree| (tree, None));
+        return usvg::Tree::from_str(&svg(start), options, resolvers).map(|tree| (tree, None));
     };
     if let Some(probe) =
-        usvg::Tree::try_from_str_with_text_anchor_probe(|| svg(start), options, "start")?
+        usvg::Tree::try_from_str_with_text_anchor_probe(|| svg(start), options, resolvers, "start")?
     {
         return Ok(probe);
     }
 
     let nodes = format!(r#"{start}<text id="end" x="0" y="0" text-anchor="end">{payload}</text>"#);
-    let tree = usvg::Tree::from_str(&svg(&nodes), options)?;
+    let tree = usvg::Tree::from_str(&svg(&nodes), options, resolvers)?;
     let end_x = match tree.node_by_id("end") {
         Some(usvg::Node::Text(end)) => Some(end.bounding_box().x()),
         _ => None,
