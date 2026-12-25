@@ -529,6 +529,12 @@ impl NativeFace {
             style = Style::Italic;
         }
         let monospaced = post.is_some_and(|(_, mono)| mono);
+        let color_tables = crate::face::ColorTableFlags::from_table_tags(
+            table_tags(&self.font, Some(control), Stage::Query)?
+                .unwrap_or_default()
+                .into_iter()
+                .map(u32::to_be_bytes),
+        );
         Ok(FaceMetadata {
             families,
             post_script_name: Some(self.post_script_name.clone()),
@@ -541,6 +547,7 @@ impl NativeFace {
                 (!os2_bytes.is_empty()).then_some(os2_bytes.as_slice()),
                 monospaced,
             ),
+            color_tables,
             variation_axes: crate::sfnt::FvarTable::parse(&axes)
                 .map(crate::face::parse_fvar_table_axes)
                 .unwrap_or_default(),

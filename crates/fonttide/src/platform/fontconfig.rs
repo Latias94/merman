@@ -52,6 +52,7 @@ const FC_SLANT: &CStr = c"slant";
 const FC_SPACING: &CStr = c"spacing";
 const FC_CHARSET: &CStr = c"charset";
 const FC_SYMBOL: &CStr = c"symbol";
+const FC_COLOR: &CStr = c"color";
 const FC_FILE: &CStr = c"file";
 const FC_INDEX: &CStr = c"index";
 const FC_POSTSCRIPT_NAME: &CStr = c"postscriptname";
@@ -715,7 +716,7 @@ impl Catalog {
         Ok(self
             .family_entries(family, limits, preflight_bytes, control, false)?
             .into_iter()
-            .map(|(info, _, _, _)| info)
+            .map(|(info, _, _, _, _)| info)
             .collect())
     }
 
@@ -729,19 +730,22 @@ impl Catalog {
         Ok(self
             .family_entries(family, limits, preflight_bytes, control, true)?
             .into_iter()
-            .map(|(info, mut physical, monospaced, classification)| {
-                physical.location_metadata = Some(Arc::new(crate::FaceMetadata {
-                    families: info.families,
-                    post_script_name: info.post_script_name,
-                    weight: info.weight,
-                    style: info.style,
-                    stretch: info.stretch,
-                    monospaced,
-                    classification,
-                    variation_axes: info.variation_axes,
-                }));
-                physical.into_file(info.path.unwrap())
-            })
+            .map(
+                |(info, mut physical, monospaced, classification, color_tables)| {
+                    physical.location_metadata = Some(Arc::new(crate::FaceMetadata {
+                        families: info.families,
+                        post_script_name: info.post_script_name,
+                        weight: info.weight,
+                        style: info.style,
+                        stretch: info.stretch,
+                        monospaced,
+                        classification,
+                        color_tables,
+                        variation_axes: info.variation_axes,
+                    }));
+                    physical.into_file(info.path.unwrap())
+                },
+            )
             .collect())
     }
 
@@ -758,6 +762,7 @@ impl Catalog {
             PlatformFace,
             bool,
             crate::face::FontClassification,
+            crate::face::ColorTableFlags,
         )>,
         Error,
     > {
@@ -769,6 +774,7 @@ impl Catalog {
         let mut lock = self.api.lock();
         let mut overflow_bases = None;
         let mut variable_faces = std::collections::HashSet::new();
+        let mut color_faces = std::collections::HashSet::new();
         let mut entries = Vec::new();
         let mut matched_patterns = Vec::new();
         if let Some(index) = family_index.as_deref()
@@ -804,6 +810,9 @@ impl Catalog {
             };
             if face.get_bool(FC_VARIABLE).unwrap_or(false) {
                 variable_faces.insert((path.clone(), physical.index));
+            }
+            if face.get_bool(FC_COLOR).unwrap_or(false) {
+                color_faces.insert((path.clone(), physical.index));
             }
             let weight = face
                 .get_integer(FC_WEIGHT)
@@ -846,8 +855,13 @@ impl Catalog {
             ));
         }
         let mut seen = std::collections::HashSet::new();
-        let mut probed_axes: HashMap<(PathBuf, u32), Vec<crate::face::VariationAxis>> =
-            HashMap::new();
+        let mut probed_tables: HashMap<
+            (PathBuf, u32),
+            (
+                Vec<crate::face::VariationAxis>,
+                crate::face::ColorTableFlags,
+            ),
+        > = HashMap::new();
         let mut infos = Vec::new();
         let mut metadata_used = 0usize;
         for (
@@ -866,24 +880,27 @@ impl Catalog {
                 continue;
             }
             let key = (path.clone(), physical.index);
-            let variation_axes = if variable_faces.contains(&key) {
-                if let Some(cached) = probed_axes.get(&key) {
+            let is_variable = variable_faces.contains(&key);
+            let is_color = lazy && color_faces.contains(&key);
+            let (variation_axes, color_tables) = if is_variable || is_color {
+                if let Some(cached) = probed_tables.get(&key) {
                     cached.clone()
                 } else {
-                    let tags = lock.outside(|| {
-                        probe_fvar_axis_tags(
+                    let probed = lock.outside(|| {
+                        probe_face_table_metadata(
                             &path,
                             physical.index,
+                            is_variable,
                             limits,
                             preflight_bytes,
                             control,
                         )
                     })?;
-                    probed_axes.insert(key, tags.clone());
-                    tags
+                    probed_tables.insert(key, probed.clone());
+                    probed
                 }
             } else {
-                Vec::new()
+                (Vec::new(), crate::face::ColorTableFlags::NONE)
             };
             if families.is_empty() {
                 families.push(LocalizedFamilyName {
@@ -913,7 +930,7 @@ impl Catalog {
                 physical.expected_file_stamp =
                     self.recorded_file_stamp(info.path.as_deref().unwrap());
             }
-            infos.push((info, physical, monospaced, classification));
+            infos.push((info, physical, monospaced, classification, color_tables));
         }
         Ok(infos)
     }
@@ -2132,37 +2149,48 @@ fn family_rank(preferred: &[(&str, bool)], rank: usize, strong: bool) -> usize {
     }
 }
 
-fn probe_fvar_axis_tags(
+fn probe_face_table_metadata(
     path: &Path,
     index: u32,
+    read_fvar: bool,
     limits: &FontLimits,
     scan_bytes: &mut usize,
     control: &dyn Checkpoint,
-) -> Result<Vec<crate::face::VariationAxis>, Error> {
+) -> Result<
+    (
+        Vec<crate::face::VariationAxis>,
+        crate::face::ColorTableFlags,
+    ),
+    Error,
+> {
     let mut opened = match OpenPlatformFont::new(path, control) {
         Ok(opened) => opened,
         Err(error @ (Error::Aborted(_) | Error::Limit(_))) => return Err(error),
-        Err(_) => return Ok(Vec::new()),
+        Err(_) => return Ok((Vec::new(), crate::face::ColorTableFlags::NONE)),
     };
     let mut probe = Probe::new(&mut opened, limits, scan_bytes);
     let Some(directory) = (match probe.directory(index) {
         Ok(directory) => directory,
         Err(error @ (Error::Aborted(_) | Error::Limit(_))) => return Err(error),
-        Err(_) => return Ok(Vec::new()),
+        Err(_) => return Ok((Vec::new(), crate::face::ColorTableFlags::NONE)),
     }) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), crate::face::ColorTableFlags::NONE));
     };
+    let color_tables = directory.color_tables();
+    if !read_fvar {
+        return Ok((Vec::new(), color_tables));
+    }
     let Some(bytes) = (match probe.table(&directory, b"fvar", MAX_FVAR_TABLE_BYTES) {
         Ok(bytes) => bytes,
         Err(error @ (Error::Aborted(_) | Error::Limit(_))) => return Err(error),
-        Err(_) => return Ok(Vec::new()),
+        Err(_) => return Ok((Vec::new(), color_tables)),
     }) else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), color_tables));
     };
-    let Some(table) = FvarTable::parse(&bytes) else {
-        return Ok(Vec::new());
-    };
-    Ok(crate::face::parse_fvar_table_axes(table))
+    let axes = FvarTable::parse(&bytes)
+        .map(crate::face::parse_fvar_table_axes)
+        .unwrap_or_default();
+    Ok((axes, color_tables))
 }
 
 fn fontconfig_weight_to_css(fc_weight: c_int) -> Weight {

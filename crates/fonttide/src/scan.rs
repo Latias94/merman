@@ -1276,6 +1276,7 @@ impl Scan<'_> {
                 os2.as_ref().map(|(_, b)| b.as_slice()),
                 post.as_ref().map(|(_, b)| b.as_slice()),
                 fvar.as_ref().map(|(_, b)| b.as_slice()),
+                crate::face::ColorTableFlags::from_raw_directory(&dir),
                 pending_metadata_bytes,
                 limits.max_metadata_bytes,
                 self.control,

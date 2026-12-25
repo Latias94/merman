@@ -43,9 +43,9 @@ pub use external::{
     ExternalByteRange, ExternalCffVersion, ExternalGlyphLimits, ExternalGlyphReader,
 };
 pub use face::{
-    ContentDigest, FaceKey, FaceMetadata, FaceProvenance, FamilyNameKind, FontClassification,
-    FontData, FontStretch, FontStyle, FontWeight, InstanceKey, LocalizedFamilyName, ResolvedFace,
-    Variation, VariationAxis,
+    ColorTableFlags, ContentDigest, FaceKey, FaceMetadata, FaceProvenance, FamilyNameKind,
+    FontClassification, FontData, FontStretch, FontStyle, FontWeight, InstanceKey,
+    LocalizedFamilyName, ResolvedFace, SyntheticStyle, Variation, VariationAxis,
 };
 pub use materialize::{
     FontSnapshot, LocatedFace, MaterializeMode, MaterializeOptions, TableDirectoryEntry,

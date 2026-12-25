@@ -285,6 +285,16 @@ impl FontSnapshot {
     pub const fn face_index(&self) -> u32 {
         0
     }
+    /// Computes synthetic bold/oblique hints for this snapshot against an explicit requested
+    /// weight and style.
+    pub fn synthetic_style_for(
+        &self,
+        requested_weight: crate::FontWeight,
+        requested_style: crate::FontStyle,
+    ) -> crate::SyntheticStyle {
+        self.metadata()
+            .synthetic_style_for(requested_weight, requested_style, self.variations())
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -515,6 +525,22 @@ impl LocatedFace {
     /// fallback lookup containing Unicode variation sequences.
     pub fn variation_match(&self) -> Option<VariationMatch> {
         self.variation_match
+    }
+
+    /// Computes synthetic bold/oblique hints for this located face against `query`.
+    pub fn synthetic_style(&self, query: &crate::FontQuery) -> crate::SyntheticStyle {
+        self.synthetic_style_for(query.weight, query.style)
+    }
+
+    /// Computes synthetic bold/oblique hints for this located face against an explicit
+    /// weight and style.
+    pub fn synthetic_style_for(
+        &self,
+        requested_weight: crate::FontWeight,
+        requested_style: crate::FontStyle,
+    ) -> crate::SyntheticStyle {
+        self.metadata()
+            .synthetic_style_for(requested_weight, requested_style, self.variations())
     }
 
     /// Returns `true` when `self` and `other` identify the same physical face without

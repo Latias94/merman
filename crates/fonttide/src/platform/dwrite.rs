@@ -2436,6 +2436,7 @@ fn file_face(
                         os2.as_ref().map(FontTable::bytes),
                         monospaced,
                     ),
+                    color_tables: color_table_flags(face),
                     variation_axes: fvar_axis_tags(face),
                 }))
             } else {
@@ -2818,6 +2819,16 @@ pub(crate) fn read_range(
         .ok_or_else(|| FontError::Platform("truncated DirectWrite table".into()))?;
     dest.copy_from_slice(range);
     Ok(())
+}
+
+fn color_table_flags(face: &IDWriteFontFace) -> crate::face::ColorTableFlags {
+    let mut flags = crate::face::ColorTableFlags::NONE;
+    for tag in [*b"COLR", *b"CPAL", *b"sbix", *b"CBDT", *b"SVG "] {
+        if FontTable::try_read(face, &tag).ok().flatten().is_some() {
+            flags |= crate::face::ColorTableFlags::from_tag(tag);
+        }
+    }
+    flags
 }
 
 struct FontTable<'a> {

@@ -308,6 +308,7 @@ fn base_metadata(weight: FontWeight) -> FaceMetadata {
         style: FontStyle::Normal,
         monospaced: false,
         classification: FontClassification::Unclassified,
+        color_tables: crate::face::ColorTableFlags::NONE,
         variation_axes: Vec::new(),
     }
 }

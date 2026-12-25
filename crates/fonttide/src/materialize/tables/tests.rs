@@ -15,6 +15,7 @@ fn rebuild(bytes: &[u8], filter: TableSnapshotFilter) -> Result<Vec<u8>, Error> 
                 stretch: Default::default(),
                 style: Default::default(),
                 classification: Default::default(),
+                color_tables: Default::default(),
                 monospaced: false,
                 variation_axes: Vec::new(),
             }),

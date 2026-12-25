@@ -82,6 +82,15 @@ impl Directory {
                 )
             })
     }
+
+    #[cfg(any(
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd",
+        target_os = "android"
+    ))]
+    pub(crate) fn color_tables(&self) -> crate::face::ColorTableFlags {
+        crate::face::ColorTableFlags::from_raw_directory(&self.0)
+    }
 }
 
 impl<'a, 'file> Probe<'a, 'file> {

@@ -1,6 +1,9 @@
 //! Requests for ordered families and fallback for caller-segmented text.
 
-use crate::face::{FaceMetadata, FontStretch, FontStyle, FontWeight, InstanceKey, ResolvedFace};
+use crate::face::{
+    ColorTableFlags, FaceMetadata, FontStretch, FontStyle, FontWeight, InstanceKey, ResolvedFace,
+    SyntheticStyle,
+};
 use crate::materialize::LocatedFace;
 use crate::preset::{CjkFallbackPreset, CjkScript};
 
@@ -416,6 +419,79 @@ pub struct FontMatch {
     pub variation_match: Option<VariationMatch>,
 }
 
+impl FontMatch {
+    /// Computes synthetic bold/oblique hints for this matched face against `query`.
+    pub fn synthetic_style(&self, query: &FontQuery) -> SyntheticStyle {
+        self.face.synthetic_style_for(query.weight, query.style)
+    }
+
+    /// Computes synthetic bold/oblique hints for this matched face against an explicit
+    /// weight and style.
+    pub fn synthetic_style_for(
+        &self,
+        requested_weight: FontWeight,
+        requested_style: FontStyle,
+    ) -> SyntheticStyle {
+        self.face
+            .synthetic_style_for(requested_weight, requested_style)
+    }
+}
+
+/// Emoji vs. monochrome text presentation preference derived from a cluster's Unicode controls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PresentationPreference {
+    Neutral,
+    /// Explicit `U+FE0E` (VS15 Text Presentation Selector).
+    Text,
+    /// Explicit `U+FE0F` (VS16 Emoji Presentation Selector), ZWJ (`U+200D`),
+    /// Fitzpatrick skin-tone modifiers (`U+1F3FB..=U+1F3FF`), or keycap (`U+20E3`).
+    Emoji,
+}
+
+pub(crate) fn presentation_preference(text: &str) -> PresentationPreference {
+    let mut saw_text = false;
+    for ch in text.chars() {
+        match ch {
+            '\u{FE0F}' | '\u{200D}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{20E3}' => {
+                return PresentationPreference::Emoji;
+            }
+            '\u{FE0E}' => saw_text = true,
+            _ => {}
+        }
+    }
+    if saw_text {
+        PresentationPreference::Text
+    } else {
+        PresentationPreference::Neutral
+    }
+}
+
+/// Lower rank is preferred during cluster fallback candidate ordering.
+pub(crate) const fn presentation_rank(
+    preference: PresentationPreference,
+    color_tables: ColorTableFlags,
+) -> u8 {
+    match preference {
+        PresentationPreference::Neutral => 0,
+        PresentationPreference::Text => {
+            if !color_tables.is_color() {
+                0
+            } else if color_tables.is_vector_color() && !color_tables.is_bitmap_color() {
+                1
+            } else {
+                2
+            }
+        }
+        PresentationPreference::Emoji => {
+            if color_tables.is_color() {
+                0
+            } else {
+                1
+            }
+        }
+    }
+}
+
 /// CSS Fonts 4 orders width, style, then weight. The caller preserves input order on ties.
 pub(crate) fn style_rank(
     weight: f32,
@@ -652,5 +728,56 @@ mod tests {
             &alias_query.families[0],
             FamilyName::SystemUiAlias(name) if name == "Microsoft YaHei"
         ));
+    }
+
+    #[test]
+    fn presentation_preference_and_rank_separate_vs15_text_and_vs16_zwj_emoji() {
+        use super::{PresentationPreference, presentation_preference, presentation_rank};
+        use crate::face::ColorTableFlags;
+
+        assert_eq!(
+            presentation_preference("A"),
+            PresentationPreference::Neutral
+        );
+        assert_eq!(
+            presentation_preference("\u{2764}\u{FE0E}"),
+            PresentationPreference::Text
+        );
+        assert_eq!(
+            presentation_preference("\u{2764}\u{FE0F}"),
+            PresentationPreference::Emoji
+        );
+        assert_eq!(
+            presentation_preference("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}"),
+            PresentationPreference::Emoji
+        );
+        assert_eq!(
+            presentation_preference("\u{1F44B}\u{1F3FD}"),
+            PresentationPreference::Emoji
+        );
+        assert_eq!(
+            presentation_preference("1\u{20E3}"),
+            PresentationPreference::Emoji
+        );
+
+        let mono = ColorTableFlags::NONE;
+        let vector_color = ColorTableFlags::COLR | ColorTableFlags::CPAL;
+        let bitmap_color = ColorTableFlags::SBIX;
+        assert!(
+            presentation_rank(PresentationPreference::Text, mono)
+                < presentation_rank(PresentationPreference::Text, vector_color)
+        );
+        assert!(
+            presentation_rank(PresentationPreference::Text, vector_color)
+                < presentation_rank(PresentationPreference::Text, bitmap_color)
+        );
+        assert!(
+            presentation_rank(PresentationPreference::Emoji, bitmap_color)
+                < presentation_rank(PresentationPreference::Emoji, mono)
+        );
+        assert!(
+            presentation_rank(PresentationPreference::Emoji, vector_color)
+                < presentation_rank(PresentationPreference::Emoji, mono)
+        );
     }
 }

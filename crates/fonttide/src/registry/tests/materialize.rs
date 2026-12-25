@@ -754,3 +754,109 @@ fn strip_before_budget_materializes_oversized_disk_face_under_external_outlines(
     assert_eq!(glyph.len(), 32);
     assert_eq!(i16::from_be_bytes([glyph[0], glyph[1]]), 1);
 }
+
+#[cfg(feature = "cluster-fallback")]
+#[test]
+fn vs15_prefers_monochrome_and_vs16_zwj_prefer_color_emoji_faces() {
+    use crate::{
+        ClusterQuery, ColorTableFlags, FontSource, FontStyle, FontWeight, LocatedClusterQuery,
+        SyntheticStyle,
+    };
+
+    // Place the color emoji bitmap font FIRST in catalog order and the monochrome outline font
+    // SECOND so VS15 (U+FE0E) MUST actively override catalog order to pick the monochrome face,
+    // and place the monochrome font FIRST in a second catalog so VS16 (U+FE0F) / ZWJ / skin-tone
+    // MUST actively override catalog order to pick the color face!
+    let mut color_tables_vec = tables("ColorEmoji", 400, &[('\u{2764}', 1), ('\u{1F44B}', 1)]);
+    color_tables_vec.push((*b"sbix", vec![0u8; 32]));
+    let color_bytes = sfnt(&color_tables_vec);
+
+    let mono_bytes = font("MonoSymbols", 400, &[('\u{2764}', 1), ('\u{1F44B}', 1)]);
+
+    let catalog_color_first = Catalog::builder()
+        .with_source(FontSource::Bytes(color_bytes.clone()))
+        .with_source(FontSource::Bytes(mono_bytes.clone()))
+        .build(&Control)
+        .unwrap();
+    assert_eq!(
+        catalog_color_first.initial_faces()[0]
+            .metadata()
+            .color_tables,
+        ColorTableFlags::SBIX
+    );
+    assert!(
+        catalog_color_first.initial_faces()[1]
+            .metadata()
+            .color_tables
+            .is_empty()
+    );
+    let reg_color_first = FontRegistry::new(catalog_color_first);
+
+    // VS15 text presentation: picks MonoSymbols over ColorEmoji in BOTH resolve & locate!
+    let vs15_resolved = reg_color_first
+        .resolve_fallback(&ClusterQuery::new("\u{2764}\u{FE0E}"), &Control)
+        .unwrap()
+        .expect("VS15 heart should resolve");
+    assert_eq!(vs15_resolved.face.metadata().family(), Some("MonoSymbols"));
+    let vs15_located = reg_color_first
+        .locate_fallback(&LocatedClusterQuery::new("\u{2764}\u{FE0E}"), &Control)
+        .unwrap()
+        .expect("VS15 heart should locate");
+    assert_eq!(vs15_located.metadata().family(), Some("MonoSymbols"));
+
+    // VS16 emoji presentation: picks ColorEmoji!
+    let vs16_resolved = reg_color_first
+        .resolve_fallback(&ClusterQuery::new("\u{2764}\u{FE0F}"), &Control)
+        .unwrap()
+        .expect("VS16 heart should resolve");
+    assert_eq!(vs16_resolved.face.metadata().family(), Some("ColorEmoji"));
+
+    // Reverse order (MonoSymbols FIRST, ColorEmoji SECOND): VS16 & skin-tone MUST pick ColorEmoji!
+    let catalog_mono_first = Catalog::builder()
+        .with_source(FontSource::Bytes(mono_bytes))
+        .with_source(FontSource::Bytes(color_bytes))
+        .build(&Control)
+        .unwrap();
+    let reg_mono_first = FontRegistry::new(catalog_mono_first);
+
+    let vs16_reversed = reg_mono_first
+        .resolve_fallback(&ClusterQuery::new("\u{2764}\u{FE0F}"), &Control)
+        .unwrap()
+        .expect("VS16 heart should pick color face even when monochrome is earlier");
+    assert_eq!(vs16_reversed.face.metadata().family(), Some("ColorEmoji"));
+    let vs16_located_reversed = reg_mono_first
+        .locate_fallback(&LocatedClusterQuery::new("\u{2764}\u{FE0F}"), &Control)
+        .unwrap()
+        .expect("VS16 heart should locate color face even when monochrome is earlier");
+    assert_eq!(
+        vs16_located_reversed.metadata().family(),
+        Some("ColorEmoji")
+    );
+
+    // SyntheticStyle helpers on FontMatch and LocatedFace work cleanly.
+    let mut bold_italic_query = FontQuery::new(["MonoSymbols"]);
+    bold_italic_query.weight = FontWeight::BOLD;
+    bold_italic_query.style = FontStyle::Italic;
+    let matched = reg_mono_first
+        .resolve(&bold_italic_query, &Control)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        matched.synthetic_style(&bold_italic_query),
+        SyntheticStyle {
+            bold: true,
+            oblique: true,
+        }
+    );
+    let located = reg_mono_first
+        .locate(&bold_italic_query, &Control)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        located.synthetic_style(&bold_italic_query),
+        SyntheticStyle {
+            bold: true,
+            oblique: true,
+        }
+    );
+}

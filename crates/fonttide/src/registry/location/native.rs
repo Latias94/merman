@@ -385,6 +385,7 @@ fn fontconfig_face(
                 os2_bytes.as_deref(),
                 monospaced,
             ),
+            color_tables: directory.color_tables(),
             variation_axes: fvar
                 .as_deref()
                 .and_then(crate::sfnt::FvarTable::parse)

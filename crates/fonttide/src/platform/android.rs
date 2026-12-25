@@ -152,6 +152,7 @@ struct IndexedAndroidFace {
     style: Style,
     monospaced: bool,
     classification: FontClassification,
+    color_tables: crate::face::ColorTableFlags,
     locale: Option<String>,
     variations: Vec<Variation>,
     variation_axes: Vec<crate::face::VariationAxis>,
@@ -169,6 +170,7 @@ impl IndexedAndroidFace {
             style: self.style,
             monospaced: self.monospaced,
             classification: self.classification,
+            color_tables: self.color_tables,
             variation_axes: self.variation_axes.clone(),
         })
     }
@@ -1297,6 +1299,7 @@ fn probe_android_face_in_file(
         style,
         monospaced,
         classification,
+        color_tables: directory.color_tables(),
         locale: entry.locale.clone(),
         variations: entry.variations.clone(),
         variation_axes,

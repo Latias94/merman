@@ -2384,6 +2384,11 @@ impl FontRegistry {
             .filter(|_| request.cluster.is_none())
             .map(FamilyName::Generic);
         let metadata = self.catalog.faces().map(|face| face.metadata());
+        let presentation = request
+            .cluster
+            .map_or(crate::query::PresentationPreference::Neutral, |c| {
+                crate::query::presentation_preference(c.text)
+            });
         for (index, family) in font.families.iter().chain(generic.as_ref()).enumerate() {
             let family_fallback_used = index == font.families.len();
             let candidate_request = request.with_implicit(!matches!(family, FamilyName::Named(_)));
@@ -2401,7 +2406,14 @@ impl FontRegistry {
                                 .expect("family index position exists")
                                 .metadata();
                             if !implicit || face.classification.allows_implicit_text() {
-                                matches.push((ranked_style(font, face), position));
+                                matches.push((
+                                    crate::query::presentation_rank(
+                                        presentation,
+                                        face.color_tables,
+                                    ),
+                                    ranked_style(font, face),
+                                    position,
+                                ));
                             }
                         }
                     }
@@ -2412,13 +2424,20 @@ impl FontRegistry {
                             control,
                             stage,
                             |position, face| {
-                                matches.push((ranked_style(font, face), position));
+                                matches.push((
+                                    crate::query::presentation_rank(
+                                        presentation,
+                                        face.color_tables,
+                                    ),
+                                    ranked_style(font, face),
+                                    position,
+                                ));
                             },
                         )?;
                     }
                 }
                 matches.sort_unstable();
-                for (_, position) in matches {
+                for (_, _, position) in matches {
                     if attempted.insert(position) {
                         let res = self.prepare_static(
                             state,
@@ -2679,34 +2698,68 @@ impl FontRegistry {
         {
             return Ok(Some(pending));
         }
-        let mut deferred = Vec::new();
-        for (position, candidate) in self.catalog.faces().enumerate() {
-            control.check(Stage::Fallback)?;
-            if attempted.contains(&position) {
-                continue;
+        let presentation = crate::query::presentation_preference(query.text);
+        if presentation == crate::query::PresentationPreference::Neutral {
+            let mut deferred = Vec::new();
+            for (position, candidate) in self.catalog.faces().enumerate() {
+                control.check(Stage::Fallback)?;
+                if attempted.contains(&position) {
+                    continue;
+                }
+                let metadata = candidate.metadata();
+                if !state.has_native_queries()
+                    && query.base.is_some_and(|base| {
+                        let base = base.metadata();
+                        base.style != metadata.style
+                            && base.weight != metadata.weight
+                            && base.stretch != metadata.stretch
+                    })
+                {
+                    deferred.push(candidate);
+                    continue;
+                }
+                let res = self.prepare_static(state, candidate, request, false, control);
+                if let Some(face) = defer_resident_limit(res, first_resident_limit)? {
+                    return Ok(Some(face));
+                }
             }
-            let metadata = candidate.metadata();
-            if !state.has_native_queries()
-                && query.base.is_some_and(|base| {
-                    let base = base.metadata();
-                    base.style != metadata.style
-                        && base.weight != metadata.weight
-                        && base.stretch != metadata.stretch
-                })
-            {
-                deferred.push(candidate);
-                continue;
+            for candidate in deferred {
+                control.check(Stage::Fallback)?;
+                let res = self.prepare_static(state, candidate, request, false, control);
+                if let Some(face) = defer_resident_limit(res, first_resident_limit)? {
+                    return Ok(Some(face));
+                }
             }
-            let res = self.prepare_static(state, candidate, request, false, control);
-            if let Some(face) = defer_resident_limit(res, first_resident_limit)? {
-                return Ok(Some(face));
+        } else {
+            let mut ranked = Vec::new();
+            for (position, candidate) in self.catalog.faces().enumerate() {
+                control.check(Stage::Fallback)?;
+                if attempted.contains(&position) {
+                    continue;
+                }
+                let metadata = candidate.metadata();
+                let is_deferred = !state.has_native_queries()
+                    && query.base.is_some_and(|base| {
+                        let base = base.metadata();
+                        base.style != metadata.style
+                            && base.weight != metadata.weight
+                            && base.stretch != metadata.stretch
+                    });
+                let pres_rank =
+                    crate::query::presentation_rank(presentation, metadata.color_tables);
+                ranked.push((pres_rank, is_deferred, position));
             }
-        }
-        for candidate in deferred {
-            control.check(Stage::Fallback)?;
-            let res = self.prepare_static(state, candidate, request, false, control);
-            if let Some(face) = defer_resident_limit(res, first_resident_limit)? {
-                return Ok(Some(face));
+            ranked.sort_unstable();
+            for (_, _, position) in ranked {
+                control.check(Stage::Fallback)?;
+                let candidate = CatalogFace {
+                    catalog: &self.catalog,
+                    position,
+                };
+                let res = self.prepare_static(state, candidate, request, false, control);
+                if let Some(face) = defer_resident_limit(res, first_resident_limit)? {
+                    return Ok(Some(face));
+                }
             }
         }
         #[cfg(all(
