@@ -438,6 +438,8 @@ class VerificationCaseTests(unittest.TestCase):
         )
         for profile_id in ["rust-markup-full", "rust-render-native-svg", "rust-export-png"]:
             self.assertNotIn("html5ever", claims[profile_id].forbidden_packages)
+        self.assertIn("url", claims["rust-markup-full"].forbidden_packages)
+        for profile_id in ["rust-render-native-svg", "rust-export-png"]:
             self.assertNotIn("url", claims[profile_id].forbidden_packages)
         for profile_id in ["rust-static-svg", "web-ascii", "sdk-native-full"]:
             self.assertIsNone(cases[profile_id].normal_build_claim)
