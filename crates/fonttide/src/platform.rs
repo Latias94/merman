@@ -978,25 +978,27 @@ impl PlatformCatalog {
         target_os = "freebsd",
         target_os = "android"
     ))]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn locate(
         &self,
         font: &FontQuery,
         explicit: ExplicitFaces<'_>,
+        fallback: Option<GlyphFallback<'_>>,
         limits: &FontLimits,
+        preflight: &Cell<usize>,
         control: &dyn Checkpoint,
         accept: &mut AcceptFont<'_, crate::LocatedFace>,
     ) -> Result<Option<crate::LocatedFace>, Error> {
-        let preflight = Cell::new(0);
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
             let config = self.config(Some(control))?;
             config.select_with_limits(
                 font,
                 explicit,
-                None,
+                fallback,
                 self.hant_region.as_deref(),
                 limits,
-                &preflight,
+                preflight,
                 control,
                 &mut |mut selection, implicit| {
                     if let FontCandidate::File { path, expected, .. } = &mut selection.candidate {
@@ -1009,7 +1011,7 @@ impl PlatformCatalog {
         }
         #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
         self.select_families(
-            true, font, explicit, None, limits, &preflight, control, accept,
+            true, font, explicit, fallback, limits, preflight, control, accept,
         )
     }
 
@@ -1050,17 +1052,23 @@ impl PlatformCatalog {
         &self,
         family: &str,
         limits: &FontLimits,
+        preflight: &Cell<usize>,
         control: &dyn Checkpoint,
     ) -> Result<Vec<FontCandidate>, Error> {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        return self
-            .config(Some(control))?
-            .locate_family_candidates(family, limits, control);
+        {
+            let mut bytes = preflight.get();
+            let result = self
+                .config(Some(control))?
+                .locate_family_candidates(family, limits, &mut bytes, control);
+            preflight.set(bytes);
+            result
+        }
         #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
         {
             let query = FamilyQuery::new(family, &FontQuery::default(), None);
             Ok(self
-                .lazy_family(&query, limits, &Cell::new(0), control)?
+                .lazy_family(&query, limits, preflight, control)?
                 .iter()
                 .map(|face| face.candidate.clone())
                 .collect())
@@ -1078,6 +1086,7 @@ impl PlatformCatalog {
         &self,
         name: &str,
         _limits: &FontLimits,
+        _preflight: &Cell<usize>,
         control: &dyn Checkpoint,
         accept: &mut AcceptFallback<'_, crate::LocatedFace>,
     ) -> Result<Option<crate::LocatedFace>, Error> {
@@ -1097,7 +1106,7 @@ impl PlatformCatalog {
             #[cfg(target_os = "android")]
             let faces = self
                 .android
-                .post_script_candidates(name, _limits, &Cell::new(0), true, control)?
+                .post_script_candidates(name, _limits, _preflight, true, control)?
                 .0;
             for face in faces {
                 if let Some(found) = accept(face.candidate)? {
@@ -1166,11 +1175,40 @@ impl PlatformCatalog {
         control: &dyn Checkpoint,
         accept: &mut AcceptFallback<'_>,
     ) -> Result<Option<FontMatch>, Error> {
+        self.fallback_with_mode(
+            false,
+            request,
+            base,
+            limits,
+            preflight_bytes,
+            control,
+            accept,
+        )
+    }
+
+    #[cfg(any(
+        windows,
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "android"
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn fallback_with_mode<T>(
+        &self,
+        lazy: bool,
+        request: GlyphFallback<'_>,
+        base: Option<&FaceMetadata>,
+        limits: &FontLimits,
+        preflight_bytes: &Cell<usize>,
+        control: &dyn Checkpoint,
+        accept: &mut AcceptFallback<'_, T>,
+    ) -> Result<Option<T>, Error> {
         control.check(Stage::Fallback)?;
         #[cfg(windows)]
         {
             let _ = (limits, preflight_bytes);
-            self.dwrite.fallback(
+            self.dwrite.fallback_with_mode(
+                lazy,
                 request,
                 base,
                 self.hant_region.as_deref(),
@@ -1182,6 +1220,7 @@ impl PlatformCatalog {
         #[cfg(target_os = "android")]
         {
             self.android.fallback(
+                lazy,
                 request,
                 base,
                 self.hant_region.as_deref(),
@@ -1196,7 +1235,8 @@ impl PlatformCatalog {
             let (weight, stretch, style) = request.style(base);
             let family = base.and_then(FaceMetadata::family);
             let mut first_missing = None;
-            let result = self.config(Some(control))?.candidates_with_limits(
+            let config = self.config(Some(control))?;
+            let result = config.candidates_with_limits(
                 fontconfig::Query {
                     families: family.as_slice(),
                     weight,
@@ -1217,7 +1257,11 @@ impl PlatformCatalog {
                 preflight_bytes,
                 control,
                 None,
-                |candidate, _| {
+                |mut candidate, _| {
+                    if lazy && let FontCandidate::File { path, expected, .. } = &mut candidate {
+                        Arc::make_mut(expected).expected_file_stamp =
+                            config.recorded_file_stamp(path);
+                    }
                     accept(candidate).or_else(|error| {
                         fontconfig::defer_missing_source(error, &mut first_missing)
                     })

@@ -1,32 +1,154 @@
 use super::*;
 use crate::{
-    FaceProvenance,
+    FaceProvenance, LocatedClusterQuery,
     platform::{ExplicitFaces, FontCandidate},
 };
 
 impl FontRegistry {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn locate_native(
         &self,
-        state: &State,
+        state: &mut State,
         query: &FontQuery,
+        policy: Option<&dyn crate::registry::HostSelectionPolicy>,
+        cluster: Option<(&LocatedClusterQuery<'_>, bool)>,
         control: &dyn Checkpoint,
     ) -> Result<Option<LocatedFace>, Error> {
-        let Some(platform) = &state.platform else {
+        let Some(platform) = state.platform.clone() else {
             return Ok(None);
         };
-        platform.locate(
+        let limits = state.limits.clone();
+        let preflight = std::cell::Cell::new(state.stats.preflight_bytes);
+        #[cfg(feature = "cluster-fallback")]
+        let fallback = cluster.map(|(q, exact)| q.glyph_fallback().with_exact_variation(exact));
+        #[cfg(not(feature = "cluster-fallback"))]
+        let fallback = None;
+        let res = platform.locate(
             query,
-            ExplicitFaces::new(self.catalog.initial_faces(), None),
-            &state.limits,
+            ExplicitFaces::new(self.catalog.initial_faces(), policy),
+            fallback,
+            &limits,
+            &preflight,
             control,
             &mut |selection, implicit| {
-                let mut face = self.native_face(state, selection.candidate, implicit, control)?;
-                if let Some(face) = &mut face {
+                let Some(mut face) = self.native_face(
+                    state,
+                    selection.candidate,
+                    implicit,
+                    fallback,
+                    &preflight,
+                    control,
+                )?
+                else {
+                    return Ok(None);
+                };
+                if let Some((cluster_query, require_exact_variation)) = cluster {
+                    evaluate_located_fallback(
+                        face,
+                        cluster_query,
+                        implicit,
+                        require_exact_variation,
+                        control,
+                    )
+                } else {
                     face.fallback = selection.family_fallback_used;
+                    Ok(Some(face))
                 }
-                Ok(face)
             },
-        )
+        );
+        state.stats.preflight_bytes = preflight.get();
+        res
+    }
+
+    pub(super) fn locate_native_fallback(
+        &self,
+        state: &mut State,
+        query: &LocatedClusterQuery<'_>,
+        require_exact_variation: bool,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<LocatedFace>, Error> {
+        let Some(platform) = state.platform.clone() else {
+            return Ok(None);
+        };
+        let fallback = query
+            .glyph_fallback()
+            .with_exact_variation(require_exact_variation);
+        let base = query.base_metadata();
+        let preflight = std::cell::Cell::new(state.stats.preflight_bytes);
+        #[cfg(target_vendor = "apple")]
+        let res = {
+            let origin = if let Some(LocatedSource::CoreText(native)) =
+                query.base.map(|face| face.backing.as_ref())
+            {
+                Some(native.as_ref().clone())
+            } else if let Some(resolved_base) = query.resolved_base {
+                state.native_origin(query.font, resolved_base, control)?
+            } else {
+                None
+            };
+            crate::platform::coretext::fallback_candidates(
+                fallback,
+                base,
+                origin.as_ref(),
+                platform.traditional_chinese_region(),
+                platform.display_density(),
+                control,
+                &mut |face| {
+                    let Some(located) = self.native_face(
+                        state,
+                        FontCandidate::Native(face),
+                        true,
+                        Some(fallback),
+                        &preflight,
+                        control,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    evaluate_located_fallback(
+                        located,
+                        query,
+                        true,
+                        require_exact_variation,
+                        control,
+                    )
+                },
+            )
+        };
+        #[cfg(not(target_vendor = "apple"))]
+        let res = {
+            let limits = state.limits.clone();
+            platform.fallback_with_mode(
+                true,
+                fallback,
+                base,
+                &limits,
+                &preflight,
+                control,
+                &mut |candidate| {
+                    let Some(located) = self.native_face(
+                        state,
+                        candidate,
+                        true,
+                        Some(fallback),
+                        &preflight,
+                        control,
+                    )?
+                    else {
+                        return Ok(None);
+                    };
+                    evaluate_located_fallback(
+                        located,
+                        query,
+                        true,
+                        require_exact_variation,
+                        control,
+                    )
+                },
+            )
+        };
+        state.stats.preflight_bytes = preflight.get();
+        res
     }
 
     pub(super) fn native_face(
@@ -34,9 +156,15 @@ impl FontRegistry {
         state: &State,
         candidate: FontCandidate,
         implicit: bool,
+        fallback: Option<crate::query::GlyphFallback<'_>>,
+        _preflight: &std::cell::Cell<usize>,
         control: &dyn Checkpoint,
     ) -> Result<Option<LocatedFace>, Error> {
-        control.check(Stage::Query)?;
+        control.check(if fallback.is_some() {
+            Stage::Fallback
+        } else {
+            Stage::Query
+        })?;
         let service = state.platform.as_ref().unwrap().service();
         let limits = Arc::new(state.limits.clone());
         let owner = state.location_owner.clone();
@@ -44,7 +172,7 @@ impl FontRegistry {
             FontCandidate::Loaded(face) => self.explicit_location(state, &face)?,
             #[cfg(target_vendor = "apple")]
             FontCandidate::Native(face) => {
-                if implicit && !face.check_eligibility(None, true, control)? {
+                if implicit && !face.check_eligibility(fallback, true, control)? {
                     return Ok(None);
                 }
                 let info = FaceInfo {
@@ -111,8 +239,9 @@ impl FontRegistry {
                     .map(std::sync::OnceLock::from)
                     .unwrap_or_default();
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                let Some((metadata, variations)) =
-                    fontconfig_face(&path, index, &expected, &stamp, &limits, control)?
+                let Some((metadata, variations)) = fontconfig_face(
+                    &path, index, &expected, &stamp, &limits, _preflight, control,
+                )?
                 else {
                     return Ok(None);
                 };
@@ -158,7 +287,10 @@ impl FontRegistry {
             size_of::<crate::FaceMetadata>().saturating_add(located.metadata().heap_bytes()),
             state.limits.max_metadata_bytes,
         )?;
-        if implicit && !located.metadata().classification.allows_implicit_text() {
+        if implicit
+            && fallback.is_none()
+            && !located.metadata().classification.allows_implicit_text()
+        {
             return Ok(None);
         }
         Ok(Some(located))
@@ -175,6 +307,7 @@ fn fontconfig_face(
     expected: &crate::platform::PlatformFace,
     stamp: &std::sync::OnceLock<crate::source::FileStamp>,
     limits: &crate::FontLimits,
+    preflight: &std::cell::Cell<usize>,
     control: &dyn Checkpoint,
 ) -> Result<Option<MetadataAndAxes>, Error> {
     use crate::error::source_changed;
@@ -189,66 +322,78 @@ fn fontconfig_face(
     if *stamp.get_or_init(|| opened_stamp) != opened_stamp {
         return Err(source_changed(path, "Fontconfig file changed"));
     }
-    let mut used = 0;
-    let mut probe = Probe::new(&mut opened, limits, &mut used);
-    let Some(directory) = probe.directory(index)? else {
-        return Ok(None);
-    };
-    let Some(names) = probe.table(&directory, b"name", limits.max_metadata_bytes)? else {
-        return Ok(None);
-    };
-    if expected.post_script_alias_filter
-        && expected
-            .post_script_name
+    let mut used = preflight.get();
+    let probe_res = (|| -> Result<Option<MetadataAndAxes>, Error> {
+        let mut probe = Probe::new(&mut opened, limits, &mut used);
+        let Some(directory) = probe.directory(index)? else {
+            return Ok(None);
+        };
+        let Some(names) = probe.table(&directory, b"name", limits.max_metadata_bytes)? else {
+            return Ok(None);
+        };
+        if expected.post_script_alias_filter
+            && expected
+                .post_script_name
+                .as_deref()
+                .is_some_and(|name| !crate::names::has_post_script_name(&names, name))
+        {
+            return Ok(None);
+        }
+        let fvar = probe.table(&directory, b"fvar", crate::platform::MAX_FVAR_TABLE_BYTES)?;
+        let variations = axes(expected, fvar.as_deref(), path, control)?;
+        let (families, post_script_name) =
+            crate::names::read(&names, 0, limits.max_metadata_bytes, control, Stage::Query)?;
+        let head = probe.prefix(&directory, b"head", 54)?;
+        let os2_bytes = probe.prefix(&directory, b"OS/2", 100)?;
+        if expected.allowed_symbol_pages.is_some_and(|pages| {
+            !os2_bytes
+                .as_deref()
+                .and_then(crate::coverage::PlatformCmap::legacy_arabic_page)
+                .is_some_and(|page| pages[page])
+        }) {
+            return Ok(None);
+        }
+        let os2 = os2_bytes.as_deref().and_then(crate::sfnt::parse_os2);
+        let post = probe
+            .prefix(&directory, b"post", 32)?
             .as_deref()
-            .is_some_and(|name| !crate::names::has_post_script_name(&names, name))
-    {
-        return Ok(None);
-    }
-    let fvar = probe.table(&directory, b"fvar", crate::platform::MAX_FVAR_TABLE_BYTES)?;
-    let variations = axes(expected, fvar.as_deref(), path, control)?;
-    let (families, post_script_name) =
-        crate::names::read(&names, 0, limits.max_metadata_bytes, control, Stage::Query)?;
-    let head = probe.prefix(&directory, b"head", 54)?;
-    let os2_bytes = probe.prefix(&directory, b"OS/2", 100)?;
-    let os2 = os2_bytes.as_deref().and_then(crate::sfnt::parse_os2);
-    let post = probe
-        .prefix(&directory, b"post", 32)?
-        .as_deref()
-        .and_then(crate::sfnt::parse_post_header);
-    let mut style = os2.map(|v| v.style).unwrap_or_default();
-    if style == crate::FontStyle::Normal && post.is_some_and(|(angle, _)| angle != 0.0) {
-        style = crate::FontStyle::Italic;
-    }
-    let monospaced = post.is_some_and(|(_, mono)| mono);
-    let metadata = crate::FaceMetadata {
-        families,
-        post_script_name,
-        weight: os2.map(|v| v.weight).unwrap_or_default(),
-        stretch: os2.map(|v| v.width).unwrap_or_default(),
-        style,
-        monospaced,
-        classification: crate::coverage::classify_lightweight(
-            head.as_deref(),
-            os2_bytes.as_deref(),
+            .and_then(crate::sfnt::parse_post_header);
+        let mut style = os2.map(|v| v.style).unwrap_or_default();
+        if style == crate::FontStyle::Normal && post.is_some_and(|(angle, _)| angle != 0.0) {
+            style = crate::FontStyle::Italic;
+        }
+        let monospaced = post.is_some_and(|(_, mono)| mono);
+        let metadata = crate::FaceMetadata {
+            families,
+            post_script_name,
+            weight: os2.map(|v| v.weight).unwrap_or_default(),
+            stretch: os2.map(|v| v.width).unwrap_or_default(),
+            style,
             monospaced,
-        ),
-        variation_axes: fvar
-            .as_deref()
-            .and_then(crate::sfnt::FvarTable::parse)
-            .map(crate::face::parse_fvar_table_axes)
-            .unwrap_or_default(),
-    };
-    control.check(Stage::Query)?;
-    if crate::source::FileStamp::of_file(&opened.file) != Some(opened_stamp)
-        || crate::source::FileStamp::of(path) != Some(opened_stamp)
-    {
-        return Err(source_changed(
-            path,
-            "Fontconfig file changed during lookup",
-        ));
-    }
-    Ok(Some((Arc::new(metadata), variations)))
+            classification: crate::coverage::classify_lightweight(
+                head.as_deref(),
+                os2_bytes.as_deref(),
+                monospaced,
+            ),
+            variation_axes: fvar
+                .as_deref()
+                .and_then(crate::sfnt::FvarTable::parse)
+                .map(crate::face::parse_fvar_table_axes)
+                .unwrap_or_default(),
+        };
+        control.check(Stage::Query)?;
+        if crate::source::FileStamp::of_file(&opened.file) != Some(opened_stamp)
+            || crate::source::FileStamp::of(path) != Some(opened_stamp)
+        {
+            return Err(source_changed(
+                path,
+                "Fontconfig file changed during lookup",
+            ));
+        }
+        Ok(Some((Arc::new(metadata), variations)))
+    })();
+    preflight.set(used);
+    probe_res
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

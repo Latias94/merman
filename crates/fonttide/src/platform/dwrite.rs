@@ -16,7 +16,7 @@ use crate::platform::{
     css_width, family_names, ranked_axis_faces, requested_generic,
 };
 use crate::preset::DisplayDensity;
-use crate::query::{FamilyName, FontMatch, GlyphFallback, missing_preferred_axes, style_rank};
+use crate::query::{FamilyName, GlyphFallback, missing_preferred_axes, style_rank};
 use crate::sfnt::{self, FvarTable, name_id};
 use sha2::{Digest, Sha256};
 #[cfg(test)]
@@ -648,7 +648,7 @@ impl Catalog {
                         coverage: FamilyCoverage::read(native, remaining_coverage),
                     });
                 }
-                Ok(None)
+                Ok(None::<()>)
             },
         )?;
         Ok((candidates, alias_metadata_bytes))
@@ -827,14 +827,14 @@ impl Catalog {
                     )?;
                     infos.push(info);
                 }
-                Ok(None)
+                Ok(None::<()>)
             },
         )?;
         Ok(infos)
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn family_faces(
+    fn family_faces<T>(
         &self,
         name: &str,
         style: FaceStyle,
@@ -844,12 +844,8 @@ impl Catalog {
         allow_localized_aliases: bool,
         lazy: bool,
         control: &dyn Checkpoint,
-        mut visit: impl FnMut(
-            &IDWriteFontFace,
-            PathBuf,
-            PlatformFace,
-        ) -> Result<Option<FontMatch>, FontError>,
-    ) -> Result<(Option<FontMatch>, usize), FontError> {
+        mut visit: impl FnMut(&IDWriteFontFace, PathBuf, PlatformFace) -> Result<Option<T>, FontError>,
+    ) -> Result<(Option<T>, usize), FontError> {
         let stage = if request.is_some() {
             Stage::Fallback
         } else {
@@ -1054,6 +1050,7 @@ impl Catalog {
         Ok((None, alias_metadata_bytes))
     }
 
+    #[cfg(test)]
     pub(super) fn fallback(
         &self,
         request: GlyphFallback<'_>,
@@ -1062,7 +1059,29 @@ impl Catalog {
         display_density: DisplayDensity,
         control: &dyn Checkpoint,
         accept: &mut AcceptFallback<'_>,
-    ) -> Result<Option<FontMatch>, FontError> {
+    ) -> Result<Option<crate::query::FontMatch>, FontError> {
+        self.fallback_with_mode(
+            false,
+            request,
+            base,
+            hant_region,
+            display_density,
+            control,
+            accept,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn fallback_with_mode<T>(
+        &self,
+        lazy: bool,
+        request: GlyphFallback<'_>,
+        base: Option<&FaceMetadata>,
+        hant_region: Option<&str>,
+        display_density: DisplayDensity,
+        control: &dyn Checkpoint,
+        accept: &mut AcceptFallback<'_, T>,
+    ) -> Result<Option<T>, FontError> {
         control.check(Stage::Fallback)?;
         let text: Vec<_> = request.text.encode_utf16().collect();
         let Ok(len @ 1..) = u32::try_from(text.len()) else {
@@ -1156,7 +1175,7 @@ impl Catalog {
             // entire original request, not just the range passed to DirectWrite.
             if let Some(native) = mapped.face
                 && let Some((path, face)) =
-                    file_face(&native, mapped.scale, Some(request), None, false)
+                    file_face(&native, mapped.scale, Some(request), None, lazy)
                 && let Some((candidate, presents_emoji)) = prepare(native.native(), path, face)?
             {
                 if emoji != presents_emoji {
@@ -1210,7 +1229,7 @@ impl Catalog {
             }
         }
 
-        let mut supplemental = |family, accept: &mut AcceptFallback<'_>| {
+        let mut supplemental = |family, accept: &mut AcceptFallback<'_, T>| {
             self.family_faces(
                 family,
                 style,
@@ -1218,7 +1237,7 @@ impl Catalog {
                 Some(request),
                 FontLimits::default().max_metadata_bytes,
                 false,
-                false,
+                lazy,
                 control,
                 |native, path, face| match prepare(native, path, face)? {
                     Some((candidate, _)) => {
@@ -1233,7 +1252,7 @@ impl Catalog {
         if emoji && let Some(selection) = supplemental("Segoe UI Emoji", accept)? {
             return Ok(Some(selection));
         }
-        let mut supplemental_text = |accept: &mut AcceptFallback<'_>| {
+        let mut supplemental_text = |accept: &mut AcceptFallback<'_, T>| {
             for family in ["Segoe UI Symbol", "Segoe UI", "Arial", "Cambria Math"] {
                 if let Some(selection) = supplemental(family, accept)? {
                     return Ok(Some(selection));

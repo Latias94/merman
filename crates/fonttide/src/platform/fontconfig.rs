@@ -700,10 +700,11 @@ impl Catalog {
         &self,
         family: &str,
         limits: &FontLimits,
+        preflight_bytes: &mut usize,
         control: &dyn Checkpoint,
     ) -> Result<Vec<FontCandidate>, Error> {
         Ok(self
-            .family_entries(family, limits, &mut 0, control, true)?
+            .family_entries(family, limits, preflight_bytes, control, true)?
             .into_iter()
             .map(|(info, mut physical)| {
                 physical.location_metadata = Some(Arc::new(crate::FaceMetadata {

@@ -117,7 +117,10 @@ pub(crate) fn from_ranges<T>(
     if size > isize::MAX as usize {
         return Err(source_error(path, "SFNT exceeds addressable memory"));
     }
-    let mut bytes = Vec::with_capacity(size);
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|error| source_error(path, error))?;
     bytes.extend_from_slice(if is_cff { &SFNT_OTTO } else { &SFNT_TRUETYPE });
     bytes.extend_from_slice(&num_tables.to_be_bytes());
     bytes.extend_from_slice(&search_range.to_be_bytes());

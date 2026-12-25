@@ -947,41 +947,13 @@ impl Scan<'_> {
         probe_hasher.update(LAZY_PROBE_DOMAIN);
         probe_hasher.update(len.to_be_bytes());
         let face_offsets: Vec<u64> = if &header[..4] == b"ttcf" {
-            let major = u16::from_be_bytes([header[4], header[5]]);
-            let minor = u16::from_be_bytes([header[6], header[7]]);
-            let legacy_count = be_u32(&header[8..12]);
-            let (count, offsets_start) = if matches!(major, 1 | 2) && minor >= 1 {
-                let Some(legacy_end) = u64::from(legacy_count)
-                    .checked_mul(4)
-                    .and_then(|size| size.checked_add(12))
-                else {
-                    return Ok(ScannedFileEntry {
-                        canonical_path: path.to_owned(),
-                        oversized: false,
-                        digest: None,
-                        digest_is_full: false,
-                        file_len: Some(len),
-                        stamp: stamp_before,
-                        published_faces: Vec::new(),
-                        shadowed_descriptors: Vec::new(),
-                        skipped_as_duplicate_digest: false,
-                    });
-                };
-                let Some(count_pos) = legacy_end.checked_add(if major == 2 { 12 } else { 0 })
-                else {
-                    return Ok(ScannedFileEntry {
-                        canonical_path: path.to_owned(),
-                        oversized: false,
-                        digest: None,
-                        digest_is_full: false,
-                        file_len: Some(len),
-                        stamp: stamp_before,
-                        published_faces: Vec::new(),
-                        shadowed_descriptors: Vec::new(),
-                        skipped_as_duplicate_digest: false,
-                    });
-                };
-                if count_pos.saturating_add(4) > len {
+            let info = match crate::sfnt::read_ttc_directory_header(&header, len, |pos| {
+                let mut word = [0u8; 4];
+                reader.read_at(pos, &mut word)?;
+                Ok(be_u32(&word))
+            }) {
+                Ok(info) => info,
+                Err(crate::sfnt::TtcError::Invalid(_)) => {
                     return Ok(ScannedFileEntry {
                         canonical_path: path.to_owned(),
                         oversized: false,
@@ -994,12 +966,9 @@ impl Scan<'_> {
                         skipped_as_duplicate_digest: false,
                     });
                 }
-                let mut ext_count_bytes = [0u8; 4];
-                reader.read_at(count_pos, &mut ext_count_bytes)?;
-                (be_u32(&ext_count_bytes), count_pos + 4)
-            } else {
-                (legacy_count, 12u64)
+                Err(crate::sfnt::TtcError::Reader(err)) => return Err(err),
             };
+            let (count, offsets_start) = (info.count, info.offsets_start);
             if count == 0 {
                 return Ok(ScannedFileEntry {
                     canonical_path: path.to_owned(),
@@ -1058,7 +1027,10 @@ impl Scan<'_> {
             let offset_bytes = reader.read_vec(offsets_start, offsets_len)?;
             probe_hasher.update(b"ttcf");
             probe_hasher.update(count.to_be_bytes());
-            let mut offsets = Vec::with_capacity(count as usize);
+            let mut offsets = Vec::new();
+            offsets
+                .try_reserve_exact(count as usize)
+                .map_err(|error| crate::error::source_error(path, error))?;
             for chunk in offset_bytes.as_chunks::<4>().0 {
                 let offset = u32::from_be_bytes(*chunk);
                 probe_hasher.update(offset.to_be_bytes());
@@ -1620,7 +1592,10 @@ impl LazyFileReader<'_> {
 
     fn read_vec(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
         self.reserve(len)?;
-        let mut buf = vec![0u8; len];
+        let mut buf = Vec::new();
+        buf.try_reserve_exact(len)
+            .map_err(|error| crate::error::source_error(self.path, error))?;
+        buf.resize(len, 0);
         self.file
             .seek(SeekFrom::Start(offset))
             .map_err(|error| io_error(self.path, error))?;
@@ -1727,33 +1702,22 @@ pub(crate) fn compute_probe_digest_from_bytes(
     if bytes.len() < 12 {
         return Ok(None);
     }
-    let header = &bytes[..12];
+    let header: [u8; 12] = bytes[..12].try_into().expect("12-byte header");
     let mut hasher = Sha256::new();
     hasher.update(LAZY_PROBE_DOMAIN);
     hasher.update(len.to_be_bytes());
     let face_offsets: Vec<u64> = if &header[..4] == b"ttcf" {
-        let major = u16::from_be_bytes([header[4], header[5]]);
-        let minor = u16::from_be_bytes([header[6], header[7]]);
-        let legacy_count = be_u32(&header[8..12]);
-        let (count, offsets_start) = if matches!(major, 1 | 2) && minor >= 1 {
-            let Some(legacy_end) = (legacy_count as usize)
-                .checked_mul(4)
-                .and_then(|size| size.checked_add(12))
-            else {
-                return Ok(None);
-            };
-            let Some(count_pos) = legacy_end.checked_add(if major == 2 { 12 } else { 0 }) else {
-                return Ok(None);
-            };
-            let Some(ext_count_bytes) = count_pos
-                .checked_add(4)
-                .and_then(|end| bytes.get(count_pos..end))
-            else {
-                return Ok(None);
-            };
-            (be_u32(ext_count_bytes), count_pos + 4)
-        } else {
-            (legacy_count, 12usize)
+        let Ok(info) = crate::sfnt::read_ttc_directory_header(&header, len, |pos| {
+            let start = usize::try_from(pos).map_err(|_| ())?;
+            let end = start.checked_add(4).ok_or(())?;
+            let slice = bytes.get(start..end).ok_or(())?;
+            Ok::<u32, ()>(be_u32(slice))
+        }) else {
+            return Ok(None);
+        };
+        let count = info.count;
+        let Ok(offsets_start) = usize::try_from(info.offsets_start) else {
+            return Ok(None);
         };
         if count == 0 {
             return Ok(None);
@@ -1769,7 +1733,10 @@ pub(crate) fn compute_probe_digest_from_bytes(
         };
         hasher.update(b"ttcf");
         hasher.update(count.to_be_bytes());
-        let mut offsets = Vec::with_capacity(count as usize);
+        let mut offsets = Vec::new();
+        if offsets.try_reserve_exact(count as usize).is_err() {
+            return Ok(None);
+        }
         for chunk in offset_bytes.as_chunks::<4>().0 {
             let offset = u32::from_be_bytes(*chunk);
             hasher.update(offset.to_be_bytes());
@@ -1898,7 +1865,7 @@ fn update_probed_table_digest(
 
 #[cfg(not(target_family = "wasm"))]
 fn is_sfnt_tag(tag: &[u8]) -> bool {
-    matches!(tag, b"\0\x01\0\0" | b"OTTO" | b"true")
+    crate::sfnt::is_sfnt_version(tag)
 }
 
 #[cfg(not(target_family = "wasm"))]

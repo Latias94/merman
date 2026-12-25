@@ -31,6 +31,18 @@ pub(super) struct Tables<'a> {
     probe: Option<&'a crate::scan::FaceProbe>,
 }
 
+fn alloc_zeroed(len: usize) -> Result<Vec<u8>, Error> {
+    if len > isize::MAX as usize {
+        return Err(invalid("table exceeds addressable memory"));
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(len)
+        .map_err(|_| invalid("failed to allocate SFNT table buffer"))?;
+    bytes.resize(len, 0);
+    Ok(bytes)
+}
+
 fn insert(
     directory: &mut Directory,
     tag: [u8; 4],
@@ -38,9 +50,9 @@ fn insert(
     len: u32,
     size: u64,
 ) -> Result<(), Error> {
-    if offset
-        .checked_add(len)
-        .is_none_or(|end| u64::from(end) > size)
+    if u64::from(offset)
+        .checked_add(u64::from(len))
+        .is_none_or(|end| end > size)
     {
         return Err(invalid("SFNT table outside source"));
     }
@@ -77,7 +89,7 @@ fn validate_ranges(directory: &Directory) -> Result<(), Error> {
     ranges.sort_unstable();
     if ranges
         .windows(2)
-        .any(|pair| pair[0].0 + pair[0].1 as u32 > pair[1].0)
+        .any(|pair| u64::from(pair[0].0) + pair[0].1 as u64 > u64::from(pair[1].0))
     {
         return Err(invalid("overlapping SFNT tables"));
     }
@@ -127,35 +139,24 @@ fn file_directory(
     };
     let mut header = [0; 12];
     read(0, &mut header)?;
-    let mut offset = 0u64;
-    if &header[..4] == b"ttcf" {
-        let version = u16::from_be_bytes([header[4], header[5]]);
-        if !matches!(version, 1 | 2) {
-            return Err(invalid("invalid collection version"));
-        }
-        let mut count = u32::from_be_bytes(header[8..12].try_into().unwrap());
-        let mut start = 12u64;
-        let mut word = [0; 4];
-        // TTC 1.1 and 2.1 append a second index after the legacy offsets and DSIG fields.
-        if header[6..8] != [0, 0] {
-            start += u64::from(count) * 4 + if version == 2 { 12 } else { 0 };
-            read(start, &mut word)?;
-            count = u32::from_be_bytes(word);
-            start += 4;
-        }
-        if index >= count || start + u64::from(count) * 4 > size {
-            return Err(invalid("invalid collection index"));
-        }
-        read(start + u64::from(index) * 4, &mut word)?;
-        offset = u64::from(u32::from_be_bytes(word));
-        if offset < start + u64::from(count) * 4 {
-            return Err(invalid("collection member overlaps the offset directory"));
-        }
-        read(offset, &mut header)?;
+    let offset = if &header[..4] == b"ttcf" {
+        let face_offset = crate::sfnt::read_ttc_face_offset(&header, size, index, |pos| {
+            let mut word = [0; 4];
+            read(pos, &mut word)?;
+            Ok(u32::from_be_bytes(word))
+        })
+        .map_err(|err| match err {
+            crate::sfnt::TtcError::Invalid(msg) => invalid(msg),
+            crate::sfnt::TtcError::Reader(err) => err,
+        })?;
+        read(face_offset, &mut header)?;
+        face_offset
     } else if index != 0 {
         return Err(invalid("invalid standalone face index"));
-    }
-    if !matches!(&header[..4], b"\0\x01\0\0" | b"true" | b"OTTO" | b"typ1") {
+    } else {
+        0u64
+    };
+    if !crate::sfnt::is_sfnt_version(&header[..4]) {
         return Err(invalid("invalid SFNT header"));
     }
     let count = usize::from(u16::from_be_bytes([header[4], header[5]]));
@@ -165,8 +166,11 @@ fn file_directory(
     let len = count
         .checked_mul(16)
         .ok_or_else(|| invalid("directory length overflow"))?;
-    let mut records = vec![0; len];
-    read(offset + 12, &mut records)?;
+    let mut records = alloc_zeroed(len)?;
+    let records_offset = offset
+        .checked_add(12)
+        .ok_or_else(|| invalid("SFNT directory offset overflow"))?;
+    read(records_offset, &mut records)?;
     #[cfg(feature = "system-scan")]
     if let Some(probe) = probe {
         use sha2::{Digest, Sha256};
@@ -345,7 +349,10 @@ impl LocatedFace {
                 (Input::File(file), directory)
             }
             #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
-            LocatedSource::CoreText(face) => (Input::Native(face), Directory::new()),
+            LocatedSource::CoreText(face) => {
+                self.verify(control)?;
+                (Input::Native(face), Directory::new())
+            }
         };
         validate_ranges(&directory)?;
         let mut tables = Tables {
@@ -378,20 +385,107 @@ impl Tables<'_> {
         part: usize,
         dest: &mut [u8],
     ) -> Result<(), Error> {
-        let offset = offset + part as u32;
+        let part_u64 = u64::try_from(part).map_err(|_| invalid("SFNT table range overflow"))?;
+        let file_offset = u64::from(offset)
+            .checked_add(part_u64)
+            .ok_or_else(|| invalid("SFNT table range overflow"))?;
         match &mut self.input {
             #[cfg(all(feature = "platform-query", windows))]
             Input::DirectWrite(face) => crate::platform::dwrite::read_range(face, _tag, part, dest),
             Input::Bytes(bytes) => {
-                let start = offset as usize;
-                dest.copy_from_slice(&bytes[start..start + dest.len()]);
+                let start = usize::try_from(file_offset)
+                    .map_err(|_| invalid("SFNT table range overflow"))?;
+                let end = start
+                    .checked_add(dest.len())
+                    .ok_or_else(|| invalid("SFNT table range overflow"))?;
+                let slice = bytes
+                    .get(start..end)
+                    .ok_or_else(|| invalid("SFNT table outside source"))?;
+                dest.copy_from_slice(slice);
                 Ok(())
             }
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-            Input::File(file) => read_at(file, self.path, u64::from(offset), dest, self.control),
+            Input::File(file) => read_at(file, self.path, file_offset, dest, self.control),
             #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
             Input::Native(_) => unreachable!("Core Text uses tagged access"),
         }
+    }
+
+    pub(super) fn directory_entries(&mut self) -> Result<Vec<TableDirectoryEntry>, Error> {
+        #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+        if let Input::Native(face) = self.input {
+            return face.table_directory(self.control);
+        }
+        Ok(self
+            .directory
+            .iter()
+            .map(|(&tag, &(_, len))| TableDirectoryEntry {
+                tag,
+                length: u32::try_from(len).ok(),
+            })
+            .collect())
+    }
+
+    pub(super) fn has_table(&mut self, tag: &[u8; 4]) -> Result<bool, Error> {
+        #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+        if let Input::Native(face) = self.input {
+            return face.has_table(tag, self.control);
+        }
+        Ok(self.directory.contains_key(tag))
+    }
+
+    pub(super) fn read_table(
+        &mut self,
+        tag: &[u8; 4],
+        max_bytes: usize,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+        if let Input::Native(face) = self.input {
+            return face.read_table_bounded(tag, max_bytes, self.control);
+        }
+        let Some(&(offset, len)) = self.directory.get(tag) else {
+            return Ok(None);
+        };
+        check_limit(ResourceKind::SystemTableBytes, len, max_bytes)?;
+        if len == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let mut bytes = alloc_zeroed(len)?;
+        self.read(tag, offset, 0, &mut bytes)?;
+        Ok(Some(bytes))
+    }
+
+    pub(super) fn read_table_range(
+        &mut self,
+        tag: &[u8; 4],
+        offset: u32,
+        len: usize,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+        if let Input::Native(face) = self.input {
+            return face.read_table_range(tag, offset, len, self.control);
+        }
+        let Some(&(table_offset, table_len)) = self.directory.get(tag) else {
+            return Ok(None);
+        };
+        let len_u64 =
+            u64::try_from(len).map_err(|_| Error::InvalidQuery("table range overflow"))?;
+        let end = u64::from(offset)
+            .checked_add(len_u64)
+            .ok_or(Error::InvalidQuery("table range overflow"))?;
+        if end > table_len as u64 {
+            return Err(Error::InvalidQuery(
+                "requested table range exceeds table length",
+            ));
+        }
+        if len == 0 {
+            return Ok(Some(Vec::new()));
+        }
+        let part =
+            usize::try_from(offset).map_err(|_| Error::InvalidQuery("table offset overflow"))?;
+        let mut bytes = alloc_zeroed(len)?;
+        self.read(tag, table_offset, part, &mut bytes)?;
+        Ok(Some(bytes))
     }
 
     pub(super) fn prefix(&mut self, tag: &[u8; 4], limit: usize) -> Result<Vec<u8>, Error> {
@@ -402,10 +496,7 @@ impl Tables<'_> {
         let Some(&(offset, len)) = self.directory.get(tag) else {
             return Ok(Vec::new());
         };
-        if len.min(limit) > isize::MAX as usize {
-            return Err(invalid("table exceeds addressable memory"));
-        }
-        let mut bytes = vec![0; len.min(limit)];
+        let mut bytes = alloc_zeroed(len.min(limit))?;
         self.read(tag, offset, 0, &mut bytes)?;
         Ok(bytes)
     }

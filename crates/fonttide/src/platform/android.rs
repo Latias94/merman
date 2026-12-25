@@ -25,7 +25,7 @@ use crate::platform::{
     AcceptFallback, FamilyFace, FamilyQuery, MAX_FVAR_TABLE_BYTES, PlatformFace, PlatformFaceInfo,
     cache::SingleFlightCache, css_width, locale_match_rank,
 };
-use crate::query::{FontMatch, GlyphFallback, missing_preferred_axes, style_rank};
+use crate::query::{GlyphFallback, missing_preferred_axes, style_rank};
 use crate::registry::platform_file::{OpenPlatformFont, Probe};
 use crate::source::FileStamp;
 
@@ -612,16 +612,17 @@ impl Catalog {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn fallback(
+    pub(super) fn fallback<T>(
         &self,
+        lazy: bool,
         request: GlyphFallback<'_>,
         base: Option<&FaceMetadata>,
         hant_region: Option<&str>,
         limits: &FontLimits,
         preflight_bytes: &Cell<usize>,
         control: &dyn Checkpoint,
-        accept: &mut AcceptFallback<'_>,
-    ) -> Result<Option<FontMatch>, Error> {
+        accept: &mut AcceptFallback<'_, T>,
+    ) -> Result<Option<T>, Error> {
         control.check(Stage::Fallback)?;
         let catalog = self.indexed(limits, preflight_bytes, control, Stage::Fallback)?;
         let (weight, stretch, style) = request.style(base);
@@ -643,7 +644,9 @@ impl Catalog {
         });
         for face in ordered {
             control.check(Stage::Fallback)?;
-            if let Some(selected) = accept(face.to_platform_face().into_file(face.path.clone()))? {
+            let mut physical = face.to_platform_face();
+            physical.location_metadata = lazy.then(|| face.location_metadata());
+            if let Some(selected) = accept(physical.into_file(face.path.clone()))? {
                 return Ok(Some(selected));
             }
         }

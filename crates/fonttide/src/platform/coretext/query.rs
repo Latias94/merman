@@ -1021,25 +1021,48 @@ fn probe_file_index(
     if !reserve_and_read(&mut file, 0, &mut header, preflight_bytes)? {
         return Ok(CachedFileIndex::Unreadable);
     }
-    if matches!(&header[..4], b"\0\x01\0\0" | b"OTTO" | b"true") {
+    if crate::sfnt::is_sfnt_version(&header[..4]) {
         return Ok(CachedFileIndex::SingleFace);
     }
     if &header[..4] != b"ttcf" {
         return Ok(CachedFileIndex::Unreadable);
     }
-    let count = u32::from_be_bytes(header[8..12].try_into().expect("u32"));
-    if count == 0 || count > MAX_TTC_FACES {
+    let info = match crate::sfnt::read_ttc_directory_header(&header, file_len, |pos| {
+        let mut word = [0u8; 4];
+        match reserve_and_read(&mut file, pos, &mut word, preflight_bytes) {
+            Ok(true) => Ok(u32::from_be_bytes(word)),
+            Ok(false) => Err(None),
+            Err(err) => Err(Some(err)),
+        }
+    }) {
+        Ok(info) => info,
+        Err(crate::sfnt::TtcError::Invalid(_) | crate::sfnt::TtcError::Reader(None)) => {
+            return Ok(CachedFileIndex::Unreadable);
+        }
+        Err(crate::sfnt::TtcError::Reader(Some(err))) => return Err(err),
+    };
+    let count = info.count;
+    if count == 0 || count > MAX_TTC_FACES || info.offsets_end().is_none_or(|end| end > file_len) {
         return Ok(CachedFileIndex::Unreadable);
     }
     let offsets_len = (count as usize).saturating_mul(4);
-    if 12 + offsets_len as u64 > file_len {
+    let mut offset_bytes = Vec::new();
+    if offset_bytes.try_reserve_exact(offsets_len).is_err() {
         return Ok(CachedFileIndex::Unreadable);
     }
-    let mut offset_bytes = vec![0u8; offsets_len];
-    if !reserve_and_read(&mut file, 12, &mut offset_bytes, preflight_bytes)? {
+    offset_bytes.resize(offsets_len, 0);
+    if !reserve_and_read(
+        &mut file,
+        info.offsets_start,
+        &mut offset_bytes,
+        preflight_bytes,
+    )? {
         return Ok(CachedFileIndex::Unreadable);
     }
-    let mut members = Vec::with_capacity(count as usize);
+    let mut members = Vec::new();
+    if members.try_reserve_exact(count as usize).is_err() {
+        return Ok(CachedFileIndex::Unreadable);
+    }
     let mut shared_names: HashMap<(u64, usize), Arc<[u8]>> = HashMap::new();
     for (idx, chunk) in offset_bytes.as_chunks::<4>().0.iter().enumerate() {
         control.check(Stage::Query)?;
@@ -1051,7 +1074,7 @@ fn probe_file_index(
         if !reserve_and_read(&mut file, face_offset, &mut sfnt_header, preflight_bytes)? {
             continue;
         }
-        if !matches!(&sfnt_header[..4], b"\0\x01\0\0" | b"OTTO" | b"true") {
+        if !crate::sfnt::is_sfnt_version(&sfnt_header[..4]) {
             continue;
         }
         let num_tables = usize::from(u16::from_be_bytes([sfnt_header[4], sfnt_header[5]]));
@@ -1063,7 +1086,11 @@ fn probe_file_index(
         {
             continue;
         }
-        let mut dir = vec![0u8; dir_bytes];
+        let mut dir = Vec::new();
+        if dir.try_reserve_exact(dir_bytes).is_err() {
+            continue;
+        }
+        dir.resize(dir_bytes, 0);
         if !reserve_and_read(&mut file, face_offset + 12, &mut dir, preflight_bytes)? {
             continue;
         }
@@ -1086,7 +1113,11 @@ fn probe_file_index(
         let name_table = if let Some(cached) = shared_names.get(&(table_offset, table_len)) {
             Arc::clone(cached)
         } else {
-            let mut buf = vec![0u8; table_len];
+            let mut buf = Vec::new();
+            if buf.try_reserve_exact(table_len).is_err() {
+                continue;
+            }
+            buf.resize(table_len, 0);
             if !reserve_and_read(&mut file, table_offset, &mut buf, preflight_bytes)? {
                 continue;
             }

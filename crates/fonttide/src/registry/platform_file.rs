@@ -165,7 +165,7 @@ impl<'a, 'file> Probe<'a, 'file> {
         offset: u64,
         header: &[u8; 12],
     ) -> Result<Option<Directory>, Error> {
-        if !matches!(&header[..4], b"\0\x01\0\0" | b"OTTO" | b"true") {
+        if !crate::sfnt::is_sfnt_version(&header[..4]) {
             return Ok(None);
         }
         let entries = usize::from(be_u16(&header[4..6]));

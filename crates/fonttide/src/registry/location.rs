@@ -1,14 +1,16 @@
 //! Lazy selection under the registry operation gate.
 use super::{
-    Catalog, CatalogFace, FontRegistry, RegistryStats, ResidentEvictionPolicy, State,
-    admission::Sources,
+    Catalog, CatalogFace, FontRegistry, HostSelectionPolicy, RegistryStats, ResidentEvictionPolicy,
+    State, admission::Sources, is_missing_source_error,
 };
 use crate::{
-    Checkpoint, ContentDigest, Error, FamilyName, FontQuery, FontSnapshot, LocatedFace,
-    MatchSource, MaterializeMode, MaterializeOptions, ResolvedFace, Stage, TableSnapshotFilter,
+    Checkpoint, ContentDigest, Error, FamilyName, FontQuery, FontSnapshot, LocatedClusterQuery,
+    LocatedFace, MatchSource, MaterializeMode, MaterializeOptions, ResolvedFace, Stage,
+    TableSnapshotFilter,
     budget::{FontByteBudget, ResourceKind},
     error::source_changed,
     materialize::{FaceInfo, LocatedSource, SourceIdentity, validate_output},
+    query::{ranked_style, visit_family},
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -176,6 +178,25 @@ impl Sources {
     }
 }
 
+fn evaluate_located_fallback(
+    mut located: LocatedFace,
+    query: &LocatedClusterQuery<'_>,
+    implicit: bool,
+    require_exact_variation: bool,
+    control: &dyn Checkpoint,
+) -> Result<Option<LocatedFace>, Error> {
+    if query.excludes_located(&located) {
+        return Ok(None);
+    }
+    let Some(variation_match) =
+        located.supports_located_fallback(query, implicit, require_exact_variation, control)?
+    else {
+        return Ok(None);
+    };
+    located.variation_match = variation_match;
+    Ok(Some(located))
+}
+
 impl FontRegistry {
     /// Select a primary face using the registry's normal family and style ranking.
     /// No font is admitted and no selection is pinned.
@@ -183,6 +204,26 @@ impl FontRegistry {
         &self,
         query: &FontQuery,
         control: &dyn Checkpoint,
+    ) -> Result<Option<LocatedFace>, Error> {
+        self.locate_primary(query, control, None)
+    }
+
+    /// Select a primary face using an adapter's explicit matching policy without admitting
+    /// full font bytes or pinning a selection.
+    pub fn locate_with_policy(
+        &self,
+        query: &FontQuery,
+        control: &dyn Checkpoint,
+        policy: &dyn HostSelectionPolicy,
+    ) -> Result<Option<LocatedFace>, Error> {
+        self.locate_primary(query, control, Some(policy))
+    }
+
+    fn locate_primary(
+        &self,
+        query: &FontQuery,
+        control: &dyn Checkpoint,
+        policy: Option<&dyn HostSelectionPolicy>,
     ) -> Result<Option<LocatedFace>, Error> {
         self.with_state_cancellable(Some((control, Stage::Query)), |state| {
             self.check_query(query.heap_bytes())?;
@@ -198,13 +239,21 @@ impl FontRegistry {
                 )
             ))]
             if self.catalog.stats().scanned_faces == 0 && state.platform.is_some() {
-                return self.locate_native(state, query, control);
+                return self.locate_native(state, query, policy, None, control);
             }
             let generic = query.family_fallback.map(FamilyName::Generic);
+            let initial_len = self.catalog.initial_faces().len();
             for (index, family) in query.families.iter().chain(generic.as_ref()).enumerate() {
                 control.check(Stage::Query)?;
-                let position = self.primary_position(family, query, control, Stage::Query)?;
                 let fallback = index == query.families.len();
+                let position = if let Some(policy) = policy {
+                    policy
+                        .explicit_face(family, query)
+                        .filter(|&pos| pos < initial_len)
+                        .or(self.primary_scanned_position(family, query, control, Stage::Query)?)
+                } else {
+                    self.primary_position(family, query, control, Stage::Query)?
+                };
                 if let Some(face) = position.and_then(|pos| self.catalog.face(pos)) {
                     let mut located = self.local_face(state, face)?;
                     located.fallback = fallback;
@@ -227,13 +276,388 @@ impl FontRegistry {
                         family_fallback: None,
                         ..query.clone()
                     };
-                    if let Some(mut located) = self.locate_native(state, &single, control)? {
+                    if let Some(mut located) =
+                        self.locate_native(state, &single, policy, None, control)?
+                    {
                         located.fallback |= fallback;
                         return Ok(Some(located));
                     }
                 }
             }
             Ok(None)
+        })
+    }
+
+    /// Select an alternative [`LocatedFace`] for a caller-segmented cluster using the
+    /// registry's full two-pass (`ExactVariation -> Nominal`) ranking across the authored
+    /// family stack, catalog, and native cascade without admitting full font bytes.
+    ///
+    /// Without `cluster-fallback`, only single-scalar requests are supported.
+    pub fn locate_fallback(
+        &self,
+        query: &LocatedClusterQuery<'_>,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<LocatedFace>, Error> {
+        self.locate_cluster(query, control, None)
+    }
+
+    /// Select an alternative [`LocatedFace`] using the same adapter policy as
+    /// [`Self::locate_with_policy`] without admitting full font bytes.
+    pub fn locate_fallback_with_policy(
+        &self,
+        query: &LocatedClusterQuery<'_>,
+        control: &dyn Checkpoint,
+        policy: &dyn HostSelectionPolicy,
+    ) -> Result<Option<LocatedFace>, Error> {
+        self.locate_cluster(query, control, Some(policy))
+    }
+
+    fn check_located_cluster_size(&self, query: &LocatedClusterQuery<'_>) -> Result<(), Error> {
+        let mut bytes = query
+            .text
+            .len()
+            .saturating_add(query.language.map_or(0, str::len))
+            .saturating_add(query.font.map_or(0, FontQuery::heap_bytes))
+            .saturating_add(std::mem::size_of_val(query.excluded))
+            .saturating_add(std::mem::size_of_val(query.excluded_instances));
+        self.check_query(bytes)?;
+        for key in query.excluded_instances {
+            bytes = bytes.saturating_add(key.heap_bytes());
+        }
+        if let Some(base) = query.resolved_base {
+            bytes = bytes.saturating_add(base.instance_key().heap_bytes());
+        }
+        self.check_query(bytes)
+    }
+
+    fn locate_cluster(
+        &self,
+        query: &LocatedClusterQuery<'_>,
+        control: &dyn Checkpoint,
+        policy: Option<&dyn HostSelectionPolicy>,
+    ) -> Result<Option<LocatedFace>, Error> {
+        control.check(Stage::Fallback)?;
+        if query.text.is_empty() {
+            return Ok(None);
+        }
+        #[cfg(not(feature = "cluster-fallback"))]
+        if query.text.chars().nth(1).is_some() {
+            return Err(Error::InvalidQuery(
+                "enable cluster-fallback to resolve multi-scalar clusters",
+            ));
+        }
+        self.check_located_cluster_size(query)?;
+        self.with_state_cancellable(Some((control, Stage::Fallback)), |state| {
+            #[cfg(feature = "cluster-fallback")]
+            let has_variation = crate::coverage::cluster::has_variation_sequence(query.text);
+            #[cfg(not(feature = "cluster-fallback"))]
+            let has_variation = false;
+
+            let passes: &[bool] = if has_variation {
+                &[true, false]
+            } else {
+                &[false]
+            };
+            let mut first_missing: Option<Error> = None;
+            for &require_exact_variation in passes {
+                match self.locate_fallback_pass(
+                    state,
+                    *query,
+                    require_exact_variation,
+                    control,
+                    policy,
+                ) {
+                    Ok(Some(located)) => return Ok(Some(located)),
+                    Ok(None) => {}
+                    Err(error) if require_exact_variation && is_missing_source_error(&error) => {
+                        if first_missing.is_none() {
+                            first_missing = Some(error);
+                        }
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            if let Some(error) = first_missing {
+                return Err(error);
+            }
+            Ok(None)
+        })
+    }
+
+    fn locate_fallback_pass(
+        &self,
+        state: &mut State,
+        query: LocatedClusterQuery<'_>,
+        require_exact_variation: bool,
+        control: &dyn Checkpoint,
+        policy: Option<&dyn HostSelectionPolicy>,
+    ) -> Result<Option<LocatedFace>, Error> {
+        let mut attempted = HashSet::new();
+        if let Some(font) = query.font
+            && let Some(located) = self.locate_match_stack(
+                state,
+                font,
+                &query,
+                require_exact_variation,
+                &mut attempted,
+                control,
+                policy,
+            )?
+        {
+            return Ok(Some(located));
+        }
+        let mut deferred = Vec::new();
+        let base_meta = query.base_metadata();
+        for (position, candidate) in self.catalog.faces().enumerate() {
+            control.check(Stage::Fallback)?;
+            if attempted.contains(&position) {
+                continue;
+            }
+            let metadata = candidate.metadata();
+            if !state.has_native_queries()
+                && base_meta.is_some_and(|base| {
+                    base.style != metadata.style
+                        && base.weight != metadata.weight
+                        && base.stretch != metadata.stretch
+                })
+            {
+                deferred.push(candidate);
+                continue;
+            }
+            let located = self.local_face(state, candidate)?;
+            if let Some(found) =
+                evaluate_located_fallback(located, &query, true, require_exact_variation, control)?
+            {
+                return Ok(Some(found));
+            }
+        }
+        for candidate in deferred {
+            control.check(Stage::Fallback)?;
+            let located = self.local_face(state, candidate)?;
+            if let Some(found) =
+                evaluate_located_fallback(located, &query, true, require_exact_variation, control)?
+            {
+                return Ok(Some(found));
+            }
+        }
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        ))]
+        if state.platform.is_some() {
+            return self.locate_native_fallback(state, &query, require_exact_variation, control);
+        }
+        Ok(None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn locate_match_stack(
+        &self,
+        state: &mut State,
+        font: &FontQuery,
+        query: &LocatedClusterQuery<'_>,
+        require_exact_variation: bool,
+        attempted: &mut HashSet<usize>,
+        control: &dyn Checkpoint,
+        policy: Option<&dyn HostSelectionPolicy>,
+    ) -> Result<Option<LocatedFace>, Error> {
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        ))]
+        let platform = state.has_native_queries();
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        ))]
+        if platform && self.catalog.stats().scanned_faces == 0 {
+            return self.locate_native(
+                state,
+                font,
+                policy,
+                Some((query, require_exact_variation)),
+                control,
+            );
+        }
+        let metadata = self.catalog.faces().map(|face| face.metadata());
+        let initial_len = self.catalog.initial_faces().len();
+        for family in &font.families {
+            control.check(Stage::Fallback)?;
+            let implicit = !matches!(family, FamilyName::Named(_));
+            let mut matches = Vec::new();
+            if let Some(policy) = policy
+                && let Some(pos) = policy.explicit_face(family, font)
+                && pos < initial_len
+            {
+                let face = self.catalog.face(pos).expect("initial face exists");
+                if attempted.insert(pos) {
+                    let located = self.local_face(state, face)?;
+                    if let Some(found) = evaluate_located_fallback(
+                        located,
+                        query,
+                        implicit,
+                        require_exact_variation,
+                        control,
+                    )? {
+                        return Ok(Some(found));
+                    }
+                }
+            }
+            match family {
+                FamilyName::Named(name) | FamilyName::SystemUiAlias(name) => {
+                    for &position in self.catalog.family_positions(name) {
+                        control.check(Stage::Fallback)?;
+                        if policy.is_some() && position < initial_len {
+                            continue;
+                        }
+                        let face = self
+                            .catalog
+                            .face(position)
+                            .expect("family index position exists")
+                            .metadata();
+                        if !implicit || face.classification.allows_implicit_text() {
+                            matches.push((ranked_style(font, face), position));
+                        }
+                    }
+                }
+                FamilyName::Generic(_) => {
+                    visit_family(
+                        metadata.clone(),
+                        family,
+                        control,
+                        Stage::Fallback,
+                        |position, face| {
+                            if policy.is_none() || position >= initial_len {
+                                matches.push((ranked_style(font, face), position));
+                            }
+                        },
+                    )?;
+                }
+            }
+            matches.sort_unstable();
+            for (_, position) in matches {
+                if attempted.insert(position) {
+                    let located = self.local_face(
+                        state,
+                        CatalogFace {
+                            catalog: &self.catalog,
+                            position,
+                        },
+                    )?;
+                    if let Some(found) = evaluate_located_fallback(
+                        located,
+                        query,
+                        implicit,
+                        require_exact_variation,
+                        control,
+                    )? {
+                        return Ok(Some(found));
+                    }
+                }
+            }
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_vendor = "apple",
+                    target_os = "linux",
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            ))]
+            if platform {
+                let single = FontQuery {
+                    families: vec![family.clone()],
+                    family_fallback: None,
+                    ..font.clone()
+                };
+                if let Some(located) = self.locate_native(
+                    state,
+                    &single,
+                    policy,
+                    Some((query, require_exact_variation)),
+                    control,
+                )? {
+                    return Ok(Some(located));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn primary_scanned_position(
+        &self,
+        family: &FamilyName,
+        font: &FontQuery,
+        control: &dyn Checkpoint,
+        stage: Stage,
+    ) -> Result<Option<usize>, Error> {
+        let initial_len = self.catalog.initial_faces().len();
+        if self.catalog.face_count() <= initial_len {
+            return Ok(None);
+        }
+        Ok(match family {
+            FamilyName::Named(name) | FamilyName::SystemUiAlias(name) => {
+                let implicit = matches!(family, FamilyName::SystemUiAlias(_));
+                control.check(stage)?;
+                let mut best = None;
+                for &position in self.catalog.family_positions(name) {
+                    control.check(stage)?;
+                    if position < initial_len {
+                        continue;
+                    }
+                    let face = self
+                        .catalog
+                        .face(position)
+                        .expect("family index position exists")
+                        .metadata();
+                    if !implicit || face.classification.allows_implicit_text() {
+                        let rank = ranked_style(font, face);
+                        if best.is_none_or(|(_, current)| rank < current) {
+                            best = Some((position, rank));
+                        }
+                    }
+                }
+                best.map(|(position, _)| position)
+            }
+            FamilyName::Generic(_) => {
+                let mut best = None;
+                visit_family(
+                    self.catalog.faces().skip(initial_len).map(|f| f.metadata()),
+                    family,
+                    control,
+                    stage,
+                    |offset, face| {
+                        let rank = ranked_style(font, face);
+                        if best.is_none_or(|(_, current)| rank < current) {
+                            best = Some((initial_len + offset, rank));
+                        }
+                    },
+                )?;
+                best.map(|(position, _)| position)
+            }
         })
     }
 
@@ -262,13 +686,20 @@ impl FontRegistry {
                     target_os = "android"
                 )
             ))]
-            if let Some(platform) = &state.platform {
-                return platform.locate_post_script(
+            if let Some(platform) = state.platform.clone() {
+                let limits = state.limits.clone();
+                let preflight = std::cell::Cell::new(state.stats.preflight_bytes);
+                let res = platform.locate_post_script(
                     post_script_name,
-                    &state.limits,
+                    &limits,
+                    &preflight,
                     control,
-                    &mut |candidate| self.native_face(state, candidate, false, control),
+                    &mut |candidate| {
+                        self.native_face(state, candidate, false, None, &preflight, control)
+                    },
                 );
+                state.stats.preflight_bytes = preflight.get();
+                return res;
             }
             Ok(None)
         })
@@ -298,12 +729,17 @@ impl FontRegistry {
                     target_os = "android"
                 )
             ))]
-            if let Some(platform) = &state.platform {
-                for candidate in
-                    platform.locate_family_candidates(family, &state.limits, control)?
-                {
+            if let Some(platform) = state.platform.clone() {
+                let limits = state.limits.clone();
+                let preflight = std::cell::Cell::new(state.stats.preflight_bytes);
+                let candidates =
+                    platform.locate_family_candidates(family, &limits, &preflight, control);
+                state.stats.preflight_bytes = preflight.get();
+                for candidate in candidates? {
                     control.check(Stage::Query)?;
-                    if let Some(located) = self.native_face(state, candidate, false, control)? {
+                    let res = self.native_face(state, candidate, false, None, &preflight, control);
+                    state.stats.preflight_bytes = preflight.get();
+                    if let Some(located) = res? {
                         faces.push(located);
                     }
                 }

@@ -41,14 +41,15 @@ pub use face::{
     Variation, VariationAxis,
 };
 pub use materialize::{
-    FontSnapshot, LocatedFace, MaterializeMode, MaterializeOptions, TableSnapshotFilter,
+    FontSnapshot, LocatedFace, MaterializeMode, MaterializeOptions, TableDirectoryEntry,
+    TableSnapshotFilter,
 };
 #[cfg(feature = "platform-query")]
 pub use platform::{PlatformCatalog, PlatformFaceInfo};
 pub use preset::{CjkFallbackPreset, CjkScript, DisplayDensity, TargetPlatform};
 pub use query::{
-    ClusterQuery, FamilyName, FontMatch, FontQuery, GenericFamily, MatchSource, TextDirection,
-    VariationMatch,
+    ClusterQuery, FamilyName, FontMatch, FontQuery, GenericFamily, LocatedClusterQuery,
+    MatchSource, TextDirection, VariationMatch,
 };
 pub use registry::{FontRegistry, RegistryStats, ResidentEvictionPolicy};
 #[cfg(feature = "system-scan")]

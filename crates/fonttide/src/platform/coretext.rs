@@ -388,10 +388,101 @@ impl NativeFace {
         }))
     }
 
+    pub(crate) fn is_same_physical_face(&self, other: &Self) -> bool {
+        self.font == other.font
+            || (self.path.is_some()
+                && self.path == other.path
+                && self.post_script_name == other.post_script_name)
+    }
+
     pub(crate) fn diagnostic_path(&self) -> &Path {
         self.path
             .as_deref()
             .unwrap_or_else(|| Path::new(&self.post_script_name))
+    }
+
+    pub(crate) fn table_directory(
+        &self,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<crate::TableDirectoryEntry>, Error> {
+        let path = self.diagnostic_path();
+        let mut tags = table_tags(&self.font, Some(control), Stage::Load)?
+            .ok_or_else(|| source_error(path, "Core Text exposed no tables"))?;
+        tags.sort_unstable();
+        if tags.len() > sfnt::MAX_TABLES || tags.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(source_error(path, "invalid Core Text table directory"));
+        }
+        Ok(tags
+            .into_iter()
+            .map(|tag| crate::TableDirectoryEntry {
+                tag: tag.to_be_bytes(),
+                length: None,
+            })
+            .collect())
+    }
+
+    pub(crate) fn has_table(&self, tag: &[u8; 4], control: &dyn Checkpoint) -> Result<bool, Error> {
+        let wanted = u32::from_be_bytes(*tag);
+        Ok(table_tags(&self.font, Some(control), Stage::Load)?
+            .is_some_and(|tags| tags.contains(&wanted)))
+    }
+
+    pub(crate) fn read_table_bounded(
+        &self,
+        tag: &[u8; 4],
+        max_bytes: usize,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        let Some(data) = read_table(
+            &self.font,
+            u32::from_be_bytes(*tag),
+            Some(control),
+            Stage::Load,
+        )?
+        else {
+            return Ok(None);
+        };
+        let bytes = table_bytes(&data);
+        check_limit(ResourceKind::SystemTableBytes, bytes.len(), max_bytes)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(bytes.len())
+            .map_err(|err| source_error(self.diagnostic_path(), err))?;
+        out.extend_from_slice(bytes);
+        Ok(Some(out))
+    }
+
+    pub(crate) fn read_table_range(
+        &self,
+        tag: &[u8; 4],
+        offset: u32,
+        len: usize,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        let Some(data) = read_table(
+            &self.font,
+            u32::from_be_bytes(*tag),
+            Some(control),
+            Stage::Load,
+        )?
+        else {
+            return Ok(None);
+        };
+        let bytes = table_bytes(&data);
+        let start =
+            usize::try_from(offset).map_err(|_| Error::InvalidQuery("table offset overflow"))?;
+        let end = start
+            .checked_add(len)
+            .ok_or(Error::InvalidQuery("table range overflow"))?;
+        let Some(slice) = bytes.get(start..end) else {
+            return Err(Error::InvalidQuery(
+                "requested table range exceeds table length",
+            ));
+        };
+        let mut out = Vec::new();
+        out.try_reserve_exact(slice.len())
+            .map_err(|err| source_error(self.diagnostic_path(), err))?;
+        out.extend_from_slice(slice);
+        Ok(Some(out))
     }
 
     pub(crate) fn table_prefix(
@@ -467,6 +558,8 @@ impl NativeFace {
         let count = snapshot_table_count(&tags)?;
         let mut size = sfnt::HEADER_LEN + count * sfnt::TABLE_RECORD_LEN;
         budget.check(size as u64)?;
+        check_disk_snapshot_budget(&self.font, self.path.as_deref(), &tags, budget, control)?;
+        tags.sort_unstable_by_key(|&tag| (is_large_artwork_or_outline_table(tag), tag));
         let mut tables = Vec::with_capacity(count);
         for tag in tags {
             let data = read_table(&self.font, tag, Some(control), Stage::Repackage)?
@@ -516,7 +609,7 @@ impl NativeFace {
         control: &dyn Checkpoint,
     ) -> Result<Vec<u8>, Error> {
         let path = self.diagnostic_path();
-        let tables = collect_tables(&self.font, path, budget, control)?;
+        let tables = collect_tables(&self.font, self.path.as_deref(), path, budget, control)?;
         sfnt::from_tables(
             tables.iter().map(|(tag, data)| (*tag, table_bytes(data))),
             budget,
@@ -892,9 +985,46 @@ fn snapshot_table_count(tags: &[u32]) -> Result<usize, Error> {
     Ok(count)
 }
 
+fn is_large_artwork_or_outline_table(tag: u32) -> bool {
+    matches!(
+        &tag.to_be_bytes(),
+        b"sbix" | b"CBDT" | b"EBDT" | b"SVG " | b"glyf" | b"CFF " | b"CFF2" | b"gvar"
+    )
+}
+
+fn check_disk_snapshot_budget(
+    font: &CTFont,
+    disk_path: Option<&Path>,
+    retained_tags: &[u32],
+    budget: FontByteBudget,
+    control: &dyn Checkpoint,
+) -> Result<(), Error> {
+    let Some(path) = disk_path else {
+        return Ok(());
+    };
+    let Ok((mut file, file_len)) = crate::source::open_font_file(path) else {
+        return Ok(());
+    };
+    let Some(head_data) = read_table(font, HEAD, Some(control), Stage::Repackage)? else {
+        return Ok(());
+    };
+    if let Some(projected) = crate::sfnt::projected_disk_face_bytes(
+        &mut file,
+        file_len,
+        table_bytes(&head_data),
+        retained_tags,
+        control,
+        Stage::Repackage,
+    )? {
+        budget.check(projected as u64)?;
+    }
+    Ok(())
+}
+
 /// Bounds retained table payloads before serialization.
 fn collect_tables(
     font: &CTFont,
+    disk_path: Option<&Path>,
     path: &Path,
     budget: FontByteBudget,
     control: &dyn Checkpoint,
@@ -911,8 +1041,13 @@ fn collect_tables(
     let count = snapshot_table_count(&tags)?;
     let mut total = sfnt::HEADER_LEN + count * sfnt::TABLE_RECORD_LEN;
     budget.check(total as u64)?;
+    let mut retained: Vec<u32> = tags.into_iter().filter(|&tag| tag != DSIG).collect();
+    if let Some(ctrl) = control {
+        check_disk_snapshot_budget(font, disk_path, &retained, budget, ctrl)?;
+    }
+    retained.sort_unstable_by_key(|&tag| (is_large_artwork_or_outline_table(tag), tag));
     let mut tables = Vec::with_capacity(count);
-    for tag in tags.into_iter().filter(|&tag| tag != DSIG) {
+    for tag in retained {
         let table = read_table(font, tag, control, stage)?
             .ok_or_else(|| source_error(path, "Core Text omitted an advertised font table"))?;
         let aligned = table.len().checked_add(3).map(|length| length & !3);

@@ -509,6 +509,24 @@ impl InstanceKey {
     pub(crate) fn is_default_for(&self, face: FaceKey) -> bool {
         self.face == face && self.scale == 1.0_f32.to_bits() && self.coordinates.is_empty()
     }
+
+    pub(crate) fn matches_face(&self, face: FaceKey, variations: &[Variation], scale: f32) -> bool {
+        if self.face != face || self.scale != scale.to_bits() {
+            return false;
+        }
+        if self.coordinates.len() != variations.len() {
+            return false;
+        }
+        if variations.is_empty() {
+            return true;
+        }
+        let mut coords: Vec<([u8; 4], u32)> = variations
+            .iter()
+            .map(|axis| (axis.tag, (axis.value + 0.0).to_bits()))
+            .collect();
+        coords.sort_unstable();
+        coords.as_slice() == self.coordinates.as_ref()
+    }
 }
 
 /// An admitted face that can outlive the catalog, registry, and source file.

@@ -407,3 +407,215 @@ fn native_family_and_postscript_produce_small_uncached_snapshots() {
     assert_eq!(registry.stats(), before);
     assert_eq!(registry.resident_font_bytes(), 0);
 }
+
+#[test]
+fn locate_fallback_two_pass_uvs_is_same_face_and_variation_coverage() {
+    use crate::{
+        LocatedClusterQuery, VariationCoverage,
+        registry::{HostSelectionPolicy, SelectionCharge},
+    };
+
+    // Font A: nominal 'A' only (degraded base for A + U+FE01).
+    let nominal_font = font("Nominal", 400, &[('A', 1)]);
+    // Font B: cmap format 14 non-default variant for (A, U+FE01) -> glyph 2.
+    let f14 = [
+        0, 14, 0, 0, 0, 30, 0, 0, 0, 1, 0, 0xfe, 1, 0, 0, 0, 0, 0, 0, 0, 21, 0, 0, 0, 1, 0, 0, 65,
+        0, 2,
+    ];
+    let exact_font = font_with_uvs("ExactUvs", &[('A', 1), ('B', 1)], Some(&f14));
+    let catalog = Catalog::builder()
+        .with_source(nominal_font)
+        .with_source(exact_font)
+        .build(&Control)
+        .unwrap();
+    let registry = FontRegistry::new(catalog);
+    let baseline = registry.stats();
+
+    let nominal = registry
+        .locate(&FontQuery::new(["Nominal"]), &Control)
+        .unwrap()
+        .unwrap();
+    let exact = registry
+        .locate(&FontQuery::new(["ExactUvs"]), &Control)
+        .unwrap()
+        .unwrap();
+
+    // Physical face identity helper.
+    assert!(nominal.is_same_face(&nominal.clone()));
+    assert!(!nominal.is_same_face(&exact));
+    let nominal_again = registry
+        .locate_post_script_name("Nominal-400", &Control)
+        .unwrap()
+        .unwrap();
+    assert!(nominal.is_same_face(&nominal_again));
+
+    // LocatedFace::variation_coverage distinguishes ExactVariant vs DegradedBase vs Unsupported.
+    assert_eq!(
+        exact.variation_coverage('A', '\u{fe01}', &Control).unwrap(),
+        VariationCoverage::ExactVariant
+    );
+    assert_eq!(
+        nominal
+            .variation_coverage('A', '\u{fe01}', &Control)
+            .unwrap(),
+        VariationCoverage::DegradedBase
+    );
+    assert_eq!(
+        nominal
+            .variation_coverage('Z', '\u{fe01}', &Control)
+            .unwrap(),
+        VariationCoverage::Unsupported
+    );
+
+    // Repeated covers_cluster exercises the cached ShapingProbe without panicking or mutating stats.
+    for _ in 0..3 {
+        assert!(exact.covers_cluster("AB", &Control).unwrap());
+    }
+
+    // Single-scalar locate_fallback works even without cluster-fallback.
+    let scalar_found = registry
+        .locate_fallback(&LocatedClusterQuery::new("B").with_base(&nominal), &Control)
+        .unwrap()
+        .unwrap();
+    assert!(scalar_found.is_same_face(&exact));
+
+    // Two-pass ExactVariation -> Nominal: even though Nominal is first in the authored stack,
+    // locate_fallback selects ExactUvs on pass 1 for "A\u{fe01}" (when cluster-fallback is on).
+    #[cfg(feature = "cluster-fallback")]
+    {
+        use crate::{ClusterQuery, VariationMatch};
+        let stack = FontQuery::new(["Nominal", "ExactUvs"]);
+        let found = registry
+            .locate_fallback(
+                &LocatedClusterQuery::new("A\u{fe01}").with_font(&stack),
+                &Control,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(found.is_same_face(&exact));
+        assert_eq!(found.variation_match(), Some(VariationMatch::ExactVariant));
+
+        // Excluding ExactUvs falls through to pass 2 (degraded nominal base on Nominal).
+        let excluded = [&exact];
+        let degraded = registry
+            .locate_fallback(
+                &LocatedClusterQuery::new("A\u{fe01}")
+                    .with_font(&stack)
+                    .with_excluded(&excluded),
+                &Control,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(degraded.is_same_face(&nominal));
+        assert_eq!(
+            degraded.variation_match(),
+            Some(VariationMatch::DegradedBase)
+        );
+
+        // Bridging from ClusterQuery via from_cluster excludes the resolved base.
+        let resolved_exact = registry
+            .resolve(&FontQuery::new(["ExactUvs"]), &Control)
+            .unwrap()
+            .unwrap()
+            .face;
+        let cluster = ClusterQuery {
+            text: "A",
+            font: None,
+            base: Some(&resolved_exact),
+            excluded: &[],
+            language: None,
+            direction: crate::TextDirection::LeftToRight,
+        };
+        let bridged = registry
+            .locate_fallback(&LocatedClusterQuery::from_cluster(&cluster), &Control)
+            .unwrap()
+            .unwrap();
+        assert!(bridged.is_same_face(&nominal));
+    }
+
+    // locate_with_policy honors HostSelectionPolicy::explicit_face without pinning.
+    struct AlwaysSecondPolicy;
+    impl HostSelectionPolicy for AlwaysSecondPolicy {
+        fn explicit_face(&self, _family: &crate::FamilyName, _query: &FontQuery) -> Option<usize> {
+            Some(1)
+        }
+        fn selection_bytes(
+            &self,
+            _charge: SelectionCharge<'_>,
+            _control: &dyn crate::Checkpoint,
+        ) -> Result<usize, Error> {
+            Ok(0)
+        }
+    }
+    let fresh_registry = FontRegistry::new(registry.catalog().clone());
+    let policy_face = fresh_registry
+        .locate_with_policy(&FontQuery::new(["Nominal"]), &Control, &AlwaysSecondPolicy)
+        .unwrap()
+        .unwrap();
+    assert!(policy_face.is_same_face(&exact));
+    assert_eq!(fresh_registry.stats(), baseline);
+    assert_eq!(fresh_registry.stats().pinned_selections, 0);
+}
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn resolve_fallback_skips_oversized_candidate_and_caches_no_false_miss() {
+    use crate::{ClusterQuery, FontLimits, ResourceKind, SystemScanner, test_font::TempDir};
+
+    let dir = TempDir::new();
+    // 01_huge.ttf comes first in directory scan order and covers 'Z', but has a 256 KiB sbix table.
+    let mut huge_tables = tables("HugeEmoji", 400, &[('Z', 1)]);
+    huge_tables.push((*b"sbix", vec![0xAA; 256 * 1024]));
+    let huge_bytes = sfnt(&huge_tables);
+    // 02_small.ttf comes second and covers 'Z' within a tiny byte footprint.
+    let small_bytes = font("SmallFallback", 400, &[('Z', 1)]);
+    std::fs::write(dir.path().join("01_huge.ttf"), &huge_bytes).unwrap();
+    std::fs::write(dir.path().join("02_small.ttf"), &small_bytes).unwrap();
+
+    let limits = FontLimits {
+        max_bytes: small_bytes.len() + 4096,
+        ..FontLimits::default()
+    };
+    let catalog = Catalog::builder()
+        .with_limits(limits)
+        .with_system_scanner(SystemScanner::from_roots([dir.path()]).with_lazy_hashing(true))
+        .build(&Control)
+        .unwrap();
+    let registry = FontRegistry::new(catalog);
+
+    // Oversized 01_huge.ttf hits ResidentBytes and is skipped so 02_small.ttf succeeds!
+    let matched = registry
+        .resolve_fallback(&ClusterQuery::new("Z"), &Control)
+        .unwrap()
+        .expect("smaller covering candidate should succeed");
+    assert_eq!(matched.face.metadata().family(), Some("SmallFallback"));
+
+    // locate_fallback finds 01_huge.ttf cleanly with ZERO resident admission!
+    let fresh = FontRegistry::new(registry.catalog().clone());
+    let located = fresh
+        .locate_fallback(&crate::LocatedClusterQuery::new("Z"), &Control)
+        .unwrap()
+        .expect("locate_fallback should succeed without admitting full bytes");
+    assert_eq!(located.metadata().family(), Some("HugeEmoji"));
+    assert_eq!(fresh.resident_font_bytes(), 0);
+
+    // When ALL covering candidates exceed max_bytes, resolve_fallback returns Err(ResidentBytes)
+    // and MUST NOT cache a false miss.
+    fresh.set_resident_byte_limit(small_bytes.len() - 1);
+    let err = fresh
+        .resolve_fallback(&ClusterQuery::new("Z"), &Control)
+        .unwrap_err();
+    assert_eq!(
+        err.resource_limit().unwrap().resource,
+        ResourceKind::ResidentBytes
+    );
+    assert_eq!(fresh.stats().cached_misses, 0);
+
+    // After raising the limit, the same query immediately succeeds.
+    fresh.set_resident_byte_limit(small_bytes.len() + 4096);
+    let recovered = fresh
+        .resolve_fallback(&ClusterQuery::new("Z"), &Control)
+        .unwrap()
+        .expect("no false miss should block retry after raising budget");
+    assert_eq!(recovered.face.metadata().family(), Some("SmallFallback"));
+}

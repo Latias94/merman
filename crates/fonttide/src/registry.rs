@@ -2127,6 +2127,7 @@ impl FontRegistry {
             control,
             policy,
             offered_native,
+            None,
         )
     }
 
@@ -2140,6 +2141,7 @@ impl FontRegistry {
         control: &dyn Checkpoint,
         policy: Option<&dyn HostSelectionPolicy>,
         offered_native: Option<&std::cell::Cell<bool>>,
+        mut first_resident_limit: Option<&mut Option<Error>>,
     ) -> Result<Option<Pending>, Error> {
         // With no scanned faces the native service ranks the complete pattern, including
         // aliases and language preferences. When a caller adds scan roots, exhaust each
@@ -2154,6 +2156,7 @@ impl FontRegistry {
                 control,
                 policy,
                 offered_native,
+                first_resident_limit,
             );
         }
         let stage = if request.cluster.is_some() {
@@ -2201,8 +2204,8 @@ impl FontRegistry {
                 }
                 matches.sort_unstable();
                 for (_, position) in matches {
-                    if attempted.insert(position)
-                        && let Some(pending) = self.prepare_static(
+                    if attempted.insert(position) {
+                        let res = self.prepare_static(
                             state,
                             CatalogFace {
                                 catalog: &self.catalog,
@@ -2211,9 +2214,12 @@ impl FontRegistry {
                             &candidate_request,
                             false,
                             control,
-                        )?
-                    {
-                        return Ok(Some(pending));
+                        );
+                        if let Some(pending) =
+                            maybe_defer_resident_limit(res, first_resident_limit.as_deref_mut())?
+                        {
+                            return Ok(Some(pending));
+                        }
                     }
                 }
             } else {
@@ -2247,6 +2253,7 @@ impl FontRegistry {
                     control,
                     policy,
                     offered_native,
+                    first_resident_limit.as_deref_mut(),
                 )? {
                     return Ok(Some(pending));
                 }
@@ -2322,6 +2329,7 @@ impl FontRegistry {
         _control: &dyn Checkpoint,
         _policy: Option<&dyn HostSelectionPolicy>,
         _offered_native: Option<&std::cell::Cell<bool>>,
+        mut _first_resident_limit: Option<&mut Option<Error>>,
     ) -> Result<Option<Pending>, Error> {
         #[cfg(all(
             feature = "platform-query",
@@ -2354,7 +2362,7 @@ impl FontRegistry {
                     {
                         offered.set(true);
                     }
-                    prepare_native_synced(
+                    let res = prepare_native_synced(
                         _state,
                         &self.catalog,
                         &preflight,
@@ -2363,7 +2371,8 @@ impl FontRegistry {
                         &_request.with_implicit(implicit),
                         _family_fallback_used || selection.family_fallback_used,
                         _control,
-                    )
+                    );
+                    maybe_defer_resident_limit(res, _first_resident_limit.as_deref_mut())
                 },
             );
             _state.stats.preflight_bytes = preflight.get();
@@ -2396,6 +2405,7 @@ impl FontRegistry {
             &[false]
         };
         let mut first_missing: Option<Error> = None;
+        let mut first_resident_limit: Option<Error> = None;
         for &require_exact_variation in passes {
             let request = CandidateRequest::new(Some(query), true);
             #[cfg(feature = "cluster-fallback")]
@@ -2403,7 +2413,14 @@ impl FontRegistry {
             #[cfg(not(feature = "cluster-fallback"))]
             let _ = require_exact_variation;
 
-            match self.fallback_pass(state, query, &request, control, policy) {
+            match self.fallback_pass(
+                state,
+                query,
+                &request,
+                control,
+                policy,
+                &mut first_resident_limit,
+            ) {
                 Ok(Some(pending)) => return Ok(Some(pending)),
                 Ok(None) => {}
                 Err(error) if require_exact_variation && is_missing_source_error(&error) => {
@@ -2413,6 +2430,9 @@ impl FontRegistry {
                 }
                 Err(error) => return Err(error),
             }
+        }
+        if let Some(error) = first_resident_limit {
+            return Err(error);
         }
         if let Some(error) = first_missing {
             return Err(error);
@@ -2427,11 +2447,20 @@ impl FontRegistry {
         request: &CandidateRequest<'_>,
         control: &dyn Checkpoint,
         policy: Option<&dyn HostSelectionPolicy>,
+        first_resident_limit: &mut Option<Error>,
     ) -> Result<Option<Pending>, Error> {
         let mut attempted = HashSet::new();
         if let Some(font) = query.font
-            && let Some(pending) =
-                self.match_stack(state, font, request, &mut attempted, control, policy, None)?
+            && let Some(pending) = self.match_stack(
+                state,
+                font,
+                request,
+                &mut attempted,
+                control,
+                policy,
+                None,
+                Some(first_resident_limit),
+            )?
         {
             return Ok(Some(pending));
         }
@@ -2453,13 +2482,15 @@ impl FontRegistry {
                 deferred.push(candidate);
                 continue;
             }
-            if let Some(face) = self.prepare_static(state, candidate, request, false, control)? {
+            let res = self.prepare_static(state, candidate, request, false, control);
+            if let Some(face) = defer_resident_limit(res, first_resident_limit)? {
                 return Ok(Some(face));
             }
         }
         for candidate in deferred {
             control.check(Stage::Fallback)?;
-            if let Some(face) = self.prepare_static(state, candidate, request, false, control)? {
+            let res = self.prepare_static(state, candidate, request, false, control);
+            if let Some(face) = defer_resident_limit(res, first_resident_limit)? {
                 return Ok(Some(face));
             }
         }
@@ -2491,16 +2522,16 @@ impl FontRegistry {
                 _platform.display_density(),
                 control,
                 &mut |face| {
-                    offer(
-                        &mut pending,
-                        state.prepare_native(
+                    let res = state
+                        .prepare_native(
                             &self.catalog,
                             FontCandidate::Native(face),
                             request,
                             false,
                             control,
-                        )?,
-                    )
+                        )
+                        .and_then(|prepared| offer(&mut pending, prepared));
+                    defer_resident_limit(res, first_resident_limit)
                 },
             )?;
             #[cfg(not(target_vendor = "apple"))]
@@ -2514,7 +2545,7 @@ impl FontRegistry {
                     &preflight,
                     control,
                     &mut |candidate| {
-                        prepare_native_synced(
+                        let res = prepare_native_synced(
                             state,
                             &self.catalog,
                             &preflight,
@@ -2523,7 +2554,8 @@ impl FontRegistry {
                             request,
                             false,
                             control,
-                        )
+                        );
+                        defer_resident_limit(res, first_resident_limit)
                     },
                 );
                 state.stats.preflight_bytes = preflight.get();
@@ -2566,6 +2598,40 @@ impl FontRegistry {
             );
         }
         Err(Error::State("font candidate is absent from its catalog"))
+    }
+}
+
+fn is_resident_limit_error(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::Limit(crate::budget::LimitExceeded {
+            resource: ResourceKind::ResidentBytes,
+            ..
+        })
+    )
+}
+
+fn defer_resident_limit<T>(
+    result: Result<Option<T>, Error>,
+    first_resident_limit: &mut Option<Error>,
+) -> Result<Option<T>, Error> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) if is_resident_limit_error(&error) => {
+            first_resident_limit.get_or_insert(error);
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn maybe_defer_resident_limit<T>(
+    result: Result<Option<T>, Error>,
+    first_resident_limit: Option<&mut Option<Error>>,
+) -> Result<Option<T>, Error> {
+    match first_resident_limit {
+        Some(slot) => defer_resident_limit(result, slot),
+        None => result,
     }
 }
 

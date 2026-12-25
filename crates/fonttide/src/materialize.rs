@@ -12,6 +12,17 @@ use std::sync::{Arc, OnceLock};
 
 mod tables;
 
+/// An entry in a located face's OpenType SFNT table directory.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TableDirectoryEntry {
+    /// Four-byte OpenType table tag (for example `*b"glyf"` or `*b"cmap"`).
+    pub tag: [u8; 4],
+    /// Unpadded table byte length, or `None` when the native handle advertises tags
+    /// without exposing per-table lengths.
+    pub length: Option<u32>,
+}
+
 /// Controls whether a successful snapshot occupies the registry's resident budget.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MaterializeMode {
@@ -346,9 +357,11 @@ struct CoverageSnapshot {
     cmap: Arc<[u8]>,
     glyph_count: u16,
     #[cfg(feature = "cluster-fallback")]
+    last_resort: bool,
+    #[cfg(feature = "cluster-fallback")]
     os2_prefix: Option<[u8; 78]>,
     #[cfg(feature = "cluster-fallback")]
-    shaping: OnceLock<Option<ShapingTables>>,
+    shaping: OnceLock<Option<crate::coverage::cluster::ShapingProbe>>,
 }
 
 #[cfg(feature = "cluster-fallback")]
@@ -362,6 +375,7 @@ pub struct LocatedFace {
     pub(crate) key: Option<FaceKey>,
     pub(crate) origin: MatchSource,
     pub(crate) fallback: bool,
+    pub(crate) variation_match: Option<VariationMatch>,
     pub(crate) backing: Arc<LocatedSource>,
     pub(crate) owner: Arc<()>,
     pub(crate) limits: Arc<FontLimits>,
@@ -392,6 +406,7 @@ impl LocatedFace {
             key,
             origin,
             fallback: false,
+            variation_match: None,
             backing: Arc::new(backing),
             owner,
             limits,
@@ -449,9 +464,202 @@ impl LocatedFace {
     pub fn family_fallback_used(&self) -> bool {
         self.fallback
     }
-    /// Primary and exact-name queries carry no cluster variation decision.
+    /// Variation-selector (`cmap` format 14) match quality when produced by a cluster
+    /// fallback lookup containing Unicode variation sequences.
     pub fn variation_match(&self) -> Option<VariationMatch> {
-        None
+        self.variation_match
+    }
+
+    /// Returns `true` when `self` and `other` identify the same physical face without
+    /// performing filesystem I/O or full-file admission.
+    pub fn is_same_face(&self, other: &Self) -> bool {
+        if self.index != other.index {
+            return false;
+        }
+        if Arc::ptr_eq(&self.backing, &other.backing) {
+            return true;
+        }
+        if let (Some(a), Some(b)) = (self.key, other.key) {
+            return a == b;
+        }
+        match (self.backing.as_ref(), other.backing.as_ref()) {
+            (LocatedSource::Memory(a), LocatedSource::Memory(b)) => {
+                a.content_digest() == b.content_digest()
+            }
+            #[cfg(all(feature = "platform-query", windows))]
+            (LocatedSource::DirectWrite(a), LocatedSource::DirectWrite(b)) => {
+                DirectWriteIdentity(a.clone()) == DirectWriteIdentity(b.clone())
+            }
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            (
+                LocatedSource::Disk {
+                    path: pa,
+                    stamp: sa,
+                    #[cfg(all(feature = "platform-query", windows))]
+                        expected: ea,
+                    ..
+                },
+                LocatedSource::Disk {
+                    path: pb,
+                    stamp: sb,
+                    #[cfg(all(feature = "platform-query", windows))]
+                        expected: eb,
+                    ..
+                },
+            ) => {
+                if pa != pb {
+                    return false;
+                }
+                if let (Some(a), Some(b)) = (sa.get(), sb.get()) {
+                    return a == b;
+                }
+                #[cfg(all(feature = "platform-query", windows))]
+                if let (Some(a), Some(b)) = (
+                    ea.as_ref().and_then(|f| f.location_identity.as_ref()),
+                    eb.as_ref().and_then(|f| f.location_identity.as_ref()),
+                ) {
+                    return a.last_write_time == b.last_write_time;
+                }
+                true
+            }
+            #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+            (LocatedSource::CoreText(a), LocatedSource::CoreText(b)) => {
+                let stamps_ok = match (self.native_stamp, other.native_stamp) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                };
+                stamps_ok && a.is_same_physical_face(b)
+            }
+            #[cfg(any(
+                all(feature = "fs", not(target_family = "wasm")),
+                all(feature = "platform-query", any(windows, target_vendor = "apple"))
+            ))]
+            _ => false,
+        }
+    }
+
+    pub(crate) fn matches_resolved_instance(&self, key: &crate::InstanceKey) -> bool {
+        self.face_key()
+            .is_some_and(|fk| key.matches_face(fk, self.variations(), self.scale()))
+    }
+
+    pub(crate) fn matches_resolved_face(&self, resolved: &crate::ResolvedFace) -> bool {
+        if self.matches_resolved_instance(resolved.instance_key()) {
+            return true;
+        }
+        if self.face_key().is_none()
+            && self.provenance().path().is_some()
+            && self.provenance().path() == resolved.provenance().path()
+            && self.scale().to_bits() == resolved.scale().to_bits()
+            && self.variations() == resolved.variations()
+        {
+            #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+            if matches!(self.backing.as_ref(), LocatedSource::CoreText(_)) {
+                return self.metadata().post_script_name == resolved.metadata().post_script_name;
+            }
+            return self.index == resolved.face_index();
+        }
+        false
+    }
+
+    /// Lists OpenType SFNT tables advertised by this face in canonical tag order without
+    /// reading table payloads.
+    pub fn table_directory(
+        &self,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<TableDirectoryEntry>, Error> {
+        self.with_tables(control, |tables| tables.directory_entries())
+    }
+
+    /// Returns `true` when this face's SFNT directory contains `tag`.
+    pub fn has_table(&self, tag: [u8; 4], control: &dyn Checkpoint) -> Result<bool, Error> {
+        self.with_tables(control, |tables| tables.has_table(&tag))
+    }
+
+    /// Reads one complete SFNT table up to `max_bytes`, returning `Ok(None)` when `tag` is absent
+    /// or `Err(Error::Limit(ResourceKind::SystemTableBytes))` before allocation when the table
+    /// exceeds `max_bytes`.
+    pub fn read_table(
+        &self,
+        tag: [u8; 4],
+        max_bytes: usize,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        self.with_tables(control, |tables| tables.read_table(&tag, max_bytes))
+    }
+
+    /// Reads a positional byte subrange `[offset..offset + len)` from one SFNT table without
+    /// loading the rest of the table on disk, DirectWrite, or memory backings.
+    ///
+    /// Returns `Ok(None)` when `tag` is absent and `Err(Error::InvalidQuery(_))` when the
+    /// requested range overflows or extends beyond the table length.
+    pub fn read_table_range(
+        &self,
+        tag: [u8; 4],
+        offset: u32,
+        len: usize,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<Vec<u8>>, Error> {
+        self.with_tables(control, |tables| tables.read_table_range(&tag, offset, len))
+    }
+
+    /// Inspects OpenType `cmap` format 14 support for `(base, selector)` using this face's
+    /// cached bounded coverage tables without full-file admission.
+    pub fn variation_coverage(
+        &self,
+        base: char,
+        selector: char,
+        control: &dyn Checkpoint,
+    ) -> Result<crate::VariationCoverage, Error> {
+        #[cfg(feature = "cluster-fallback")]
+        {
+            self.variation_coverage_in_direction(
+                base,
+                selector,
+                crate::TextDirection::LeftToRight,
+                control,
+            )
+        }
+        #[cfg(not(feature = "cluster-fallback"))]
+        {
+            let coverage = self.coverage(control)?;
+            let has_nominal = crate::sfnt::parse_cmap(&coverage.cmap).is_some_and(|cmap| {
+                crate::coverage::best_subtable_covers_character(cmap, coverage.glyph_count, base)
+            });
+            Ok(crate::coverage::cmap_format14_variation_coverage(
+                &coverage.cmap,
+                coverage.glyph_count,
+                base,
+                selector,
+                has_nominal,
+            ))
+        }
+    }
+
+    /// Inspects OpenType `cmap` format 14 support for `(base, selector)`, applying RTL bidi
+    /// mirroring to `base` when `direction` is [`crate::TextDirection::RightToLeft`].
+    #[cfg(feature = "cluster-fallback")]
+    pub fn variation_coverage_in_direction(
+        &self,
+        base: char,
+        selector: char,
+        direction: crate::TextDirection,
+        control: &dyn Checkpoint,
+    ) -> Result<crate::VariationCoverage, Error> {
+        let coverage = self.coverage(control)?;
+        let os2 = coverage.os2_prefix.as_ref().map(|table| table.as_slice());
+        let Some(cmap) = crate::coverage::PlatformCmap::parse_with_os2(
+            &coverage.cmap,
+            os2,
+            coverage.glyph_count,
+        ) else {
+            return Ok(crate::VariationCoverage::Unsupported);
+        };
+        Ok(cmap.variation_coverage(
+            base,
+            selector,
+            direction == crate::TextDirection::RightToLeft,
+        ))
     }
 
     pub(crate) fn identity(&self) -> SourceIdentity {
@@ -508,6 +716,9 @@ impl LocatedFace {
                 cmap: face.cmap.clone(),
                 glyph_count: face.glyph_count,
                 #[cfg(feature = "cluster-fallback")]
+                last_resort: self.info.metadata.classification
+                    == crate::FontClassification::LastResort,
+                #[cfg(feature = "cluster-fallback")]
                 os2_prefix: face.os2,
                 #[cfg(feature = "cluster-fallback")]
                 shaping: OnceLock::new(),
@@ -520,15 +731,109 @@ impl LocatedFace {
                 .get();
             let cmap = tables.cmap(&self.limits)?;
             crate::budget::checked_cmap_bytes(&cmap, control, Stage::Query, 0, &self.limits)?;
+            #[cfg(feature = "cluster-fallback")]
+            let last_resort = crate::coverage::is_last_resort_head(&tables.prefix(b"head", 18)?);
             Ok(CoverageSnapshot {
                 cmap: cmap.into(),
                 glyph_count,
+                #[cfg(feature = "cluster-fallback")]
+                last_resort,
                 #[cfg(feature = "cluster-fallback")]
                 os2_prefix: tables.prefix(b"OS/2", 78)?.first_chunk().copied(),
                 #[cfg(feature = "cluster-fallback")]
                 shaping: OnceLock::new(),
             })
         })
+    }
+
+    #[cfg(feature = "cluster-fallback")]
+    fn shaping_probe<'a>(
+        &self,
+        coverage: &'a CoverageSnapshot,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<&'a crate::coverage::cluster::ShapingProbe>, Error> {
+        if let Some(cached) = coverage.shaping.get() {
+            return Ok(cached.as_ref());
+        }
+        let layout = self.with_coverage_tables(control, |tables| tables.shaping())?;
+        control.check(Stage::Query)?;
+        let os2 = coverage.os2_prefix.as_ref().map(|table| table.as_slice());
+        let probe = layout.and_then(|tables| {
+            crate::coverage::cluster::ShapingProbe::from_owned_tables(&coverage.cmap, os2, tables)
+        });
+        Ok(coverage.shaping.get_or_init(|| probe).as_ref())
+    }
+
+    pub(crate) fn supports_located_fallback(
+        &self,
+        query: &crate::LocatedClusterQuery<'_>,
+        implicit: bool,
+        require_exact_variation: bool,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<Option<VariationMatch>>, Error> {
+        control.check(Stage::Fallback)?;
+        if implicit && self.info.metadata.classification == crate::FontClassification::LastResort {
+            return Ok(None);
+        }
+        #[cfg(not(feature = "cluster-fallback"))]
+        {
+            let _ = require_exact_variation;
+            if implicit && !self.info.metadata.classification.allows_implicit_text() {
+                return Ok(None);
+            }
+            let Some(ch) = query.text.chars().next() else {
+                return Ok(None);
+            };
+            Ok(self.covers_scalar(ch, control)?.then_some(None))
+        }
+        #[cfg(feature = "cluster-fallback")]
+        {
+            use crate::coverage::cluster;
+            let coverage = self.coverage(control)?;
+            let request = query
+                .glyph_fallback()
+                .with_exact_variation(require_exact_variation);
+            let os2 = coverage.os2_prefix.as_ref().map(|table| table.as_slice());
+            if !cluster::cmap_may_cover_with_os2(
+                &coverage.cmap,
+                os2,
+                coverage.glyph_count,
+                request.text,
+                request.rtl,
+                request.require_exact_variation,
+            ) {
+                return Ok(None);
+            }
+            if implicit
+                && !crate::coverage::allows_font_tables_parsed(
+                    coverage.last_resort,
+                    os2,
+                    &coverage.cmap,
+                    coverage.glyph_count,
+                    Some((request.text, request.rtl)),
+                )
+            {
+                return Ok(None);
+            }
+            if cluster::needs_isolated_shaping_probe(request)
+                && let Some(probe) = self.shaping_probe(coverage, control)?
+                && !probe.may_shape(request)
+            {
+                return Ok(None);
+            }
+            control.check(Stage::Fallback)?;
+            let variation_match = if cluster::has_variation_sequence(request.text) {
+                crate::coverage::PlatformCmap::parse_with_os2(
+                    &coverage.cmap,
+                    os2,
+                    coverage.glyph_count,
+                )
+                .and_then(|cmap| cmap.cluster_variation_match(request.text, request.rtl))
+            } else {
+                None
+            };
+            Ok(Some(variation_match))
+        }
     }
 
     /// Checks Unicode cmap mappings, excluding glyph zero and out-of-range glyphs.
@@ -594,20 +899,10 @@ impl LocatedFace {
             if !cluster::needs_isolated_shaping_probe(request) {
                 return Ok(true);
             }
-            if coverage.shaping.get().is_none() {
-                let layout = self.with_coverage_tables(control, |tables| tables.shaping())?;
-                control.check(Stage::Query)?;
-                coverage.shaping.get_or_init(|| layout);
-            }
-            let Some(layout) = coverage.shaping.get().unwrap() else {
-                return Ok(true);
+            let result = match self.shaping_probe(coverage, control)? {
+                Some(probe) => probe.may_shape(request),
+                None => true,
             };
-            let mut tables = vec![(b"cmap", coverage.cmap.as_ref())];
-            if let Some(os2) = os2 {
-                tables.push((b"OS/2", os2));
-            }
-            tables.extend(layout.iter().map(|(tag, bytes)| (*tag, bytes.as_slice())));
-            let result = cluster::may_shape_after_cmap(request, &tables);
             control.check(Stage::Query)?;
             Ok(result)
         }

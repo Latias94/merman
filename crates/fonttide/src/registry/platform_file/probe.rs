@@ -338,31 +338,18 @@ impl Probe<'_, '_> {
         let mut header = [0; 12];
         self.read(0, &mut header)?;
         let offset = if &header[..4] == b"ttcf" {
-            let count = be_u32(&header[8..]);
-            if index >= count {
-                return Err(source_error(
-                    self.source.path,
-                    "selected collection face is missing",
-                ));
-            }
-            let directory_start = 12 + 4 * u64::from(count);
-            if directory_start > self.source.len {
-                return Err(source_error(
-                    self.source.path,
-                    "invalid collection offset table",
-                ));
-            }
-            let mut offset = [0; 4];
-            self.read(12 + 4 * u64::from(index), &mut offset)?;
-            let offset = u64::from(be_u32(&offset));
-            if offset < directory_start {
-                return Err(source_error(
-                    self.source.path,
-                    "invalid collection face offset",
-                ));
-            }
-            self.read(offset, &mut header)?;
-            offset
+            let file_len = self.source.len;
+            let face_offset = crate::sfnt::read_ttc_face_offset(&header, file_len, index, |pos| {
+                let mut word = [0; 4];
+                self.read(pos, &mut word)?;
+                Ok(be_u32(&word))
+            })
+            .map_err(|err| match err {
+                crate::sfnt::TtcError::Invalid(msg) => source_error(self.source.path, msg),
+                crate::sfnt::TtcError::Reader(err) => err,
+            })?;
+            self.read(face_offset, &mut header)?;
+            face_offset
         } else if index == 0 {
             0
         } else {
