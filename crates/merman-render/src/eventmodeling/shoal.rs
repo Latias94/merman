@@ -54,6 +54,9 @@ pub(crate) fn route_eventmodeling_relations(
     prepared: &EventModelingPrepared,
     work_meter: &Arc<OperationWorkMeter>,
 ) -> Result<()> {
+    if prepared.is_vertical_fit_width() {
+        return Ok(());
+    }
     let endpoints = prepared.relation_endpoints();
     if layout.relations.is_empty() || endpoints.len() != layout.relations.len() {
         return Ok(());
@@ -71,17 +74,28 @@ pub(crate) fn route_eventmodeling_relations(
             )
         })
         .collect();
-    let heading_rects: Vec<Rect> = layout
-        .swimlanes
-        .iter()
-        .filter(|lane| !lane.label.is_empty())
-        .filter_map(|lane| {
-            let width = (lane.label.chars().count() as f64 * 8.0).min(lane.width * 0.4);
-            (width > 0.0)
-                .then(|| finite_obstacle_rect(lane.x + 24.0, lane.y + 8.0, width, 28.0))
-                .flatten()
-        })
-        .collect();
+    let measured_headings = prepared.heading_rects();
+    let heading_rects: Vec<Rect> = if measured_headings.len() == layout.swimlanes.len() {
+        measured_headings
+            .iter()
+            .filter_map(|rect| {
+                let [x, y, w, h] = (*rect)?;
+                finite_obstacle_rect(x, y, w, h)
+            })
+            .collect()
+    } else {
+        layout
+            .swimlanes
+            .iter()
+            .filter(|lane| !lane.label.is_empty())
+            .filter_map(|lane| {
+                let width = (lane.label.chars().count() as f64 * 8.0).min(lane.width * 0.4);
+                (width > 0.0)
+                    .then(|| finite_obstacle_rect(lane.x + 24.0, lane.y + 8.0, width, 28.0))
+                    .flatten()
+            })
+            .collect()
+    };
     let routing_bounds = expanded_routing_bounds(layout);
 
     OperationLayoutWorkControl::scope(Arc::clone(work_meter), |work| {

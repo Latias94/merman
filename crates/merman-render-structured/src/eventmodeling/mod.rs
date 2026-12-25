@@ -60,6 +60,8 @@ pub struct EventModelingPrepared {
     style: EventModelingStyle,
     labels: EventModelingPreparedLabels,
     relation_endpoints: Vec<(usize, usize)>,
+    heading_rects: Vec<Option<[f64; 4]>>,
+    vertical_fit_width: bool,
 }
 
 impl EventModelingPrepared {
@@ -67,6 +69,27 @@ impl EventModelingPrepared {
     pub fn relation_endpoints(&self) -> &[(usize, usize)] {
         &self.relation_endpoints
     }
+
+    /// Returns measured `[x, y, width, height]` swimlane heading obstacles parallel to `layout.swimlanes`.
+    pub fn heading_rects(&self) -> &[Option<[f64; 4]>] {
+        &self.heading_rects
+    }
+
+    /// Returns `true` when `FitWidth` switched the diagram to a vertical card-and-rail layout.
+    pub fn is_vertical_fit_width(&self) -> bool {
+        self.vertical_fit_width
+    }
+}
+
+/// Optional Shoal/adaptive controls layered on top of Event Modeling preparation.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EventModelingLayoutOptions {
+    /// Prevent interleaved frames in the same swimlane from overlapping each other,
+    /// and reserve horizontal room for exact measured swimlane heading widths.
+    pub prevent_same_lane_overlap: bool,
+    /// When set and the horizontal swimlane layout exceeds this width, switch to a
+    /// vertical card-and-rail layout (mirroring Pele's `verticalEventModel`).
+    pub fit_width_max_width: Option<f64>,
 }
 
 /// Final XHTML terminals from the pinned `calculateTextProps` producer, indexed by box index.
@@ -101,6 +124,25 @@ pub fn prepare_eventmodeling_diagram(
     measurer: &dyn TextMeasurer,
     work_meter: &Arc<OperationWorkMeter>,
 ) -> Result<(EventModelingDiagramLayout, EventModelingPrepared)> {
+    prepare_eventmodeling_diagram_with_options(
+        model,
+        effective_config,
+        native,
+        measurer,
+        work_meter,
+        EventModelingLayoutOptions::default(),
+    )
+}
+
+/// Resolves presentation and prepares geometry with explicit Shoal / FitWidth controls.
+pub fn prepare_eventmodeling_diagram_with_options(
+    model: &EventModelingDiagramModel,
+    effective_config: &PresentationConfig,
+    native: Option<&FamilyTheme>,
+    measurer: &dyn TextMeasurer,
+    work_meter: &Arc<OperationWorkMeter>,
+    layout_options: EventModelingLayoutOptions,
+) -> Result<(EventModelingDiagramLayout, EventModelingPrepared)> {
     let style = EventModelingStyle::resolve(effective_config, native);
     let theme = style.css_binding();
     let native = style.native();
@@ -125,6 +167,16 @@ pub fn prepare_eventmodeling_diagram(
             owned.set_value("securityLevel", serde_json::json!("loose"));
             Cow::Owned(owned)
         };
+    let heading_fallback_style = TextStyle {
+        font_family: Some(style.font_family_css().to_string()),
+        font_size: TEXT_FONT_SIZE,
+        font_weight: Some("700".to_string()),
+        font_style: None,
+    };
+    let heading_style = native.map_or(&heading_fallback_style, |s| &s.heading);
+    let heading_baseline = native.map_or(30.0, |s| (s.heading.font_size + 15.0).max(30.0));
+    let enforce_non_overlap = native.is_some() || layout_options.prevent_same_lane_overlap;
+
     let mut prepared_labels = EventModelingPreparedLabels::default();
     let mut data_entities = HashMap::new();
     for entity in &model.data_entities {
@@ -171,9 +223,17 @@ pub fn prepare_eventmodeling_diagram(
                 Some(ns) => format!("{prefix}{ns}"),
                 None => default_label.to_string(),
             };
-            let content_start_x = native.map_or(CONTENT_START_X, |style| {
-                (measurer.measure(&label, &style.heading).width + 45.0).max(CONTENT_START_X)
-            });
+            let heading_metrics = measurer.measure(&label, heading_style);
+            let heading_width = heading_metrics.width.max(0.0);
+            let heading_height = heading_metrics
+                .height
+                .max(heading_style.font_size)
+                .max(16.0);
+            let content_start_x = if enforce_non_overlap {
+                (heading_width + 45.0).max(CONTENT_START_X)
+            } else {
+                CONTENT_START_X
+            };
             SwimlaneState {
                 index: swimlane_index,
                 label,
@@ -183,6 +243,8 @@ pub fn prepare_eventmodeling_diagram(
                 height: SWIMLANE_MIN_HEIGHT,
                 max_height: SWIMLANE_MIN_HEIGHT,
                 content_start_x,
+                heading_width,
+                heading_height,
             }
         });
 
@@ -190,7 +252,7 @@ pub fn prepare_eventmodeling_diagram(
         let x = calculate_x(swimlane, previous_swimlane_index, boxes.last());
         // Interleaving a different swimlane can place the next box over its own lane's
         // previous box. Keep room for a horizontal relation between their facing edges.
-        let x = if native.is_some() {
+        let x = if enforce_non_overlap {
             x.max(swimlane.r + BOX_PADDING)
         } else {
             x
@@ -263,6 +325,20 @@ pub fn prepare_eventmodeling_diagram(
             height: swimlane.height,
         })
         .collect();
+    let heading_rects: Vec<Option<[f64; 4]>> = swimlanes
+        .values()
+        .map(|swimlane| {
+            (!swimlane.label.is_empty() && swimlane.heading_width > 0.0).then(|| {
+                let top = (swimlane.y + heading_baseline - swimlane.heading_height).max(swimlane.y);
+                [
+                    24.0,
+                    top,
+                    swimlane.heading_width + 12.0,
+                    swimlane.heading_height + 6.0,
+                ]
+            })
+        })
+        .collect();
 
     let box_layouts: Vec<_> = boxes
         .iter()
@@ -293,7 +369,7 @@ pub fn prepare_eventmodeling_diagram(
         .map(|(source_idx, target_idx)| {
             let source = &box_layouts[source_idx];
             let target = &box_layouts[target_idx];
-            let (x1, y1, x2, y2) = if native.is_some()
+            let (x1, y1, x2, y2) = if enforce_non_overlap
                 && source.swimlane_index == target.swimlane_index
                 && source_idx != target_idx
             {
@@ -355,6 +431,34 @@ pub fn prepare_eventmodeling_diagram(
     let viewbox_x = padded.min_x;
     let viewbox_y = padded.min_y;
 
+    if let Some(max_width) = layout_options
+        .fit_width_max_width
+        .filter(|w| w.is_finite() && *w > 0.0)
+        && total_width > max_width
+        && boxes.len() >= 2
+    {
+        let vertical_layout = build_vertical_fit_width_layout(
+            &boxes,
+            &swimlanes,
+            &relation_specs,
+            &relation_stroke,
+            heading_baseline,
+            cfg.padding,
+            cfg.use_max_width,
+            max_width,
+        );
+        return Ok((
+            vertical_layout,
+            EventModelingPrepared {
+                style,
+                labels: prepared_labels,
+                relation_endpoints: relation_specs,
+                heading_rects: Vec::new(),
+                vertical_fit_width: true,
+            },
+        ));
+    }
+
     Ok((
         EventModelingDiagramLayout {
             bounds: Some(padded),
@@ -372,8 +476,209 @@ pub fn prepare_eventmodeling_diagram(
             style,
             labels: prepared_labels,
             relation_endpoints: relation_specs,
+            heading_rects,
+            vertical_fit_width: false,
         },
     ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_vertical_fit_width_layout(
+    boxes: &[BoxState],
+    swimlanes: &BTreeMap<i64, SwimlaneState>,
+    relation_specs: &[(usize, usize)],
+    relation_stroke: &str,
+    heading_baseline: f64,
+    padding: f64,
+    use_max_width: bool,
+    max_width: f64,
+) -> EventModelingDiagramLayout {
+    const RAIL_GAP: f64 = 10.0;
+    const CARD_MIN_WIDTH: f64 = 160.0;
+    const CARD_GAP_Y: f64 = 24.0;
+    const RAIL_OFFSET_X: f64 = 16.0;
+
+    // Group skip-card relations (`|s - t| >= 2`) by target card so relations into the same
+    // target share a vertical rail on the right while overlapping runs take distinct rails.
+    let mut target_runs: BTreeMap<usize, (usize, usize)> = BTreeMap::new();
+    for &(s, t) in relation_specs {
+        if s == t || s.abs_diff(t) < 2 {
+            continue;
+        }
+        let lo = s.min(t);
+        let hi = s.max(t);
+        target_runs
+            .entry(t)
+            .and_modify(|run| {
+                run.0 = run.0.min(lo);
+                run.1 = run.1.max(hi);
+            })
+            .or_insert((lo, hi));
+    }
+    let mut ordered_runs: Vec<(usize, (usize, usize))> = target_runs.into_iter().collect();
+    ordered_runs.sort_by_key(|&(target, (from, _))| (from, target));
+    let mut rail_of: HashMap<usize, usize> = HashMap::new();
+    let mut rail_ends: Vec<usize> = Vec::new();
+    for (target, (from, to)) in ordered_runs {
+        let rail = match rail_ends.iter().position(|&end| end < from) {
+            Some(existing) => {
+                rail_ends[existing] = to;
+                existing
+            }
+            None => {
+                let idx = rail_ends.len();
+                rail_ends.push(to);
+                idx
+            }
+        };
+        rail_of.insert(target, rail);
+    }
+    let rail_count = rail_ends.len();
+    let gutter = if rail_count == 0 {
+        0.0
+    } else {
+        RAIL_OFFSET_X + 10.0 + RAIL_GAP * (rail_count - 1) as f64
+    };
+    let room = (max_width - 2.0 * padding).max(CARD_MIN_WIDTH);
+    let target_card_width = (room - gutter).max(CARD_MIN_WIDTH);
+    let mut card_width = target_card_width;
+    for box_state in boxes {
+        let lane = &swimlanes[&box_state.swimlane_index];
+        let heading_need = lane.heading_width + 48.0;
+        let box_need = box_state.width + 2.0 * BOX_PADDING;
+        card_width = card_width.max(heading_need).max(box_need);
+    }
+
+    let head_height = (heading_baseline + 12.0).max(40.0);
+    let mut swimlane_layouts = Vec::with_capacity(boxes.len());
+    let mut box_layouts = Vec::with_capacity(boxes.len());
+    let mut y = 0.0;
+    for (ordinal, box_state) in boxes.iter().enumerate() {
+        let lane = &swimlanes[&box_state.swimlane_index];
+        let card_height = head_height + box_state.height + SWIMLANE_PADDING;
+        swimlane_layouts.push(EventModelingSwimlaneLayout {
+            index: lane.index * 10_000 + ordinal as i64,
+            label: lane.label.clone(),
+            namespace: lane.namespace.clone(),
+            x: 0.0,
+            y,
+            width: card_width,
+            height: card_height,
+        });
+        let inner_width = (card_width - 2.0 * BOX_PADDING).max(box_state.width);
+        box_layouts.push(EventModelingBoxLayout {
+            index: box_state.index,
+            frame_name: box_state.frame_name.clone(),
+            frame_kind: box_state.frame_kind.clone(),
+            model_entity_type: box_state.model_entity_type.clone(),
+            entity_identifier: box_state.entity_identifier.clone(),
+            text: box_state.text.clone(),
+            x: BOX_PADDING,
+            y: y + head_height,
+            width: inner_width,
+            height: box_state.height,
+            fill: box_state.fill.clone(),
+            stroke: box_state.stroke.clone(),
+            swimlane_index: box_state.swimlane_index,
+        });
+        y += card_height + CARD_GAP_Y;
+    }
+
+    let mut relation_layouts = Vec::with_capacity(relation_specs.len());
+    for &(source_idx, target_idx) in relation_specs {
+        let source = &box_layouts[source_idx];
+        let target = &box_layouts[target_idx];
+        let (x1, y1, x2, y2, points) = if source_idx == target_idx {
+            let x = source.x + source.width;
+            let mid = source.y + source.height * 0.5;
+            (x, mid, x, mid, Vec::new())
+        } else if source_idx.abs_diff(target_idx) == 1 {
+            let down = target.y > source.y;
+            let sy = if down {
+                source.y + source.height
+            } else {
+                source.y
+            };
+            let ty = if down {
+                target.y
+            } else {
+                target.y + target.height
+            };
+            let lower_idx = if down { target_idx } else { source_idx };
+            let lower_lane = &swimlanes[&boxes[lower_idx].swimlane_index];
+            let clear_x = 30.0 + lower_lane.heading_width + 16.0;
+            let cx = (source.x + source.width * 0.5)
+                .max(clear_x)
+                .min(source.x + source.width - 12.0);
+            (cx, sy, cx, ty, vec![[cx, sy], [cx, ty]])
+        } else {
+            let rail = rail_of.get(&target_idx).copied().unwrap_or(0);
+            let rail_x = card_width + RAIL_OFFSET_X + RAIL_GAP * rail as f64;
+            let sx = source.x + source.width;
+            let sy = source.y + source.height * 0.5 - 5.0;
+            let tx = target.x + target.width;
+            let ty = target.y + target.height * 0.5 + 5.0;
+            (
+                sx,
+                sy,
+                tx,
+                ty,
+                vec![[sx, sy], [rail_x, sy], [rail_x, ty], [tx, ty]],
+            )
+        };
+        relation_layouts.push(EventModelingRelationLayout {
+            source_frame: source.frame_name.clone(),
+            target_frame: target.frame_name.clone(),
+            x1,
+            y1,
+            x2,
+            y2,
+            stroke: relation_stroke.to_string(),
+            points,
+        });
+    }
+
+    let mut bounds = BoundsAcc::new();
+    for swimlane in &swimlane_layouts {
+        bounds.include_rect(swimlane.x, swimlane.y, swimlane.width, swimlane.height);
+    }
+    for box_layout in &box_layouts {
+        bounds.include_rect(
+            box_layout.x,
+            box_layout.y,
+            box_layout.width,
+            box_layout.height,
+        );
+    }
+    for relation in &relation_layouts {
+        bounds.include_point(relation.x1, relation.y1);
+        bounds.include_point(relation.x2, relation.y2);
+        for &[px, py] in &relation.points {
+            bounds.include_point(px, py);
+        }
+    }
+    let padded = bounds.finish(padding).unwrap_or(Bounds {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: 1.0,
+        max_y: 1.0,
+    });
+    let total_width = (padded.max_x - padded.min_x).max(1.0);
+    let total_height = (padded.max_y - padded.min_y).max(1.0);
+    let viewbox_x = padded.min_x;
+    let viewbox_y = padded.min_y;
+    EventModelingDiagramLayout {
+        bounds: Some(padded),
+        total_width,
+        total_height,
+        viewbox_x,
+        viewbox_y,
+        padding,
+        use_max_width,
+        swimlanes: swimlane_layouts,
+        boxes: box_layouts,
+        relations: relation_layouts,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -386,6 +691,8 @@ struct SwimlaneState {
     height: f64,
     max_height: f64,
     content_start_x: f64,
+    heading_width: f64,
+    heading_height: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -918,6 +1225,78 @@ mod tests {
                 trailing_break
             );
         }
+    }
+
+    #[test]
+    fn shoal_options_measure_headings_prevent_same_lane_overlap_and_support_vertical_fit_width() {
+        let mut f0 = frame("f0", "ui");
+        f0.entity_identifier = "客户端入口.提交订单".into();
+        let mut f1 = frame("f1", "cmd");
+        f1.entity_identifier = "订单服务.创建订单".into();
+        let mut f2 = frame("f2", "ui");
+        f2.entity_identifier = "客户端入口.确认页".into();
+        f2.source_frames = vec!["f0".into(), "f1".into()];
+        let model = EventModelingDiagramModel {
+            frames: vec![f0, f1, f2],
+            ..Default::default()
+        };
+        let config = PresentationConfig::default();
+        let measurer = DeterministicTextMeasurer::default();
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        ));
+
+        // 1. Horizontal Shoal mode: measured CJK heading rects + non-overlapping same-lane boxes.
+        let (horiz, prep_h) = prepare_eventmodeling_diagram_with_options(
+            &model,
+            &config,
+            None,
+            &measurer,
+            &meter,
+            EventModelingLayoutOptions {
+                prevent_same_lane_overlap: true,
+                fit_width_max_width: None,
+            },
+        )
+        .unwrap();
+        assert!(!prep_h.is_vertical_fit_width());
+        assert_eq!(prep_h.heading_rects().len(), horiz.swimlanes.len());
+        assert!(prep_h.heading_rects().iter().all(Option::is_some));
+        assert!(
+            horiz.boxes[2].x >= horiz.boxes[0].x + horiz.boxes[0].width + BOX_PADDING - 1e-6,
+            "same-lane boxes must not overlap under Shoal: {:?} vs {:?}",
+            horiz.boxes[0],
+            horiz.boxes[2]
+        );
+
+        // 2. Narrow FitWidth mode: vertical card-and-rail layout with orthogonal right rail for skip edge f0 -> f2.
+        let (vert, prep_v) = prepare_eventmodeling_diagram_with_options(
+            &model,
+            &config,
+            None,
+            &measurer,
+            &meter,
+            EventModelingLayoutOptions {
+                prevent_same_lane_overlap: true,
+                fit_width_max_width: Some(360.0),
+            },
+        )
+        .unwrap();
+        assert!(prep_v.is_vertical_fit_width());
+        assert!(vert.total_width < horiz.total_width);
+        assert!(vert.boxes[1].y > vert.boxes[0].y + vert.boxes[0].height);
+        assert!(vert.boxes[2].y > vert.boxes[1].y + vert.boxes[1].height);
+        let skip_rel = vert
+            .relations
+            .iter()
+            .find(|r| r.source_frame == "f0" && r.target_frame == "f2")
+            .expect("skip relation f0 -> f2");
+        assert_eq!(
+            skip_rel.points.len(),
+            4,
+            "skip relation should use a 4-point right-side rail"
+        );
+        assert!(skip_rel.points[1][0] > vert.boxes[0].x + vert.boxes[0].width);
     }
 }
 

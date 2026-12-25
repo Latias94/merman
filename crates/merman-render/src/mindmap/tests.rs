@@ -215,3 +215,91 @@ fn mindmap_swimlane_keeps_its_routes_and_lane_without_an_optional_backend() {
         assert!(shaft.attribute("marker-end").is_none());
     }
 }
+
+#[test]
+#[cfg(all(feature = "layout-shoal-flat", feature = "parity-svg"))]
+fn mindmap_shoal_lays_out_balanced_bilateral_tree_and_fit_width_outline() {
+    let source = "\
+---
+config:
+  layout: shoal
+  htmlLabels: false
+---
+mindmap
+  root((Core))
+    Alpha
+      A1
+      A2
+    Beta
+      B1
+    Gamma
+      G1
+      G2
+    Delta
+      D1
+";
+    let parsed = merman_core::MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, merman_core::ParseOptions::strict())
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+
+    // 1. Default (unauthored direction) -> balanced two-sided left/right tree.
+    let session = crate::environment::RenderEnvironment::deterministic()
+        .begin_session()
+        .unwrap();
+    let artifact =
+        crate::family::prepare(&parsed, &crate::LayoutOptions::default(), session).unwrap();
+    let layout: crate::model::MindmapDiagramLayout =
+        serde_json::from_value(artifact.layout_json().unwrap()["layout"]["MindmapDiagram"].clone())
+            .unwrap();
+    let root = &layout.nodes[0];
+    let left_count = layout.nodes[1..]
+        .iter()
+        .filter(|n| n.x < root.x - 1.0)
+        .count();
+    let right_count = layout.nodes[1..]
+        .iter()
+        .filter(|n| n.x > root.x + 1.0)
+        .count();
+    assert!(
+        left_count >= 2 && right_count >= 2,
+        "expected balanced bilateral split around root x={}, got left={left_count} right={right_count}",
+        root.x
+    );
+    let svg = artifact
+        .render_svg(&Default::default(), &Default::default())
+        .unwrap();
+    assert!(
+        svg.svg().contains("C"),
+        "bilateral mindmap should emit smooth cubic branch curves"
+    );
+
+    // 2. Narrow FitWidth -> indented vertical outline (monotonic y, root at top-left).
+    let session_fit = crate::environment::RenderEnvironment::deterministic()
+        .begin_session()
+        .unwrap();
+    let fit_opts = crate::LayoutOptions {
+        adaptation: crate::LayoutAdaptation::FitWidth,
+        container_width: 260.0,
+        ..Default::default()
+    };
+    let fit_artifact = crate::family::prepare(&parsed, &fit_opts, session_fit).unwrap();
+    let fit_layout: crate::model::MindmapDiagramLayout = serde_json::from_value(
+        fit_artifact.layout_json().unwrap()["layout"]["MindmapDiagram"].clone(),
+    )
+    .unwrap();
+    let fit_root = &fit_layout.nodes[0];
+    assert!(
+        fit_layout.nodes[1..].iter().all(|n| n.y > fit_root.y),
+        "indented outline must place all descendants below root"
+    );
+    let natural_bounds = layout.bounds.as_ref().unwrap();
+    let fit_bounds = fit_layout.bounds.as_ref().unwrap();
+    let natural_w = natural_bounds.max_x - natural_bounds.min_x;
+    let fit_w = fit_bounds.max_x - fit_bounds.min_x;
+    assert!(
+        fit_w < natural_w,
+        "vertical outline width ({fit_w}) should be narrower than bilateral width ({natural_w})"
+    );
+}
