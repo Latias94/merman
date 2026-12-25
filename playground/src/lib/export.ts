@@ -75,6 +75,24 @@ export function exportASCII(
   downloadBlob(blob, `${filename}.txt`);
 }
 
+export function exportDrawListJson(
+  json: string,
+  filename: string = "merman-diagram",
+): void {
+  const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+  downloadBlob(blob, `${filename}.drawlist.json`);
+}
+
+export function exportDrawListBinary(
+  bytes: Uint8Array,
+  filename: string = "merman-diagram",
+): void {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy], { type: "application/octet-stream" });
+  downloadBlob(blob, `${filename}.mdlb`);
+}
+
 export async function copyASCIIToClipboard(ascii: string): Promise<void> {
   await navigator.clipboard.writeText(ascii);
 }

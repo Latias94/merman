@@ -1,6 +1,8 @@
 import type {
   MermanAsciiResult,
   MermanDomainFacade,
+  MermanDrawListBinaryResult,
+  MermanDrawListJsonResult,
   MermanRuntimeState,
   PlaygroundAsciiRenderOptions,
 } from "./merman-core.ts";
@@ -74,6 +76,10 @@ export type ArtifactActionCommand =
       readonly asciiOptions?: PlaygroundAsciiRenderOptions;
     })
   | (ArtifactActionBase & {
+      readonly action: "download-drawlist-json" | "download-drawlist-binary";
+      readonly expandMarkers?: boolean;
+    })
+  | (ArtifactActionBase & {
       readonly action: "copy-svg";
       readonly engine: ArtifactEngine;
     });
@@ -86,6 +92,8 @@ export interface ArtifactActionIo {
   copyAscii(ascii: string): Promise<void>;
   copySvg(artifact: NavigableInlineSvg): Promise<void>;
   downloadAscii(ascii: string, filename: string): void;
+  downloadDrawListJson?(json: string, filename: string): void;
+  downloadDrawListBinary?(bytes: Uint8Array, filename: string): void;
 }
 
 export interface ArtifactActionDependencies {
@@ -181,6 +189,7 @@ export function createExportTargetOwner({
 export type ArtifactActionErrorCode =
   | "ascii-render-failed"
   | "artifact-unavailable"
+  | "drawlist-render-failed"
   | "invalid-command"
   | "publication-not-current"
   | "runtime-unavailable"
@@ -214,6 +223,16 @@ type FrozenActionPlan =
       readonly ascii: string;
       readonly filename: string;
     }
+  | {
+      readonly action: "download-drawlist-json";
+      readonly json: string;
+      readonly filename: string;
+    }
+  | {
+      readonly action: "download-drawlist-binary";
+      readonly bytes: Uint8Array;
+      readonly filename: string;
+    }
   | { readonly action: "copy-svg"; readonly artifact: NavigableInlineSvg };
 
 export function createArtifactActionOwner({
@@ -237,6 +256,18 @@ export function createArtifactActionOwner({
       case "download-ascii":
         io.downloadAscii(plan.ascii, plan.filename);
         return;
+      case "download-drawlist-json":
+        if (!io.downloadDrawListJson) {
+          throw actionError("artifact-unavailable", "DrawList JSON download is unavailable.");
+        }
+        io.downloadDrawListJson(plan.json, plan.filename);
+        return;
+      case "download-drawlist-binary":
+        if (!io.downloadDrawListBinary) {
+          throw actionError("artifact-unavailable", "DrawList binary download is unavailable.");
+        }
+        io.downloadDrawListBinary(plan.bytes, plan.filename);
+        return;
     }
   };
 }
@@ -256,6 +287,20 @@ function freezeActionPlan(
     return Object.freeze({
       action: command.action,
       ascii: currentAscii(publication, command.asciiOptions, getRuntimeState),
+      filename: "merman-diagram",
+    });
+  }
+  if (command.action === "download-drawlist-json") {
+    return Object.freeze({
+      action: command.action,
+      json: currentDrawListJson(publication, command.expandMarkers ?? false, getRuntimeState),
+      filename: "merman-diagram",
+    });
+  }
+  if (command.action === "download-drawlist-binary") {
+    return Object.freeze({
+      action: command.action,
+      bytes: currentDrawListBinary(publication, command.expandMarkers ?? true, getRuntimeState),
       filename: "merman-diagram",
     });
   }
@@ -346,6 +391,130 @@ export function renderAsciiArtifact(
     return result;
   } catch (error) {
     return { status: "failure", ascii: null, error: projectError(error) };
+  }
+}
+
+const renderedDrawListBinary = new WeakMap<FrozenRenderOperation, {
+  readonly packageVersion: string;
+  readonly expandMarkers: boolean;
+  readonly result: MermanDrawListBinaryResult;
+}>();
+
+const renderedDrawListJson = new WeakMap<FrozenRenderOperation, {
+  readonly packageVersion: string;
+  readonly expandMarkers: boolean;
+  readonly result: MermanDrawListJsonResult;
+}>();
+
+function requireMatchingFacade(
+  publication: CompletedRenderBatch,
+  getRuntimeState: () => MermanRuntimeState,
+  purpose: string,
+): MermanDomainFacade {
+  const runtimeState = getRuntimeState();
+  if (runtimeState.status !== "ready") {
+    throw actionError(
+      "runtime-unavailable",
+      `Merman runtime is unavailable for ${purpose}.`,
+    );
+  }
+  if (
+    runtimeState.facade.packageVersion !==
+    publication.snapshot.operation.versions.merman
+  ) {
+    throw actionError(
+      "runtime-version-mismatch",
+      "The Merman runtime does not match this publication.",
+    );
+  }
+  return runtimeState.facade;
+}
+
+function currentDrawListBinary(
+  publication: CompletedRenderBatch,
+  expandMarkers: boolean,
+  getRuntimeState: () => MermanRuntimeState,
+): Uint8Array {
+  const facade = requireMatchingFacade(publication, getRuntimeState, "DrawList binary rendering");
+  const result = renderDrawListBinaryArtifact(facade, publication.snapshot.operation, expandMarkers);
+  if (result.status === "failure") {
+    throw new ArtifactActionError("drawlist-render-failed", result.error, "render");
+  }
+  return result.bytes;
+}
+
+function currentDrawListJson(
+  publication: CompletedRenderBatch,
+  expandMarkers: boolean,
+  getRuntimeState: () => MermanRuntimeState,
+): string {
+  const facade = requireMatchingFacade(publication, getRuntimeState, "DrawList JSON rendering");
+  const result = renderDrawListJsonArtifact(facade, publication.snapshot.operation, expandMarkers);
+  if (result.status === "failure") {
+    throw new ArtifactActionError("drawlist-render-failed", result.error, "render");
+  }
+  return result.json;
+}
+
+export function renderDrawListBinaryArtifact(
+  facade: MermanDomainFacade,
+  operation: FrozenRenderOperation,
+  expandMarkers = true,
+): MermanDrawListBinaryResult {
+  const cached = renderedDrawListBinary.get(operation);
+  if (cached?.packageVersion === facade.packageVersion && cached.expandMarkers === expandMarkers) {
+    return cached.result;
+  }
+  if (!facade.renderDrawListBinary) {
+    return {
+      status: "failure",
+      bytes: null,
+      error: projectError(new Error("This Merman runtime does not support DrawListBin output.")),
+    };
+  }
+  try {
+    const result = facade.renderDrawListBinary(operation, { expandMarkers });
+    if (result.status === "success") {
+      renderedDrawListBinary.set(operation, {
+        packageVersion: facade.packageVersion,
+        expandMarkers,
+        result,
+      });
+    }
+    return result;
+  } catch (error) {
+    return { status: "failure", bytes: null, error: projectError(error) };
+  }
+}
+
+export function renderDrawListJsonArtifact(
+  facade: MermanDomainFacade,
+  operation: FrozenRenderOperation,
+  expandMarkers = false,
+): MermanDrawListJsonResult {
+  const cached = renderedDrawListJson.get(operation);
+  if (cached?.packageVersion === facade.packageVersion && cached.expandMarkers === expandMarkers) {
+    return cached.result;
+  }
+  if (!facade.renderDrawListJson) {
+    return {
+      status: "failure",
+      json: null,
+      error: projectError(new Error("This Merman runtime does not support DrawList JSON output.")),
+    };
+  }
+  try {
+    const result = facade.renderDrawListJson(operation, { expandMarkers });
+    if (result.status === "success") {
+      renderedDrawListJson.set(operation, {
+        packageVersion: facade.packageVersion,
+        expandMarkers,
+        result,
+      });
+    }
+    return result;
+  } catch (error) {
+    return { status: "failure", json: null, error: projectError(error) };
   }
 }
 

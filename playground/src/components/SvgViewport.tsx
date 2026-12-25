@@ -114,6 +114,20 @@ export function useSvgViewportZoom(
   );
 }
 
+export function connectViewportController(
+  controller: SvgViewportController,
+  commands: ViewportCommands,
+): () => void {
+  return internalController(controller).connect(commands);
+}
+
+export function publishViewportZoom(
+  controller: SvgViewportController,
+  zoom: number,
+): void {
+  internalController(controller).publishZoom(zoom);
+}
+
 type PreparedSvgPreview = NonNullable<
   ReturnType<typeof prepareSvgForResponsivePreview>
 >;

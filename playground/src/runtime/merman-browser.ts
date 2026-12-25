@@ -4,6 +4,10 @@ import {
   asciiSupportedDiagrams,
   createBrowserTextMeasurementSession,
   detectDiagramFacts,
+  drawListBinary,
+  drawListBinaryWithTextMeasurer,
+  drawListJson,
+  drawListJsonWithTextMeasurer,
   initMerman,
   isMermanInitialized,
   layoutJson,
@@ -229,8 +233,82 @@ function createFacade(measureText: HostTextMeasurer): MermanDomainFacade {
       }
     },
 
+    renderDrawListBinary(input, options) {
+      if (input.configurationError) {
+        return {
+          bytes: null,
+          error: input.configurationError,
+          status: "failure",
+        };
+      }
+      const startedAt = performance.now();
+      try {
+        const optionsJson = encodeDrawListBindingOptions(input, options?.expandMarkers ?? true);
+        const bytes =
+          input.textMeasurementMode === "browser"
+            ? drawListBinaryWithTextMeasurer(input.source, measureText, optionsJson)
+            : drawListBinary(input.source, optionsJson);
+        return {
+          bytes,
+          renderMs: performance.now() - startedAt,
+          error: null,
+          status: "success",
+        };
+      } catch (error) {
+        return {
+          bytes: null,
+          error: projectError(error),
+          status: "failure",
+        };
+      }
+    },
+
+    renderDrawListJson(input, options) {
+      if (input.configurationError) {
+        return {
+          json: null,
+          error: input.configurationError,
+          status: "failure",
+        };
+      }
+      const startedAt = performance.now();
+      try {
+        const optionsJson = encodeDrawListBindingOptions(input, options?.expandMarkers ?? false);
+        const json =
+          input.textMeasurementMode === "browser"
+            ? drawListJsonWithTextMeasurer(input.source, measureText, optionsJson)
+            : drawListJson(input.source, optionsJson);
+        return {
+          json,
+          renderMs: performance.now() - startedAt,
+          error: null,
+          status: "success",
+        };
+      } catch (error) {
+        return {
+          json: null,
+          error: projectError(error),
+          status: "failure",
+        };
+      }
+    },
+
     validate,
   };
+}
+
+function encodeDrawListBindingOptions(
+  input: ConfiguredMermanOperationInput,
+  expandMarkers: boolean,
+): string {
+  const { svg: _svg, ...rest } = input.bindingOptions;
+  return encodeMermanOptions(
+    {
+      ...rest,
+      draw_list: { expand_markers: expandMarkers },
+    },
+    input.themeDocumentJson,
+  );
 }
 
 function parityCanvasTone(

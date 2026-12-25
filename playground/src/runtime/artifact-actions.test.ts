@@ -74,12 +74,16 @@ test("selects copied SVG and ASCII only from the named current publication", asy
   await owner({ action: "copy-svg", engine: "mermaid", publicationId });
   await owner({ action: "copy-ascii", publicationId });
   await owner({ action: "download-ascii", publicationId });
+  await owner({ action: "download-drawlist-binary", publicationId });
+  await owner({ action: "download-drawlist-json", publicationId });
 
   assert.deepEqual(calls, [
     "copy-svg:merman",
     "copy-svg:mermaid",
     "copy-ascii:ascii-current",
     "download-ascii:ascii-current:merman-diagram",
+    "download-drawlist-binary:4:merman-diagram",
+    'download-drawlist-json:{"schemaVersion":1}:merman-diagram',
   ]);
 });
 
@@ -552,7 +556,19 @@ function readyRuntime(
       packageVersion,
       render,
       renderAscii,
-    } as MermanDomainFacade,
+      renderDrawListBinary: () => ({
+        bytes: new Uint8Array([0x4d, 0x44, 0x4c, 0x42]),
+        renderMs: 0.5,
+        error: null,
+        status: "success" as const,
+      }),
+      renderDrawListJson: () => ({
+        json: '{"schemaVersion":1}',
+        renderMs: 0.5,
+        error: null,
+        status: "success" as const,
+      }),
+    } as unknown as MermanDomainFacade,
   };
 }
 
@@ -566,6 +582,12 @@ function recordingIo(calls: string[]): ArtifactActionIo {
     },
     downloadAscii(ascii, filename) {
       calls.push(`download-ascii:${ascii}:${filename}`);
+    },
+    downloadDrawListBinary(bytes, filename) {
+      calls.push(`download-drawlist-binary:${bytes.byteLength}:${filename}`);
+    },
+    downloadDrawListJson(json, filename) {
+      calls.push(`download-drawlist-json:${json}:${filename}`);
     },
   };
 }
