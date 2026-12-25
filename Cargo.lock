@@ -311,12 +311,6 @@ dependencies = [
 
 [[package]]
 name = "base64"
-version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
-
-[[package]]
-name = "base64"
 version = "0.23.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
@@ -1688,7 +1682,7 @@ version = "0.1.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ddc03d96684f9226b8a787cdb71488417b53ab5ea8fdb1dac946cb9431cc8bff"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "bytes",
  "futures-channel",
  "futures-util",
@@ -1833,12 +1827,6 @@ dependencies = [
  "byteorder-lite",
  "quick-error",
 ]
-
-[[package]]
-name = "imagesize"
-version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "09e54e57b4c48b40f7aec75635392b12b3421fa26fe8b4332e63138ed278459c"
 
 [[package]]
 name = "imagesize"
@@ -2237,7 +2225,7 @@ dependencies = [
 name = "merman"
 version = "0.13.1"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "criterion",
  "dhat",
  "harfrust",
@@ -2527,7 +2515,7 @@ dependencies = [
 name = "merman-export"
 version = "0.13.1"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "cssparser",
  "data-url",
  "fonttide",
@@ -2606,9 +2594,9 @@ dependencies = [
 
 [[package]]
 name = "merman-krilla"
-version = "0.8.5"
+version = "0.8.6"
 dependencies = [
- "base64 0.22.1",
+ "base64",
  "bumpalo",
  "comemo",
  "flate2",
@@ -2617,7 +2605,6 @@ dependencies = [
  "harfrust",
  "hayro-write",
  "image-webp",
- "imagesize 0.14.0",
  "indexmap",
  "pdf-writer",
  "png",
@@ -2726,7 +2713,7 @@ dependencies = [
 name = "merman-render"
 version = "0.13.1"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "cssparser",
  "dugong",
  "futures",
@@ -2787,7 +2774,7 @@ dependencies = [
  "data-url",
  "dugong",
  "euclid",
- "imagesize 0.15.0",
+ "imagesize",
  "indexmap",
  "kurbo",
  "manatee",
@@ -2823,7 +2810,7 @@ dependencies = [
 name = "merman-render-flow"
 version = "0.13.1"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "cssparser",
  "dugong",
  "indexmap",
@@ -2849,7 +2836,7 @@ dependencies = [
 name = "merman-render-graph"
 version = "0.13.1"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "cssparser",
  "dugong",
  "euclid",
@@ -2895,7 +2882,7 @@ dependencies = [
 name = "merman-render-structured"
 version = "0.13.1"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "cssparser",
  "indexmap",
  "kurbo",
@@ -2983,12 +2970,12 @@ dependencies = [
 name = "merman-usvg"
 version = "0.50.4"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "data-url",
  "flate2",
  "fontdb",
  "harfrust",
- "imagesize 0.15.0",
+ "imagesize",
  "kurbo",
  "log",
  "once_cell",
@@ -4020,7 +4007,7 @@ version = "0.13.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "16a1cfa75cc186dd73d5818e510e042e40927bccc9c236b061cea97e1eb08029"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "bytes",
  "futures-core",
  "http",
@@ -4340,7 +4327,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5587fbafefea75483aab6909a20bb990d235b20b98e9d021e41c761cc9b38d02"
 dependencies = [
  "annotate-snippets",
- "base64 0.23.1",
+ "base64",
  "encoding_rs_io",
  "granit-parser",
  "nohash-hasher",
@@ -5945,7 +5932,7 @@ checksum = "9440ea3e5aeabb0ac63af70daf835274065238cdd0cec83418f417eae38bacee"
 name = "xtask"
 version = "0.13.1"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "brotli",
  "cssparser",
  "flate2",
