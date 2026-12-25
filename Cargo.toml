@@ -251,6 +251,20 @@ lto = true
 codegen-units = 1
 strip = "symbols"
 
+[profile.dist.package.merman-cli]
+opt-level = 3
+[profile.dist.package.merman]
+opt-level = 3
+[profile.dist.package.merman-model]
+opt-level = 3
+[profile.dist.package.merman-markup]
+opt-level = 3
+[profile.dist.package.merman-core]
+opt-level = 3
+[profile.dist.package.merman-render]
+opt-level = 3
+[profile.dist.package.merman-render-core]
+opt-level = 3
 [profile.dist.package.merman-layout-shoal]
 opt-level = 3
 [profile.dist.package.merman-core-flow]
@@ -277,6 +291,8 @@ opt-level = 3
 opt-level = 3
 [profile.dist.package.serde_json]
 opt-level = 3
+[profile.dist.package.ttf-parser]
+opt-level = 3
 [profile.dist.package.tiny-skia]
 opt-level = 3
 
@@ -293,6 +309,22 @@ debug-assertions = false
 overflow-checks = false
 rpath = false
 
+[profile.native-sdk.package.merman-node-candidate]
+opt-level = 3
+[profile.native-sdk.package.merman-bindings-core]
+opt-level = 3
+[profile.native-sdk.package.merman]
+opt-level = 3
+[profile.native-sdk.package.merman-model]
+opt-level = 3
+[profile.native-sdk.package.merman-markup]
+opt-level = 3
+[profile.native-sdk.package.merman-core]
+opt-level = 3
+[profile.native-sdk.package.merman-render]
+opt-level = 3
+[profile.native-sdk.package.merman-render-core]
+opt-level = 3
 [profile.native-sdk.package.merman-layout-shoal]
 opt-level = 3
 [profile.native-sdk.package.merman-core-flow]
@@ -318,6 +350,8 @@ opt-level = 3
 [profile.native-sdk.package.indexmap]
 opt-level = 3
 [profile.native-sdk.package.serde_json]
+opt-level = 3
+[profile.native-sdk.package.ttf-parser]
 opt-level = 3
 [profile.native-sdk.package.libmimalloc-sys]
 opt-level = 3
