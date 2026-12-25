@@ -730,7 +730,7 @@ fn selected_axes(
             axes.push(Variation::new(tag, value + 0.0));
         }
     }
-    axes.sort_by_key(|axis| axis.tag);
+    axes.sort_unstable_by_key(|axis| axis.tag);
     Ok(axes)
 }
 

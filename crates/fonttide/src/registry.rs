@@ -176,6 +176,20 @@ impl OperationLock {
         }
     }
 
+    fn try_acquire(&self) -> Result<Option<OperationGuard<'_>>, Error> {
+        let mut held = self
+            .held
+            .lock()
+            .map_err(|_| Error::State("font registry operation is poisoned"))?;
+        if !*held {
+            *held = true;
+            drop(held);
+            ACTIVE_REGISTRY_OPS.with(|depth| depth.set(depth.get().saturating_add(1)));
+            return Ok(Some(OperationGuard { lock: self }));
+        }
+        Ok(None)
+    }
+
     #[cfg(all(target_family = "wasm", not(target_feature = "atomics")))]
     fn acquire(
         &self,
@@ -352,22 +366,42 @@ struct LimitSegment {
 }
 
 impl LimitSegment {
-    fn apply(self, state: &mut State, catalog: &Catalog) {
+    fn apply(self, state: &mut State, catalog: &Catalog, cleanup: &mut ControlCleanup) {
         if let Some(min_r) = self.min_resident {
-            apply_single_control(state, catalog, PendingControl::ResidentByteLimit(min_r));
+            apply_single_control(
+                state,
+                catalog,
+                PendingControl::ResidentByteLimit(min_r),
+                cleanup,
+            );
         }
         if let Some(last_r) = self.last_resident
             && self.min_resident != Some(last_r)
         {
-            apply_single_control(state, catalog, PendingControl::ResidentByteLimit(last_r));
+            apply_single_control(
+                state,
+                catalog,
+                PendingControl::ResidentByteLimit(last_r),
+                cleanup,
+            );
         }
         if let (Some(min_e), Some(min_b)) = (self.min_cache_entries, self.min_cache_bytes) {
-            apply_single_control(state, catalog, PendingControl::CacheLimits(min_e, min_b));
+            apply_single_control(
+                state,
+                catalog,
+                PendingControl::CacheLimits(min_e, min_b),
+                cleanup,
+            );
         }
         if let Some((last_e, last_b)) = self.last_cache
             && (self.min_cache_entries != Some(last_e) || self.min_cache_bytes != Some(last_b))
         {
-            apply_single_control(state, catalog, PendingControl::CacheLimits(last_e, last_b));
+            apply_single_control(
+                state,
+                catalog,
+                PendingControl::CacheLimits(last_e, last_b),
+                cleanup,
+            );
         }
     }
 }
@@ -446,31 +480,102 @@ impl PendingControls {
         }
     }
 
-    fn apply(self, state: &mut State, catalog: &Catalog) {
+    fn apply(self, state: &mut State, catalog: &Catalog) -> ControlCleanup {
+        let mut cleanup = ControlCleanup::default();
         if let Some(policy) = self.resident_eviction {
             apply_single_control(
                 state,
                 catalog,
                 PendingControl::ResidentEvictionPolicy(policy),
+                &mut cleanup,
             );
         }
         if self.clear_all {
-            apply_single_control(state, catalog, PendingControl::ClearAll);
+            apply_single_control(state, catalog, PendingControl::ClearAll, &mut cleanup);
         }
         for (idx, seg) in self.segments.into_iter().enumerate() {
             if idx > 0 {
-                apply_single_control(state, catalog, PendingControl::TrimGentle);
+                apply_single_control(state, catalog, PendingControl::TrimGentle, &mut cleanup);
             }
-            seg.apply(state, catalog);
+            seg.apply(state, catalog, &mut cleanup);
         }
+        cleanup
     }
 }
 
-fn apply_single_control(state: &mut State, catalog: &Catalog, op: PendingControl) {
+#[derive(Default)]
+struct ControlCleanup {
+    sources: Vec<admission::Sources>,
+    selections: Vec<HashMap<SelectionKey, SelectionRecord>>,
+    misses: Vec<HashMap<SelectionKey, MissRecord>>,
+    dropped_blobs: Vec<crate::FontData>,
+    dropped_snapshots: Vec<Arc<[u8]>>,
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )
+    ))]
+    platform_trim: Option<(PlatformCatalog, bool)>,
+}
+
+impl ControlCleanup {
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )
+    ))]
+    fn record_platform_trim(&mut self, platform: &PlatformCatalog, aggressive: bool) {
+        match &mut self.platform_trim {
+            Some((_, prev_aggressive)) => *prev_aggressive |= aggressive,
+            None => self.platform_trim = Some((platform.clone(), aggressive)),
+        }
+    }
+
+    fn finish(self) {
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        ))]
+        if let Some((platform, aggressive)) = self.platform_trim {
+            platform.trim_caches(aggressive);
+        }
+        drop(self.selections);
+        drop(self.misses);
+        drop(self.dropped_blobs);
+        drop(self.dropped_snapshots);
+        drop(self.sources);
+    }
+}
+
+fn apply_single_control(
+    state: &mut State,
+    catalog: &Catalog,
+    op: PendingControl,
+    cleanup: &mut ControlCleanup,
+) {
     match op {
         PendingControl::ResidentByteLimit(max_bytes) => {
             state.limits.max_bytes = max_bytes;
-            state.evict_resident_to(catalog, max_bytes);
+            state.evict_resident_into(catalog, max_bytes, Some(cleanup));
         }
         PendingControl::ResidentEvictionPolicy(policy) => {
             state.resident_eviction = policy;
@@ -480,8 +585,8 @@ fn apply_single_control(state: &mut State, catalog: &Catalog, op: PendingControl
             state.limits.max_cache_bytes = max_bytes;
             state.evict_misses_to(max_entries, max_bytes);
         }
-        PendingControl::TrimGentle => state.trim_caches_gentle(catalog),
-        PendingControl::ClearAll => state.clear_caches(catalog),
+        PendingControl::TrimGentle => state.trim_caches_gentle(catalog, cleanup),
+        PendingControl::ClearAll => state.clear_caches(catalog, cleanup),
     }
 }
 
@@ -562,17 +667,28 @@ struct ActiveState<'a> {
 
 impl Drop for ActiveState<'_> {
     fn drop(&mut self) {
-        let mut published = self
-            .published
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let pending = std::mem::take(&mut published.pending_controls);
-        if !pending.is_empty() {
-            pending.apply(&mut self.state, self.catalog);
+        loop {
+            let pending = {
+                let mut published = self
+                    .published
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let pending = std::mem::take(&mut published.pending_controls);
+                if pending.is_empty() {
+                    let old_state =
+                        std::mem::replace(&mut published.state, std::mem::take(&mut self.state));
+                    published.sync_from_state();
+                    published.active_operation = false;
+                    drop(published);
+                    drop(old_state);
+                    break;
+                }
+                pending
+            };
+            // Drain pending controls, trim platform caches, and drop evicted font blobs
+            // strictly outside `self.published.lock()`.
+            pending.apply(&mut self.state, self.catalog).finish();
         }
-        published.state = std::mem::take(&mut self.state);
-        published.sync_from_state();
-        published.active_operation = false;
     }
 }
 
@@ -962,20 +1078,38 @@ impl FontRegistry {
             .clone()
     }
 
-    /// Updates the runtime resident font byte ceiling (`max_bytes`) and immediately evicts the
-    /// least-recently-used dynamically admitted system or platform font sources (along with
-    /// selections referencing them) until resident bytes fit within `max_bytes` or only immutable
-    /// explicit [`Catalog`] sources remain.
-    ///
-    /// Existing caller-held [`ResolvedFace`] handles remain valid and unaffected.
+    /// Non-blocking maintenance entry point: if no registry operation holds `OperationLock`,
+    /// acquires it without blocking and runs the control (plus evicted blob drops and platform
+    /// cache trims) outside `self.state.lock()`. When an operation is in progress on this or
+    /// another thread, enqueues into `pending_controls` immediately so caller/UI threads never
+    /// stall waiting for an active query or admission; `ActiveState::drop` drains and applies it.
     fn apply_or_queue_control(&self, op: PendingControl) {
-        if self
-            .with_state_cancellable(None, |state| {
-                apply_single_control(state, &self.catalog, op);
-                Ok(())
-            })
-            .is_err()
-        {
+        if let Ok(Some(_operation)) = self.operation.try_acquire() {
+            let (mut state, pending) = {
+                let mut published = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                published.active_operation = true;
+                (
+                    std::mem::take(&mut published.state),
+                    std::mem::take(&mut published.pending_controls),
+                )
+            };
+            if !pending.is_empty() {
+                pending.apply(&mut state, &self.catalog).finish();
+            }
+            let mut active = ActiveState {
+                catalog: &self.catalog,
+                published: &self.state,
+                state,
+            };
+            let mut cleanup = ControlCleanup::default();
+            apply_single_control(&mut active.state, &self.catalog, op, &mut cleanup);
+            cleanup.finish();
+            return;
+        }
+        let cleanup = {
             let mut published = self
                 .state
                 .lock()
@@ -995,12 +1129,19 @@ impl FontRegistry {
                     PendingControl::TrimGentle | PendingControl::ClearAll => {}
                 }
                 published.pending_controls.push(op);
+                None
             } else {
-                // ActiveState::drop already published and returned `state` under this mutex before
-                // releasing `OperationLock`: apply directly so no control is left stranded.
-                apply_single_control(&mut published.state, &self.catalog, op);
+                // `OperationLock` is held in the sub-microsecond window before `active_operation`
+                // flips true or after `ActiveState::drop` returned `state`: apply directly and
+                // defer evicted blob drops and platform cache trims until after releasing the lock.
+                let mut cleanup = ControlCleanup::default();
+                apply_single_control(&mut published.state, &self.catalog, op, &mut cleanup);
                 published.sync_from_state();
+                Some(cleanup)
             }
+        };
+        if let Some(cleanup) = cleanup {
+            cleanup.finish();
         }
     }
 
@@ -1841,7 +1982,7 @@ impl FontRegistry {
             )
         };
         if !pending.is_empty() {
-            pending.apply(&mut state, &self.catalog);
+            pending.apply(&mut state, &self.catalog).finish();
         }
         let mut active = ActiveState {
             catalog: &self.catalog,
@@ -2983,7 +3124,7 @@ impl State {
             .iter()
             .map(|(key, record)| (record.last_used, key.clone()))
             .collect();
-        order.sort_by_key(|(last_used, _)| *last_used);
+        order.sort_unstable_by_key(|(last_used, _)| *last_used);
         for (_, key) in order {
             if self.misses.len() <= max_entries && self.stats.cached_miss_bytes <= max_bytes {
                 break;
@@ -3132,7 +3273,16 @@ impl State {
         true
     }
 
-    fn evict_resident_to(&mut self, _catalog: &Catalog, _target_resident_bytes: usize) {
+    fn evict_resident_to(&mut self, catalog: &Catalog, target_resident_bytes: usize) {
+        self.evict_resident_into(catalog, target_resident_bytes, None);
+    }
+
+    fn evict_resident_into(
+        &mut self,
+        _catalog: &Catalog,
+        _target_resident_bytes: usize,
+        cleanup: Option<&mut ControlCleanup>,
+    ) {
         #[cfg(not(any(
             all(feature = "system-scan", not(target_family = "wasm")),
             all(
@@ -3147,8 +3297,14 @@ impl State {
                 )
             )
         )))]
-        self.sources
-            .evict_lru_to(_target_resident_bytes, &mut self.stats, _catalog);
+        {
+            let dropped =
+                self.sources
+                    .evict_lru_to(_target_resident_bytes, &mut self.stats, _catalog);
+            if let Some(cleanup) = cleanup {
+                cleanup.dropped_snapshots.extend(dropped);
+            }
+        }
         #[cfg(any(
             all(feature = "system-scan", not(target_family = "wasm")),
             all(
@@ -3172,15 +3328,29 @@ impl State {
                     Self::selection_survives_eviction(record, &evicted.paths, &evicted.faces)
                 });
             }
+            if let Some(cleanup) = cleanup {
+                cleanup.dropped_blobs.extend(evicted.dropped_blobs);
+                cleanup.dropped_snapshots.extend(evicted.dropped_snapshots);
+            }
         }
     }
 
-    fn trim_caches_gentle(&mut self, catalog: &Catalog) {
-        self.clear_misses();
+    fn trim_caches_gentle(&mut self, catalog: &Catalog, cleanup: &mut ControlCleanup) {
+        if !self.misses.is_empty() {
+            cleanup.misses.push(std::mem::take(&mut self.misses));
+            self.miss_stacks.clear();
+            self.stats.cached_misses = 0;
+            self.stats.cached_miss_bytes = 0;
+            self.prune_authored_stacks();
+        }
         let floor = catalog.stats().initial_resident_bytes;
         let dynamic_bytes = self.stats.resident_font_bytes.saturating_sub(floor);
         if dynamic_bytes > 0 {
-            self.evict_resident_to(catalog, floor.saturating_add(dynamic_bytes / 2));
+            self.evict_resident_into(
+                catalog,
+                floor.saturating_add(dynamic_bytes / 2),
+                Some(cleanup),
+            );
         }
         let target_selections = self.selections.len() / 2;
         if self.selections.len() > target_selections && self.selections.len() > 1 {
@@ -3189,7 +3359,7 @@ impl State {
                 .iter()
                 .map(|(key, record)| (record.last_used, key.clone()))
                 .collect();
-            order.sort_by_key(|(last_used, _)| *last_used);
+            order.sort_unstable_by_key(|(last_used, _)| *last_used);
             let evict_count = self.selections.len().saturating_sub(target_selections);
             let evict_keys: HashSet<SelectionKey> = order
                 .into_iter()
@@ -3198,21 +3368,6 @@ impl State {
                 .collect();
             self.retain_selections(|key, _| !evict_keys.contains(key));
         }
-    }
-
-    fn clear_caches(&mut self, catalog: &Catalog) {
-        self.misses.clear();
-        self.selections.clear();
-        self.authored_stacks.clear();
-        self.selection_stacks.clear();
-        self.miss_stacks.clear();
-        self.charged_faces.clear();
-        self.retained_policy_charges.clear();
-        self.stats.cached_misses = 0;
-        self.stats.cached_miss_bytes = 0;
-        self.stats.pinned_selections = 0;
-        self.stats.pinned_selection_bytes = 0;
-        self.sources.clear(&mut self.stats, catalog);
         #[cfg(all(
             feature = "platform-query",
             not(target_family = "wasm"),
@@ -3225,7 +3380,44 @@ impl State {
             )
         ))]
         if let Some(platform) = self.platform.as_ref() {
-            self.platform = Some(platform.reset_for_invalidation());
+            cleanup.record_platform_trim(platform, false);
+        }
+    }
+
+    fn clear_caches(&mut self, catalog: &Catalog, cleanup: &mut ControlCleanup) {
+        if !self.misses.is_empty() {
+            cleanup.misses.push(std::mem::take(&mut self.misses));
+        }
+        if !self.selections.is_empty() {
+            cleanup
+                .selections
+                .push(std::mem::take(&mut self.selections));
+        }
+        self.authored_stacks.clear();
+        self.selection_stacks.clear();
+        self.miss_stacks.clear();
+        self.charged_faces.clear();
+        self.retained_policy_charges.clear();
+        self.stats.cached_misses = 0;
+        self.stats.cached_miss_bytes = 0;
+        self.stats.pinned_selections = 0;
+        self.stats.pinned_selection_bytes = 0;
+        cleanup
+            .sources
+            .push(self.sources.take_cleared(&mut self.stats, catalog));
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        ))]
+        if let Some(platform) = self.platform.as_ref() {
+            cleanup.record_platform_trim(platform, true);
         }
         self.bump_generation();
     }

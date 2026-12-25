@@ -677,7 +677,7 @@ impl PlatformCatalog {
         }
         #[cfg(windows)]
         {
-            let (fresh, changed) = self.dwrite.refresh()?;
+            let (fresh, changed) = self.dwrite.refresh(control)?;
             if !changed {
                 return Ok((self.clone(), false));
             }
@@ -816,8 +816,86 @@ impl PlatformCatalog {
         }
     }
 
+    /// Releases rebuildable in-memory lookup caches in response to memory pressure without
+    /// dropping OS font service handles or triggering expensive full reloads (such as
+    /// `FcInitLoadConfigAndFonts()`).
+    ///
+    /// When `aggressive` is `false`, clears query/negative lookup caches while retaining
+    /// expensive alias/family indices. When `aggressive` is `true`, also releases rebuildable
+    /// alias and family/PostScript indices so peak memory drops immediately.
+    pub fn trim_caches(&self, aggressive: bool) {
+        #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+        {
+            let evicted_families = {
+                let mut cache = self
+                    .family_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                #[cfg(target_vendor = "apple")]
+                {
+                    cache.empty_generation = cache.empty_generation.wrapping_add(1);
+                }
+                cache.bytes = 0;
+                #[cfg(windows)]
+                {
+                    cache.cmap_bytes = 0;
+                }
+                std::mem::take(&mut cache.entries)
+            };
+            let evicted_ps = {
+                let mut cache = self
+                    .post_script_cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                #[cfg(target_vendor = "apple")]
+                {
+                    cache.empty_generation = cache.empty_generation.wrapping_add(1);
+                }
+                cache.bytes = 0;
+                std::mem::take(&mut cache.entries)
+            };
+            drop(evicted_families);
+            drop(evicted_ps);
+        }
+        #[cfg(windows)]
+        self.dwrite.trim_caches(aggressive);
+        #[cfg(target_vendor = "apple")]
+        self.localized_aliases.trim_caches(aggressive);
+        #[cfg(target_os = "android")]
+        self.android.trim_caches(aggressive);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            let shared = self
+                .fontconfig
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .catalog
+                .clone();
+            shared.trim_caches(aggressive);
+            if let Some(pinned) = self.generation.get()
+                && !Arc::ptr_eq(pinned, &shared)
+            {
+                pinned.trim_caches(aggressive);
+            }
+        }
+        #[cfg(not(any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )))]
+        let _ = aggressive;
+    }
+
+    /// Aggressively releases all rebuildable in-memory lookup caches while retaining OS service
+    /// handles (equivalent to `self.trim_caches(true)`).
+    pub fn clear_caches(&self) {
+        self.trim_caches(true);
+    }
+
     /// Resets native lookup caches and operation generation for explicit invalidation paths
-    /// (`invalidate_path`, `refresh_path`, `clear_caches`) without mutating existing forks.
+    /// (`invalidate_path`, `refresh_path`) without mutating existing forks.
     #[cfg(any(
         windows,
         target_vendor = "apple",

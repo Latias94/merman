@@ -7,7 +7,7 @@ use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use crate::sfnt::FvarTable;
 
@@ -210,7 +210,7 @@ pub(super) struct Catalog {
     cache_scan_entry_limit: usize,
     family_index: SingleFlightCache<FamilyIndexState>,
     post_script_index: SingleFlightCache<PostScriptIndexState>,
-    base_face_index: OnceLock<BaseFaceIndex>,
+    base_face_index: Mutex<Option<Arc<BaseFaceIndex>>>,
     named_misses: Mutex<NamedMissCache>,
     #[cfg(test)]
     substitute_calls: std::sync::atomic::AtomicUsize,
@@ -545,6 +545,28 @@ impl Query<'_> {
 }
 
 impl Catalog {
+    /// Releases rebuildable in-memory Fontconfig lookup caches without reloading `FcConfig`
+    /// or invoking `FcInitLoadConfigAndFonts()`.
+    pub(super) fn trim_caches(&self, aggressive: bool) {
+        let evicted_misses = std::mem::take(
+            &mut *self
+                .named_misses
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        drop(evicted_misses);
+        if aggressive {
+            self.family_index.clear();
+            self.post_script_index.clear();
+            let evicted_base = self
+                .base_face_index
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take();
+            drop(evicted_base);
+        }
+    }
+
     pub(super) fn default_family(&self, control: &dyn Checkpoint) -> Result<Option<String>, Error> {
         let query = Query {
             families: &["sans-serif"],
@@ -1878,12 +1900,17 @@ impl Catalog {
         stage: Stage,
     ) -> Result<Option<PatternRef<'a>>, Error> {
         const MAX_BASE_FACE_ENTRIES: usize = 65_536;
-        let built = if let Some(existing) = self.base_face_index.get() {
+        let existing = self
+            .base_face_index
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let built = if let Some(existing) = existing {
             existing
         } else {
-            // Build outside `OnceLock::get_or_init` with periodic checkpointing so cancellation
+            // Build outside the mutex with periodic checkpointing so cancellation
             // stays responsive, `LEGACY_ABI` is released during callbacks, and re-entrant queries
-            // from a checkpoint can never wait on an in-progress `OnceLock` initialization.
+            // from a checkpoint can never deadlock on an in-progress initialization.
             let mut map: BaseFaceMap = HashMap::new();
             let mut total_entries = 0usize;
             let mut overflowed = false;
@@ -1926,17 +1953,27 @@ impl Catalog {
                     total_entries += 1;
                 }
             }
-            let candidate = if overflowed {
+            let candidate = Arc::new(if overflowed {
                 BaseFaceIndex::Overflowed
             } else {
                 BaseFaceIndex::Indexed(map)
+            });
+            let (chosen, discarded) = {
+                let mut guard = self
+                    .base_face_index
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(prev) = guard.as_ref() {
+                    (Arc::clone(prev), Some(candidate))
+                } else {
+                    *guard = Some(Arc::clone(&candidate));
+                    (candidate, None)
+                }
             };
-            let _ = self.base_face_index.set(candidate);
-            self.base_face_index
-                .get()
-                .expect("base_face_index populated above")
+            drop(discarded);
+            chosen
         };
-        match built {
+        match built.as_ref() {
             BaseFaceIndex::Indexed(map) => Ok(map
                 .get(filename.to_bytes())
                 .and_then(|faces| faces.get(&index).copied())

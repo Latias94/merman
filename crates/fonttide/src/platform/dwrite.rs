@@ -133,14 +133,21 @@ impl CollectionSnapshot {
         self.font_set.as_ref()
     }
 
-    fn matches(&self, other: &IDWriteFontCollection) -> bool {
+    fn matches(
+        &self,
+        other: &IDWriteFontCollection,
+        control: Option<&dyn Checkpoint>,
+    ) -> Result<bool, FontError> {
+        if let Some(control) = control {
+            control.check(Stage::Admission)?;
+        }
         // SAFETY: Both COM interfaces are live immutable font collections.
         let other_count = unsafe { other.GetFontFamilyCount() };
         if self.family_count != other_count {
-            return false;
+            return Ok(false);
         }
         if self.collection == *other || self.synchronized_collection.get() == Some(other) {
-            return true;
+            return Ok(true);
         }
         // `GetSystemFontCollection(..., false)` and the first subsequent
         // `GetSystemFontCollection(..., true)` can return distinct COM wrappers for an identical
@@ -149,17 +156,43 @@ impl CollectionSnapshot {
         // synchronized COM wrapper once verified so later refreshes hit O(1) COM identity.
         #[cfg(test)]
         self.fingerprint_checks.fetch_add(1, Ordering::SeqCst);
-        let identical = match (
-            collection_inventory_fingerprint(&self.collection, self.family_count),
-            collection_inventory_fingerprint(other, other_count),
-        ) {
+        let left = collection_inventory_fingerprint(&self.collection, self.family_count, control)?;
+        let right = collection_inventory_fingerprint(other, other_count, control)?;
+        let identical = match (left, right) {
             (Some(left), Some(right)) => left == right,
             _ => false,
         };
         if identical {
             let _ = self.synchronized_collection.set(other.clone());
         }
-        identical
+        Ok(identical)
+    }
+
+    fn trim_caches(&self, aggressive: bool) {
+        let evicted_font_set = std::mem::take(
+            &mut *self
+                .font_set_missing_families
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        let evicted_legacy = std::mem::take(
+            &mut *self
+                .legacy_missing_families
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        let evicted_paths = std::mem::take(
+            &mut *self
+                .canonical_paths
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        drop(evicted_font_set);
+        drop(evicted_legacy);
+        drop(evicted_paths);
+        if aggressive {
+            self.localized_aliases.clear();
+        }
     }
 
     fn canonical_path(&self, path: &Path, stamp: Option<u64>) -> PathBuf {
@@ -392,11 +425,36 @@ impl Catalog {
             })
     }
 
-    pub(super) fn refresh(&self) -> Result<(Self, bool), FontError> {
+    pub(super) fn trim_caches(&self, aggressive: bool) {
+        let shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut seen = Vec::with_capacity(3);
+        for snap in [
+            self.pinned_snapshot.get().cloned(),
+            self.baseline_snapshot.get().cloned(),
+            shared,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let ptr = Arc::as_ptr(&snap);
+            if !seen.contains(&ptr) {
+                seen.push(ptr);
+                snap.trim_caches(aggressive);
+            }
+        }
+    }
+
+    pub(super) fn refresh(&self, control: &dyn Checkpoint) -> Result<(Self, bool), FontError> {
+        control.check(Stage::Admission)?;
         let Some(factory) = &self.factory else {
             return Ok((self.without_localized_aliases(), false));
         };
         let fresh_collection = system_collection(factory, true)?;
+        control.check(Stage::Admission)?;
         // Note: `IDWriteFactory2::GetSystemFontFallback()` returns a distinct COM wrapper on
         // every call on Windows 11 even when no fonts changed, whereas
         // `IDWriteFactory3::GetSystemFontCollection(..., true)` preserves COM identity once
@@ -404,7 +462,7 @@ impl Catalog {
         // `CollectionSnapshot::matches()` when the inventory is unchanged.
         let prev_snapshot = self.current_baseline();
         let changed = match &prev_snapshot {
-            Some(old) => !old.matches(&fresh_collection),
+            Some(old) => !old.matches(&fresh_collection, Some(control))?,
             None => {
                 let baseline = Arc::new(CollectionSnapshot::new(fresh_collection.clone(), None));
                 let mut shared = self
@@ -421,7 +479,9 @@ impl Catalog {
             self.pending_update_check.store(false, Ordering::Release);
             return Ok((self.for_operation(), false));
         }
+        control.check(Stage::Admission)?;
         let fresh_fallback = system_fallback(factory)?;
+        control.check(Stage::Admission)?;
         let next_snapshot = Arc::new(CollectionSnapshot::new(
             fresh_collection,
             Some(fresh_fallback),
@@ -448,17 +508,40 @@ impl Catalog {
         let factory = self.factory.as_ref().ok_or_else(no_collection)?;
         let check_updates = self.pending_update_check.load(Ordering::Acquire);
         let collection = system_collection(factory, check_updates)?;
-        let chosen = {
-            let mut shared = self
+        let chosen = loop {
+            let existing = self
                 .shared
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(existing) = shared.as_ref().filter(|snap| snap.matches(&collection)) {
-                Arc::clone(existing)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(existing) = existing {
+                if existing.matches(&collection, None)? {
+                    break existing;
+                }
+                let next = Arc::new(CollectionSnapshot::new(collection.clone(), None));
+                let mut shared = self
+                    .shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if shared
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &existing))
+                {
+                    let evicted = shared.replace(Arc::clone(&next));
+                    drop(shared);
+                    drop(evicted);
+                    break next;
+                }
             } else {
-                let next = Arc::new(CollectionSnapshot::new(collection, None));
-                *shared = Some(Arc::clone(&next));
-                next
+                let next = Arc::new(CollectionSnapshot::new(collection.clone(), None));
+                let mut shared = self
+                    .shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if shared.is_none() {
+                    *shared = Some(Arc::clone(&next));
+                    break next;
+                }
             }
         };
         if check_updates {
@@ -1371,7 +1454,8 @@ impl Catalog {
 fn collection_inventory_fingerprint(
     collection: &IDWriteFontCollection,
     family_count: u32,
-) -> Option<[u8; 32]> {
+    control: Option<&dyn Checkpoint>,
+) -> Result<Option<[u8; 32]>, FontError> {
     const IDENTITY_PROPERTIES: [DWRITE_FONT_PROPERTY_ID; 4] = [
         DWRITE_FONT_PROPERTY_ID_FAMILY_NAME,
         DWRITE_FONT_PROPERTY_ID_TYPOGRAPHIC_FAMILY_NAME,
@@ -1381,39 +1465,65 @@ fn collection_inventory_fingerprint(
     type InventoryEntry = (Vec<u16>, u32, u64, u64, i32, [u8; 32]);
     // SAFETY: `collection`, `font_set`, and per-face references/strings stay live for this scan.
     unsafe {
-        let col1 = collection.cast::<IDWriteFontCollection1>().ok()?;
-        let set = col1.GetFontSet().ok()?;
+        let Ok(col1) = collection.cast::<IDWriteFontCollection1>() else {
+            return Ok(None);
+        };
+        let Ok(set) = col1.GetFontSet() else {
+            return Ok(None);
+        };
         let count = set.GetFontCount();
         let mut entries: Vec<InventoryEntry> = Vec::with_capacity(count as usize);
         let mut path_buf: Vec<u16> = Vec::new();
         let mut locale_buf: Vec<u16> = Vec::new();
         let mut value_buf: Vec<u16> = Vec::new();
         for index in 0..count {
-            let reference = set.GetFontFaceReference(index).ok()?;
+            if index % 32 == 0
+                && let Some(control) = control
+            {
+                control.check(Stage::Admission)?;
+            }
+            let Ok(reference) = set.GetFontFaceReference(index) else {
+                return Ok(None);
+            };
             let locality = reference.GetLocality();
             let face_index = reference.GetFontFaceIndex();
             let file_size = reference.GetFileSize();
             let (wide_path, last_write_time) = if locality == DWRITE_LOCALITY_LOCAL {
-                let file = reference.GetFontFile().ok()?;
-                let loader = file
+                let Ok(file) = reference.GetFontFile() else {
+                    return Ok(None);
+                };
+                let Ok(loader) = file
                     .GetLoader()
-                    .ok()?
-                    .cast::<IDWriteLocalFontFileLoader>()
-                    .ok()?;
+                    .and_then(|loader| loader.cast::<IDWriteLocalFontFileLoader>())
+                else {
+                    return Ok(None);
+                };
                 let mut key = ptr::null_mut();
                 let mut key_len = 0;
-                file.GetReferenceKey(&mut key, &mut key_len).ok()?;
-                if key.is_null() || key_len == 0 {
-                    return None;
+                if file.GetReferenceKey(&mut key, &mut key_len).is_err()
+                    || key.is_null()
+                    || key_len == 0
+                {
+                    return Ok(None);
                 }
-                let len = loader.GetFilePathLengthFromKey(key, key_len).ok()? as usize;
+                let Ok(len) = loader.GetFilePathLengthFromKey(key, key_len) else {
+                    return Ok(None);
+                };
+                let Some(buf_len) = (len as usize).checked_add(1) else {
+                    return Ok(None);
+                };
                 path_buf.clear();
-                path_buf.resize(len.checked_add(1)?, 0);
-                loader
+                path_buf.resize(buf_len, 0);
+                if loader
                     .GetFilePathFromKey(key, key_len, &mut path_buf)
-                    .ok()?;
+                    .is_err()
+                {
+                    return Ok(None);
+                }
                 path_buf.pop();
-                let ft = loader.GetLastWriteTimeFromKey(key, key_len).ok()?;
+                let Ok(ft) = loader.GetLastWriteTimeFromKey(key, key_len) else {
+                    return Ok(None);
+                };
                 let ts = (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
                 (path_buf.clone(), ts)
             } else {
@@ -1427,25 +1537,45 @@ fn collection_inventory_fingerprint(
                 prop_hasher.update(prop_id.0.to_le_bytes());
                 let mut exists = Default::default();
                 let mut values: Option<IDWriteLocalizedStrings> = None;
-                set.GetPropertyValues3(index, prop_id, &mut exists, &mut values)
-                    .ok()?;
+                if set
+                    .GetPropertyValues3(index, prop_id, &mut exists, &mut values)
+                    .is_err()
+                {
+                    return Ok(None);
+                }
                 if !exists.as_bool() {
                     prop_hasher.update(0u32.to_le_bytes());
                     continue;
                 }
-                let values = values?;
+                let Some(values) = values else {
+                    return Ok(None);
+                };
                 let str_count = values.GetCount();
                 let mut pairs: Vec<(Vec<u16>, Vec<u16>)> = Vec::with_capacity(str_count as usize);
                 for k in 0..str_count {
-                    let loc_len = values.GetLocaleNameLength(k).ok()? as usize;
+                    let Ok(loc_len) = values.GetLocaleNameLength(k) else {
+                        return Ok(None);
+                    };
+                    let Some(loc_buf_len) = (loc_len as usize).checked_add(1) else {
+                        return Ok(None);
+                    };
                     locale_buf.clear();
-                    locale_buf.resize(loc_len.checked_add(1)?, 0);
-                    values.GetLocaleName(k, &mut locale_buf).ok()?;
+                    locale_buf.resize(loc_buf_len, 0);
+                    if values.GetLocaleName(k, &mut locale_buf).is_err() {
+                        return Ok(None);
+                    }
                     locale_buf.pop();
-                    let val_len = values.GetStringLength(k).ok()? as usize;
+                    let Ok(val_len) = values.GetStringLength(k) else {
+                        return Ok(None);
+                    };
+                    let Some(val_buf_len) = (val_len as usize).checked_add(1) else {
+                        return Ok(None);
+                    };
                     value_buf.clear();
-                    value_buf.resize(val_len.checked_add(1)?, 0);
-                    values.GetString(k, &mut value_buf).ok()?;
+                    value_buf.resize(val_buf_len, 0);
+                    if values.GetString(k, &mut value_buf).is_err() {
+                        return Ok(None);
+                    }
                     value_buf.pop();
                     pairs.push((locale_buf.clone(), value_buf.clone()));
                 }
@@ -1472,6 +1602,9 @@ fn collection_inventory_fingerprint(
                 props_digest,
             ));
         }
+        if let Some(control) = control {
+            control.check(Stage::Admission)?;
+        }
         entries.sort_unstable();
         let mut hasher = Sha256::new();
         hasher.update(b"fonttide-dwrite-inventory-v3\0");
@@ -1488,7 +1621,7 @@ fn collection_inventory_fingerprint(
             hasher.update(locality.to_le_bytes());
             hasher.update(props_digest);
         }
-        Some(hasher.finalize().into())
+        Ok(Some(hasher.finalize().into()))
     }
 }
 

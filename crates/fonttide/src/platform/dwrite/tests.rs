@@ -935,23 +935,37 @@ fn system_directwrite_retains_aliases_across_operations_and_pins_post_script_bas
     let _ = ps_op
         .post_script_candidates("FonttideNonexistentPS-987654", &NoopCheckpoint)
         .unwrap();
-    let (_, changed) = ps_op.refresh().unwrap();
+    let (_, changed) = ps_op.refresh(&NoopCheckpoint).unwrap();
     assert!(!changed);
 
     // Immediate refresh on a freshly opened catalog (verifying the `check_for_updates = false`
     // startup handle against the synchronized handle) and repeated refreshes on the SAME parent
     // handle must all be no-ops and only compute the inventory fingerprint at most once.
-    let (refreshed, parent_changed) = parent.refresh().unwrap();
+    let (refreshed, parent_changed) = parent.refresh(&NoopCheckpoint).unwrap();
     assert!(!parent_changed);
     let checks_after_first = parent.fingerprint_check_count();
-    let (_, second_changed) = parent.refresh().unwrap();
+    let (_, second_changed) = parent.refresh(&NoopCheckpoint).unwrap();
     assert!(!second_changed);
-    let (_, third_changed) = refreshed.refresh().unwrap();
+    let (_, third_changed) = refreshed.refresh(&NoopCheckpoint).unwrap();
     assert!(!third_changed);
     assert_eq!(
         parent.fingerprint_check_count(),
         checks_after_first,
         "subsequent refresh() calls on the original parent handle must hit O(1) COM identity"
+    );
+
+    // Trimming caches (gentle and aggressive) keeps the DirectWrite service warm and usable.
+    parent.trim_caches(false);
+    parent.trim_caches(true);
+    let (_, after_trim_changed) = parent.refresh(&NoopCheckpoint).unwrap();
+    assert!(!after_trim_changed);
+
+    // Refresh observes cooperative cancellation checkpoints.
+    let token = crate::CancellationToken::new();
+    token.cancel();
+    assert_eq!(
+        parent.refresh(&token).err().unwrap().kind(),
+        crate::ErrorKind::Cancelled
     );
 
     // On Windows 10+ (`IDWriteFontCollection1::GetFontSet()`), missing EPUB/CJK family names must

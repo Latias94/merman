@@ -418,7 +418,7 @@ impl Catalog {
                 cache_scan_entry_limit,
                 family_index: crate::platform::cache::SingleFlightCache::new(),
                 post_script_index: crate::platform::cache::SingleFlightCache::new(),
-                base_face_index: std::sync::OnceLock::new(),
+                base_face_index: Mutex::new(None),
                 named_misses: Mutex::new(super::NamedMissCache::default()),
                 #[cfg(test)]
                 substitute_calls: std::sync::atomic::AtomicUsize::new(0),

@@ -352,6 +352,12 @@ impl Catalog {
         }
     }
 
+    pub(super) fn trim_caches(&self, aggressive: bool) {
+        if aggressive && let Some(snap) = self.raw_snapshot.get() {
+            snap.indexed.clear();
+        }
+    }
+
     /// Drops both the active raw inventory snapshot and parsed face metadata so the next query
     /// re-enumerates `ASystemFontIterator` cleanly, while preserving the prior inventory baseline
     /// so an immediate `refresh()` still detects OS font changes.
@@ -626,8 +632,9 @@ impl Catalog {
         control.check(Stage::Fallback)?;
         let catalog = self.indexed(limits, preflight_bytes, control, Stage::Fallback)?;
         let (weight, stretch, style) = request.style(base);
-        let mut ordered: Vec<&IndexedAndroidFace> = catalog.faces.iter().collect();
-        ordered.sort_by_key(|face| {
+        let mut ordered: Vec<(usize, &IndexedAndroidFace)> =
+            catalog.faces.iter().enumerate().collect();
+        ordered.sort_unstable_by_key(|&(orig_idx, face)| {
             let lang_rank =
                 locale_match_rank(request.language, face.locale.as_deref(), hant_region);
             (
@@ -640,9 +647,10 @@ impl Catalog {
                     css_width(face.stretch),
                     face.style,
                 ),
+                orig_idx,
             )
         });
-        for face in ordered {
+        for (_, face) in ordered {
             control.check(Stage::Fallback)?;
             let mut physical = face.to_platform_face();
             physical.location_metadata = lazy.then(|| face.location_metadata());

@@ -302,6 +302,17 @@ impl Catalog {
         self.0.platform.as_ref()
     }
 
+    /// Releases rebuildable internal lookup caches on any attached native platform service
+    /// without altering this catalog's immutable explicit or scanned faces or dropping OS handles.
+    pub fn trim_caches(&self, aggressive: bool) {
+        #[cfg(feature = "platform-query")]
+        if let Some(platform) = &self.0.platform {
+            platform.trim_caches(aggressive);
+        }
+        #[cfg(not(feature = "platform-query"))]
+        let _ = aggressive;
+    }
+
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     pub(crate) fn path_identities(&self) -> HashMap<&Path, PathIdentity> {
         let mut identities: HashMap<&Path, PathIdentity> = HashMap::new();

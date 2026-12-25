@@ -3454,6 +3454,79 @@ fn round3_cross_registry_deadlock_cancellable_lock_and_deferred_controls() {
         assert_eq!(reg_b.stats().pinned_selections, 0);
         assert_eq!(reg_b.stats().cached_misses, 0);
     }
+
+    // Non-blocking maintenance from a separate UI/caller thread while a background operation
+    // holds `OperationLock`: calls must return immediately without waiting for the holder, and
+    // `ActiveState::drop` must drain & apply them outside `published.lock()`.
+    {
+        let catalog = Catalog::builder()
+            .with_source(font("NonBlockCtrl", 400, &[('A', 1)]))
+            .build(&NoopCheckpoint)
+            .unwrap();
+        catalog.trim_caches(false);
+        catalog.trim_caches(true);
+        let reg = Arc::new(FontRegistry::new(catalog));
+        reg.resolve(&FontQuery::new(["NonBlockCtrl"]), &NoopCheckpoint)
+            .unwrap()
+            .unwrap();
+        assert!(
+            reg.resolve(&FontQuery::new(["NonBlockMiss"]), &NoopCheckpoint)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(reg.stats().pinned_selections, 1);
+        assert_eq!(reg.stats().cached_misses, 1);
+
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let reg_h = Arc::clone(&reg);
+        let e = Arc::clone(&entered);
+        let r = Arc::clone(&release);
+        let holder = std::thread::spawn(move || {
+            let blocked = std::sync::atomic::AtomicBool::new(false);
+            let cp = CheckpointFn::new(|stage| {
+                if stage == Stage::Query
+                    && super::ACTIVE_REGISTRY_OPS.with(|d| d.get() > 0)
+                    && !blocked.swap(true, std::sync::atomic::Ordering::SeqCst)
+                {
+                    e.wait();
+                    r.wait();
+                }
+                Ok(())
+            });
+            reg_h
+                .resolve(&FontQuery::new(["NonBlockCtrl"]), &cp)
+                .unwrap()
+                .unwrap();
+        });
+
+        entered.wait();
+        // Calling maintenance methods on THIS (non-nested!) thread while `holder` is parked
+        // MUST return immediately before `release.wait()` is reached (would deadlock if blocking!).
+        reg.set_resident_eviction_policy(crate::ResidentEvictionPolicy::EvictLru);
+        reg.set_resident_byte_limit(9999);
+        reg.set_cache_limits(3, 256);
+        reg.trim_caches(false);
+        reg.clear_caches();
+        assert_eq!(
+            reg.resident_eviction_policy(),
+            crate::ResidentEvictionPolicy::EvictLru
+        );
+        assert_eq!(reg.limits().max_bytes, 9999);
+        assert_eq!(reg.limits().max_cache_entries, 3);
+        assert_eq!(reg.limits().max_cache_bytes, 256);
+
+        release.wait();
+        holder.join().unwrap();
+
+        assert_eq!(reg.stats().pinned_selections, 0);
+        assert_eq!(reg.stats().cached_misses, 0);
+        assert_eq!(reg.limits().max_bytes, 9999);
+        assert_eq!(
+            reg.resident_eviction_policy(),
+            crate::ResidentEvictionPolicy::EvictLru
+        );
+    }
 }
 
 #[cfg(all(feature = "fs", feature = "system-scan", not(target_family = "wasm")))]

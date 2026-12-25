@@ -411,12 +411,30 @@ impl LocalizedAliasIndex {
     }
 
     pub(in crate::platform) fn clear_missing_families(&self) {
-        let mut guard = self
-            .missing_families
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.generation = guard.generation.wrapping_add(1);
-        guard.cache.clear();
+        let evicted = {
+            let mut guard = self
+                .missing_families
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.generation = guard.generation.wrapping_add(1);
+            std::mem::take(&mut guard.cache)
+        };
+        drop(evicted);
+    }
+
+    pub(in crate::platform) fn trim_caches(&self, aggressive: bool) {
+        self.clear_missing_families();
+        if aggressive {
+            let active = {
+                self.generation
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            };
+            if let Some(active) = active {
+                active.aliases.clear();
+            }
+        }
     }
 
     pub(in crate::platform) fn missing_family_names(&self) -> Vec<String> {

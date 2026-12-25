@@ -196,6 +196,8 @@ impl FileSnapshot {
 pub(super) struct EvictedSources {
     pub(super) paths: HashSet<PathBuf>,
     pub(super) faces: HashSet<FaceKey>,
+    pub(super) dropped_blobs: Vec<FontData>,
+    pub(super) dropped_snapshots: Vec<Arc<[u8]>>,
 }
 
 #[derive(Clone)]
@@ -372,8 +374,8 @@ impl Sources {
         }
     }
 
-    pub(super) fn clear(&mut self, stats: &mut RegistryStats, catalog: &Catalog) {
-        *self = Self::default();
+    pub(super) fn take_cleared(&mut self, stats: &mut RegistryStats, catalog: &Catalog) -> Self {
+        let evicted = std::mem::take(self);
         let catalog_stats = catalog.stats();
         stats.snapshot_files = 0;
         stats.admitted_faces = catalog_stats.initial_faces;
@@ -381,6 +383,7 @@ impl Sources {
         stats.unique_resident_font_bytes = catalog_stats.initial_resident_bytes;
         stats.snapshot_cmap_bytes = 0;
         stats.snapshot_metadata_bytes = 0;
+        evicted
     }
 
     /// Computes a read-only preview of [`Self::evict_lru_to`] without mutating `self` or `stats`,
@@ -451,7 +454,7 @@ impl Sources {
                 ));
             }
         }
-        units.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        units.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
         let mut simulated_charged = self.snapshot_charged_bytes;
         let mut simulated_resident = stats.resident_font_bytes;
@@ -641,6 +644,8 @@ impl Sources {
         let mut evicted = EvictedSources {
             paths: HashSet::new(),
             faces: HashSet::new(),
+            dropped_blobs: Vec::new(),
+            dropped_snapshots: Vec::new(),
         };
         let floor = catalog.stats().initial_resident_bytes;
         if stats.resident_font_bytes <= target_resident_bytes || stats.resident_font_bytes <= floor
@@ -699,7 +704,7 @@ impl Sources {
                 ));
             }
         }
-        units.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        units.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
         for (_, _, unit) in units {
             if stats.resident_font_bytes <= target_resident_bytes {
@@ -711,6 +716,7 @@ impl Sources {
                         self.snapshot_charged_bytes = self
                             .snapshot_charged_bytes
                             .saturating_sub(snapshot.bytes.len());
+                        evicted.dropped_snapshots.push(snapshot.bytes);
                     }
                 }
                 EvictUnit::File(path) => {
@@ -722,6 +728,7 @@ impl Sources {
                         self.snapshot_charged_bytes = self
                             .snapshot_charged_bytes
                             .saturating_sub(data.as_bytes().len());
+                        evicted.dropped_blobs.push(data.clone());
                     }
                     evicted.paths.insert(path.clone());
                     let alias_keys: Vec<PathBuf> = self
@@ -920,8 +927,15 @@ impl Sources {
         for entry in self.native_faces.values() {
             referenced_digests.insert(entry.face.content_digest());
         }
-        self.blobs
-            .retain(|digest, _| referenced_digests.contains(digest));
+        let mut kept_blobs = HashMap::new();
+        for (digest, data) in self.blobs.drain() {
+            if referenced_digests.contains(&digest) {
+                kept_blobs.insert(digest, data);
+            } else {
+                evicted.dropped_blobs.push(data);
+            }
+        }
+        self.blobs = kept_blobs;
         let catalog_unique_bytes: usize = catalog
             .0
             .blobs

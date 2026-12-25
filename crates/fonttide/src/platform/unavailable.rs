@@ -101,4 +101,10 @@ impl PlatformCatalog {
             service: self.service(),
         })
     }
+
+    pub fn trim_caches(&self, _aggressive: bool) {}
+
+    pub fn clear_caches(&self) {
+        self.trim_caches(true);
+    }
 }
