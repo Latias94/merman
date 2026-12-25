@@ -22,7 +22,8 @@ use merman_render_core::{
 
 use crate::{
     stylesheet::{
-        FlowchartStylesheetRequest, TITLE_FONT_SIZE_PX, title_css_class, write_flowchart_stylesheet,
+        EmittedPaletteSlots, FlowchartStylesheetRequest, TITLE_FONT_SIZE_PX, title_css_class,
+        write_flowchart_stylesheet,
     },
     theme::FlowchartNativeStyle,
 };
@@ -249,7 +250,7 @@ impl FlowchartSvgDocument<'_> {
         emit_graph_children: impl FnOnce(&mut BoundedSvgOutput<'work>) -> Result<bool>,
     ) -> Result<WrittenFlowchartSvg<'work>> {
         self.write_with_node_paint(work_meter, stylesheet, false, None, |out| {
-            emit_graph_children(out).map(|animated| (animated, None))
+            emit_graph_children(out).map(|animated| (animated, None, None))
         })
     }
 
@@ -259,7 +260,10 @@ impl FlowchartSvgDocument<'_> {
         stylesheet: FlowchartStylesheetRequest<'_, FlowchartDocumentId<'_>>,
         defer_viewport: bool,
         measured_title: Option<&MeasuredTitle>,
-        emit_graph_children: impl FnOnce(&mut BoundedSvgOutput<'work>) -> Result<(bool, Option<Bounds>)>,
+        emit_graph_children: impl FnOnce(
+            &mut BoundedSvgOutput<'work>,
+        )
+            -> Result<(bool, Option<Bounds>, Option<EmittedPaletteSlots>)>,
     ) -> Result<WrittenFlowchartSvg<'work>> {
         let mut out = BoundedSvgOutput::new(work_meter);
         if self.capacity_hint > 0 {
@@ -280,7 +284,7 @@ impl FlowchartSvgDocument<'_> {
             out.checkpoint()?;
         }
         out.push_str("<g>");
-        let (has_step_animation, node_paint) = emit_graph_children(&mut out)?;
+        let (has_step_animation, node_paint, emitted_palette) = emit_graph_children(&mut out)?;
         out.push_str("</g>");
         if self.uses_elk_adapter_dom {
             // ELK writes the look filters as a sibling after the marker/root wrapper.
@@ -328,7 +332,7 @@ impl FlowchartSvgDocument<'_> {
         out.checkpoint()?;
 
         if let Some(palette) = deferred_palette {
-            palette.insert(&mut out)?;
+            palette.insert_with_emitted_slots(&mut out, emitted_palette)?;
         }
         let root_document = if defer_viewport {
             self.root_viewport

@@ -49,7 +49,7 @@ use super::{
     defs::{compact_point_marker, compact_point_viewport},
     edge_fill::FlowchartEdgeFillPlan,
     edge_label_cutout,
-    paint::with_flowchart_paint_context_in_phase,
+    paint::with_flowchart_paint_context_for_compact,
     types::{FlowchartEdgeDataPointsScratch, FlowchartRenderCtx},
 };
 #[cfg(feature = "layout-shoal-flat")]
@@ -1286,7 +1286,7 @@ pub fn with_native_compact_scene<T>(
             interaction.target = link.target;
         }
     }
-    with_flowchart_paint_context_in_phase(
+    with_flowchart_paint_context_for_compact(
         request,
         services,
         OperationPhase::Emit,

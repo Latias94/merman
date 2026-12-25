@@ -62,6 +62,38 @@ pub struct FlowchartStylesheetRequest<'a, DefinitionId> {
     pub allow_deferred_palette: bool,
 }
 
+/// Bitmask of palette color slots emitted into the SVG body (`data-color-id="color-{slot}"`).
+///
+/// Tracks slots `0..64` directly during `FlowchartRootPaint`; falls back to scanning the SVG body
+/// if a slot `>= 64` is emitted, `palette.color_count() > 64`, or untrusted/authored markup could
+/// carry its own `data-color-id` attribute.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct EmittedPaletteSlots {
+    mask: u64,
+    fallback_scan: bool,
+}
+
+impl EmittedPaletteSlots {
+    #[inline]
+    pub(crate) fn record(&mut self, slot: usize) {
+        if slot < 64 {
+            self.mask |= 1_u64 << slot;
+        } else {
+            self.fallback_scan = true;
+        }
+    }
+
+    #[inline]
+    pub(crate) fn mark_requires_scan(&mut self) {
+        self.fallback_scan = true;
+    }
+
+    #[inline]
+    fn can_use_bitmask(self, color_count: usize) -> bool {
+        !self.fallback_scan && color_count <= 64
+    }
+}
+
 pub struct DeferredFlowchartPalette<'a> {
     offset: usize,
     body_start: usize,
@@ -138,16 +170,46 @@ pub fn write_flowchart_stylesheet<'a, DefinitionId: fmt::Display>(
 impl DeferredFlowchartPalette<'_> {
     /// Inserts the final palette after the body has been appended and checked on the same sink.
     pub fn insert(self, out: &mut BoundedSvgOutput<'_>) -> Result<()> {
-        let svg = out.as_str();
-        let body = svg
-            .as_bytes()
-            .get(self.body_start..)
-            .filter(|_| svg.is_char_boundary(self.offset))
-            .ok_or_else(|| Error::InvalidModel {
-                message: "deferred Flowchart palette requires its original SVG prefix".to_owned(),
-            })?;
-        let slots =
-            palette::emitted_palette_slots(svg, body, self.palette.color_count(), self.work_meter)?;
+        self.insert_with_emitted_slots(out, None)
+    }
+
+    pub(crate) fn insert_with_emitted_slots(
+        self,
+        out: &mut BoundedSvgOutput<'_>,
+        tracked: Option<EmittedPaletteSlots>,
+    ) -> Result<()> {
+        let color_count = self.palette.color_count();
+        let slots = if let Some(tracked) = tracked
+            && tracked.can_use_bitmask(color_count)
+        {
+            let mask = if color_count == 64 {
+                tracked.mask
+            } else {
+                tracked.mask & ((1_u64 << color_count) - 1)
+            };
+            if mask == 0 {
+                return Ok(());
+            }
+            let mut set = std::collections::BTreeSet::new();
+            let mut bits = mask;
+            while bits != 0 {
+                let slot = bits.trailing_zeros() as usize;
+                set.insert(slot);
+                bits &= bits - 1;
+            }
+            Some(set)
+        } else {
+            let svg = out.as_str();
+            let body = svg
+                .as_bytes()
+                .get(self.body_start..)
+                .filter(|_| svg.is_char_boundary(self.offset))
+                .ok_or_else(|| Error::InvalidModel {
+                    message: "deferred Flowchart palette requires its original SVG prefix"
+                        .to_owned(),
+                })?;
+            palette::emitted_palette_slots(svg, body, color_count, self.work_meter)?
+        };
         if slots.as_ref().is_none_or(|slots| !slots.is_empty()) {
             out.write_deferred_at(self.offset, |out| {
                 let mut css_out = XmlTextOutput::new(out);

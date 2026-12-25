@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use merman_markup::sanitize::{PlainLabel as PlainLabelRef, certify_plain_label};
@@ -30,7 +30,7 @@ use merman_render_core::{
         },
         html_label_layout::measure_flowchart_html_label,
         literal_label::{FlowchartSvgLabelSource, FlowchartSvgWidthMode},
-        measurement::{TextMeasurementOperation, measurement_reuse_key},
+        measurement::{MeasurementReuseKey, TextMeasurementOperation, measurement_reuse_key},
     },
 };
 use rustc_hash::FxHashMap;
@@ -38,8 +38,8 @@ use rustc_hash::FxHashMap;
 use super::{
     FLOWCHART_PREPARED_OWNER_SLOT_BYTES, FlowchartNodeSourceTypography,
     FlowchartSvgLabelMeasurementRequest, FlowchartSvgLabelSourceEntry,
-    FlowchartSvgLabelWrapBindingRequest, FlowchartSvgMarkdownLine, FlowchartSvgWrapping,
-    PreparedFlowchartSvgLabel, normalized_label_width_bits,
+    FlowchartSvgLabelWrapBindingRequest, FlowchartSvgMarkdownLine, FlowchartSvgTextStyleKey,
+    FlowchartSvgWrapping, PreparedFlowchartSvgLabel, normalized_label_width_bits,
 };
 use crate::{
     layout_config::FlowchartBaseTypographyPlan, node_geometry::PreparedFlowchartNodeGeometry,
@@ -169,6 +169,15 @@ impl<T> FlowchartSvgLabelRoleSlots<T> {
     #[cfg(any(test, feature = "test-support"))]
     fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    fn is_dense_prefix(&self, count: usize) -> bool {
+        self.entries.len() == count
+            && (count == 0
+                || self
+                    .entries
+                    .last()
+                    .is_some_and(|(last_index, _)| *last_index == count - 1))
     }
 
     fn into_iter(self) -> impl Iterator<Item = (usize, T)> {
@@ -382,11 +391,19 @@ impl PendingFlowchartSvgLabels {
     }
 }
 
+#[derive(Debug, Clone)]
+struct CachedHtmlRawWidth {
+    style: Arc<FlowchartSvgTextStyleKey>,
+    wrapped_key: MeasurementReuseKey,
+    raw_width: f64,
+}
+
 #[derive(Debug)]
 pub struct PreparedFlowchartHtmlLabel {
     source: Box<str>,
     label_type: Box<str>,
     content: PreparedFlowchartHtmlContent,
+    cached_raw_width: Option<CachedHtmlRawWidth>,
     _retained_reservation: Option<PreparedTextRetainedReservation>,
 }
 
@@ -446,6 +463,7 @@ impl PreparedFlowchartHtmlLabel {
                 source: text.into(),
                 label_type: request.label_type.into(),
                 content: PreparedFlowchartHtmlContent::Plain,
+                cached_raw_width: None,
                 _retained_reservation: reservation,
             });
         }
@@ -492,6 +510,7 @@ impl PreparedFlowchartHtmlLabel {
             source: request.raw_label.into(),
             label_type: request.label_type.into(),
             content: PreparedFlowchartHtmlContent::Xhtml(xhtml),
+            cached_raw_width: None,
             _retained_reservation: reservation,
         })
     }
@@ -501,8 +520,50 @@ impl PreparedFlowchartHtmlLabel {
         request: FlowchartLabelMetricsRequest<'_>,
         geometry: HtmlTextGeometryDeclarations,
     ) -> TextMetrics {
+        self.measure_plain_or_xhtml(request, geometry).0
+    }
+
+    pub(super) fn layout_metrics_and_cache_raw_width(
+        &mut self,
+        request: FlowchartLabelMetricsRequest<'_>,
+        geometry: HtmlTextGeometryDeclarations,
+        recent_style: &mut Option<Arc<FlowchartSvgTextStyleKey>>,
+    ) -> TextMetrics {
+        let measurer = request.measurer;
+        let style = request.style;
+        let (metrics, raw_width) = self.measure_plain_or_xhtml(request, geometry);
+        if let Some(raw_width) = raw_width
+            && geometry.is_empty()
+            && let Some(wrapped_key) =
+                measurement_reuse_key(measurer, TextMeasurementOperation::Wrapped)
+        {
+            let style_key = match recent_style.as_ref().filter(|key| key.matches(style)) {
+                Some(previous) => Arc::clone(previous),
+                None => {
+                    let key = Arc::new(FlowchartSvgTextStyleKey::new(style));
+                    *recent_style = Some(Arc::clone(&key));
+                    key
+                }
+            };
+            self.cached_raw_width = Some(CachedHtmlRawWidth {
+                style: style_key,
+                wrapped_key,
+                raw_width,
+            });
+        }
+        metrics
+    }
+
+    fn measure_plain_or_xhtml(
+        &self,
+        request: FlowchartLabelMetricsRequest<'_>,
+        geometry: HtmlTextGeometryDeclarations,
+    ) -> (TextMetrics, Option<f64>) {
         if !matches!(self.content, PreparedFlowchartHtmlContent::Plain) || !geometry.is_empty() {
-            return measure_flowchart_html_label(request, &self.xhtml(), geometry, true);
+            return (
+                measure_flowchart_html_label(request, &self.xhtml(), geometry, true),
+                None,
+            );
         }
         let text = if self.source.contains("  ") {
             let mut collapsed = String::with_capacity(self.source.len());
@@ -522,26 +583,54 @@ impl PreparedFlowchartHtmlLabel {
             request.max_width_px,
             WrapMode::HtmlLike,
         );
-        if request.label_type == "markdown" {
+        let raw_width = if request.label_type == "markdown" {
             let max = request
                 .max_width_px
                 .filter(|width| width.is_finite() && *width > 0.0);
-            if let Some(max) = max
-                && request
+            if let Some(max) = max {
+                let unwrapped = request
                     .measurer
                     .measure_wrapped(&text, request.style, None, WrapMode::HtmlLike)
-                    .width
-                    > max
-            {
-                metrics.width = metrics.width.max(max);
-            } else {
-                metrics.width = merman_render_core::text::round_to_1_64_px(metrics.width);
-                if let Some(max) = max {
+                    .width;
+                let rounded = merman_render_core::text::round_to_1_64_px(unwrapped);
+                if unwrapped > max {
+                    metrics.width = metrics.width.max(max);
+                } else {
+                    metrics.width = merman_render_core::text::round_to_1_64_px(metrics.width);
                     metrics.width = metrics.width.min(max);
                 }
+                Some(rounded)
+            } else {
+                metrics.width = merman_render_core::text::round_to_1_64_px(metrics.width);
+                Some(metrics.width)
             }
+        } else if request.max_width_px.is_none() || metrics.line_count <= 1 {
+            Some(metrics.width)
+        } else {
+            None
+        };
+        (metrics, raw_width)
+    }
+
+    pub fn plain_text(&self) -> Option<&str> {
+        match &self.content {
+            PreparedFlowchartHtmlContent::Plain => Some(&self.source),
+            PreparedFlowchartHtmlContent::Xhtml(_) => None,
         }
-        metrics
+    }
+
+    pub fn cached_raw_width(
+        &self,
+        measurer: &dyn TextMeasurer,
+        style: &TextStyle,
+        geometry: HtmlTextGeometryDeclarations,
+    ) -> Option<f64> {
+        if !geometry.is_empty() {
+            return None;
+        }
+        let cached = self.cached_raw_width.as_ref()?;
+        let key = measurement_reuse_key(measurer, TextMeasurementOperation::Wrapped)?;
+        (cached.wrapped_key == key && cached.style.matches(style)).then_some(cached.raw_width)
     }
 
     pub fn xhtml(&self) -> Cow<'_, str> {
@@ -564,16 +653,24 @@ fn certified_ascii_paragraph<'a>(
 ) -> Option<PlainLabelRef<'a>> {
     let raw = request.raw_label;
     let bytes = raw.as_bytes();
-    if !bytes.first().is_some_and(u8::is_ascii_alphanumeric)
-        || !bytes.last().is_some_and(u8::is_ascii_alphanumeric)
-        || !bytes
-            .iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b' ')
-    {
-        return None;
-    }
     let markdown = request.label_type == "markdown";
-    if markdown && raw.contains("  ") {
+    if markdown {
+        if !bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+            || !bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+            || !bytes
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || *byte == b' ')
+            || raw.contains("  ")
+        {
+            return None;
+        }
+    } else if bytes.is_empty()
+        || bytes[0] == b' '
+        || bytes[bytes.len() - 1] == b' '
+        || !bytes.iter().all(|&byte| {
+            (b' '..=b'~').contains(&byte) && !matches!(byte, b'<' | b'>' | b'&' | b'\\')
+        })
+    {
         return None;
     }
     certify_plain_label(raw, raw, config, markdown)
@@ -865,7 +962,8 @@ pub struct FlowchartSvgLabelSidecar {
     html: FlowchartSvgLabelSlots<PreparedFlowchartHtmlLabel>,
     group_title_markdown: FlowchartSvgLabelRoleSlots<PreparedFlowchartGroupTitle>,
     base_typography: Option<FlowchartBaseTypographyPlan>,
-    node_owner_by_id: FxHashMap<String, FlowchartSvgLabelOwner>,
+    node_render_ids: FlowchartSvgLabelRoleSlots<Box<str>>,
+    node_owner_by_id: OnceLock<FxHashMap<String, FlowchartSvgLabelOwner>>,
     empty_subgraph_owner_by_id: FxHashMap<String, FlowchartSvgLabelOwner>,
     #[cfg(any(test, feature = "test-support"))]
     edge_owner_by_id: FxHashMap<String, FlowchartSvgLabelOwner>,
@@ -897,10 +995,11 @@ impl FlowchartSvgLabelSidecar {
             prepared,
             math,
             html,
-            render_ids,
+            mut render_ids,
             render_id_reservations,
             group_title_markdown,
         } = pending;
+        let node_render_ids = std::mem::take(&mut render_ids.nodes);
         let mut sidecar = Self {
             _render_id_reservations: render_id_reservations,
             _shared_typography_reservations: shared_typography_reservations,
@@ -912,6 +1011,7 @@ impl FlowchartSvgLabelSidecar {
             html,
             group_title_markdown,
             base_typography,
+            node_render_ids,
             prepared_resource_error,
             prepared_work_error,
             ..Self::default()
@@ -919,9 +1019,7 @@ impl FlowchartSvgLabelSidecar {
         render_ids.for_each(|owner, render_id| {
             let render_id = render_id.into_string();
             match owner {
-                FlowchartSvgLabelOwner::Node(_) => {
-                    insert_last_owner(&mut sidecar.node_owner_by_id, render_id, owner);
-                }
+                FlowchartSvgLabelOwner::Node(_) => {}
                 FlowchartSvgLabelOwner::EmptySubgraphNode(_) => {
                     insert_last_owner(&mut sidecar.empty_subgraph_owner_by_id, render_id, owner);
                 }
@@ -984,17 +1082,67 @@ impl FlowchartSvgLabelSidecar {
         PreparedMathEvidenceLease::with_entry_reservations(entries)
     }
 
+    fn node_owner_index(&self) -> &FxHashMap<String, FlowchartSvgLabelOwner> {
+        self.node_owner_by_id.get_or_init(|| {
+            let mut map = FxHashMap::with_capacity_and_hasher(
+                self.node_render_ids.entries.len(),
+                Default::default(),
+            );
+            for (index, render_id) in &self.node_render_ids.entries {
+                insert_last_owner(
+                    &mut map,
+                    render_id.as_ref().to_owned(),
+                    FlowchartSvgLabelOwner::Node(*index),
+                );
+            }
+            map
+        })
+    }
+
     pub fn node_owner(&self, node_id: &str, swimlane: bool) -> Option<FlowchartSvgLabelOwner> {
         if swimlane {
             self.swimlane_node_owner_by_id.get(node_id).copied()
         } else {
-            self.empty_subgraph_owner_by_id
-                .get(node_id)
-                .or_else(|| self.node_owner_by_id.get(node_id))
+            if !self.empty_subgraph_owner_by_id.is_empty()
+                && let Some(&owner) = self.empty_subgraph_owner_by_id.get(node_id)
+            {
+                return Some(owner);
+            }
+            if let Some(&owner) = self.node_owner_index().get(node_id) {
+                return Some(owner);
+            }
+            if !self.subgraph_title_owner_by_id.is_empty() {
                 // Collapsed groups emit a node while retaining their prepared title owner.
-                .or_else(|| self.subgraph_title_owner_by_id.get(node_id))
-                .copied()
+                return self.subgraph_title_owner_by_id.get(node_id).copied();
+            }
+            None
         }
+    }
+
+    /// O(1) dense lookup for flat unique-indexed Flowchart graphs without materializing
+    /// `node_owner_by_id`. Falls back to [`Self::node_owner`] whenever the graph is not a dense
+    /// 1:1 prefix or contains empty subgraphs.
+    pub(crate) fn node_owner_for_dense_slot(
+        &self,
+        model_node_count: usize,
+        has_unique_node_index: bool,
+        ordinal: usize,
+        node_id: &str,
+        swimlane: bool,
+    ) -> Option<FlowchartSvgLabelOwner> {
+        if !swimlane
+            && has_unique_node_index
+            && self.empty_subgraph_owner_by_id.is_empty()
+            && self.node_render_ids.is_dense_prefix(model_node_count)
+            && self
+                .node_render_ids
+                .entries
+                .get(ordinal)
+                .is_some_and(|(_, id)| id.as_ref() == node_id)
+        {
+            return Some(FlowchartSvgLabelOwner::Node(ordinal));
+        }
+        self.node_owner(node_id, swimlane)
     }
 
     pub fn node_source_style(
@@ -1424,9 +1572,16 @@ impl<'a> FlowchartSvgLabelRenderPlan<'a> {
         matches!(self, Self::Prepared { .. })
     }
 
+    pub fn plain_line(&self) -> Option<&str> {
+        match self {
+            Self::Prepared { measured, .. } => measured.plain_line(),
+            Self::Source { .. } => None,
+        }
+    }
+
     pub fn wrapped_lines(&self) -> Cow<'_, [Vec<String>]> {
         match self {
-            Self::Prepared { measured, .. } => Cow::Borrowed(measured.wrapped_lines()),
+            Self::Prepared { measured, .. } => measured.wrapped_lines_cow(),
             Self::Source {
                 source,
                 measurer,

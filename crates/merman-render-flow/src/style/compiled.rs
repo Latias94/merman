@@ -16,7 +16,7 @@ use merman_render_core::{
 };
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Debug, Clone)]
 pub struct FlowchartCompiledStyles(Arc<FlowchartCompiledStyleData>);
@@ -230,6 +230,9 @@ impl<'a> FlowchartNodeClassStyles<'a> {
         charge(1)?;
         for value in classes.iter().chain(inline_styles) {
             charge(style_scan_units(value.len()))?;
+        }
+        if self.source.is_empty() && inline_styles.is_empty() {
+            return Ok(empty_compiled_styles());
         }
         let known = |name| {
             self.source
@@ -1074,6 +1077,40 @@ fn flowchart_compile_prepared_styles_for_class_names<'a, E>(
             label_sources,
         },
     )))
+}
+
+fn empty_compiled_styles() -> FlowchartCompiledStyles {
+    static EMPTY: OnceLock<FlowchartCompiledStyles> = OnceLock::new();
+    EMPTY
+        .get_or_init(|| {
+            FlowchartCompiledStyles(Arc::new(FlowchartCompiledStyleData {
+                edge_class_declarations: Vec::new(),
+                edge_animation_active: None,
+                #[cfg(feature = "canonical-edge-paint")]
+                simple_edge_paint: true,
+                node_style: String::new(),
+                rectangle_size: [None, None],
+                label_style: String::new(),
+                label_div_decls: Vec::new(),
+                fill: None,
+                fill_opacity: 1.0,
+                known_fill_opacity: Some(1.0),
+                resets_paint: false,
+                stroke: None,
+                stroke_source: None,
+                inline_stroke_source: None,
+                stroke_width: None,
+                inline_stroke_width: None,
+                stroke_dasharray: None,
+                radius_sources: [None, None],
+                has_source_filter: false,
+                has_source_label_foreground: false,
+                edge_important_stroke_width: None,
+                inline_important_stroke_width: None,
+                label_sources: Vec::new(),
+            }))
+        })
+        .clone()
 }
 
 fn is_source_color(raw: &str) -> bool {

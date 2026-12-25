@@ -189,6 +189,10 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
         self.diagram_type == "agentflow"
     }
 
+    pub(crate) fn emitted_color_slot(&self) -> Option<usize> {
+        self.color_slot(self.semantic_id)
+    }
+
     fn color_slot(&self, id: &str) -> Option<usize> {
         let ordinal = self.model.subgraph_color_ordinal(id)?;
         self.palette.slot_for_ordinal(self.diagram_type, ordinal)

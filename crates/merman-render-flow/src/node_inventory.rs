@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use indexmap::IndexMap;
 use merman_model::{
@@ -124,12 +124,15 @@ impl<'a> ClusterGeometry<'a> {
 }
 
 pub(super) struct FlowchartNodeInventoryInput<'a> {
+    pub(super) model: &'a FlowchartModel,
     pub(super) model_nodes: &'a [FlowNode],
+    has_indexed_nodes: bool,
     pub(super) nodes_by_id: FxHashMap<&'a str, Option<&'a FlowNode>>,
     pub(super) subgraphs_by_id: FxHashMap<&'a str, &'a FlowSubgraph>,
     pub(super) subgraph_indices_by_id: FxHashMap<&'a str, usize>,
     pub(super) recursive_clusters: FxHashSet<&'a str>,
     pub(super) parent: FxHashMap<&'a str, &'a str>,
+    dense_layout_nodes: Option<&'a [LayoutNode]>,
     pub(super) layout_nodes_by_id: FxHashMap<&'a str, NodeGeometry<'a>>,
     pub(super) layout_clusters_by_id: FxHashMap<&'a str, ClusterGeometry<'a>>,
     pub(super) dom_node_order_by_root:
@@ -150,13 +153,18 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
         helper_ids: &'a std::collections::BTreeSet<String>,
         work_meter: &'a OperationWorkMeter,
     ) -> Result<Self> {
-        let mut nodes_by_id = model
-            .nodes
-            .iter()
-            .map(|node| (node.id.as_str(), Some(node)))
-            .collect::<FxHashMap<_, _>>();
+        let has_indexed_nodes = model.indexed_endpoints().is_some();
+        let mut nodes_by_id = FxHashMap::default();
+        if !has_indexed_nodes {
+            nodes_by_id.reserve(model.nodes.len() + helper_ids.len());
+            for node in &model.nodes {
+                nodes_by_id.insert(node.id.as_str(), Some(node));
+            }
+        }
         for id in helper_ids {
-            nodes_by_id.entry(id.as_str()).or_insert(None);
+            if !has_indexed_nodes || model.indexed_node(id).is_none() {
+                nodes_by_id.entry(id.as_str()).or_insert(None);
+            }
         }
         let mut subgraphs_by_id = FxHashMap::default();
         let mut subgraph_indices_by_id = FxHashMap::default();
@@ -182,14 +190,20 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
                 clusters,
                 solved_parents,
                 ..
-            } => flowchart_physical_parents(
-                render_model,
-                (nodes, clusters),
-                (solved_node_parents, solved_parents),
-                &mut subgraph_ids_with_children,
-                work_meter,
-                OperationPhase::Layout,
-            )?,
+            } => {
+                if model.subgraphs.is_empty() && clusters.is_empty() {
+                    FxHashMap::default()
+                } else {
+                    flowchart_physical_parents(
+                        render_model,
+                        (nodes, clusters),
+                        (solved_node_parents, solved_parents),
+                        &mut subgraph_ids_with_children,
+                        work_meter,
+                        OperationPhase::Layout,
+                    )?
+                }
+            }
             FlowchartNodeLayoutView::Swimlane {
                 nodes,
                 lanes,
@@ -221,6 +235,7 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
             }
         }
         let (
+            dense_layout_nodes,
             layout_nodes_by_id,
             layout_clusters_by_id,
             dom_node_order_by_root,
@@ -233,23 +248,40 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
                 dom_node_order_by_root,
                 dom,
                 ..
-            } => (
-                nodes
-                    .iter()
-                    .map(|node| (node.id.as_str(), NodeGeometry::Flowchart(node)))
-                    .collect(),
-                clusters
-                    .iter()
-                    .map(|cluster| (cluster.id.as_str(), ClusterGeometry::Flowchart(cluster)))
-                    .collect(),
-                std::borrow::Cow::Borrowed(dom_node_order_by_root),
-                dom_node_order_by_root
-                    .keys()
-                    .filter(|id| !id.is_empty())
-                    .map(String::as_str)
-                    .collect(),
-                dom.is_flat(),
-            ),
+            } => {
+                let is_dense = has_indexed_nodes
+                    && nodes.len() == model.nodes.len()
+                    && nodes
+                        .iter()
+                        .zip(&model.nodes)
+                        .all(|(layout_node, model_node)| model_node.id == layout_node.id);
+                let (dense_layout_nodes, layout_nodes_by_id) = if is_dense {
+                    (Some(nodes), FxHashMap::default())
+                } else {
+                    (
+                        None,
+                        nodes
+                            .iter()
+                            .map(|node| (node.id.as_str(), NodeGeometry::Flowchart(node)))
+                            .collect(),
+                    )
+                };
+                (
+                    dense_layout_nodes,
+                    layout_nodes_by_id,
+                    clusters
+                        .iter()
+                        .map(|cluster| (cluster.id.as_str(), ClusterGeometry::Flowchart(cluster)))
+                        .collect(),
+                    std::borrow::Cow::Borrowed(dom_node_order_by_root),
+                    dom_node_order_by_root
+                        .keys()
+                        .filter(|id| !id.is_empty())
+                        .map(String::as_str)
+                        .collect(),
+                    dom.is_flat(),
+                )
+            }
             FlowchartNodeLayoutView::Swimlane {
                 nodes,
                 lanes,
@@ -282,6 +314,7 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
                     )
                     .collect();
                 (
+                    None,
                     nodes
                         .iter()
                         .filter(|node| !node.is_edge_label)
@@ -318,12 +351,15 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
             )
         };
         Ok(Self {
+            model,
             model_nodes: &model.nodes,
+            has_indexed_nodes,
             nodes_by_id,
             subgraphs_by_id,
             subgraph_indices_by_id,
             recursive_clusters,
             parent,
+            dense_layout_nodes,
             layout_nodes_by_id,
             layout_clusters_by_id,
             dom_node_order_by_root,
@@ -333,6 +369,56 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
             subgraph_ids_with_children,
             work_meter,
         })
+    }
+
+    pub(super) fn node_count(&self) -> usize {
+        if self.has_indexed_nodes {
+            self.model_nodes.len() + self.nodes_by_id.len()
+        } else {
+            self.nodes_by_id.len()
+        }
+    }
+
+    pub(super) fn for_each_node_id(&self, mut visit: impl FnMut(&'a str)) {
+        if self.has_indexed_nodes {
+            for node in self.model_nodes {
+                visit(node.id.as_str());
+            }
+            for &id in self.nodes_by_id.keys() {
+                visit(id);
+            }
+        } else {
+            for &id in self.nodes_by_id.keys() {
+                visit(id);
+            }
+        }
+    }
+
+    fn node_entry(&self, id: &str) -> Option<Option<&'a FlowNode>> {
+        if self.has_indexed_nodes
+            && let Some(node) = self.model.indexed_node(id)
+        {
+            return Some(Some(node));
+        }
+        self.nodes_by_id.get(id).copied()
+    }
+
+    fn layout_node_count(&self) -> usize {
+        match self.dense_layout_nodes {
+            Some(nodes) => nodes.len(),
+            None => self.layout_nodes_by_id.len(),
+        }
+    }
+
+    pub(super) fn layout_node(&self, id: &str) -> Option<NodeGeometry<'a>> {
+        if let Some(nodes) = self.dense_layout_nodes {
+            return self
+                .model
+                .indexed_node_position(id)
+                .and_then(|pos| nodes.get(pos))
+                .map(NodeGeometry::Flowchart);
+        }
+        self.layout_nodes_by_id.get(id).copied()
     }
 
     pub(super) fn node_dom_index(&self, id: &str) -> Option<usize> {
@@ -350,6 +436,8 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
 #[derive(Debug)]
 pub struct FlowchartPreparedNodes {
     schedule: FlowchartNodeRootSchedule,
+    dense_terminals: Vec<PreparedNodeTerminal>,
+    dense_index: OnceLock<FxHashMap<Arc<str>, usize>>,
     terminals: FxHashMap<Arc<str>, PreparedNodeTerminal>,
     cluster_ids: Vec<String>,
     clusters: FxHashMap<String, FlowchartPreparedCluster>,
@@ -581,17 +669,35 @@ impl FlowchartPreparedNodes {
         .with_agentflow_palette_border(model.keyword == "agentflow-beta");
         let mut node_classes = FlowchartNodeClassStyles::new(class_defs.source());
         let mut layout_styles = FlowchartLayoutClassStyles::default();
+        let node_count = input.layout_node_count();
+        let flat_dense_schedule = input.has_indexed_nodes
+            && !swimlane
+            && schedule.nested().is_empty()
+            && input.dense_layout_nodes.is_some()
+            && input.subgraphs_by_id.is_empty()
+            && schedule.top().len() == model.nodes.len()
+            && schedule
+                .top()
+                .iter()
+                .zip(&model.nodes)
+                .all(|(id, node)| id.as_ref() == node.id);
+        let mut dense_terminals = Vec::new();
         let mut terminals = FxHashMap::default();
         let mut admitted_nodes = FxHashSet::default();
         let mut shape_geometries = Vec::new();
-        let node_count = input.layout_nodes_by_id.len();
         let allocation_error = |_| Error::LayoutAllocationFailed {
             backend: "Flowchart node inventory",
         };
         if prepare_paint {
-            terminals
-                .try_reserve(node_count)
-                .map_err(allocation_error)?;
+            if flat_dense_schedule {
+                dense_terminals
+                    .try_reserve(node_count)
+                    .map_err(allocation_error)?;
+            } else {
+                terminals
+                    .try_reserve(node_count)
+                    .map_err(allocation_error)?;
+            }
         } else {
             admitted_nodes
                 .try_reserve(node_count)
@@ -603,59 +709,83 @@ impl FlowchartPreparedNodes {
         // Any typography missing from the label sidecar still reserves retained bytes.
         // Hold those reservations through cluster admission on both paths.
         let mut layout_typography = Vec::new();
-        for id in schedule
+        for (slot, id) in schedule
             .top()
             .iter()
             .chain(schedule.nested().iter().flat_map(|(_, order)| order.iter()))
+            .enumerate()
         {
             let id_text = id.as_ref();
             work.checkpoint(OperationPhase::Layout)?;
             work.charge(1)?;
-            if !input.layout_nodes_by_id.contains_key(id_text) {
+            let layout_node = if flat_dense_schedule {
+                input
+                    .dense_layout_nodes
+                    .and_then(|nodes| nodes.get(slot))
+                    .map(NodeGeometry::Flowchart)
+            } else {
+                input.layout_node(id_text)
+            };
+            let Some(layout_node) = layout_node else {
                 continue;
-            }
-            let (source_styles, terminal_shape, label_source) = if let Some(subgraph) =
-                input.subgraphs_by_id.get(id_text)
-                && (render_context.is_subgraph_collapsed(id_text)
-                    || !input.subgraph_has_children(id))
-            {
-                let Some(index) = input.subgraph_indices_by_id.get(id_text).copied() else {
-                    continue;
-                };
-                let shape = if render_context.is_subgraph_collapsed(id_text) {
-                    "collapsedGroup"
-                } else {
-                    "squareRect"
-                };
-                (
-                    render_model.effective_subgraph_css(index, subgraph),
-                    Some(shape),
+            };
+            let (source_styles, terminal_shape, label_source, authored_node) =
+                if flat_dense_schedule {
+                    let node = &model.nodes[slot];
                     (
-                        render_model.subgraph_title_for_render(index, subgraph),
-                        subgraph.label_type.as_deref().unwrap_or("text"),
-                    ),
-                )
-            } else if let Some(node) = input.nodes_by_id.get(id_text) {
-                (
-                    node.map_or((&[][..], &[][..]), |node| {
-                        (node.classes.as_slice(), node.styles.as_slice())
-                    }),
-                    node.as_ref().map(|node| {
-                        // Match resolve_node_render_info, including the direct-model fallback.
-                        node.layout_shape.as_deref().unwrap_or("squareRect")
-                    }),
-                    node.map_or((id_text, "text"), |node| {
+                        (node.classes.as_slice(), node.styles.as_slice()),
+                        Some(node.layout_shape.as_deref().unwrap_or("squareRect")),
                         (
                             render_model
                                 .node_label_for_render(node)
                                 .unwrap_or(node.id.as_str()),
                             node.label_type.as_deref().unwrap_or("text"),
-                        )
-                    }),
-                )
-            } else {
-                continue;
-            };
+                        ),
+                        Some(node),
+                    )
+                } else if let Some(subgraph) = input.subgraphs_by_id.get(id_text)
+                    && (render_context.is_subgraph_collapsed(id_text)
+                        || !input.subgraph_has_children(id))
+                {
+                    let Some(index) = input.subgraph_indices_by_id.get(id_text).copied() else {
+                        continue;
+                    };
+                    let shape = if render_context.is_subgraph_collapsed(id_text) {
+                        "collapsedGroup"
+                    } else {
+                        "squareRect"
+                    };
+                    (
+                        render_model.effective_subgraph_css(index, subgraph),
+                        Some(shape),
+                        (
+                            render_model.subgraph_title_for_render(index, subgraph),
+                            subgraph.label_type.as_deref().unwrap_or("text"),
+                        ),
+                        None,
+                    )
+                } else if let Some(node) = input.node_entry(id_text) {
+                    (
+                        node.map_or((&[][..], &[][..]), |node| {
+                            (node.classes.as_slice(), node.styles.as_slice())
+                        }),
+                        node.as_ref().map(|node| {
+                            // Match resolve_node_render_info, including the direct-model fallback.
+                            node.layout_shape.as_deref().unwrap_or("squareRect")
+                        }),
+                        node.map_or((id_text, "text"), |node| {
+                            (
+                                render_model
+                                    .node_label_for_render(node)
+                                    .unwrap_or(node.id.as_str()),
+                                node.label_type.as_deref().unwrap_or("text"),
+                            )
+                        }),
+                        node,
+                    )
+                } else {
+                    continue;
+                };
             let label_dom = (
                 prepared_theme.compatibility.html_labels,
                 FlowchartLabelDom::node(
@@ -674,7 +804,17 @@ impl FlowchartPreparedNodes {
             )?;
             let include_default_class = !render_context.is_subgraph_collapsed(id_text);
             let (classes, styles) = source_styles;
-            let label_owner = svg_labels.node_owner(id_text, swimlane);
+            let label_owner = if flat_dense_schedule {
+                svg_labels.node_owner_for_dense_slot(
+                    model.nodes.len(),
+                    true,
+                    slot,
+                    id_text,
+                    swimlane,
+                )
+            } else {
+                svg_labels.node_owner(id_text, swimlane)
+            };
             let source_text_style =
                 match label_owner.and_then(|owner| svg_labels.node_source_style(owner)) {
                     Some(style) => std::borrow::Cow::Borrowed(style),
@@ -706,7 +846,7 @@ impl FlowchartPreparedNodes {
                     }
                 };
             let geometry = shape_measurer.and_then(|measurer| {
-                let NodeGeometry::Flowchart(node) = input.layout_nodes_by_id[id_text] else {
+                let NodeGeometry::Flowchart(node) = layout_node else {
                     return None;
                 };
                 if input.layout_clusters_by_id.contains_key(id_text)
@@ -714,7 +854,7 @@ impl FlowchartPreparedNodes {
                 {
                     return None;
                 }
-                let authored = input.nodes_by_id.get(id_text).copied().flatten();
+                let authored = authored_node.or_else(|| input.node_entry(id_text).flatten());
                 let shape = FlowchartShape::resolve(terminal_shape?)?;
                 if authored.is_some_and(|node| node.is_subgraph_anchor())
                     && !input.subgraphs_by_id.contains_key(id_text)
@@ -825,7 +965,12 @@ impl FlowchartPreparedNodes {
             let duplicate = if let Some(terminal) = terminal {
                 #[cfg(all(feature = "test-support", feature = "diagram-flowchart"))]
                 PAINT_TABLE_ENTRIES_BUILT.set(PAINT_TABLE_ENTRIES_BUILT.get() + 1);
-                terminals.insert(Arc::clone(id), terminal).is_some()
+                if flat_dense_schedule {
+                    dense_terminals.push(terminal);
+                    false
+                } else {
+                    terminals.insert(Arc::clone(id), terminal).is_some()
+                }
             } else {
                 !admitted_nodes.insert(id_text)
             };
@@ -965,6 +1110,8 @@ impl FlowchartPreparedNodes {
         }
         Ok(Self {
             schedule,
+            dense_terminals,
+            dense_index: OnceLock::new(),
             terminals,
             cluster_ids,
             clusters,
@@ -978,7 +1125,34 @@ impl FlowchartPreparedNodes {
         &self.schedule
     }
     pub fn node(&self, id: &str) -> Option<&PreparedNodeTerminal> {
+        if !self.dense_terminals.is_empty() {
+            let index = self.dense_index.get_or_init(|| {
+                let mut map = FxHashMap::with_capacity_and_hasher(
+                    self.dense_terminals.len(),
+                    Default::default(),
+                );
+                for (slot, key) in self.schedule.top().iter().enumerate() {
+                    map.insert(Arc::clone(key), slot);
+                }
+                map
+            });
+            return index
+                .get(id)
+                .and_then(|&slot| self.dense_terminals.get(slot));
+        }
         self.terminals.get(id)
+    }
+    pub(crate) fn node_at(&self, slot: usize, id: &str) -> Option<&PreparedNodeTerminal> {
+        if !self.dense_terminals.is_empty()
+            && self
+                .schedule
+                .top()
+                .get(slot)
+                .is_some_and(|key| key.as_ref() == id)
+        {
+            return self.dense_terminals.get(slot);
+        }
+        self.node(id)
     }
     pub fn cluster_ids(&self) -> impl Iterator<Item = &str> {
         self.cluster_ids.iter().map(String::as_str)

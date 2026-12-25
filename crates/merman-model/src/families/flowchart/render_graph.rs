@@ -501,6 +501,11 @@ impl RenderGraph {
     }
 
     #[inline]
+    pub fn indexed_node_position(&self, id: &str) -> Option<usize> {
+        Some(self.node_index.0.as_ref()?.0.get(id)?.position)
+    }
+
+    #[inline]
     pub fn dom_index(&self) -> Option<&RenderNodeIndex> {
         if self.vertex_calls.is_empty() {
             return None;

@@ -104,6 +104,7 @@ struct ContactPaint {
 pub(super) struct PreparedNodes<'a> {
     geometries: &'a [FlowchartShapeGeometry],
     by_id: Option<FxHashMap<&'a str, usize>>,
+    dense_model_nodes: bool,
     #[cfg(feature = "layout-shoal-flat")]
     layout_slots: Option<Vec<Option<usize>>>,
     #[cfg(feature = "layout-shoal-flat")]
@@ -145,17 +146,36 @@ impl<'a> PreparedNodes<'a> {
     ) -> Result<Self> {
         let geometries = ctx.layout.shape_geometries;
         ctx.work_meter.charge_emit_work(geometries.len())?;
-        // Equal IDs in both orders also establish uniqueness through the layout's ID index.
+        // Equal IDs in both orders also establish uniqueness through the layout's ID index or
+        // the frozen RenderGraph node index when the compact flat fast path skips `layout_nodes_by_id`.
+        let layout_ids_unique = ctx.layout_nodes_by_id.len() == geometries.len()
+            || (ctx.layout_nodes_by_id.is_empty()
+                && ctx.model.indexed_endpoints().is_some()
+                && ctx.layout.nodes.len() == ctx.model.nodes.len()
+                && ctx
+                    .layout
+                    .nodes
+                    .iter()
+                    .zip(&ctx.model.nodes)
+                    .all(|(layout_node, model_node)| model_node.id == layout_node.id));
         let dense = flat_order.is_some_and(|order| {
             order.len() == geometries.len()
                 && ctx.layout.nodes.len() == geometries.len()
-                && ctx.layout_nodes_by_id.len() == geometries.len()
+                && layout_ids_unique
                 && geometries
                     .iter()
                     .zip(order)
                     .zip(ctx.layout.nodes)
                     .all(|((geometry, &id), node)| geometry.id == id && geometry.id == node.id)
         });
+        let dense_model_nodes = dense
+            && ctx.subgraphs_by_id.is_empty()
+            && ctx.model.indexed_endpoints().is_some()
+            && ctx.model.nodes.len() == geometries.len()
+            && geometries
+                .iter()
+                .zip(&ctx.model.nodes)
+                .all(|(geometry, node)| node.id == geometry.id);
         let by_id = if dense {
             None
         } else {
@@ -195,6 +215,7 @@ impl<'a> PreparedNodes<'a> {
         Ok(Self {
             geometries,
             by_id,
+            dense_model_nodes,
             #[cfg(feature = "layout-shoal-flat")]
             layout_slots,
             #[cfg(feature = "layout-shoal-flat")]
@@ -224,6 +245,15 @@ impl<'a> PreparedNodes<'a> {
     {
         let meter = ctx.work_meter;
         meter.checkpoint(OperationPhase::Emit)?;
+        let geometry_slot = match &self.by_id {
+            Some(slots) => *slots
+                .get(id)
+                .ok_or_else(|| invalid("missing Flowchart prepared shape geometry"))?,
+            None => paint_slot,
+        };
+        let direct_node = self
+            .dense_model_nodes
+            .then(|| &ctx.model.nodes[geometry_slot]);
         let AdmittedNode {
             shape,
             shape_name,
@@ -233,13 +263,7 @@ impl<'a> PreparedNodes<'a> {
             hard_breaks,
             style,
             palette_slot,
-        } = admit_node(ctx, styles, id, has_interaction)?;
-        let geometry_slot = match &self.by_id {
-            Some(slots) => *slots
-                .get(id)
-                .ok_or_else(|| invalid("missing Flowchart prepared shape geometry"))?,
-            None => paint_slot,
-        };
+        } = admit_node(ctx, styles, id, direct_node, has_interaction)?;
         let geometry = &self.geometries[geometry_slot];
         if matches!(
             shape,
@@ -250,7 +274,7 @@ impl<'a> PreparedNodes<'a> {
         }
         let terminal = ctx
             .prepared_nodes
-            .node(id)
+            .node_at(geometry_slot, id)
             .ok_or_else(|| invalid("missing Flowchart terminal node style"))?;
         let allocated = geometry.allocated;
         let origin = Vec2::new(allocated.x + ctx.tx, allocated.y + ctx.ty + world_y);
@@ -263,9 +287,19 @@ impl<'a> PreparedNodes<'a> {
             return Err(unsupported(meter, "flowchart-node-geometry"));
         }
 
-        let owner = ctx
-            .svg_label_sidecar
-            .and_then(|sidecar| sidecar.node_owner(id, false));
+        let owner = ctx.svg_label_sidecar.and_then(|sidecar| {
+            if self.dense_model_nodes {
+                sidecar.node_owner_for_dense_slot(
+                    ctx.model.nodes.len(),
+                    true,
+                    geometry_slot,
+                    id,
+                    false,
+                )
+            } else {
+                sidecar.node_owner(id, false)
+            }
+        });
         let agentflow = ctx.diagram_type == "agentflow";
         let collapsed = shape == FlowchartShape::CollapsedGroup;
         let native_label_color = terminal.selection.native_label_color.as_deref();
@@ -325,9 +359,21 @@ impl<'a> PreparedNodes<'a> {
                     ),
                 )
             });
-        let wrapped = label_plan
-            .as_ref()
-            .map(FlowchartSvgLabelRenderPlan::wrapped_lines);
+        let single_plain_row = (!hard_breaks)
+            .then(|| {
+                label_plan
+                    .as_ref()
+                    .and_then(FlowchartSvgLabelRenderPlan::plain_line)
+                    .filter(|&plain| plain == label)
+            })
+            .flatten();
+        let wrapped = if single_plain_row.is_some() {
+            None
+        } else {
+            label_plan
+                .as_ref()
+                .map(FlowchartSvgLabelRenderPlan::wrapped_lines)
+        };
         meter.checkpoint(OperationPhase::Emit)?;
         if let Some(wrapped) = &wrapped
             && (wrapped.is_empty()
@@ -541,7 +587,8 @@ impl<'a> PreparedNodes<'a> {
                 self.add_bounds(bounds.rect() + origin, 0.0);
             }
             if after_label
-                && let (Some(bounds), Some(wrapped)) = (geometry.label_bounds, wrapped.as_ref())
+                && let Some(bounds) = geometry.label_bounds
+                && (single_plain_row.is_some() || wrapped.is_some())
             {
                 let row = |index, text| {
                     SceneItem::Text(SceneText {
@@ -562,28 +609,33 @@ impl<'a> PreparedNodes<'a> {
                         },
                     })
                 };
-                if hard_breaks {
-                    reserve(&mut self.rows, 1)?;
-                    reserve(&mut output.retained_rows, 1)?;
-                    let rows = RetainedRows::from_source_words(wrapped, &self.math_work)?;
-                    output
-                        .retained_rows
-                        .push((output.foreground.len(), self.rows.len()));
-                    output
-                        .foreground
-                        .extend((0..rows.len()).map(|index| row(index, "")));
-                    self.rows.push(rows);
-                } else {
-                    let mut start = 0;
-                    for (index, words) in wrapped.iter().enumerate() {
-                        meter.checkpoint(OperationPhase::Emit)?;
-                        let end =
-                            start + words.iter().map(|word| word.len() + 1).sum::<usize>() - 1;
-                        let text = label
-                            .get(start..end)
-                            .ok_or_else(|| invalid("invalid Flowchart text row"))?;
-                        output.foreground.push(row(index, text));
-                        start = end + 1;
+                if single_plain_row.is_some() {
+                    meter.checkpoint(OperationPhase::Emit)?;
+                    output.foreground.push(row(0, label));
+                } else if let Some(wrapped) = wrapped.as_ref() {
+                    if hard_breaks {
+                        reserve(&mut self.rows, 1)?;
+                        reserve(&mut output.retained_rows, 1)?;
+                        let rows = RetainedRows::from_source_words(wrapped, &self.math_work)?;
+                        output
+                            .retained_rows
+                            .push((output.foreground.len(), self.rows.len()));
+                        output
+                            .foreground
+                            .extend((0..rows.len()).map(|index| row(index, "")));
+                        self.rows.push(rows);
+                    } else {
+                        let mut start = 0;
+                        for (index, words) in wrapped.iter().enumerate() {
+                            meter.checkpoint(OperationPhase::Emit)?;
+                            let end =
+                                start + words.iter().map(|word| word.len() + 1).sum::<usize>() - 1;
+                            let text = label
+                                .get(start..end)
+                                .ok_or_else(|| invalid("invalid Flowchart text row"))?;
+                            output.foreground.push(row(index, text));
+                            start = end + 1;
+                        }
                     }
                 }
                 self.add_bounds(bounds.rect() + origin, 0.0);
@@ -735,62 +787,72 @@ fn admit_node<'a>(
     ctx: &FlowchartRenderCtx<'a>,
     stylesheet: &CompactStyles<'_>,
     id: &str,
+    direct_node: Option<&'a merman_model::families::flowchart::render_graph::RenderNode>,
     has_interaction: bool,
 ) -> Result<AdmittedNode<'a>> {
     let meter = ctx.work_meter;
     let rejected = || unsupported(meter, "flowchart-node-shape-style-or-interaction");
-    let (shape_name, label, svg_source, kind, classes, styles): (_, _, _, _, &[_], &[_]) =
-        if ctx.is_subgraph_collapsed(id) {
-            let subgraph = *ctx.subgraphs_by_id.get(id).ok_or_else(rejected)?;
-            let index = ctx.subgraph_indices_by_id[id];
-            let (classes, styles) = ctx.model.effective_subgraph_css(index, subgraph);
-            (
-                "collapsedGroup",
-                ctx.model.subgraph_title_for_render(index, subgraph),
-                None,
-                subgraph.label_type.as_deref(),
-                classes,
-                styles,
-            )
-        } else {
-            let node = ctx.node_by_id(id).ok_or_else(rejected)?;
-            if node.is_subgraph_anchor()
-                || !has_interaction && (node.link.is_some() || node.link_target.is_some())
-                || node.have_callback
-                || node.icon.is_some()
-                || node.img.is_some()
-            {
-                return Err(rejected());
-            }
-            (
-                node.layout_shape.as_deref().unwrap_or("squareRect"),
-                ctx.model.node_label_for_render(node).unwrap_or(&node.id),
-                ctx.model
-                    .render_context
-                    .svg_text_source(FlowchartLabelSourceOwner::Node(id)),
-                node.label_type.as_deref(),
-                &node.classes,
-                &node.styles,
-            )
-        };
+    let (shape_name, label, svg_source, kind, classes, styles, resolved_node): (
+        _,
+        _,
+        _,
+        _,
+        &[_],
+        &[_],
+        Option<&'a merman_model::families::flowchart::render_graph::RenderNode>,
+    ) = if direct_node.is_none() && ctx.is_subgraph_collapsed(id) {
+        let subgraph = *ctx.subgraphs_by_id.get(id).ok_or_else(rejected)?;
+        let index = ctx.subgraph_indices_by_id[id];
+        let (classes, styles) = ctx.model.effective_subgraph_css(index, subgraph);
+        (
+            "collapsedGroup",
+            ctx.model.subgraph_title_for_render(index, subgraph),
+            None,
+            subgraph.label_type.as_deref(),
+            classes,
+            styles,
+            None,
+        )
+    } else {
+        let node = direct_node
+            .or_else(|| ctx.node_by_id(id))
+            .ok_or_else(rejected)?;
+        if node.is_subgraph_anchor()
+            || !has_interaction && (node.link.is_some() || node.link_target.is_some())
+            || node.have_callback
+            || node.icon.is_some()
+            || node.img.is_some()
+        {
+            return Err(rejected());
+        }
+        (
+            node.layout_shape.as_deref().unwrap_or("squareRect"),
+            ctx.model.node_label_for_render(node).unwrap_or(&node.id),
+            ctx.model
+                .render_context
+                .svg_text_source(FlowchartLabelSourceOwner::Node(id)),
+            node.label_type.as_deref(),
+            &node.classes,
+            &node.styles,
+            Some(node),
+        )
+    };
     let shape = FlowchartShape::resolve(shape_name)
         .filter(|&shape| coverage(shape) == ShapeCoverage::CompactDrawable)
         .ok_or_else(rejected)?;
     let label_type = kind.unwrap_or("text");
-    let math = contains_delimited_math(label);
     if !has_interaction && classes.iter().any(|class| class == "clickable")
         || !matches!(label_type, "text" | "string" | "markdown")
     {
         return Err(rejected());
     }
     let style = stylesheet.node(shape, classes, styles)?;
-    let wrapped_in_a = !ctx.is_subgraph_collapsed(id)
-        && ctx.node_by_id(id).is_some_and(|node| {
+    let palette_slot = if ctx.diagram_type == "agentflow" && ctx.palette.color_count() > 0 {
+        meter.charge_emit_work(classes.len())?;
+        let wrapped_in_a = resolved_node.is_some_and(|node| {
             crate::svg::navigation::resolve_node_navigation(node, ctx.root.navigation_security())
                 .is_some()
         });
-    let palette_slot = if ctx.diagram_type == "agentflow" && ctx.palette.color_count() > 0 {
-        meter.charge_emit_work(classes.len())?;
         container_color_slot(ctx, id).or_else(|| {
             (!wrapped_in_a)
                 .then(|| ctx.palette.agentflow_node_slot(classes))
@@ -800,24 +862,37 @@ fn admit_node<'a>(
         None
     };
     admit_token(label, meter)?;
+    let fast_plain_ascii = label
+        .bytes()
+        .all(|b| (b' '..=b'~').contains(&b) && !matches!(b, b'<' | b'>' | b'&' | b'$'));
+    let math = if fast_plain_ascii {
+        false
+    } else {
+        contains_delimited_math(label)
+    };
     let mut hard_breaks = false;
     if !math {
-        let literal = |text: &str| {
-            !text.chars().any(|ch| {
-                (ch.is_whitespace() && ch != ' ') || ch.is_control() || matches!(ch, '<' | '>')
-            })
-        };
-        let plain = if label.contains('<') {
-            let rows = split_mermaid_common_br_lines(label);
-            hard_breaks = rows.len() > 1;
-            rows.into_iter().all(literal)
-        } else {
-            literal(label)
-        };
         let has_entities = |text: &str| {
-            merman_model::text::decoded_html_entity_matches(text)
-                .next()
-                .is_some()
+            text.as_bytes().contains(&b'&')
+                && merman_model::text::decoded_html_entity_matches(text)
+                    .next()
+                    .is_some()
+        };
+        let plain = if fast_plain_ascii {
+            true
+        } else {
+            let literal = |text: &str| {
+                !text.chars().any(|ch| {
+                    (ch.is_whitespace() && ch != ' ') || ch.is_control() || matches!(ch, '<' | '>')
+                })
+            };
+            if label.contains('<') {
+                let rows = split_mermaid_common_br_lines(label);
+                hard_breaks = rows.len() > 1;
+                rows.into_iter().all(literal)
+            } else {
+                literal(label)
+            }
         };
         if let Some(source) = svg_source.filter(|&source| source != label) {
             admit_token(source, meter)?;
@@ -826,7 +901,7 @@ fn admit_node<'a>(
             }
         }
         if !plain
-            || has_entities(label)
+            || (!fast_plain_ascii && has_entities(label))
             // Shape-data labels default to Markdown. Admit them if the SVG text projection is literal.
             || label_type == "markdown" && !markdown_matches_non_markdown_svg_source(label)
         {

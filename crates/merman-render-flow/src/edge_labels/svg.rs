@@ -14,6 +14,7 @@ pub const FLOWCHART_EDGE_LABEL_WRAP_WIDTH: f64 = 200.0;
 
 /// Text retained by the caller's validated label plan or still awaiting terminal wrapping.
 pub enum SvgEdgeLabelText<'a> {
+    PlainLine(&'a str),
     Wrapped(&'a [Vec<String>]),
     Source {
         source: &'a FlowchartSvgLabelSource,
@@ -72,6 +73,9 @@ impl SvgEdgeLabel<'_> {
         );
         // Terminal wrapping follows the frame append even when the sink has recorded a failure.
         match self.text {
+            SvgEdgeLabelText::PlainLine(line) => {
+                svg_label::write_svg_text_plain_single_line(out, line, Some(self.css), true, None);
+            }
             SvgEdgeLabelText::Wrapped(lines) => {
                 svg_label::write_svg_text_source_word_lines_with_style(
                     out, lines, self.css, true, None,

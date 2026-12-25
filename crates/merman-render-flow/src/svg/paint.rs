@@ -44,6 +44,42 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
         &FlowchartHierarchyPlan<'_>,
     ) -> Result<T>,
 ) -> Result<T> {
+    with_flowchart_paint_context_inner(request, services, work_phase, false, consume)
+}
+
+#[cfg(all(
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
+    feature = "native-compact",
+    any(
+        feature = "layout-dagre",
+        feature = "layout-elk",
+        feature = "layout-shoal-flat"
+    )
+))]
+pub(super) fn with_flowchart_paint_context_for_compact<T>(
+    request: FlowchartSvgModelRequest<'_>,
+    services: &FlowchartSvgServices<'_>,
+    work_phase: OperationPhase,
+    consume: impl FnOnce(
+        &FlowchartRenderCtx<'_>,
+        &[FlowchartRenderEdge<'_>],
+        &FlowchartHierarchyPlan<'_>,
+    ) -> Result<T>,
+) -> Result<T> {
+    with_flowchart_paint_context_inner(request, services, work_phase, true, consume)
+}
+
+fn with_flowchart_paint_context_inner<T>(
+    request: FlowchartSvgModelRequest<'_>,
+    services: &FlowchartSvgServices<'_>,
+    work_phase: OperationPhase,
+    for_native_compact: bool,
+    consume: impl FnOnce(
+        &FlowchartRenderCtx<'_>,
+        &[FlowchartRenderEdge<'_>],
+        &FlowchartHierarchyPlan<'_>,
+    ) -> Result<T>,
+) -> Result<T> {
     #[cfg(not(feature = "rough-svg"))]
     check_rough_svg(request)?;
     let FlowchartSvgModelRequest {
@@ -215,6 +251,8 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
                 });
             }
         }
+    } else if model.subgraphs.is_empty() && layout.clusters.is_empty() {
+        FxHashMap::default()
     } else {
         crate::hierarchy::flowchart_physical_parents(
             *model,
@@ -248,10 +286,26 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
         .map(String::as_str)
         .collect();
 
-    let mut layout_nodes_by_id: FxHashMap<&str, &LayoutNode> =
-        FxHashMap::with_capacity_and_hasher(layout.nodes.len(), Default::default());
-    for n in layout.nodes {
-        layout_nodes_by_id.insert(n.id.as_str(), n);
+    let skip_layout_nodes_map = for_native_compact
+        && model.subgraphs.is_empty()
+        && layout.clusters.is_empty()
+        && layout.route_contract.is_canonical_axis()
+        && model.indexed_endpoints().is_some()
+        && layout.nodes.len() == model.nodes.len()
+        && layout
+            .nodes
+            .iter()
+            .zip(&model.nodes)
+            .all(|(layout_node, model_node)| model_node.id == layout_node.id);
+    let mut layout_nodes_by_id: FxHashMap<&str, &LayoutNode> = if skip_layout_nodes_map {
+        FxHashMap::default()
+    } else {
+        FxHashMap::with_capacity_and_hasher(layout.nodes.len(), Default::default())
+    };
+    if !skip_layout_nodes_map {
+        for n in layout.nodes {
+            layout_nodes_by_id.insert(n.id.as_str(), n);
+        }
     }
 
     let mut layout_clusters_by_id: FxHashMap<&str, &LayoutCluster> =
@@ -266,7 +320,11 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
     let tx = 0.0;
     let ty = 0.0;
 
-    let node_dom_index = flowchart_inventory_dom_indices(model, render_context);
+    let node_dom_index = if for_native_compact {
+        FxHashMap::default()
+    } else {
+        flowchart_inventory_dom_indices(model, render_context)
+    };
     let flowchart_edge_trace = services.edge_trace;
     let mut palette = super::agentflow::ContainerPalette::new(effective_config);
     palette.has_swimlane_shells = swimlane_layout.is_some();
@@ -322,6 +380,7 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
         #[cfg(feature = "canonical-edge-paint")]
         painted_obstacle_bounds: std::cell::OnceCell::new(),
         palette,
+        emitted_palette_slots: std::cell::Cell::default(),
         synthetic_lane_color_slot,
         hand_drawn_seed,
         work_meter: services.work_meter,

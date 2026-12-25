@@ -140,8 +140,7 @@ fn flowchart_node_order_key<'a>(
     nearest_cluster_id: Option<&'a str>,
 ) -> FlowchartNodeOrderKey<'a> {
     let (x, y) = ctx
-        .layout_nodes_by_id
-        .get(id)
+        .layout_node(id)
         .map(|node| node.position())
         .unwrap_or((0.0, 0.0));
     let direction = nearest_cluster_id
@@ -237,7 +236,7 @@ fn flowchart_has_complete_model_node_order(
 ) -> bool {
     if !ctx.parent.is_empty()
         || !ctx.subgraphs_by_id.is_empty()
-        || ctx.nodes_by_id.len() != candidate_count
+        || ctx.node_count() != candidate_count
         || ctx.model_nodes.len() != candidate_count
     {
         return false;
@@ -270,19 +269,17 @@ impl<'a> FlowchartDomCandidateBuckets<'a> {
         parent_index: &'a FlowchartEffectiveParentIndex,
     ) -> Result<Self> {
         let scan_work = ctx
-            .nodes_by_id
-            .len()
+            .node_count()
             .checked_add(ctx.subgraphs_by_id.len())
             .ok_or_else(|| ctx.work_meter.arithmetic_overflow())?;
         ctx.work_meter.charge(scan_work)?;
 
         let mut buckets = Self::default();
-        for id in ctx.nodes_by_id.keys().copied() {
-            if ctx.subgraph_has_children(id) {
-                continue;
+        ctx.for_each_node_id(|id| {
+            if !ctx.subgraph_has_children(id) {
+                buckets.push_node(parent_index.parent(id), id);
             }
-            buckets.push_node(parent_index.parent(id), id);
-        }
+        });
         for id in ctx.subgraphs_by_id.keys().copied() {
             let root = parent_index.parent(id);
             if ctx.subgraph_has_children(id) {

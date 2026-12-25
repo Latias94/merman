@@ -276,7 +276,22 @@ pub fn render_parity(
                         cluster_paint: ViewportSolver::new(ctx.work_meter),
                     };
                     paint.write_graph(out, &mut graph_timings)?;
-                    Ok((ctx.steps.emitted(), paint.into_paint_bounds()))
+                    let emitted_palette =
+                        if services.defer_palette_stylesheet && ctx.palette.color_count() > 0 {
+                            if ctx.security_level_loose
+                                || flowchart_labels_may_contain_data_color_id(ctx.model)
+                            {
+                                ctx.mark_palette_requires_scan();
+                            }
+                            Some(ctx.emitted_palette_slots.get())
+                        } else {
+                            None
+                        };
+                    Ok((
+                        ctx.steps.emitted(),
+                        paint.into_paint_bounds(),
+                        emitted_palette,
+                    ))
                 },
             )?;
 
@@ -318,4 +333,30 @@ pub fn render_parity(
             document.finish()
         },
     )
+}
+
+fn str_may_contain_data_color_id(text: &str) -> bool {
+    text.as_bytes().contains(&b'<')
+        && text
+            .as_bytes()
+            .windows(b"data-color-id".len())
+            .any(|window| window.eq_ignore_ascii_case(b"data-color-id"))
+}
+
+fn flowchart_labels_may_contain_data_color_id(
+    model: &crate::projection::FlowchartRenderModelRef<'_>,
+) -> bool {
+    model
+        .nodes
+        .iter()
+        .filter_map(|node| model.node_label_for_render(node))
+        .chain(model.edges.iter().filter_map(|edge| edge.label.as_deref()))
+        .chain(
+            model
+                .subgraphs
+                .iter()
+                .enumerate()
+                .map(|(index, sg)| model.subgraph_title_for_render(index, sg)),
+        )
+        .any(str_may_contain_data_color_id)
 }

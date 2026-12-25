@@ -268,6 +268,8 @@ pub struct FlowchartRenderCtx<'a> {
     pub(in crate::svg) painted_obstacle_bounds:
         std::cell::OnceCell<super::edge_geom::PaintedObstacleBounds>,
     pub(in crate::svg) palette: super::agentflow::ContainerPalette<'a>,
+    pub(in crate::svg) emitted_palette_slots:
+        std::cell::Cell<crate::stylesheet::EmittedPaletteSlots>,
     pub(in crate::svg) synthetic_lane_color_slot: Option<usize>,
     pub hand_drawn_seed: merman_render_core::rough_svg::RoughRandomness,
     pub work_meter: &'a merman_render_core::resources::OperationWorkMeter,
@@ -325,6 +327,20 @@ pub struct FlowchartRenderCtx<'a> {
 }
 
 impl<'a> FlowchartRenderCtx<'a> {
+    #[inline]
+    pub(in crate::svg) fn record_emitted_palette_slot(&self, slot: usize) {
+        let mut slots = self.emitted_palette_slots.get();
+        slots.record(slot);
+        self.emitted_palette_slots.set(slots);
+    }
+
+    #[inline]
+    pub(in crate::svg) fn mark_palette_requires_scan(&self) {
+        let mut slots = self.emitted_palette_slots.get();
+        slots.mark_requires_scan();
+        self.emitted_palette_slots.set(slots);
+    }
+
     pub(super) fn marker_style(&self) -> merman_theme_contract::v2::MarkerStyle {
         self.native
             .map_or(merman_theme_contract::v2::MarkerStyle::Classic, |style| {
