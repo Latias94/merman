@@ -136,6 +136,7 @@ set edit:completion:arg-completer[merman-cli] = {|@words|
         &'merman-cli;parse'= {
             cand -t 'Mermaid theme override'
             cand --theme 'Mermaid theme override'
+            cand --compat 'Input compatibility policy (`mermaid-12` or `mermaid-13`)'
             cand -c 'JSON Mermaid configuration file'
             cand --config-file 'JSON Mermaid configuration file'
             cand --runtime 'Runtime source for clock, local timezone, and operation randomness'
@@ -355,6 +356,7 @@ set edit:completion:arg-completer[merman-cli] = {|@words|
             cand --format 'Output format for diagnostics'
             cand -c 'JSON Mermaid configuration file'
             cand --config-file 'JSON Mermaid configuration file'
+            cand --compat 'Input compatibility policy (`mermaid-12` or `mermaid-13`)'
             cand --runtime 'Runtime source for clock, local timezone, and operation randomness'
             cand --fixed-today 'Override the local "today" date for time-dependent diagrams'
             cand --fixed-unix-millis 'Override the clock with exact Unix milliseconds within the JavaScript Date range.'
@@ -384,6 +386,7 @@ set edit:completion:arg-completer[merman-cli] = {|@words|
             cand --fix 'Select an exact stable fix id. Can be repeated'
             cand -c 'JSON Mermaid configuration file'
             cand --config-file 'JSON Mermaid configuration file'
+            cand --compat 'Input compatibility policy (`mermaid-12` or `mermaid-13`)'
             cand --runtime 'Runtime source for clock, local timezone, and operation randomness'
             cand --fixed-today 'Override the local "today" date for time-dependent diagrams'
             cand --fixed-unix-millis 'Override the clock with exact Unix milliseconds within the JavaScript Date range.'
@@ -418,6 +421,7 @@ set edit:completion:arg-completer[merman-cli] = {|@words|
         &'merman-cli;layout'= {
             cand -t 'Mermaid theme override'
             cand --theme 'Mermaid theme override'
+            cand --compat 'Input compatibility policy (`mermaid-12` or `mermaid-13`)'
             cand -c 'JSON Mermaid configuration file'
             cand --config-file 'JSON Mermaid configuration file'
             cand --runtime 'Runtime source for clock, local timezone, and operation randomness'

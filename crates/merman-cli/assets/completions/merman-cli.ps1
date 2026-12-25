@@ -150,6 +150,7 @@ Register-ArgumentCompleter -Native -CommandName 'merman-cli' -ScriptBlock {
         'merman-cli;parse' {
             [CompletionResult]::new('-t', '-t', [CompletionResultType]::ParameterName, 'Mermaid theme override')
             [CompletionResult]::new('--theme', '--theme', [CompletionResultType]::ParameterName, 'Mermaid theme override')
+            [CompletionResult]::new('--compat', '--compat', [CompletionResultType]::ParameterName, 'Input compatibility policy (`mermaid-12` or `mermaid-13`)')
             [CompletionResult]::new('-c', '-c', [CompletionResultType]::ParameterName, 'JSON Mermaid configuration file')
             [CompletionResult]::new('--config-file', '--config-file', [CompletionResultType]::ParameterName, 'JSON Mermaid configuration file')
             [CompletionResult]::new('--runtime', '--runtime', [CompletionResultType]::ParameterName, 'Runtime source for clock, local timezone, and operation randomness')
@@ -372,6 +373,7 @@ Register-ArgumentCompleter -Native -CommandName 'merman-cli' -ScriptBlock {
             [CompletionResult]::new('--format', '--format', [CompletionResultType]::ParameterName, 'Output format for diagnostics')
             [CompletionResult]::new('-c', '-c', [CompletionResultType]::ParameterName, 'JSON Mermaid configuration file')
             [CompletionResult]::new('--config-file', '--config-file', [CompletionResultType]::ParameterName, 'JSON Mermaid configuration file')
+            [CompletionResult]::new('--compat', '--compat', [CompletionResultType]::ParameterName, 'Input compatibility policy (`mermaid-12` or `mermaid-13`)')
             [CompletionResult]::new('--runtime', '--runtime', [CompletionResultType]::ParameterName, 'Runtime source for clock, local timezone, and operation randomness')
             [CompletionResult]::new('--fixed-today', '--fixed-today', [CompletionResultType]::ParameterName, 'Override the local "today" date for time-dependent diagrams')
             [CompletionResult]::new('--fixed-unix-millis', '--fixed-unix-millis', [CompletionResultType]::ParameterName, 'Override the clock with exact Unix milliseconds within the JavaScript Date range.')
@@ -402,6 +404,7 @@ Register-ArgumentCompleter -Native -CommandName 'merman-cli' -ScriptBlock {
             [CompletionResult]::new('--fix', '--fix', [CompletionResultType]::ParameterName, 'Select an exact stable fix id. Can be repeated')
             [CompletionResult]::new('-c', '-c', [CompletionResultType]::ParameterName, 'JSON Mermaid configuration file')
             [CompletionResult]::new('--config-file', '--config-file', [CompletionResultType]::ParameterName, 'JSON Mermaid configuration file')
+            [CompletionResult]::new('--compat', '--compat', [CompletionResultType]::ParameterName, 'Input compatibility policy (`mermaid-12` or `mermaid-13`)')
             [CompletionResult]::new('--runtime', '--runtime', [CompletionResultType]::ParameterName, 'Runtime source for clock, local timezone, and operation randomness')
             [CompletionResult]::new('--fixed-today', '--fixed-today', [CompletionResultType]::ParameterName, 'Override the local "today" date for time-dependent diagrams')
             [CompletionResult]::new('--fixed-unix-millis', '--fixed-unix-millis', [CompletionResultType]::ParameterName, 'Override the clock with exact Unix milliseconds within the JavaScript Date range.')
@@ -438,6 +441,7 @@ Register-ArgumentCompleter -Native -CommandName 'merman-cli' -ScriptBlock {
         'merman-cli;layout' {
             [CompletionResult]::new('-t', '-t', [CompletionResultType]::ParameterName, 'Mermaid theme override')
             [CompletionResult]::new('--theme', '--theme', [CompletionResultType]::ParameterName, 'Mermaid theme override')
+            [CompletionResult]::new('--compat', '--compat', [CompletionResultType]::ParameterName, 'Input compatibility policy (`mermaid-12` or `mermaid-13`)')
             [CompletionResult]::new('-c', '-c', [CompletionResultType]::ParameterName, 'JSON Mermaid configuration file')
             [CompletionResult]::new('--config-file', '--config-file', [CompletionResultType]::ParameterName, 'JSON Mermaid configuration file')
             [CompletionResult]::new('--runtime', '--runtime', [CompletionResultType]::ParameterName, 'Runtime source for clock, local timezone, and operation randomness')

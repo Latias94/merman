@@ -502,7 +502,7 @@ _merman__cli() {
             return 0
             ;;
         merman__cli__subcmd__fix)
-            opts="-o -q -c -h -V --stdin-file-name --check --diff --write --output --rule --fix --quiet --markdown --config-file --runtime --system-clock --system-timezone --system-random --system-timing --fixed-today --fixed-unix-millis --fixed-local-offset-minutes --lint-profile --enable-rule --disable-rule --rule-severity --resource-profile --resource-limit --help --version"
+            opts="-o -q -c -h -V --stdin-file-name --check --diff --write --output --rule --fix --quiet --markdown --config-file --compat --runtime --system-clock --system-timezone --system-random --system-timing --fixed-today --fixed-unix-millis --fixed-local-offset-minutes --lint-profile --enable-rule --disable-rule --rule-severity --resource-profile --resource-limit --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -591,6 +591,10 @@ _merman__cli() {
                     fi
                     return 0
                     ;;
+                --compat)
+                    COMPREPLY=($(compgen -f "${cur}"))
+                    return 0
+                    ;;
                 --runtime)
                     COMPREPLY=($(compgen -W "deterministic native" -- "${cur}"))
                     return 0
@@ -639,7 +643,7 @@ _merman__cli() {
             return 0
             ;;
         merman__cli__subcmd__layout)
-            opts="-t -c -w -H -h -V --pretty --snapshot --explain-layout --theme --suppress-errors --config-file --runtime --system-clock --system-timezone --system-random --system-timing --fixed-today --fixed-unix-millis --fixed-local-offset-minutes --math-renderer --width --height --resource-profile --resource-limit --operation-timeout-ms --help --version"
+            opts="-t -c -w -H -h -V --pretty --snapshot --explain-layout --theme --compat --suppress-errors --config-file --runtime --system-clock --system-timezone --system-random --system-timing --fixed-today --fixed-unix-millis --fixed-local-offset-minutes --math-renderer --width --height --resource-profile --resource-limit --operation-timeout-ms --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -651,6 +655,10 @@ _merman__cli() {
                     ;;
                 -t)
                     COMPREPLY=($(compgen -W "default base dark forest neutral neo neo-dark redux redux-dark redux-color redux-dark-color" -- "${cur}"))
+                    return 0
+                    ;;
+                --compat)
+                    COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --config-file)
@@ -739,7 +747,7 @@ _merman__cli() {
             return 0
             ;;
         merman__cli__subcmd__lint)
-            opts="-c -h -V --stdin-file-name --format --pretty --markdown --config-file --runtime --system-clock --system-timezone --system-random --system-timing --fixed-today --fixed-unix-millis --fixed-local-offset-minutes --lint-profile --enable-rule --disable-rule --rule-severity --resource-profile --resource-limit --help --version"
+            opts="-c -h -V --stdin-file-name --format --pretty --markdown --config-file --compat --runtime --system-clock --system-timezone --system-random --system-timing --fixed-today --fixed-unix-millis --fixed-local-offset-minutes --lint-profile --enable-rule --disable-rule --rule-severity --resource-profile --resource-limit --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -792,6 +800,10 @@ _merman__cli() {
                     if [[ "${BASH_VERSINFO[0]}" -ge 4 ]]; then
                         compopt -o filenames
                     fi
+                    return 0
+                    ;;
+                --compat)
+                    COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --runtime)
@@ -1262,7 +1274,7 @@ _merman__cli() {
             return 0
             ;;
         merman__cli__subcmd__parse)
-            opts="-t -c -h -V --pretty --meta --theme --suppress-errors --config-file --runtime --system-clock --system-timezone --system-random --system-timing --fixed-today --fixed-unix-millis --fixed-local-offset-minutes --resource-profile --resource-limit --help --version"
+            opts="-t -c -h -V --pretty --meta --theme --compat --suppress-errors --config-file --runtime --system-clock --system-timezone --system-random --system-timing --fixed-today --fixed-unix-millis --fixed-local-offset-minutes --resource-profile --resource-limit --help --version"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0
@@ -1274,6 +1286,10 @@ _merman__cli() {
                     ;;
                 -t)
                     COMPREPLY=($(compgen -W "default base dark forest neutral neo neo-dark redux redux-dark redux-color redux-dark-color" -- "${cur}"))
+                    return 0
+                    ;;
+                --compat)
+                    COMPREPLY=($(compgen -f "${cur}"))
                     return 0
                     ;;
                 --config-file)
