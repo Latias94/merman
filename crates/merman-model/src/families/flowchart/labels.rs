@@ -38,7 +38,6 @@ struct LabelSources {
 
 /// Prepares literal SVG text while preserving the source's authored line breaks.
 #[doc(hidden)]
-#[cfg(feature = "html-entities")]
 pub fn flowchart_svg_text_source(raw: &str, fallback: &str) -> Option<String> {
     if !raw.contains(['&', '#', 'ﬂ', '¶', '<', '>']) {
         return None;

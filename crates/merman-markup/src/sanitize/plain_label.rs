@@ -59,7 +59,8 @@ pub fn certify_plain_label<'a>(
         }
         if raw.contains('&') {
             // In HTML Data state a reference expands to character tokens, not to source markup.
-            (htmlize::unescape(raw) == decoded).then_some(PlainLabel::HtmlParagraph(decoded))
+            (merman_model::text::decode_html_entities_to_unicode(raw) == decoded)
+                .then_some(PlainLabel::HtmlParagraph(decoded))
         } else {
             (raw == decoded).then_some(PlainLabel::HtmlParagraph(decoded))
         }

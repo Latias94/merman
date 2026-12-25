@@ -931,7 +931,7 @@ fn dompurify_is_valid_attribute(
 pub fn decode_attr_html_entities(input: &str) -> String {
     // Serialized SVG callers decode exactly one layer. Parsed HTML attributes already contain
     // DOM values and do not pass through this helper.
-    htmlize::unescape_attribute(input).into_owned()
+    merman_model::text::decode_html_attribute_entities_to_unicode(input).into_owned()
 }
 
 fn ascii_case_insensitive_starts_with(haystack: &[u8], start: usize, needle: &[u8]) -> bool {

@@ -568,11 +568,7 @@ fn punycode_encode(input: &str) -> Option<String> {
     const INITIAL_N: u32 = 128;
 
     fn adapt(mut delta: u32, num_points: u32, first_time: bool) -> u32 {
-        delta = if first_time {
-            delta / DAMP
-        } else {
-            delta / 2
-        };
+        delta = if first_time { delta / DAMP } else { delta / 2 };
         delta += delta / num_points;
         let mut k = 0;
         while delta > ((BASE - TMIN) * TMAX) / 2 {
@@ -673,19 +669,17 @@ fn parse_ipv4_number(part: &str) -> Option<u64> {
     if part.is_empty() {
         return None;
     }
-    let (radix, digits) = if let Some(rest) = part
-        .strip_prefix("0x")
-        .or_else(|| part.strip_prefix("0X"))
-    {
-        if rest.is_empty() {
-            return Some(0);
-        }
-        (16, rest)
-    } else if part.len() > 1 && part.starts_with('0') {
-        (8, &part[1..])
-    } else {
-        (10, part)
-    };
+    let (radix, digits) =
+        if let Some(rest) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+            if rest.is_empty() {
+                return Some(0);
+            }
+            (16, rest)
+        } else if part.len() > 1 && part.starts_with('0') {
+            (8, &part[1..])
+        } else {
+            (10, part)
+        };
     if !digits.bytes().all(|b| match radix {
         16 => b.is_ascii_hexdigit(),
         8 => matches!(b, b'0'..=b'7'),
@@ -795,7 +789,11 @@ fn is_path_percent_encode(b: u8) -> bool {
 }
 
 fn is_userinfo_percent_encode(b: u8) -> bool {
-    is_path_percent_encode(b) || matches!(b, b'/' | b':' | b';' | b'=' | b'@' | b'[' | b'\\' | b']' | b'^' | b'|')
+    is_path_percent_encode(b)
+        || matches!(
+            b,
+            b'/' | b':' | b';' | b'=' | b'@' | b'[' | b'\\' | b']' | b'^' | b'|'
+        )
 }
 
 fn percent_encode_into(out: &mut String, input: &str, should_encode: fn(u8) -> bool) {

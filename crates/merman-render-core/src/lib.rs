@@ -14,7 +14,7 @@ pub mod elk_adapter;
 #[cfg(any(feature = "layout-elk", feature = "svg-output"))]
 #[doc(hidden)]
 pub mod elk_edge_geometry;
-#[cfg(feature = "entities")]
+#[cfg(feature = "lean-entities")]
 #[doc(hidden)]
 pub mod entities;
 #[cfg(feature = "error-diagram")]

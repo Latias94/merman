@@ -606,7 +606,7 @@ NORMAL_BUILD_CLAIMS = tuple(
             "merman-model", "serde_json", "html5ever", "htmlize", "ryu-js", "url",
         )),
         ("rust-markup-full", ("merman-markup", "merman-model", "html5ever"),
-         SOURCE_INGESTION_PACKAGES + ("url", "idna", "idna_adapter")),
+         SOURCE_INGESTION_PACKAGES + ("htmlize", "url", "idna", "idna_adapter")),
         ("rust-ascii", ("merman-ascii", "merman-model"), MODEL_ASCII_FORBIDDEN_PACKAGES),
         ("rust-render-native-svg", (
             "merman-render", "merman-render-core", *FAMILY_RENDER_PACKAGES,

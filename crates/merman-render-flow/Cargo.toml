@@ -131,7 +131,7 @@ lean-flowchart = [
     "dep:serde",
     "dep:serde_json",
     "merman-markup/plain-text",
-    "merman-render-core/entities",
+    "merman-render-core/lean-entities",
     "merman-render-core/graph-layout",
     "dep:merman-model",
     "dep:merman-theme-contract",

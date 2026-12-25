@@ -20,7 +20,7 @@ artifact-profile-required = true
 # The typed presentation pipeline is shared by the legacy and lean output entry points.
 lean-presentation = ["merman-markup/color", "merman-model/presentation-data", "merman-core-flow?/presentation", "merman-core-graph?/presentation", "merman-core-structured?/presentation", "serde_json/raw_value"]
 presentation = ["lean-presentation", "rich-html", "links", "css-styles", "source-config"]
-rich-html = ["merman-markup/html", "merman-core-flow?/rich-html", "merman-core-sequence?/rich-html"]
+rich-html = ["merman-markup/html", "merman-model/html-entities", "merman-core-flow?/rich-html", "merman-core-sequence?/rich-html"]
 links = ["merman-markup/url", "merman-core-flow?/links", "merman-core-sequence?/links"]
 css-styles = ["dep:cssparser", "merman-core-flow?/css-styles", "merman-core-sequence?/css-styles"]
 source-config = ["merman-core-preprocess/directive-config", "merman-core-preprocess/yaml", "merman-core-flow?/source-config", "merman-core-sequence?/source-config"]
@@ -120,7 +120,7 @@ merman-core-preprocess = { workspace = true, features = ["grid-config"] }
 merman-core-sequence = { workspace = true, optional = true }
 merman-core-structured = { workspace = true, optional = true }
 merman-markup = { workspace = true, features = ["plain-text"] }
-merman-model = { workspace = true, features = ["html-entities"] }
+merman-model.workspace = true
 cssparser = { workspace = true, optional = true }
 ryu-js = { workspace = true, optional = true }
 serde.workspace = true
