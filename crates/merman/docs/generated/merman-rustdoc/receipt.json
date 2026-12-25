@@ -5,7 +5,7 @@
     "version": "0.13.1",
     "merman_version": "0.13.1",
     "mermaid_version": "12.4.1",
-    "capability_digest": "sha256:1adeedc1fe979f2b31914679ea4987efb72e21d5ce46124a0ac2b2a42699326c",
+    "capability_digest": "sha256:126f53fa5cc45b80d8b18f5ca3f2a2161cf94cb6ba3a84c82172f046c592fbde",
     "profile": "rustdoc-static-v1"
   },
   "inputs": [
