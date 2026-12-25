@@ -72,6 +72,55 @@ impl Default for FontLimits {
     }
 }
 
+impl FontLimits {
+    /// Conservative preset tuned for mobile document/e-book readers (iOS, Android, HarmonyOS).
+    ///
+    /// Caps resident font bytes to `resident_bytes` and pooled open file descriptors to `32`
+    /// (well below iOS's 256-FD soft limit) while keeping `max_single_source_bytes` high enough
+    /// (`256 MiB`) that multi-megabyte CJK and emoji TTC collections can still be discovered and
+    /// stripped into compact snapshots via [`crate::TableSnapshotFilter::ExternalOutlines`] and
+    /// [`crate::ExternalGlyphReader`].
+    pub fn mobile_reader(resident_bytes: usize) -> Self {
+        Self {
+            max_bytes: resident_bytes,
+            max_files: 128,
+            max_faces: 512,
+            max_cache_entries: 512,
+            max_cache_bytes: 1024 * 1024,
+            max_selection_entries: 4096,
+            max_selection_bytes: 1024 * 1024,
+            max_system_cmap_bytes: 32 * 1024 * 1024,
+            max_metadata_bytes: 16 * 1024 * 1024,
+            max_single_source_bytes: 256 * 1024 * 1024,
+            max_open_files: 32,
+            ..Self::default()
+        }
+    }
+
+    /// Ultra-tight preset tuned for memory-constrained mobile app extensions (such as iOS Share,
+    /// QuickLook, or Widget extensions with tight Jetsam ceilings).
+    ///
+    /// Caps resident font bytes to `resident_bytes`, pooled open file descriptors to `16`, and
+    /// lookup/metadata caches to minimal footprints while still allowing strip-before-budget
+    /// materialization of large system font collections.
+    pub fn mobile_extension(resident_bytes: usize) -> Self {
+        Self {
+            max_bytes: resident_bytes,
+            max_files: 64,
+            max_faces: 256,
+            max_cache_entries: 256,
+            max_cache_bytes: 256 * 1024,
+            max_selection_entries: 1024,
+            max_selection_bytes: 256 * 1024,
+            max_system_cmap_bytes: 8 * 1024 * 1024,
+            max_metadata_bytes: 4 * 1024 * 1024,
+            max_single_source_bytes: 256 * 1024 * 1024,
+            max_open_files: 16,
+            ..Self::default()
+        }
+    }
+}
+
 /// The exact counter that exceeded its ceiling.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

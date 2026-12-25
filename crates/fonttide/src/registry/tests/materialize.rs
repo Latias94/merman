@@ -154,8 +154,8 @@ fn variable_metrics_and_custom_outline_pairing() {
         include: Some(vec![*b"loca"]),
         exclude: vec![*b"head"],
     });
-    assert_eq!(validate(&small).table_records().len(), 5);
-    assert!(validate(&small).table(b"loca").is_none());
+    assert_eq!(validate(&small).table_records().len(), 6);
+    assert!(validate(&small).table(b"loca").is_some());
     let small = make(Filter::Custom {
         include: None,
         exclude: vec![*b"glyf"],
@@ -625,4 +625,132 @@ fn resolve_fallback_skips_oversized_candidate_and_caches_no_false_miss() {
         .unwrap()
         .expect("no false miss should block retry after raising budget");
     assert_eq!(recovered.face.metadata().family(), Some("SmallFallback"));
+}
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn strip_before_budget_materializes_oversized_disk_face_under_external_outlines() {
+    use crate::{
+        FontLimits, MaterializeOptions as Options, ResourceKind, SystemScanner,
+        TableSnapshotFilter as Filter, test_font::TempDir,
+    };
+
+    let dir = TempDir::new();
+    let mut big_tables = tables("HugeCjkBook", 400, &[('A', 1)]);
+    // Replace glyf with an oversized 256 KiB payload and add oversized bitmap/SVG tables,
+    // plus compact index/vector/shaping tables that ExternalOutlines must retain.
+    big_tables.retain(|(tag, _)| tag != b"glyf" && tag != b"loca");
+    let mut big_glyf = vec![0u8; 256 * 1024];
+    // Simple 1-contour glyph at offset 0..32 for GID 1 (loca[0]=0, loca[1]=0, loca[2]=32)
+    big_glyf[0..2].copy_from_slice(&1i16.to_be_bytes());
+    big_glyf[2..10].copy_from_slice(&[0, 0, 0, 0, 0, 100, 0, 100]);
+    big_tables.push((*b"glyf", big_glyf));
+    let mut loca = Vec::new();
+    for off in [0u32, 0u32, 32u32] {
+        loca.extend_from_slice(&off.to_be_bytes());
+    }
+    // Set head.indexToLocFormat = 1 (long offsets)
+    for (tag, data) in &mut big_tables {
+        if tag == b"head" {
+            data[50..52].copy_from_slice(&1i16.to_be_bytes());
+        }
+    }
+    big_tables.push((*b"loca", loca));
+    big_tables.push((*b"sbix", vec![0xBB; 256 * 1024]));
+    big_tables.push((*b"CBDT", vec![0xCC; 128 * 1024]));
+    big_tables.push((*b"SVG ", vec![0xDD; 64 * 1024]));
+    big_tables.push((*b"CBLC", vec![0x11; 64]));
+    big_tables.push((*b"COLR", vec![0x22; 64]));
+    big_tables.push((*b"CPAL", vec![0x33; 64]));
+    big_tables.push((*b"GSUB", vec![0x44; 64]));
+    big_tables.push((*b"GPOS", vec![0x55; 64]));
+    let raw_bytes = sfnt(&big_tables);
+    assert!(raw_bytes.len() > 512 * 1024);
+    std::fs::write(dir.path().join("huge_cjk.ttf"), &raw_bytes).unwrap();
+
+    // Mobile budget: 32 KiB resident limit, while max_single_source_bytes stays 256 MiB.
+    let limits = FontLimits::mobile_extension(32 * 1024);
+    assert_eq!(limits.max_bytes, 32 * 1024);
+    assert_eq!(limits.max_open_files, 16);
+    assert!(limits.max_single_source_bytes >= 256 * 1024 * 1024);
+
+    let reader_limits = FontLimits::mobile_reader(64 * 1024);
+    assert_eq!(reader_limits.max_bytes, 64 * 1024);
+    assert_eq!(reader_limits.max_open_files, 32);
+
+    let catalog = Catalog::builder()
+        .with_limits(limits)
+        .with_system_scanner(SystemScanner::from_roots([dir.path()]).with_lazy_hashing(true))
+        .build(&Control)
+        .unwrap();
+    let registry = FontRegistry::new(catalog);
+
+    let located = registry
+        .locate(&FontQuery::new(["HugeCjkBook"]), &Control)
+        .unwrap()
+        .expect("oversized disk face should locate cleanly");
+    assert_eq!(registry.resident_font_bytes(), 0);
+
+    // Full materialization exceeds the 32 KiB resident budget.
+    let full_err = registry
+        .materialize(&located, &Options::full_cached(), &Control)
+        .unwrap_err();
+    assert_eq!(
+        full_err.resource_limit().unwrap().resource,
+        ResourceKind::ResidentBytes
+    );
+
+    // ExternalOutlines strips huge outline/bitmap tables BEFORE charging max_bytes and succeeds!
+    let stripped = registry
+        .materialize(&located, &Options::external_outlines_cached(), &Control)
+        .unwrap();
+    assert!(stripped.as_bytes().len() < 16 * 1024);
+    assert_eq!(registry.resident_font_bytes(), stripped.as_bytes().len());
+    let parsed = crate::sfnt::RawFace::parse(stripped.as_bytes(), 0).unwrap();
+    for retained in [
+        b"head", b"hhea", b"maxp", b"hmtx", b"cmap", b"loca", b"CBLC", b"COLR", b"CPAL", b"GSUB",
+        b"GPOS",
+    ] {
+        assert!(
+            parsed.table(retained).is_some(),
+            "ExternalOutlines must retain {:?}",
+            std::str::from_utf8(retained)
+        );
+    }
+    for dropped in [b"glyf", b"sbix", b"CBDT", b"SVG "] {
+        assert!(
+            parsed.table(dropped).is_none(),
+            "ExternalOutlines must strip {:?}",
+            std::str::from_utf8(dropped)
+        );
+    }
+
+    // MetricsAndShaping also strips before charging max_bytes.
+    let metrics = registry
+        .materialize(&located, &Options::metrics_and_shaping_uncached(), &Control)
+        .unwrap();
+    assert!(metrics.as_bytes().len() < 16 * 1024);
+
+    // Custom filter excluding glyf/CBDT while explicitly retaining loca/CBLC works too.
+    let custom = registry
+        .materialize(
+            &located,
+            &Options::full_uncached().with_filter(Filter::Custom {
+                include: Some(vec![*b"loca", *b"CBLC"]),
+                exclude: vec![*b"glyf", *b"CBDT", *b"sbix", *b"SVG "],
+            }),
+            &Control,
+        )
+        .unwrap();
+    let custom_raw = crate::sfnt::RawFace::parse(custom.as_bytes(), 0).unwrap();
+    assert!(custom_raw.table(b"loca").is_some());
+    assert!(custom_raw.table(b"CBLC").is_some());
+    assert!(custom_raw.table(b"glyf").is_none());
+
+    // Pairing with ExternalGlyphReader reads the glyph slice directly from disk via OpenFilePool.
+    let reader = registry.open_glyph_reader(&located, &Control).unwrap();
+    assert!(reader.has_glyf());
+    let glyph = reader.read_glyf_bytes(1, &Control).unwrap().unwrap();
+    assert_eq!(glyph.len(), 32);
+    assert_eq!(i16::from_be_bytes([glyph[0], glyph[1]]), 1);
 }

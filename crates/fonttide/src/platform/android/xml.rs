@@ -31,6 +31,7 @@ pub(crate) const ANDROID_PRIMARY_XML_PATHS: &[&str] =
 /// Standard Android OEM customization overlay paths merged on top of the primary XML.
 pub(crate) const ANDROID_OVERLAY_XML_PATHS: &[&str] = &[
     "/product/etc/fonts_customization.xml",
+    "/system_ext/etc/fonts_customization.xml",
     "/vendor/etc/fonts_customization.xml",
 ];
 
@@ -41,6 +42,7 @@ pub(crate) const ANDROID_FONT_DIRS: &[&str] = &[
     "/system_ext/fonts",
     "/vendor/fonts",
     "/system/fonts",
+    "/sys_prod/fonts",
 ];
 
 /// A single `<font>` element parsed from Android's font XML configuration.
@@ -1038,5 +1040,9 @@ mod tests {
         assert_eq!(stamps[0].1, FileStampProbe::Missing);
         assert!(matches!(stamps[1].1, FileStampProbe::Present(_)));
         assert!(matches!(stamps[2].1, FileStampProbe::Present(_)));
+
+        // OEM overlay and font directory tables include Android/HarmonyOS OEM partitions.
+        assert!(ANDROID_OVERLAY_XML_PATHS.contains(&"/system_ext/etc/fonts_customization.xml"));
+        assert!(ANDROID_FONT_DIRS.contains(&"/sys_prod/fonts"));
     }
 }

@@ -48,11 +48,19 @@ pub enum TableSnapshotFilter {
     MetricsAndShaping,
     /// Remove outlines, glyph variations and color/bitmap artwork. Keep unknown tables.
     SkipOutlines,
-    /// Always keep head, maxp, hhea, hmtx and cmap. Selecting glyf also selects loca.
+    /// Strip large glyph outline and bitmap payload tables (`glyf`, `CFF `, `CFF2`, `gvar`,
+    /// `sbix`, `CBDT`, `EBDT`, `SVG `) while **retaining** compact index, vector-color, metric,
+    /// and shaping tables (`loca`, `CBLC`, `EBLC`, `COLR`, `CPAL`, `GSUB`, `GPOS`, `fvar`, etc.)
+    /// so callers can pair a compact resident snapshot directly with [`crate::ExternalGlyphReader`].
+    ExternalOutlines,
+    /// Always keep `head`, `maxp`, `hhea`, `hmtx` and `cmap`.
+    ///
+    /// Retaining `glyf` automatically retains `loca`; excluding `glyf` drops `loca` unless
+    /// `loca` is explicitly listed in `include` (and not in `exclude`).
     Custom {
-        /// Optional allowlist. None starts with every table.
+        /// Optional allowlist. `None` starts with every table.
         include: Option<Vec<[u8; 4]>>,
-        /// Tags to remove. Excluding glyf removes loca as well.
+        /// Tags to remove. Excluding `glyf` removes `loca` unless `include` explicitly lists `loca`.
         exclude: Vec<[u8; 4]>,
     },
 }
@@ -123,8 +131,20 @@ impl TableSnapshotFilter {
                     | b"CPAL"
                     | b"VARC"
             ),
+            Self::ExternalOutlines => !matches!(
+                tag,
+                b"glyf" | b"CFF " | b"CFF2" | b"gvar" | b"sbix" | b"CBDT" | b"EBDT" | b"SVG "
+            ),
             Self::Custom { include, exclude } => {
-                let tag = if tag == b"loca" { b"glyf" } else { tag };
+                if tag == b"loca" {
+                    let retains_glyf = include.as_ref().is_none_or(|tags| tags.contains(b"glyf"))
+                        && !exclude.contains(b"glyf");
+                    if retains_glyf {
+                        return true;
+                    }
+                    return include.as_ref().is_some_and(|tags| tags.contains(b"loca"))
+                        && !exclude.contains(b"loca");
+                }
                 include.as_ref().is_none_or(|tags| tags.contains(tag)) && !exclude.contains(tag)
             }
         }
@@ -182,6 +202,16 @@ impl MaterializeOptions {
     /// Return a metrics and shaping snapshot owned by the caller.
     pub fn metrics_and_shaping_uncached() -> Self {
         Self::metrics_and_shaping_cached().with_mode(MaterializeMode::Uncached)
+    }
+    /// Cache a compact snapshot stripped of large outline/bitmap payloads (`glyf`, `CFF `,
+    /// `CFF2`, `gvar`, `sbix`, `CBDT`, `EBDT`, `SVG `) while keeping index and vector-color
+    /// tables (`loca`, `CBLC`, `EBLC`, `COLR`, `CPAL`) ready for [`crate::ExternalGlyphReader`].
+    pub fn external_outlines_cached() -> Self {
+        Self::full_cached().with_filter(TableSnapshotFilter::ExternalOutlines)
+    }
+    /// Return an uncached snapshot using [`TableSnapshotFilter::ExternalOutlines`].
+    pub fn external_outlines_uncached() -> Self {
+        Self::external_outlines_cached().with_mode(MaterializeMode::Uncached)
     }
     /// Change the retention policy.
     pub fn with_mode(mut self, mode: MaterializeMode) -> Self {
