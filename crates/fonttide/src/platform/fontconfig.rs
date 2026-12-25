@@ -60,6 +60,14 @@ const FC_FONTFORMAT: &CStr = c"fontformat";
 const FC_FONT_VARIATIONS: &CStr = c"fontvariations";
 const FC_VARIABLE: &CStr = c"variable";
 
+type FamilyEntry = (
+    PlatformFaceInfo,
+    PlatformFace,
+    bool,
+    crate::face::FontClassification,
+    crate::face::ColorTableFlags,
+);
+
 enum FamilyIndexState {
     Indexed {
         map: HashMap<UniCase<String>, Vec<(u8, usize)>>,
@@ -787,16 +795,7 @@ impl Catalog {
         preflight_bytes: &mut usize,
         control: &dyn Checkpoint,
         lazy: bool,
-    ) -> Result<
-        Vec<(
-            PlatformFaceInfo,
-            PlatformFace,
-            bool,
-            crate::face::FontClassification,
-            crate::face::ColorTableFlags,
-        )>,
-        Error,
-    > {
+    ) -> Result<Vec<FamilyEntry>, Error> {
         control.check(Stage::Query)?;
         if family.is_empty() {
             return Ok(Vec::new());
@@ -1463,13 +1462,15 @@ impl Catalog {
                         } else {
                             let tags = lock.outside(|| {
                                 let mut bytes = preflight_bytes.get();
-                                let res = probe_fvar_axis_tags(
+                                let res = probe_face_table_metadata(
                                     &path,
                                     physical.index,
+                                    true,
                                     limits,
                                     &mut bytes,
                                     control,
-                                );
+                                )
+                                .map(|(axes, _)| axes);
                                 preflight_bytes.set(bytes);
                                 res
                             })?;

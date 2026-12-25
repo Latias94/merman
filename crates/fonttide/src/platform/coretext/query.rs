@@ -10,8 +10,8 @@ use std::{
 };
 
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFComparisonResult, CFDictionary, CFNumber, CFRetained, CFString,
-    CFStringCompareFlags, CFType,
+    CFArray, CFBoolean, CFComparisonResult, CFDictionary, CFMutableDictionary, CFNumber,
+    CFRetained, CFString, CFStringCompareFlags, CFType,
 };
 #[cfg(target_os = "macos")]
 use objc2_core_text::kCTFontCollectionDisallowAutoActivationOption;
@@ -1630,7 +1630,131 @@ pub(super) fn fallback_family(font: &CTFont, style: CssStyle, unsupported: bool)
     (!family.is_empty() && !family.starts_with('.') && !is_last_resort(&family)).then_some(family)
 }
 
+/// Apple Core Text system UI font design styles corresponding to CSS Fonts 4 generic UI families.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::platform) enum SystemUiDesign {
+    /// `system-ui`, `-apple-system`, `ui-sans-serif` -> `kCTFontUIFontDesignDefault`.
+    Default,
+    /// `ui-serif` -> `kCTFontUIFontDesignSerif` (New York).
+    Serif,
+    /// `ui-rounded` -> `kCTFontUIFontDesignRounded` (SF Rounded).
+    Rounded,
+    /// `ui-monospace` -> `kCTFontUIFontDesignMonospaced` (SF Mono).
+    Monospaced,
+}
+
+impl SystemUiDesign {
+    pub(in crate::platform) fn from_family_name(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("system-ui")
+            || name.eq_ignore_ascii_case("-apple-system")
+            || name.eq_ignore_ascii_case("ui-sans-serif")
+        {
+            Some(Self::Default)
+        } else if name.eq_ignore_ascii_case("ui-serif") {
+            Some(Self::Serif)
+        } else if name.eq_ignore_ascii_case("ui-rounded") {
+            Some(Self::Rounded)
+        } else if name.eq_ignore_ascii_case("ui-monospace") {
+            Some(Self::Monospaced)
+        } else {
+            None
+        }
+    }
+
+    /// Maps CSS Fonts 4 / Apple named UI families (`-apple-system`, `ui-sans-serif`, `ui-serif`,
+    /// `ui-rounded`, `ui-monospace`) while keeping literal `FamilyName::Named("system-ui")`
+    /// distinct from `GenericFamily::SystemUi`.
+    pub(in crate::platform) fn from_named_ui_family(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("system-ui") {
+            return None;
+        }
+        Self::from_family_name(name)
+    }
+
+    pub(in crate::platform) const fn canonical_name(self) -> &'static str {
+        match self {
+            Self::Default => "system-ui",
+            Self::Serif => "ui-serif",
+            Self::Rounded => "ui-rounded",
+            Self::Monospaced => "ui-monospace",
+        }
+    }
+
+    const fn coretext_design_name(self) -> &'static str {
+        match self {
+            Self::Default => "NSCTFontUIFontDesignDefault",
+            Self::Serif => "NSCTFontUIFontDesignSerif",
+            Self::Rounded => "NSCTFontUIFontDesignRounded",
+            Self::Monospaced => "NSCTFontUIFontDesignMonospaced",
+        }
+    }
+}
+
+fn apply_ui_design(base: &CTFont, design: SystemUiDesign) -> Option<CFRetained<CTFont>> {
+    if design == SystemUiDesign::Default {
+        return None;
+    }
+    // SAFETY: `base` is a live retained CTFont; `font_descriptor` returns a retained descriptor.
+    let base_desc = unsafe { base.font_descriptor() };
+    let design_key = CFString::from_static_str("NSCTFontUIFontDesignTrait");
+    let design_val = CFString::from_static_str(design.coretext_design_name());
+
+    // Preserve existing traits (such as bold weight from EmphasizedSystem) while setting the
+    // UI design trait so bold `ui-serif` / `ui-rounded` / `ui-monospace` resolve to bold faces.
+    let merged_traits: Option<CFRetained<CFMutableDictionary>> =
+        // SAFETY: `base_desc` and `kCTFontTraitsAttribute` are live immutable Core Foundation objects.
+        if let Some(existing) = unsafe { base_desc.attribute(kCTFontTraitsAttribute) }
+            && let Ok(dict) = existing.downcast::<CFDictionary>()
+            // SAFETY: `dict` is a live Core Foundation dictionary with retain callbacks.
+            && let Some(merged) = unsafe { CFMutableDictionary::new_copy(None, 0, Some(&dict)) }
+        {
+            // SAFETY: `merged` copies retain callbacks from `dict`; both CFString values are live.
+            unsafe {
+                CFMutableDictionary::set_value(
+                    Some(&merged),
+                    ptr::from_ref::<CFString>(&*design_key).cast(),
+                    ptr::from_ref::<CFString>(&*design_val).cast(),
+                );
+            }
+            Some(merged)
+        } else {
+            None
+        };
+    let fallback_traits = merged_traits
+        .is_none()
+        .then(|| CFDictionary::<CFString, CFString>::from_slices(&[&*design_key], &[&*design_val]));
+    let traits_ref: &CFType = match (&merged_traits, &fallback_traits) {
+        (Some(merged), _) => merged.as_ref(),
+        (None, Some(fallback)) => fallback.as_ref(),
+        (None, None) => unreachable!(),
+    };
+    // SAFETY: Immutable Core Text CFString constant.
+    let traits_attr = unsafe { kCTFontTraitsAttribute };
+    let attrs = CFDictionary::<CFString, CFType>::from_slices(&[traits_attr], &[traits_ref]);
+    // SAFETY: `base_desc` and `attrs` are live retained CF objects.
+    let designed_desc = unsafe { base_desc.copy_with_attributes(attrs.as_opaque()) };
+    // SAFETY: `designed_desc` is live; null matrix preserves the descriptor's identity transform.
+    let designed = unsafe {
+        CTFont::with_font_descriptor_and_options(
+            &designed_desc,
+            0.0,
+            ptr::null(),
+            LOCAL_FONT_OPTIONS,
+        )
+    };
+    Some(designed)
+}
+
 pub(super) fn system_ui(
+    style: CssStyle,
+    language: Option<&str>,
+    control: Option<&dyn Checkpoint>,
+) -> Result<Option<NativeFace>, Error> {
+    system_ui_with_design(SystemUiDesign::Default, style, language, control)
+}
+
+pub(super) fn system_ui_with_design(
+    design: SystemUiDesign,
     (weight, stretch, style): CssStyle,
     language: Option<&str>,
     control: Option<&dyn Checkpoint>,
@@ -1644,10 +1768,16 @@ pub(super) fn system_ui(
     let language = language.map(CFString::from_str);
     checkpoint(control, stage)?;
     // SAFETY: The language string, when provided, is retained for the call.
-    let font = unsafe { CTFont::new_ui_font_for_language(ui_type, 0.0, language.as_deref()) };
+    let base_font = unsafe { CTFont::new_ui_font_for_language(ui_type, 0.0, language.as_deref()) };
     checkpoint(control, stage)?;
-    let Some(font) = font else {
+    let Some(base_font) = base_font else {
         return Ok(None);
+    };
+    let designed_font = if design == SystemUiDesign::Default {
+        None
+    } else {
+        checkpoint(control, stage)?;
+        apply_ui_design(&base_font, design)
     };
     let mut traits = match stretch {
         Stretch::UltraCondensed
@@ -1663,15 +1793,17 @@ pub(super) fn system_ui(
     if style != Style::Normal {
         traits |= CTFontSymbolicTraits::TraitItalic;
     }
+    let primary = designed_font.as_ref().unwrap_or(&base_font);
     let styled = if traits.is_empty() {
         None
     } else {
         checkpoint(control, stage)?;
         // SAFETY: The font is live and a null matrix preserves its transform. Core
         // Text looks within this localized UI font's family for the requested traits.
-        unsafe { font.copy_with_symbolic_traits(0.0, ptr::null(), traits, traits) }
+        unsafe { primary.copy_with_symbolic_traits(0.0, ptr::null(), traits, traits) }
     };
-    for font in styled.into_iter().chain([font]) {
+    let candidates = styled.into_iter().chain(designed_font).chain([base_font]);
+    for font in candidates {
         let Some(face) = NativeFace::from_font(
             font,
             None,
@@ -1949,6 +2081,69 @@ mod tests {
         CssStyle, FaceAttributes, MatchingAxes, NativeFace, css_weight, family_descriptors,
         font_from_descriptor, native_attributes, rank_family, system_ui,
     };
+
+    #[test]
+    fn system_ui_design_families_resolve_distinct_core_text_faces() {
+        use super::{SystemUiDesign, system_ui_with_design};
+        use crate::{Catalog, FontQuery, FontRegistry, NoopCheckpoint, PlatformCatalog};
+
+        let regular = (Weight::NORMAL, Stretch::Normal, Style::Normal);
+        let default_face = system_ui_with_design(SystemUiDesign::Default, regular, None, None)
+            .unwrap()
+            .expect("system-ui default face should resolve");
+        let serif_face = system_ui_with_design(SystemUiDesign::Serif, regular, None, None)
+            .unwrap()
+            .expect("ui-serif face should resolve");
+        let rounded_face = system_ui_with_design(SystemUiDesign::Rounded, regular, None, None)
+            .unwrap()
+            .expect("ui-rounded face should resolve");
+        let mono_face = system_ui_with_design(SystemUiDesign::Monospaced, regular, None, None)
+            .unwrap()
+            .expect("ui-monospace face should resolve");
+
+        assert_ne!(default_face.post_script_name, serif_face.post_script_name);
+        assert_ne!(default_face.post_script_name, rounded_face.post_script_name);
+        assert_ne!(default_face.post_script_name, mono_face.post_script_name);
+        assert_ne!(serif_face.post_script_name, mono_face.post_script_name);
+
+        // Bold weight must be preserved across UI design descriptors (either via a distinct
+        // static bold PostScript face or a higher `wght` variation coordinate on variable UI fonts
+        // such as New York).
+        let bold = (Weight::BOLD, Stretch::Normal, Style::Normal);
+        let bold_serif = system_ui_with_design(SystemUiDesign::Serif, bold, None, None)
+            .unwrap()
+            .expect("bold ui-serif face should resolve");
+        assert!(
+            bold_serif.post_script_name != serif_face.post_script_name
+                || bold_serif.variations != serif_face.variations,
+            "bold ui-serif must differ from regular ui-serif in face or variation coordinates: regular=({}, {:?}), bold=({}, {:?})",
+            serif_face.post_script_name,
+            serif_face.variations,
+            bold_serif.post_script_name,
+            bold_serif.variations,
+        );
+
+        // End-to-end FontRegistry::locate for CSS Fonts 4 UI family names.
+        let platform = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+        let catalog = Catalog::builder()
+            .with_platform(platform)
+            .build(&NoopCheckpoint)
+            .unwrap();
+        let registry = FontRegistry::new(catalog);
+        for name in [
+            "-apple-system",
+            "ui-sans-serif",
+            "ui-serif",
+            "ui-rounded",
+            "ui-monospace",
+        ] {
+            let located = registry
+                .locate(&FontQuery::new([name]), &NoopCheckpoint)
+                .unwrap()
+                .unwrap_or_else(|| panic!("Core Text UI design `{name}` should locate"));
+            assert!(located.metadata().post_script_name.is_some());
+        }
+    }
 
     #[test]
     #[ignore = "requires the macOS system UI font catalog"]

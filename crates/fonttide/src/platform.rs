@@ -116,6 +116,11 @@ pub(crate) mod dwrite;
     target_os = "freebsd"
 ))]
 mod fontconfig;
+#[cfg(all(target_os = "linux", target_env = "ohos"))]
+pub(crate) mod ohos;
+#[cfg(all(test, not(all(target_os = "linux", target_env = "ohos"))))]
+#[path = "platform/ohos.rs"]
+mod ohos_tests;
 #[cfg(target_vendor = "apple")]
 pub(crate) mod sfnt;
 
@@ -2209,6 +2214,47 @@ impl PlatformCatalog {
                 FamilyName::SystemUiAlias(_) => &FamilyName::Generic(GenericFamily::SystemUi),
                 family => family,
             };
+            #[cfg(target_vendor = "apple")]
+            let apple_ui_design = match family {
+                FamilyName::SystemUiAlias(alias) => {
+                    coretext::SystemUiDesign::from_family_name(alias)
+                }
+                FamilyName::Named(name) => coretext::SystemUiDesign::from_named_ui_family(name),
+                FamilyName::Generic(GenericFamily::SystemUi) => {
+                    Some(coretext::SystemUiDesign::Default)
+                }
+                FamilyName::Generic(_) => None,
+            };
+            #[cfg(target_vendor = "apple")]
+            if let Some(design) = apple_ui_design
+                && design != coretext::SystemUiDesign::Default
+            {
+                let query = FamilyQuery {
+                    system_ui: true,
+                    ..FamilyQuery::new(design.canonical_name(), font, language)
+                };
+                let candidates = if lazy {
+                    self.lazy_family(&query, limits, preflight_bytes, control)?
+                } else {
+                    self.family_candidates(query, limits, preflight_bytes, control)?
+                };
+                for face in &*candidates {
+                    control.check(stage)?;
+                    if let Some(selected) = try_candidate(face.candidate.clone())? {
+                        return Ok(Some(selected));
+                    }
+                }
+            }
+            #[cfg(target_vendor = "apple")]
+            let native_family = match family {
+                FamilyName::Named(name)
+                    if coretext::SystemUiDesign::from_named_ui_family(name)
+                        == Some(coretext::SystemUiDesign::Default) =>
+                {
+                    &FamilyName::Generic(GenericFamily::SystemUi)
+                }
+                _ => native_family,
+            };
             for name in family_names(
                 native_family,
                 language,
@@ -2403,7 +2449,9 @@ impl PlatformCatalog {
         let (candidates, index_metadata_bytes): (Arc<[FamilyFace]>, usize) = {
             let (faces, meta) = if query.system_ui {
                 (
-                    coretext::system_ui(
+                    coretext::system_ui_with_design(
+                        coretext::SystemUiDesign::from_family_name(&query.name)
+                            .unwrap_or(coretext::SystemUiDesign::Default),
                         query.weight,
                         query.stretch,
                         query.style,

@@ -38,6 +38,8 @@ mod query;
 mod tests;
 mod variations;
 
+pub(in crate::platform) use query::SystemUiDesign;
+
 const DSIG: u32 = u32::from_be_bytes(*b"DSIG");
 const FVAR: u32 = u32::from_be_bytes(*b"fvar");
 const HVGL: u32 = u32::from_be_bytes(*b"hvgl");
@@ -203,7 +205,8 @@ pub(super) fn locate_family(
     control: &dyn Checkpoint,
 ) -> Result<Vec<NativeFace>, Error> {
     if query.system_ui {
-        return Ok(system_ui(
+        return Ok(system_ui_with_design(
+            SystemUiDesign::from_family_name(&query.name).unwrap_or(SystemUiDesign::Default),
             query.weight,
             query.stretch,
             query.style,
@@ -288,14 +291,15 @@ pub(super) fn post_script_is_present(
     query::post_script_is_present(post_script_name, control)
 }
 
-pub(super) fn system_ui(
+pub(super) fn system_ui_with_design(
+    design: SystemUiDesign,
     weight: Weight,
     stretch: Stretch,
     style: Style,
     language: Option<&str>,
     control: &dyn Checkpoint,
 ) -> Result<Option<NativeFace>, Error> {
-    query::system_ui((weight, stretch, style), language, Some(control))
+    query::system_ui_with_design(design, (weight, stretch, style), language, Some(control))
 }
 
 pub(super) fn is_admittable_font(

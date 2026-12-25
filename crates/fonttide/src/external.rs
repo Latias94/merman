@@ -1513,6 +1513,9 @@ fn open_backing(located: &LocatedFace, control: &dyn Checkpoint) -> Result<Reade
 }
 
 #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+type DiskTableDirectory = BTreeMap<[u8; 4], (u32, u32)>;
+
+#[cfg(all(feature = "platform-query", target_vendor = "apple"))]
 fn try_coretext_disk_directory(
     face: &crate::platform::coretext::NativeFace,
     path: &std::path::Path,
@@ -1520,7 +1523,7 @@ fn try_coretext_disk_directory(
     pool: &OpenFilePool,
     max_open_files: usize,
     control: &dyn Checkpoint,
-) -> Result<Option<BTreeMap<[u8; 4], (u32, u32)>>, Error> {
+) -> Result<Option<DiskTableDirectory>, Error> {
     let Some(expected_head) = face.read_table_bounded(b"head", 54, control)? else {
         return Ok(None);
     };

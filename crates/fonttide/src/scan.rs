@@ -2093,13 +2093,20 @@ fn standard_roots() -> Vec<PathBuf> {
     }
     #[cfg(all(target_os = "linux", target_env = "ohos"))]
     {
-        // HarmonyOS / OpenHarmony system and app-shared font roots. Missing roots are skipped.
-        vec![
-            PathBuf::from("/data/service/el1/public/for-all-app/fonts"),
-            PathBuf::from("/sys_prod/fonts"),
-            PathBuf::from("/system/fonts"),
-            PathBuf::from("/vendor/fonts"),
-        ]
+        #[cfg(feature = "platform-query")]
+        {
+            crate::platform::ohos::system_font_dirs()
+        }
+        #[cfg(not(feature = "platform-query"))]
+        {
+            // HarmonyOS / OpenHarmony system and app-shared font roots. Missing roots are skipped.
+            vec![
+                PathBuf::from("/data/service/el1/public/for-all-app/fonts"),
+                PathBuf::from("/sys_prod/fonts"),
+                PathBuf::from("/system/fonts"),
+                PathBuf::from("/vendor/fonts"),
+            ]
+        }
     }
     #[cfg(all(
         unix,
