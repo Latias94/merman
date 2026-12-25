@@ -72,8 +72,7 @@ pub(super) fn layout(
         settings,
         &prepared_labels,
         marker,
-        theme_routing_style(edge_style),
-        group_padding,
+        (theme_routing_style(edge_style), group_padding),
         work,
     )?;
     let group_order = parent_first_groups(&input, work)?;
@@ -223,8 +222,7 @@ fn measure<'a>(
     settings: &ErLayoutSettings,
     prepared_labels: &ErPreparedLabels,
     marker: impl Fn(&str, bool) -> Marker,
-    routing: RoutingStyle,
-    group_padding: f64,
+    (routing, group_padding): (RoutingStyle, f64),
     work: &mut OperationLayoutWorkControl,
 ) -> Result<MeasuredEr<'a>> {
     let group_count = model.subgraphs.len();

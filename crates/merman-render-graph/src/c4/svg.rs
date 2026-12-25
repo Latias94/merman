@@ -39,7 +39,7 @@ use super::{
     C4_FRAMED_FRAME_WIDTH, C4_ROUNDED_RADIUS, C4_TECHNOLOGY_GAP, C4BoundaryLayout, C4BoundaryTree,
     C4ConfigView, C4DiagramLayout, C4Look, C4NativeStyle, C4NodeShape, C4PersonOutline,
     C4PreparedArtifact, C4RelLayout, C4ShapeLayout, C4TextBlockLayout, C4TypographyThemePlan,
-    boundary_tree::{allocation_error, try_vec_with_capacity},
+    boundary_tree::try_vec_with_capacity,
     c4_cap_radius, c4_node_shape, c4_relation_markers, c4_relation_offset, c4_text_row_offset,
     geometry::{C4TextRenderPlan, C4UnifiedTextRows},
     theme::{classic_canvas, literal_color},
@@ -1467,7 +1467,7 @@ pub fn render_c4_diagram_svg_typed(
 
     let c4_cfg = C4ConfigView::new(effective_config);
     let look = c4_cfg.look();
-    crate::require_rough_svg(
+    merman_render_core::require_rough_svg(
         "c4",
         look.is_hand_drawn() || native.is_some_and(|style| style.edge_style == EdgeStyle::Sketch),
     )?;
@@ -1615,7 +1615,7 @@ pub fn render_c4_diagram_svg_typed(
     let mut shape_aliases = std::collections::HashMap::new();
     shape_aliases
         .try_reserve(model.shapes.len())
-        .map_err(allocation_error)?;
+        .map_err(|_| Error::layout_allocation_failed("c4"))?;
     for (index, shape) in model.shapes.iter().enumerate() {
         context
             .work_meter

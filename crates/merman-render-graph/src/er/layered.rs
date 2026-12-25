@@ -278,10 +278,9 @@ impl<'a> Input<'a> {
             work.charge(name.len().max(1))?;
             let index = slot(leaves.len(), work)?;
             insert_endpoint(&mut endpoints, &entity.id, Endpoint::Node(index), work)?;
-            let measured = labels
-                .labels
-                .entity(&entity.id)
-                .ok_or_else(|| invalid_projection("missing entity measurement"))?;
+            let measured = labels.labels.entity(&entity.id).ok_or_else(|| {
+                Error::invalid_projection("ER Layered", "missing entity measurement")
+            })?;
             graph.nodes.push(MeasuredNode::new(
                 Size {
                     width: positive(measured.width),
@@ -305,7 +304,9 @@ impl<'a> Input<'a> {
             let (width, height) = labels
                 .labels
                 .relationship(index)
-                .ok_or_else(|| invalid_projection("missing relationship measurement"))?
+                .ok_or_else(|| {
+                    Error::invalid_projection("ER Layered", "missing relationship measurement")
+                })?
                 .dimensions();
             let label = edge_label_size(&relationship.role_a, width, height);
             graph.edges.push(MeasuredEdge {
@@ -354,7 +355,7 @@ impl<'a> Input<'a> {
         .map_err(|error| match error {
             LayeredError::Work(error) => error.into(),
             LayeredError::ArithmeticOverflow => work.arithmetic_overflow().into(),
-            LayeredError::AllocationFailed => allocation_error().into(),
+            LayeredError::AllocationFailed => Error::layout_allocation_failed("layered").into(),
             error => ErLayeredError::Provider(error),
         })?;
         // The upstream solver ignores unbound ends. The common painter still encounters that
@@ -426,7 +427,8 @@ impl<'a> Input<'a> {
             || solved.groups.len() != self.groups.len()
             || solved.edges.len() != self.relationships.len()
         {
-            return Err(invalid_projection(
+            return Err(Error::invalid_projection(
+                "ER Layered",
                 "solver geometry does not match measured slots",
             ));
         }
@@ -504,7 +506,8 @@ impl<'a> Input<'a> {
                 }),
                 (None, None) => None,
                 _ => {
-                    return Err(invalid_projection(
+                    return Err(Error::invalid_projection(
+                        "ER Layered",
                         "route label does not match its measurement",
                     ));
                 }
@@ -659,7 +662,8 @@ fn slot(index: usize, work: &OperationWorkMeter) -> Result<u32> {
 fn table<'a, T>(count: usize, work: &OperationWorkMeter) -> Result<FxHashMap<&'a str, T>> {
     work.charge(count)?;
     let mut map = FxHashMap::default();
-    map.try_reserve(count).map_err(|_| allocation_error())?;
+    map.try_reserve(count)
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     Ok(map)
 }
 
@@ -668,7 +672,7 @@ fn buffer<T>(count: usize, work: &OperationWorkMeter) -> Result<Vec<T>> {
     let mut output = Vec::new();
     output
         .try_reserve_exact(count)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     Ok(output)
 }
 
@@ -676,19 +680,9 @@ fn owned(text: &str, work: &OperationWorkMeter) -> Result<String> {
     work.charge(text.len().max(1))?;
     let mut copy = String::new();
     copy.try_reserve_exact(text.len())
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     copy.push_str(text);
     Ok(copy)
-}
-
-pub(super) fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "layered" }
-}
-
-pub(super) fn invalid_projection(detail: &str) -> Error {
-    Error::InvalidModel {
-        message: format!("Invalid ER Layered projection: {detail}"),
-    }
 }
 
 #[cfg(test)]

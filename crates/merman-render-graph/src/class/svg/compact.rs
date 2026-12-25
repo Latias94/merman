@@ -34,27 +34,41 @@ pub struct ClassCompactOptions<'a> {
     pub include_interactions: bool,
 }
 
+pub struct ClassCompactRequest<'a> {
+    pub layout: &'a ClassDiagramLayout,
+    pub model: &'a ClassSvgModel,
+    pub plan: &'a ClassRenderPlan,
+    pub config: &'a PresentationConfig,
+    pub title: Option<&'a str>,
+    pub options: ClassCompactOptions<'a>,
+    #[cfg(feature = "layout-shoal")]
+    pub title_cutouts: &'a [Rect],
+}
+
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn with_native_compact_scene<T>(
-    layout: &ClassDiagramLayout,
-    model: &ClassSvgModel,
-    plan: &ClassRenderPlan,
-    config: &PresentationConfig,
-    title: Option<&str>,
+    request: ClassCompactRequest<'_>,
     measurer: &dyn TextMeasurer,
     context: &ClassSvgContext<'_>,
-    options: ClassCompactOptions<'_>,
-    #[cfg(feature = "layout-shoal")] title_cutouts: &[Rect],
     visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgDiagramId<'_>) -> Result<T>,
 ) -> Result<T> {
+    let ClassCompactRequest {
+        layout,
+        model,
+        plan,
+        config,
+        title,
+        options,
+        #[cfg(feature = "layout-shoal")]
+        title_cutouts,
+    } = request;
     let meter = context.work_meter;
     meter.checkpoint(OperationPhase::Emit)?;
     if !options.standard_debug {
         return Err(unsupported("class-diagnostics"));
     }
     if plan.render_config.look == "handDrawn" || plan.relation_theme.sketch_edges {
-        crate::require_rough_svg(&model.model().diagram_type, true)?;
+        merman_render_core::require_rough_svg(&model.model().diagram_type, true)?;
         return Err(unsupported("class-hand-drawn"));
     }
     if plan.render_config.look != "classic"

@@ -85,8 +85,14 @@ pub fn with_compact_scene<T>(
     visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgId<'_>) -> Result<T>,
 ) -> Result<T> {
     let cfg = &metadata.effective_config;
-    #[cfg(not(feature = "rough-svg"))]
-    crate::check_rough_config(cfg, &metadata.diagram_type, false)?;
+    merman_render_core::require_rough_svg(
+        &metadata.diagram_type,
+        merman_render_core::config::requests_rough_rendering(
+            cfg.get_str("look"),
+            cfg.get_str("theme"),
+            false,
+        ),
+    )?;
     let config = FlowchartConfigView::new(cfg);
     if config.node_html_labels()
         || config.effective_html_labels()

@@ -1,11 +1,12 @@
 use merman_render_core::graph_layout::{Endpoint, Rect, SolvedGraph};
-use merman_render_core::{Bounds, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint};
+use merman_render_core::{
+    Bounds, Error, LayoutCluster, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint,
+};
 
 use super::input::{FlowLayeredInput, rank};
 use super::{
     FlowLayeredError, FlowLayeredLayout, FlowLayeredRoutes, FlowLayeredRouting,
-    FlowchartEdgeOwners, HashMap, LayeredError, OperationWorkMeter, allocation_error, owned,
-    reserve,
+    FlowchartEdgeOwners, HashMap, LayeredError, OperationWorkMeter, owned, reserve,
 };
 use crate::graph::flowchart_checked_sort_work;
 use crate::measured::MeasuredLabel;
@@ -143,7 +144,7 @@ impl FlowLayeredInput<'_> {
         let mut dom_node_order_by_root = HashMap::new();
         dom_node_order_by_root
             .try_reserve(1)
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("layered"))?;
         dom_node_order_by_root.insert(String::new(), order);
         Ok(FlowLayeredLayout {
             nodes,

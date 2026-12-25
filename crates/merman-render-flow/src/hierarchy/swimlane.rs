@@ -3,7 +3,6 @@ use merman_render_core::{
     Error, Result, SwimlaneLaneLayout, SwimlaneNodeLayout, resources::OperationWorkMeter,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::TryReserveError;
 
 #[cfg(all(
     feature = "layout-swimlane",
@@ -38,19 +37,14 @@ pub(crate) struct FlowSwimlaneHierarchy {
     groups: FxHashMap<String, SwimlaneGroupKind>,
 }
 
-fn allocation_error(_: TryReserveError) -> Error {
-    Error::LayoutAllocationFailed {
-        backend: "swimlane hierarchy",
-    }
-}
-
 #[cfg(all(
     feature = "layout-swimlane",
     any(feature = "diagram-flowchart", feature = "diagram-swimlane")
 ))]
 fn try_copy_id(id: &str) -> Result<String> {
     let mut copy = String::new();
-    copy.try_reserve_exact(id.len()).map_err(allocation_error)?;
+    copy.try_reserve_exact(id.len())
+        .map_err(|_| Error::layout_allocation_failed("swimlane hierarchy"))?;
     copy.push_str(id);
     Ok(copy)
 }
@@ -84,10 +78,14 @@ impl FlowSwimlaneHierarchy {
                 }
             }
             if prior.is_none() {
-                forest.try_reserve(1).map_err(allocation_error)?;
+                forest
+                    .try_reserve(1)
+                    .map_err(|_| Error::layout_allocation_failed("swimlane hierarchy"))?;
             }
             if !child_counts.contains_key(parent) {
-                child_counts.try_reserve(1).map_err(allocation_error)?;
+                child_counts
+                    .try_reserve(1)
+                    .map_err(|_| Error::layout_allocation_failed("swimlane hierarchy"))?;
             }
             if let Some(prior) = forest.insert(child, parent) {
                 *child_counts.get_mut(prior).expect("accepted parent") -= 1;
@@ -99,7 +97,7 @@ impl FlowSwimlaneHierarchy {
         let mut parents = FxHashMap::default();
         parents
             .try_reserve(forest.len())
-            .map_err(allocation_error)?;
+            .map_err(|_| Error::layout_allocation_failed("swimlane hierarchy"))?;
         for (child, parent) in forest {
             if !model.is_subgraph_collapsed(parent) {
                 parents.insert(try_copy_id(child)?, try_copy_id(parent)?);
@@ -133,7 +131,9 @@ impl FlowSwimlaneHierarchy {
         let mut with_children = FxHashSet::default();
         for parent in nodes.values().filter_map(|node| node.parent_id.as_deref()) {
             if !with_children.contains(parent) {
-                with_children.try_reserve(1).map_err(allocation_error)?;
+                with_children
+                    .try_reserve(1)
+                    .map_err(|_| Error::layout_allocation_failed("swimlane hierarchy"))?;
                 with_children.insert(parent);
             }
         }
@@ -147,7 +147,9 @@ impl FlowSwimlaneHierarchy {
                 }
                 _ => continue,
             };
-            self.groups.try_reserve(1).map_err(allocation_error)?;
+            self.groups
+                .try_reserve(1)
+                .map_err(|_| Error::layout_allocation_failed("swimlane hierarchy"))?;
             self.groups.insert(try_copy_id(&group.id)?, kind);
         }
         Ok(())
@@ -170,13 +172,13 @@ impl FlowSwimlaneHierarchy {
         rendered_groups.clear();
         rendered_groups
             .try_reserve(self.groups.len())
-            .map_err(allocation_error)?;
+            .map_err(|_| Error::layout_allocation_failed("swimlane hierarchy"))?;
         rendered_groups.extend(self.groups.keys().map(String::as_str));
         work.charge_work(self.parents.len(), phase)?;
         let mut parents = FxHashMap::default();
         parents
             .try_reserve(self.parents.len())
-            .map_err(allocation_error)?;
+            .map_err(|_| Error::layout_allocation_failed("swimlane hierarchy"))?;
         parents.extend(
             self.parents
                 .iter()
@@ -199,7 +201,9 @@ impl FlowSwimlaneHierarchy {
             {
                 if let Some(parent) = parent {
                     if !parents.contains_key(id.as_str()) {
-                        parents.try_reserve(1).map_err(allocation_error)?;
+                        parents
+                            .try_reserve(1)
+                            .map_err(|_| Error::layout_allocation_failed("swimlane hierarchy"))?;
                     }
                     parents.insert(id.as_str(), parent);
                 } else {

@@ -23,29 +23,47 @@ pub(super) fn unsupported(reason: &'static str) -> Error {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub struct StateCompactRequest<'a> {
+    pub layout: &'a StateDiagramLayout,
+    pub model: &'a StateSvgModel,
+    pub label_sidecar: &'a crate::state::StateLabelSidecar,
+    pub style_plan: &'a crate::state::StateStylePlan,
+    pub config: &'a dyn ConfigLookup,
+    pub diagram_title: Option<&'a str>,
+    #[cfg(feature = "layout-shoal")]
+    pub title_cutouts: &'a [Rect],
+    pub canvas_override: Option<Color>,
+    pub textured_canvas: bool,
+    pub trusted_theme_css: bool,
+    pub include_interactions: bool,
+}
+
 pub fn with_native_compact_scene<T>(
-    layout: &StateDiagramLayout,
-    model: &StateSvgModel,
-    label_sidecar: &crate::state::StateLabelSidecar,
-    style_plan: &crate::state::StateStylePlan,
-    config: &dyn ConfigLookup,
-    diagram_title: Option<&str>,
+    request: StateCompactRequest<'_>,
     measurer: &dyn TextMeasurer,
     options: &StateSvgContext<'_>,
-    #[cfg(feature = "layout-shoal")] title_cutouts: &[Rect],
-    canvas_override: Option<Color>,
-    textured_canvas: bool,
-    trusted_theme_css: bool,
-    include_interactions: bool,
     visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgDiagramId<'_>) -> Result<T>,
 ) -> Result<T> {
+    let StateCompactRequest {
+        layout,
+        model,
+        label_sidecar,
+        style_plan,
+        config,
+        diagram_title,
+        #[cfg(feature = "layout-shoal")]
+        title_cutouts,
+        canvas_override,
+        textured_canvas,
+        trusted_theme_css,
+        include_interactions,
+    } = request;
     options.work_meter.checkpoint(OperationPhase::Emit)?;
     let compatibility = style_plan.compatibility();
     if compatibility.is_hand_drawn()
         || compatibility.native_edge_style() == Some(merman_theme_contract::v2::EdgeStyle::Sketch)
     {
-        crate::require_rough_svg("stateDiagram", true)?;
+        merman_render_core::require_rough_svg("stateDiagram", true)?;
         return Err(unsupported("state-hand-drawn"));
     }
     merman_render_core::config::admit_compact_theme_css(

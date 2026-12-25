@@ -1,13 +1,10 @@
 //! Class Grid route paint and `labelRect` nodes emitted after the ordinary Class nodes.
 
-use std::{borrow::Cow, collections::HashMap};
+use std::borrow::Cow;
 
 use merman_render_core::{
-    Error, LayoutEdge, LayoutNode, LayoutPoint,
-    graph_layout::mermaid_grid::{
-        GridLineHops, GridPaint,
-        routing::paint::{GridPaintedEdge, grid_line_hop_overrides},
-    },
+    Error, LayoutNode, LayoutPoint,
+    graph_layout::mermaid_grid::GridPaint,
     html::html_label_overflow_attr,
     resources::OperationWorkMeter,
     svg_edge_parity::{
@@ -16,18 +13,15 @@ use merman_render_core::{
             line_with_offset_points_into, maybe_fix_corners,
             rounded_line_with_marker_offsets_points,
         },
-        line_hops::LineHopEdge,
     },
     text::svg_label::write_svg_text_source_word_lines_with_style,
 };
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use crate::class::grid::ClassGridLabelBody;
 
 use super::bounds::include_xywh;
-use super::edge::{
-    ClassEdgeGroupsRenderContext, class_arrow_type_for_relation_end, class_edge_dom_id_into,
-};
+use super::edge::{ClassEdgeGroupsRenderContext, class_edge_dom_id_into};
 use super::*;
 
 const LABEL_STYLE: &str = "display: inline-block";
@@ -54,7 +48,7 @@ pub(super) fn shaft(
             adjusted.clear();
             adjusted
                 .try_reserve(source_points.len())
-                .map_err(|_| allocation_error())?;
+                .map_err(|_| Error::layout_allocation_failed("grid"))?;
             adjusted.extend_from_slice(source_points);
             maybe_fix_corners(adjusted);
             line_with_offset_points_into(adjusted, start, end, marker_points);
@@ -68,48 +62,6 @@ pub(super) fn shaft(
     ))
 }
 
-pub(super) fn line_hop_paths<'a>(
-    edges: &'a [LayoutEdge],
-    relations: &FxHashMap<&str, ClassSvgRelation<'_>>,
-    settings: GridPaint,
-    work: &OperationWorkMeter,
-) -> Result<HashMap<&'a str, String>> {
-    if settings.line_hops == GridLineHops::Disabled {
-        return Ok(HashMap::new());
-    }
-    work.charge_emit_work(edges.len())?;
-    let mut painted = Vec::new();
-    painted
-        .try_reserve_exact(edges.len())
-        .map_err(|_| allocation_error())?;
-    for edge in edges.iter().filter(|edge| edge.points.len() >= 2) {
-        let relation = relations.get(edge.id.as_str());
-        painted.push(GridPaintedEdge {
-            geometry: LineHopEdge {
-                id: &edge.id,
-                points: &edge.points,
-                curve: Some(settings.curve),
-                arrow_type_start: relation
-                    .and_then(|rel| class_arrow_type_for_relation_end(rel.relation.type1)),
-                arrow_type_end: relation
-                    .and_then(|rel| class_arrow_type_for_relation_end(rel.relation.type2)),
-            },
-            corner_radius: Some(settings.corner_radius),
-            original_path: "",
-        });
-    }
-    let overrides = grid_line_hop_overrides(settings.line_hops, &painted, work)?;
-    let mut paths = HashMap::new();
-    paths
-        .try_reserve(overrides.len())
-        .map_err(|_| allocation_error())?;
-    for (slot, path) in overrides {
-        work.charge_emit_work(path.len())?;
-        paths.insert(painted[slot].geometry.id, path);
-    }
-    Ok(paths)
-}
-
 pub(super) fn register_path_id(
     occupied: &mut GridOccupiedIds<'_>,
     diagram_id: SvgDiagramId<'_>,
@@ -117,7 +69,9 @@ pub(super) fn register_path_id(
     work: &OperationWorkMeter,
 ) -> Result<()> {
     let id = join_id(&[diagram_id.semantic_str(), "-", dom_id], work)?;
-    occupied.try_reserve(1).map_err(|_| allocation_error())?;
+    occupied
+        .try_reserve(1)
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     occupied.insert(Cow::Owned(id));
     Ok(())
 }
@@ -139,8 +93,13 @@ pub(super) fn write_labels<'a>(
     let diagram_id = ctx.diagram_id.semantic_str();
     work.charge_emit_work(diagram_id.len())?;
     occupied
-        .try_reserve(nodes.len().checked_add(1).ok_or_else(allocation_error)?)
-        .map_err(|_| allocation_error())?;
+        .try_reserve(
+            nodes
+                .len()
+                .checked_add(1)
+                .ok_or_else(|| Error::layout_allocation_failed("grid"))?,
+        )
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     occupied.insert(Cow::Borrowed(diagram_id));
     for node in nodes {
         work.charge_emit_work(node.id.len())?;
@@ -177,14 +136,16 @@ pub(super) fn write_labels<'a>(
             work.charge_emit_work(
                 base_len
                     .checked_add(suffix_bytes)
-                    .ok_or_else(allocation_error)?,
+                    .ok_or_else(|| Error::layout_allocation_failed("grid"))?,
             )?;
             id.truncate(base_len);
             id.try_reserve_exact(suffix_bytes)
-                .map_err(|_| allocation_error())?;
+                .map_err(|_| Error::layout_allocation_failed("grid"))?;
             let _ = write!(id, "-{suffix}");
         }
-        occupied.try_reserve(1).map_err(|_| allocation_error())?;
+        occupied
+            .try_reserve(1)
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         let ([x, y], [left, top]) = label_placement(label, ctx);
         include_xywh(bounds, x + left, y + top, label.width, label.height);
         let _ = write!(
@@ -347,17 +308,13 @@ fn join_id(parts: &[&str], work: &OperationWorkMeter) -> Result<String> {
     let bytes = parts
         .iter()
         .try_fold(0usize, |len, part| len.checked_add(part.len()))
-        .ok_or_else(allocation_error)?;
+        .ok_or_else(|| Error::layout_allocation_failed("grid"))?;
     work.charge_emit_work(bytes)?;
     let mut id = String::new();
     id.try_reserve_exact(bytes)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     for part in parts {
         id.push_str(part);
     }
     Ok(id)
-}
-
-fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "grid" }
 }

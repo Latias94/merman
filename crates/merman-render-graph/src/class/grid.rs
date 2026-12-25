@@ -105,7 +105,7 @@ fn layout_inner(
     let mut slots = FxHashMap::default();
     slots
         .try_reserve(item_count)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     for (slot, item) in input.items.iter().enumerate() {
         work.charge(item.item.id.len().max(1))?;
         slots.insert(item.item.id, slot);
@@ -132,7 +132,10 @@ fn layout_inner(
     let prepared = prepare_grid(&input.items, &edges, config.get("grid"), work)?;
     let routes = prepared.route_edges(work)?;
     if routes.len() != edges.len() {
-        return Err(invalid_projection("route count differs from edge count"));
+        return Err(Error::invalid_projection(
+            "Class Grid",
+            "route count differs from edge count",
+        ));
     }
 
     let settings = render.layout_settings();
@@ -150,7 +153,7 @@ fn layout_inner(
         work.charge(id.len().max(1))?;
         let bounds = prepared
             .item_bounds(slot)
-            .ok_or_else(|| invalid_projection("missing item geometry"))?;
+            .ok_or_else(|| Error::invalid_projection("Class Grid", "missing item geometry"))?;
         let center = bounds.center();
         let is_cluster = matches!(item.kind, GridItemKind::Group(_));
         let metrics = labels.node_label_metrics_by_id.get(id);
@@ -223,7 +226,8 @@ fn layout_inner(
             }),
             (None, None) => None,
             _ => {
-                return Err(invalid_projection(
+                return Err(Error::invalid_projection(
+                    "Class Grid",
                     "label geometry differs from its measured relation",
                 ));
             }
@@ -408,16 +412,6 @@ fn buffer<T>(capacity: usize) -> Result<Vec<T>> {
     let mut output = Vec::new();
     output
         .try_reserve_exact(capacity)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     Ok(output)
-}
-
-fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "grid" }
-}
-
-fn invalid_projection(detail: &str) -> Error {
-    Error::InvalidModel {
-        message: format!("Invalid Class Grid projection: {detail}"),
-    }
 }

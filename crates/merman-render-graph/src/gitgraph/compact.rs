@@ -57,7 +57,7 @@ pub fn with_gitgraph_compact_scene<T>(
     let work = context.work_meter;
     work.checkpoint(OperationPhase::Emit)?;
     if config_diagram_look(effective_config).is_hand_drawn() {
-        crate::require_rough_svg("gitGraph", true)?;
+        merman_render_core::require_rough_svg("gitGraph", true)?;
         return Err(unsupported("GitGraph hand-drawn look"));
     }
     merman_render_core::config::admit_compact_theme_css(
@@ -71,7 +71,11 @@ pub fn with_gitgraph_compact_scene<T>(
     }) {
         return Err(unsupported("GitGraph empty native palette"));
     }
-    let canvas = canvas.map(checked_color).transpose()?;
+    let canvas = canvas
+        .map(|color| {
+            merman_render_core::paint_scene::checked_compact_color(color, "GitGraph color channels")
+        })
+        .transpose()?;
     let metadata = SceneMetadata {
         title: model.acc_title.as_deref().filter(|text| !text.is_empty()),
         description: model.acc_descr.as_deref().filter(|text| !text.is_empty()),
@@ -553,7 +557,12 @@ impl<'a> CompactGitGraph<'a> {
         self.work.charge_emit_work(1 + token.len().div_ceil(32))?;
         fill(token)
             .map_err(|_| unsupported("GitGraph unresolved paint"))?
-            .map(checked_color)
+            .map(|color| {
+                merman_render_core::paint_scene::checked_compact_color(
+                    color,
+                    "GitGraph color channels",
+                )
+            })
             .transpose()
     }
 
@@ -588,18 +597,6 @@ fn solid(color: Color) -> SceneColor {
         green,
         blue,
         alpha: alpha / 255.0,
-    }
-}
-
-fn checked_color(color: SceneColor) -> Result<SceneColor> {
-    if [color.red, color.green, color.blue]
-        .into_iter()
-        .all(|channel| (0.0..=255.0).contains(&channel))
-        && (0.0..=1.0).contains(&color.alpha)
-    {
-        Ok(color)
-    } else {
-        Err(unsupported("GitGraph color channels"))
     }
 }
 

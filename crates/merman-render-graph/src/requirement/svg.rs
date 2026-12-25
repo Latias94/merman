@@ -57,7 +57,7 @@ use std::{borrow::Cow, collections::HashSet};
 mod compact;
 mod css;
 #[cfg(feature = "native-compact")]
-pub use compact::with_native_compact_scene;
+pub use compact::{RequirementCompactRequest, with_native_compact_scene};
 
 /// An owned canonical edge, retained across the root and edge-label passes.
 pub struct RequirementCanonicalEdge {
@@ -414,7 +414,7 @@ pub fn render_requirement_diagram_svg_model(
     let native = binding.native.as_ref();
     let edge_style = binding.edge_style();
     let render_settings = requirement_config.render_settings_with_binding(binding);
-    crate::require_rough_svg(
+    merman_render_core::require_rough_svg(
         "requirement",
         render_settings.look.is_hand_drawn() || edge_style == Some(EdgeStyle::Sketch),
     )?;
@@ -694,7 +694,14 @@ pub fn render_requirement_diagram_svg_model(
     let hop_paths = if let Some(settings) = grid_paint
         && edge_style != Some(EdgeStyle::Sketch)
     {
-        crate::grid_edges::line_hop_paths(&layout.edges, settings, options.work_meter)?
+        crate::line_hops::line_hop_paths(
+            crate::line_hops::LineHopPass::Grid {
+                edges: &layout.edges,
+                settings,
+            },
+            |_| Ok(crate::line_hops::EdgeHopSpec::default()),
+            options.work_meter,
+        )?
     } else {
         hop_paths
     };
@@ -702,18 +709,27 @@ pub fn render_requirement_diagram_svg_model(
     let hop_paths = if let Some((_, hint, _)) = layered
         && edge_style != Some(EdgeStyle::Sketch)
     {
-        super::layered::line_hop_paths(
-            &layout.edges,
-            |edge| {
-                if hint.is_some() {
-                    return Ok(hint);
-                }
-                let d = &painted_edges[&RequirementEdgeIdentity::from(edge)].d;
-                options.work_meter.charge_emit_work(d.len())?;
-                // Both axis and rough writers emit only M/L and these three curve commands.
-                Ok(d.contains(['A', 'C', 'Q']).then_some(Curve::Curved))
+        let style =
+            layered_route::line_hop_style(effective_config.get_path(&["layered", "lineHops"]));
+        crate::line_hops::line_hop_paths(
+            crate::line_hops::LineHopPass::Layered {
+                edges: &layout.edges,
+                style,
             },
-            effective_config.get_path(&["layered", "lineHops"]),
+            |edge| {
+                let curve = if hint.is_some() {
+                    hint
+                } else {
+                    let d = &painted_edges[&RequirementEdgeIdentity::from(edge)].d;
+                    options.work_meter.charge_emit_work(d.len())?;
+                    // Both axis and rough writers emit only M/L and these three curve commands.
+                    d.contains(['A', 'C', 'Q']).then_some(Curve::Curved)
+                };
+                Ok(crate::line_hops::EdgeHopSpec {
+                    curve: curve.map(Curve::as_str),
+                    ..Default::default()
+                })
+            },
             options.work_meter,
         )?
     } else {

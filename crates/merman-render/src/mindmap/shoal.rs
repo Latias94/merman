@@ -345,8 +345,7 @@ fn try_bilateral_tree_layout(
             work.charge_adapter(3)?;
             let stem = if p == root {
                 STEM.min(heights[root] * 0.5)
-                    .max(8.0)
-                    .min(INDENT - 6.0)
+                    .clamp(8.0, INDENT - 6.0)
                     .min(widths[p] * 0.5)
             } else {
                 STEM.min(widths[p] * 0.5).min(INDENT - 6.0)

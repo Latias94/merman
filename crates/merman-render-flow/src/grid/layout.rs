@@ -9,7 +9,6 @@ use merman_render_core::{
 
 use super::{
     Error, FlowGridInput, FlowchartEdgeKey, FlowchartRenderModelRef, OperationWorkMeter, Result,
-    allocation_error,
 };
 use crate::layout_config::FlowchartLayoutSettings;
 
@@ -35,7 +34,10 @@ impl FlowGridInput<'_> {
     ) -> Result<FlowGridLayout> {
         work.charge(0)?;
         if routes.len() != self.edges.len() {
-            return Err(invalid_projection("route count does not match edge owners"));
+            return Err(Error::invalid_projection(
+                "Grid layout",
+                "route count does not match edge owners",
+            ));
         }
         work.charge(self.items.len())?;
         work.charge(routes.len())?;
@@ -50,9 +52,9 @@ impl FlowGridInput<'_> {
         for (slot, (item, paint)) in self.items.iter().zip(&self.item_paint).enumerate() {
             let id = item.item.id;
             work.charge(id.len().max(1))?;
-            let rect = prepared
-                .item_bounds(slot)
-                .ok_or_else(|| invalid_projection("missing measured item geometry"))?;
+            let rect = prepared.item_bounds(slot).ok_or_else(|| {
+                Error::invalid_projection("Grid layout", "missing measured item geometry")
+            })?;
             let center = rect.center();
             let is_cluster = paint.group.is_some();
             nodes.push(LayoutNode {
@@ -68,7 +70,9 @@ impl FlowGridInput<'_> {
             order.push(id.to_owned());
             if let Some(group) = paint.group {
                 work.charge(group.title.len().max(1))?;
-                clusters.try_reserve(1).map_err(|_| allocation_error())?;
+                clusters
+                    .try_reserve(1)
+                    .map_err(|_| Error::layout_allocation_failed("grid"))?;
                 let padding = settings.cluster_padding;
                 let title = &paint.label;
                 let paint_width = rect.width.max(title.width + padding);
@@ -120,7 +124,12 @@ impl FlowGridInput<'_> {
                     height: label.size.height,
                 }),
                 (None, None) => None,
-                _ => return Err(invalid_projection("label geometry does not match its edge")),
+                _ => {
+                    return Err(Error::invalid_projection(
+                        "Grid layout",
+                        "label geometry does not match its edge",
+                    ));
+                }
             };
             edges.push(LayoutEdge {
                 id: semantic.id.to_string(),
@@ -160,11 +169,5 @@ impl FlowGridInput<'_> {
 fn reserve<T>(buffer: &mut Vec<T>, count: usize) -> Result<()> {
     buffer
         .try_reserve_exact(count)
-        .map_err(|_| allocation_error())
-}
-
-fn invalid_projection(message: &str) -> Error {
-    Error::InvalidModel {
-        message: format!("Invalid Grid layout projection: {message}"),
-    }
+        .map_err(|_| Error::layout_allocation_failed("grid"))
 }

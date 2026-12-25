@@ -59,7 +59,7 @@ pub fn with_native_compact_scene<T>(
             .as_ref()
             .is_some_and(|style| style.edge_style == EdgeStyle::Sketch)
     {
-        crate::require_rough_svg("er", true)?;
+        merman_render_core::require_rough_svg("er", true)?;
         return Err(unsupported("er-hand-drawn"));
     }
     merman_render_core::config::admit_compact_theme_css(

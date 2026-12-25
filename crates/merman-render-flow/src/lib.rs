@@ -277,29 +277,3 @@ pub mod theme;
 #[cfg(all(feature = "lean-flowchart", feature = "layout-shoal-flat"))]
 #[doc(hidden)]
 pub mod lean;
-
-#[cfg(all(
-    not(feature = "rough-svg"),
-    any(
-        feature = "diagram-flowchart",
-        feature = "diagram-agentflow",
-        feature = "diagram-swimlane",
-        all(feature = "lean-flowchart", feature = "layout-shoal-flat")
-    )
-))]
-fn check_rough_config(
-    config: &merman_model::presentation::PresentationConfig,
-    diagram_type: &str,
-    rough: bool,
-) -> merman_render_core::Result<()> {
-    if merman_render_core::config::requests_rough_rendering(
-        config.get_str("look"),
-        config.get_str("theme"),
-        rough,
-    ) {
-        return Err(merman_render_core::missing_rough_svg_capability(
-            diagram_type,
-        ));
-    }
-    Ok(())
-}

@@ -51,7 +51,9 @@ impl<'a> GridForest<'a> {
             .ok_or_else(|| work.arithmetic_overflow())?;
         work.charge(slots)?;
         let mut by_id = HashMap::new();
-        by_id.try_reserve(root).map_err(|_| allocation_error())?;
+        by_id
+            .try_reserve(root)
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         let mut parents = Vec::new();
         reserve(&mut parents, root)?;
         let mut children = Vec::new();
@@ -93,7 +95,7 @@ impl<'a> GridForest<'a> {
             parents.push(Some(parent));
             children[parent]
                 .try_reserve(1)
-                .map_err(|_| allocation_error())?;
+                .map_err(|_| Error::layout_allocation_failed("grid"))?;
             children[parent].push(index);
         }
 
@@ -153,10 +155,6 @@ fn containment_error(message: String) -> Error {
     Error::InvalidModel {
         message: format!("GRID_INVALID_CONTAINMENT: {message}"),
     }
-}
-
-fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "grid" }
 }
 
 #[derive(Debug)]
@@ -232,7 +230,7 @@ pub(super) fn layout_measured_forest(
         let placements = resolve_grid_placements(id, &layout_items, occurrences, options, work)
             .map_err(|error| match error {
                 GridPlacementError::Work(error) => Error::from(error),
-                GridPlacementError::AllocationFailed(_) => allocation_error(),
+                GridPlacementError::AllocationFailed(_) => Error::layout_allocation_failed("grid"),
                 error @ GridPlacementError::AlignmentConflict { .. } => Error::InvalidModel {
                     message: error.to_string(),
                 },

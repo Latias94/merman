@@ -3,12 +3,12 @@ use super::super::route_plan::{
     tangential, title_bottom,
 };
 use super::{
-    End, EndpointRef, GridItemKind, GridPortPlan, MIN_PORT_SEPARATION, PortPlanner,
-    allocation_error, clamp, code_units, compare_numbers, filled, missing_geometry, parent,
-    reserve, separate_coordinates, sort_charge,
+    End, EndpointRef, GridItemKind, GridPortPlan, MIN_PORT_SEPARATION, PortPlanner, clamp,
+    code_units, compare_numbers, filled, missing_geometry, parent, reserve, separate_coordinates,
+    sort_charge,
 };
-use crate::Result;
 use crate::graph_layout::{Axis, Rect, Side};
+use crate::{Error, Result};
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
@@ -77,8 +77,10 @@ impl PortPlanner<'_> {
                     } else {
                         group_for_side
                             .try_reserve(1)
-                            .map_err(|_| allocation_error())?;
-                        groups.try_reserve(1).map_err(|_| allocation_error())?;
+                            .map_err(|_| Error::layout_allocation_failed("grid"))?;
+                        groups
+                            .try_reserve(1)
+                            .map_err(|_| Error::layout_allocation_failed("grid"))?;
                         let index = groups.len();
                         group_for_side.insert(key, index);
                         let depth = parent(self.forest, entry.owner)
@@ -103,7 +105,7 @@ impl PortPlanner<'_> {
                     group
                         .demands
                         .try_reserve(1)
-                        .map_err(|_| allocation_error())?;
+                        .map_err(|_| Error::layout_allocation_failed("grid"))?;
                     group.demands.push(Demand {
                         endpoint: EndpointRef { route, end },
                         chain_index,

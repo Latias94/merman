@@ -132,7 +132,9 @@ fn layout_inner(
         Ok(layout) => layout.graph,
         Err(LayeredError::Work(error)) => return Err(error.into()),
         Err(LayeredError::ArithmeticOverflow) => return Err(work.arithmetic_overflow().into()),
-        Err(LayeredError::AllocationFailed) => return Err(allocation_error()),
+        Err(LayeredError::AllocationFailed) => {
+            return Err(Error::layout_allocation_failed("layered"));
+        }
         Err(error) if error.is_recoverable() => {
             work_control.checkpoint()?;
             return Ok(None);
@@ -147,7 +149,8 @@ fn layout_inner(
         || solved.groups.len() != measured.groups.len()
         || solved.edges.len() != measured.edges.len()
     {
-        return Err(invalid_projection(
+        return Err(Error::invalid_projection(
+            "Class Layered",
             "output does not match ClassDB occurrences",
         ));
     }
@@ -415,7 +418,7 @@ impl ClassMeasurement<'_, '_> {
                     .checked_add(self.nodes.len())
                     .ok_or_else(|| work.arithmetic_overflow())?,
             )
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("layered"))?;
         for (items, endpoint) in [
             (&self.nodes, Endpoint::Node as fn(u32) -> Endpoint),
             (&self.groups, Endpoint::Group),
@@ -476,7 +479,7 @@ impl ClassMeasurement<'_, '_> {
         let mut edge_ids = FxHashSet::default();
         edge_ids
             .try_reserve(self.edges.len())
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("layered"))?;
         let mut edges = buffer(self.edges.len())?;
         for edge in &self.edges {
             work.charge(edge.id.len().max(1))?;
@@ -622,18 +625,8 @@ pub(super) fn buffer<T>(len: usize) -> Result<Vec<T>> {
     let mut values = Vec::new();
     values
         .try_reserve_exact(len)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     Ok(values)
-}
-
-pub(super) fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "layered" }
-}
-
-pub(super) fn invalid_projection(detail: &'static str) -> Error {
-    Error::InvalidModel {
-        message: format!("Invalid Class Layered projection: {detail}"),
-    }
 }
 
 #[cfg(test)]

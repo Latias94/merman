@@ -1,6 +1,5 @@
 //! Retained Usecase Grid labelRect terminals in relationship order.
 
-use super::allocation_error;
 use crate::label_rect::LabelRect;
 use crate::usecase::measure::UsecaseHtmlContent;
 use merman_model::{
@@ -207,7 +206,7 @@ impl<'a> GridLabels<'a> {
         if next_capacity > capacity {
             self.labels
                 .try_reserve_exact(next_capacity - self.labels.len())
-                .map_err(|_| allocation_error())?;
+                .map_err(|_| merman_render_core::Error::layout_allocation_failed("grid"))?;
         }
         self.labels.push(GridLabel {
             edge_slot,

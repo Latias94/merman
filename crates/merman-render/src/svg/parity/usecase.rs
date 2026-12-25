@@ -89,13 +89,15 @@ pub(crate) fn with_native_compact_scene<T>(
         context
     };
     merman_render_graph::usecase::with_native_compact_scene(
-        &prepared.prepared,
-        model,
-        config,
-        metadata.title.as_deref(),
+        merman_render_graph::usecase::UsecaseCompactRequest {
+            prepared: &prepared.prepared,
+            model,
+            config,
+            diagram_title: metadata.title.as_deref(),
+            trusted_theme_css: session.allows_trusted_theme_css(),
+        },
         options.text_measurer(),
         &context,
-        session.allows_trusted_theme_css(),
         visit,
     )
 }

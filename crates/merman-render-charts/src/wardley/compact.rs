@@ -66,7 +66,9 @@ pub fn with_wardley_compact_scene<T>(
     {
         return Err(unsupported("wardley viewport geometry"));
     }
-    let canvas = canvas.map(checked_color).transpose()?;
+    let canvas = canvas
+        .map(|color| checked_svg_color(color, "wardley color channels"))
+        .transpose()?;
     let scene_viewport = SceneViewport {
         view_box: scene_box(view),
         width: view_box.width,
@@ -139,7 +141,7 @@ pub fn with_wardley_compact_scene<T>(
     if !style.is_native() && canvas.is_none() {
         let bg_bounds = scene_box(rect(0.0, 0.0, layout.width, layout.height)?);
         if let Some(bg_fill) = fill(&theme.background_color)?
-            .map(checked_color)
+            .map(|color| checked_svg_color(color, "wardley color channels"))
             .transpose()?
         {
             let mut group = PositionedGroup::new("background", SceneRole::Depth);
@@ -280,7 +282,7 @@ impl<'a> TextContext<'a> {
         } else {
             None
         };
-        let fill_color = checked_color(ink(fill_css)?)?;
+        let fill_color = checked_svg_color(ink(fill_css)?, "wardley color channels")?;
         let anchor = match text.text_anchor {
             WardleyTextAnchor::Start => SceneTextAnchor::Start,
             WardleyTextAnchor::Middle => SceneTextAnchor::Middle,
@@ -1078,7 +1080,7 @@ fn stroke_for(
     let Some(color) = fill(color_css)? else {
         return Ok(None);
     };
-    let color = opacity_color(checked_color(color)?, opacity)?;
+    let color = opacity_color(checked_svg_color(color, "wardley color channels")?, opacity)?;
     let mut stroke = SceneStroke::new(color, width);
     stroke.dash = dash;
     Ok(Some(stroke))
@@ -1090,10 +1092,10 @@ fn shape_paint(fill_css: &str, stroke_css: &str, width: f64) -> Result<ScenePain
     }
     let resolved = paint(fill_css, stroke_css, width)?;
     if let Some(fill_color) = resolved.fill {
-        checked_color(fill_color)?;
+        checked_svg_color(fill_color, "wardley color channels")?;
     }
     if let Some(stroke) = resolved.stroke {
-        checked_color(stroke.color)?;
+        checked_svg_color(stroke.color, "wardley color channels")?;
     }
     Ok(resolved)
 }
@@ -1111,8 +1113,4 @@ fn font_families_valid(families: &[SceneFontFamily<'_>]) -> bool {
                         .any(|ch| ch.is_control() || !is_xml_1_0_char(ch))
             }
         })
-}
-
-fn checked_color(color: SceneColor) -> Result<SceneColor> {
-    checked_svg_color(color, "wardley color channels")
 }

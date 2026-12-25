@@ -43,10 +43,10 @@ pub fn with_block_compact_scene<T>(
     let css = theme.css_binding();
     let native = theme.native();
     let edge_style = native.map(|style| style.form.edge_style);
-    #[cfg(not(feature = "rough-svg"))]
-    if css.is_hand_drawn() || edge_style == Some(EdgeStyle::Sketch) {
-        return Err(super::missing_rough_svg());
-    }
+    merman_render_core::require_rough_svg(
+        "block",
+        css.is_hand_drawn() || edge_style == Some(EdgeStyle::Sketch),
+    )?;
     merman_render_core::config::admit_compact_theme_css(
         config,
         trusted_theme_css,

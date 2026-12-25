@@ -2,7 +2,7 @@
 
 use super::super::{
     UsecaseCssBinding, UsecaseEdgePlan, UsecasePrepared,
-    layered::{Routes, allocation_error, buffer, invalid_projection},
+    layered::{Routes, buffer},
 };
 use super::*;
 use kurbo::{Point, Size};
@@ -45,7 +45,10 @@ pub(super) fn paint_edges(
         .then(|| operation_randomness(options.operation, css.hand_drawn_seed, "usecase-edge"));
     let edges = &prepared.layout().edges;
     if routes.edges.len() != edges.len() || edges.len() != prepared.measured.edges.len() {
-        return Err(invalid_projection("route and paint edge slots differ"));
+        return Err(merman_render_core::Error::invalid_projection(
+            "Usecase Layered",
+            "route and paint edge slots differ",
+        ));
     }
     work.charge_emit_work(edges.len())?;
     let mut painted = buffer(edges.len())?;
@@ -57,13 +60,18 @@ pub(super) fn paint_edges(
         route_points.clear();
         route_points
             .try_reserve(route.points.len())
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| merman_render_core::Error::layout_allocation_failed("layered"))?;
         route_points.extend_from_slice(&route.points);
         let last = route_points
             .len()
             .checked_sub(1)
             .filter(|&last| last > 0)
-            .ok_or_else(|| invalid_projection("missing shaft terminal"))?;
+            .ok_or_else(|| {
+                merman_render_core::Error::invalid_projection(
+                    "Usecase Layered",
+                    "missing shaft terminal",
+                )
+            })?;
         for (index, id) in [(0, edge.from.as_str()), (last, edge.to.as_str())] {
             if let Some(outline) = plans[id].layered_ellipse {
                 route_points[index] = clip_ellipse(route_points[index], nodes[id], outline, work)?;
@@ -72,7 +80,7 @@ pub(super) fn paint_edges(
         let mut points = buffer(route_points.len())?;
         axes.clear();
         axes.try_reserve(route_points.len())
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| merman_render_core::Error::layout_allocation_failed("layered"))?;
         for point in &route_points {
             points.push(LayoutPoint {
                 x: point.x,
@@ -249,7 +257,9 @@ pub(super) fn write_marker_variants(
                 let base = marker.map_or(base, BaseEdgeMarkerKind::suffix);
                 let suffix = format!("{base}_{color_id}");
                 if !written.contains(&suffix) {
-                    written.try_reserve(1).map_err(|_| allocation_error())?;
+                    written.try_reserve(1).map_err(|_| {
+                        merman_render_core::Error::layout_allocation_failed("layered")
+                    })?;
                     if written.is_empty() {
                         out.push_str("<defs>");
                     }

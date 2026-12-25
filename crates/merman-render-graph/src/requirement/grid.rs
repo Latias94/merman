@@ -155,7 +155,7 @@ pub fn layout(
     let mut edge_plans = RequirementEdgeLabels::new();
     edge_plans
         .try_reserve(edge_count)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     for (((source, target, plan), route), label) in relations.into_iter().zip(routes).zip(&labels) {
         let id = RequirementEdgeIdentity {
             from: items[source].item.id,
@@ -186,7 +186,7 @@ pub fn layout(
     let mut node_plans = HashMap::new();
     node_plans
         .try_reserve(nodes.len())
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     node_plans.extend(
         measured
             .nodes
@@ -219,10 +219,6 @@ fn buffer<T>(len: usize) -> Result<Vec<T>> {
     let mut values = Vec::new();
     values
         .try_reserve_exact(len)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     Ok(values)
-}
-
-fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "grid" }
 }

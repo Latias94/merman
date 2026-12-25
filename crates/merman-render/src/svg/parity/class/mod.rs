@@ -169,16 +169,18 @@ pub(crate) fn with_native_compact_scene<T>(
         #[cfg(not(feature = "layout-shoal-flat"))]
         let _ = title_cutouts;
         merman_render_graph::class::with_native_compact_scene(
-            artifact.pair().layout(),
-            artifact.pair().semantic(),
-            artifact.render_plan(),
-            &metadata.effective_config,
-            metadata.title.as_deref(),
+            merman_render_graph::class::ClassCompactRequest {
+                layout: artifact.pair().layout(),
+                model: artifact.pair().semantic(),
+                plan: artifact.render_plan(),
+                config: &metadata.effective_config,
+                title: metadata.title.as_deref(),
+                options,
+                #[cfg(feature = "layout-shoal-flat")]
+                title_cutouts: title_cutouts.0,
+            },
             execution.text_measurer(),
             &context,
-            options,
-            #[cfg(feature = "layout-shoal-flat")]
-            title_cutouts.0,
             visit,
         )
     })

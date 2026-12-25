@@ -37,9 +37,7 @@ pub fn with_venn_compact_scene<T>(
     work_meter.checkpoint(OperationPhase::Emit)?;
     let theme = style.css_binding();
     if theme.is_hand_drawn {
-        #[cfg(not(feature = "rough-svg"))]
-        return Err(super::missing_rough_svg());
-        #[cfg(feature = "rough-svg")]
+        merman_render_core::require_rough_svg("venn", true)?;
         return Err(unsupported("venn hand-drawn look"));
     }
     if theme.areas.len() != layout.areas.len() {
@@ -78,7 +76,9 @@ pub fn with_venn_compact_scene<T>(
         view_box: scene_box(view),
         width: view_box.width,
         height: view_box.height,
-        canvas: canvas.map(checked_color).transpose()?,
+        canvas: canvas
+            .map(|color| checked_svg_color(color, "venn color channels"))
+            .transpose()?,
     };
 
     if has_important(theme.set_text_color.as_deref())
@@ -187,7 +187,7 @@ pub fn with_venn_compact_scene<T>(
                     .or(theme.text_node_color.as_deref())
                     .or(theme.inherited_text_fill.as_deref())
                     .unwrap_or("#000");
-                let fill_color = checked_color(ink(color_css)?)?;
+                let fill_color = checked_svg_color(ink(color_css)?, "venn color channels")?;
                 let label_style = LabelStyle {
                     family: body_family,
                     size: font_size,
@@ -228,7 +228,7 @@ pub fn with_venn_compact_scene<T>(
             return Err(unsupported("venn raw html text"));
         }
         work_meter.charge_emit_work(1 + title_text.len().div_ceil(32))?;
-        let title_fill = checked_color(ink(&theme.title_color)?)?;
+        let title_fill = checked_svg_color(ink(&theme.title_color)?, "venn color channels")?;
         let title_style = LabelStyle {
             family: title_family,
             size: title_size,
@@ -262,13 +262,20 @@ pub fn with_venn_compact_scene<T>(
             VennAreaPaintBinding::Circle(circle_paint) => {
                 let fill_opacity = parse_css_opacity(&circle_paint.fill_opacity)?;
                 let fill_color = fill(&circle_paint.fill)?
-                    .map(|color| opacity_color(checked_color(color)?, fill_opacity))
+                    .map(|color| {
+                        opacity_color(
+                            checked_svg_color(color, "venn color channels")?,
+                            fill_opacity,
+                        )
+                    })
                     .transpose()?;
                 let stroke_width = parse_css_absolute_length_px(&circle_paint.stroke_width)
                     .filter(|&width| nonnegative_svg_number(width))
                     .ok_or_else(|| unsupported("venn stroke width"))?;
                 let stroke_color = fill(&circle_paint.stroke)?
-                    .map(|color| opacity_color(checked_color(color)?, 0.95))
+                    .map(|color| {
+                        opacity_color(checked_svg_color(color, "venn color channels")?, 0.95)
+                    })
                     .transpose()?;
                 let shape_paint = ScenePaint {
                     fill: fill_color,
@@ -312,7 +319,9 @@ pub fn with_venn_compact_scene<T>(
                 ..
             } => {
                 if let Some(fill_css) = custom_fill.as_deref() {
-                    let fill_color = fill(fill_css)?.map(checked_color).transpose()?;
+                    let fill_color = fill(fill_css)?
+                        .map(|color| checked_svg_color(color, "venn color channels"))
+                        .transpose()?;
                     if fill_color.is_some() && !area.path.trim().is_empty() {
                         let commands = parse_svg_path(&area.path, work_meter)?;
                         if commands.len() > 1 {
@@ -344,7 +353,7 @@ pub fn with_venn_compact_scene<T>(
             if !svg_number(area.text_x) || !svg_number(baseline_y) {
                 return Err(unsupported("venn area label geometry"));
             }
-            let text_fill = checked_color(ink(label_color_css)?)?;
+            let text_fill = checked_svg_color(ink(label_color_css)?, "venn color channels")?;
             let label_style = LabelStyle {
                 family: body_family,
                 size: area_font_size,
@@ -730,8 +739,4 @@ fn validate_font_stack(family: &str, work_meter: &OperationWorkMeter) -> Result<
         return Err(unsupported("venn font stack"));
     }
     Ok(())
-}
-
-fn checked_color(color: SceneColor) -> Result<SceneColor> {
-    checked_svg_color(color, "venn color channels")
 }

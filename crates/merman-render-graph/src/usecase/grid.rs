@@ -67,7 +67,7 @@ pub fn prepare(
     let mut slots = HashMap::new();
     slots
         .try_reserve(node_plans.len())
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     let mut items = buffer(node_plans.len())?;
     for (slot, node) in node_plans.iter().enumerate() {
         work.charge(node.id.len().max(1))?;
@@ -138,7 +138,8 @@ pub fn prepare(
     let grid = prepare_grid(&items, &edges, config.get("grid"), work)?;
     let routes = grid.route_edges(work)?;
     if routes.len() != edges.len() {
-        return Err(invalid_projection(
+        return Err(Error::invalid_projection(
+            "Usecase Grid",
             "route count differs from source edge count",
         ));
     }
@@ -148,7 +149,7 @@ pub fn prepare(
         work.charge(node.id.len().max(1))?;
         let rect = grid
             .item_bounds(slot)
-            .ok_or_else(|| invalid_projection("missing item bounds"))?;
+            .ok_or_else(|| Error::invalid_projection("Usecase Grid", "missing item bounds"))?;
         let center = rect.center();
         nodes.push(layout::node(
             node,
@@ -177,7 +178,8 @@ pub fn prepare(
             }),
             (None, None) => None,
             _ => {
-                return Err(invalid_projection(
+                return Err(Error::invalid_projection(
+                    "Usecase Grid",
                     "label center differs from measured edge",
                 ));
             }
@@ -247,18 +249,8 @@ pub(super) fn buffer<T>(capacity: usize) -> Result<Vec<T>> {
     let mut buffer = Vec::new();
     buffer
         .try_reserve_exact(capacity)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     Ok(buffer)
-}
-
-pub(super) fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "grid" }
-}
-
-pub(super) fn invalid_projection(detail: &str) -> Error {
-    Error::InvalidModel {
-        message: format!("Invalid Usecase Grid projection: {detail}"),
-    }
 }
 
 #[cfg(test)]

@@ -4,7 +4,7 @@ use merman_render_core::{LayoutNode, graph_layout::mermaid_grid::GridPaint};
 use rustc_hash::FxHashSet;
 
 use super::*;
-pub(super) use crate::grid_edges::{line_hop_paths, shaft};
+pub(super) use crate::grid_edges::shaft;
 
 pub(super) fn paint_settings(mut settings: GridPaint, native: Option<&ErNativeStyle>) -> GridPaint {
     if native.is_some_and(|style| style.edge_style != EdgeStyle::Curved) {
@@ -30,7 +30,7 @@ pub(super) fn write_labels(
     let mut node_ids = FxHashSet::default();
     node_ids
         .try_reserve(nodes.len().saturating_add(1))
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     node_ids.insert(diagram_id.semantic_str());
     for node in nodes {
         work.charge_emit_work(node.id.len().max(1))?;
@@ -81,8 +81,4 @@ fn available_label_id(
     Err(Error::InvalidModel {
         message: format!("ER Grid could not allocate a label id for `{base}`"),
     })
-}
-
-fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "grid" }
 }

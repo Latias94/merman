@@ -5,7 +5,7 @@ use super::port_plan::{
     GridEndpointCandidate, GridPortPlan, GridRoutePorts, has_ancestor_endpoint, prepare_grid_ports,
 };
 use super::prepared::{GridRoutedEdge, PreparedGrid};
-use super::route_plan::{GridEndpoint, GridRoutePlan, allocation_error, side_index};
+use super::route_plan::{GridEndpoint, GridRoutePlan, side_index};
 use super::routing::{
     GridPort, GridSegment, grid_item_attachment, map_grid_corridor, route_grid_corridor,
 };
@@ -216,7 +216,7 @@ fn prepare_modes(
             work.charge(count)?;
             requested
                 .try_reserve(count)
-                .map_err(|_| allocation_error())?;
+                .map_err(|_| crate::Error::layout_allocation_failed("grid"))?;
             requested.push(plan.container);
             requested.extend(
                 plan.source.chain[1..]
@@ -253,7 +253,9 @@ fn plan_occupancy_conflict(
             }
         }
     }
-    prior.try_reserve(1).map_err(|_| allocation_error())?;
+    prior
+        .try_reserve(1)
+        .map_err(|_| crate::Error::layout_allocation_failed("grid"))?;
     prior.push((pair, candidate));
     Ok(false)
 }
@@ -327,7 +329,9 @@ impl CommittedRoutes {
         work.charge(1)?;
         if routed.occupancy().is_some() {
             let occupied = &mut self.occupancy[plan.container];
-            occupied.try_reserve(1).map_err(|_| allocation_error())?;
+            occupied
+                .try_reserve(1)
+                .map_err(|_| crate::Error::layout_allocation_failed("grid"))?;
             occupied.push(slot);
         }
         self.routes[slot] = Some(routed);
@@ -405,7 +409,9 @@ impl RouteSession<'_> {
             if pairs[pair].is_empty() {
                 order.push(pair);
             }
-            pairs[pair].try_reserve(1).map_err(|_| allocation_error())?;
+            pairs[pair]
+                .try_reserve(1)
+                .map_err(|_| crate::Error::layout_allocation_failed("grid"))?;
             pairs[pair].push(slot);
         }
         let mut staged = Vec::new();

@@ -15,8 +15,7 @@ use merman_render_core::{
 use merman_theme_contract::v2::Color;
 
 use super::super::{
-    C4BoundaryLayout, C4RoutedRelation, SHAFT_CLEARANCE, boundary_tree::allocation_error,
-    theme::C4BoundaryBackground,
+    C4BoundaryLayout, C4RoutedRelation, SHAFT_CLEARANCE, theme::C4BoundaryBackground,
 };
 use super::{RelationInk, routed::ShaftGeometry};
 
@@ -71,7 +70,9 @@ impl<'a> BoundarySurfaces<'a> {
                 self.surfaces.push(rect.to_rounded_rect(radius), backdrop)?;
             }
         }
-        self.ancestors.try_reserve(1).map_err(allocation_error)?;
+        self.ancestors
+            .try_reserve(1)
+            .map_err(|_| merman_render_core::Error::layout_allocation_failed("c4"))?;
         self.ancestors.insert(index, backdrop);
         Ok(())
     }

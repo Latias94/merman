@@ -138,7 +138,9 @@ pub fn layout(
                 match error {
                     LayeredError::Work(error) => error.into(),
                     LayeredError::ArithmeticOverflow => work.arithmetic_overflow().into(),
-                    LayeredError::AllocationFailed => allocation_error().into(),
+                    LayeredError::AllocationFailed => {
+                        Error::layout_allocation_failed("layered").into()
+                    }
                     error => FlowLayeredError::Provider(error),
                 }
             })?;
@@ -153,16 +155,12 @@ pub fn layout(
     output
 }
 
-fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "layered" }
-}
-
 fn reserve<T>(amount: usize, work: &OperationWorkMeter) -> Result<Vec<T>, FlowLayeredError> {
     work.charge(amount)?;
     let mut values = Vec::new();
     values
         .try_reserve_exact(amount)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     Ok(values)
 }
 
@@ -171,7 +169,7 @@ fn owned(text: &str, work: &OperationWorkMeter) -> Result<String, FlowLayeredErr
     let mut result = String::new();
     result
         .try_reserve_exact(text.len())
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     result.push_str(text);
     Ok(result)
 }

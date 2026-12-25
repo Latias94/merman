@@ -32,7 +32,8 @@ pub(super) fn layout(
 ) -> Result<(MindmapDiagramLayout, GridPaint)> {
     work.checkpoint(OperationPhase::Layout)?;
     if nodes.len() != model.nodes.len() || edge_indices.len() != model.edges.len() {
-        return Err(invalid_projection(
+        return Err(Error::invalid_projection(
+            "Mindmap Grid",
             "measurement slots do not match the source model",
         ));
     }
@@ -72,7 +73,8 @@ pub(super) fn layout(
     let prepared = prepare_grid(&items, &edges, config.get("grid"), work)?;
     let routes = prepared.route_edges(work)?;
     if routes.len() != edges.len() {
-        return Err(invalid_projection(
+        return Err(Error::invalid_projection(
+            "Mindmap Grid",
             "route slots do not match the source model",
         ));
     }
@@ -80,7 +82,7 @@ pub(super) fn layout(
         work.charge(1)?;
         let center = prepared
             .item_bounds(slot)
-            .ok_or_else(|| invalid_projection("missing node bounds"))?
+            .ok_or_else(|| Error::invalid_projection("Mindmap Grid", "missing node bounds"))?
             .center();
         node.x = center.x;
         node.y = center.y;
@@ -130,7 +132,7 @@ pub(super) fn paint_edges(
         route.clear();
         route
             .try_reserve(edge.points.len())
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         route.extend(edge.points.iter().map(|point| Point::new(point.x, point.y)));
 
         let source = nodes
@@ -227,16 +229,6 @@ fn buffer<T>(capacity: usize) -> Result<Vec<T>> {
     let mut buffer = Vec::new();
     buffer
         .try_reserve_exact(capacity)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("grid"))?;
     Ok(buffer)
-}
-
-fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "grid" }
-}
-
-pub(super) fn invalid_projection(detail: &str) -> Error {
-    Error::InvalidModel {
-        message: format!("Invalid Mindmap Grid projection: {detail}"),
-    }
 }

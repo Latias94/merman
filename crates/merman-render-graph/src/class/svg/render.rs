@@ -153,7 +153,7 @@ fn render_class_diagram_svg_inner(
     #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
     #[cfg(feature = "layout-shoal")] struck_group_titles: Option<&rustc_hash::FxHashSet<String>>,
 ) -> Result<root_svg::RootedSvg> {
-    crate::require_rough_svg(
+    merman_render_core::require_rough_svg(
         &model.model().diagram_type,
         plan.render_config.look == "handDrawn" || plan.relation_theme.sketch_edges,
     )?;
@@ -465,7 +465,25 @@ pub(super) fn paint_class<'title>(
     )?;
     #[cfg(feature = "layout-grid")]
     let line_hop_paths = if let Some(paint) = grid {
-        super::grid::line_hop_paths(&paint_edges, &relations_by_id, paint, options.work_meter)?
+        crate::line_hops::line_hop_paths(
+            crate::line_hops::LineHopPass::Grid {
+                edges: &paint_edges,
+                settings: paint,
+            },
+            |edge| {
+                let relation = relations_by_id.get(edge.id.as_str());
+                Ok(crate::line_hops::EdgeHopSpec {
+                    curve: None,
+                    arrow_type_start: relation.and_then(|rel| {
+                        super::edge::class_arrow_type_for_relation_end(rel.relation.type1)
+                    }),
+                    arrow_type_end: relation.and_then(|rel| {
+                        super::edge::class_arrow_type_for_relation_end(rel.relation.type2)
+                    }),
+                })
+            },
+            options.work_meter,
+        )?
     } else {
         line_hop_paths
     };
@@ -478,11 +496,23 @@ pub(super) fn paint_class<'title>(
                 mermaid_config.get_path(&["layered", "lineHops"]),
             )
         };
-        super::layered::line_hop_paths(
-            &paint_edges,
-            &relations_by_id,
-            layered.curve,
-            style,
+        crate::line_hops::line_hop_paths(
+            crate::line_hops::LineHopPass::Layered {
+                edges: &paint_edges,
+                style,
+            },
+            |edge| {
+                let relation = relations_by_id.get(edge.id.as_str());
+                Ok(crate::line_hops::EdgeHopSpec {
+                    curve: Some(layered.curve.as_str()),
+                    arrow_type_start: relation.and_then(|rel| {
+                        super::edge::class_arrow_type_for_relation_end(rel.relation.type1)
+                    }),
+                    arrow_type_end: relation.and_then(|rel| {
+                        super::edge::class_arrow_type_for_relation_end(rel.relation.type2)
+                    }),
+                })
+            },
             options.work_meter,
         )?
     } else {

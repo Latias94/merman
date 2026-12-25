@@ -216,20 +216,22 @@ pub(crate) fn with_native_compact_scene<T>(
         execution,
         |context, _title_cutouts| {
             merman_render_graph::state::with_native_compact_scene(
-                artifact.pair().layout(),
-                artifact.pair().semantic(),
-                artifact.label_sidecar(),
-                artifact.style(),
-                &metadata.effective_config,
-                metadata.title.as_deref(),
+                merman_render_graph::state::StateCompactRequest {
+                    layout: artifact.pair().layout(),
+                    model: artifact.pair().semantic(),
+                    label_sidecar: artifact.label_sidecar(),
+                    style_plan: artifact.style(),
+                    config: &metadata.effective_config,
+                    diagram_title: metadata.title.as_deref(),
+                    #[cfg(feature = "layout-shoal-flat")]
+                    title_cutouts: _title_cutouts.0,
+                    canvas_override: session.canvas_background(),
+                    textured_canvas,
+                    trusted_theme_css: session.allows_trusted_theme_css(),
+                    include_interactions,
+                },
                 execution.text_measurer(),
                 context,
-                #[cfg(feature = "layout-shoal-flat")]
-                _title_cutouts.0,
-                session.canvas_background(),
-                textured_canvas,
-                session.allows_trusted_theme_css(),
-                include_interactions,
                 visit,
             )
         },

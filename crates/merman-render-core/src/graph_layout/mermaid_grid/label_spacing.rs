@@ -69,16 +69,18 @@ impl GridLabelRequirements {
                     result
                         .self_loops
                         .try_reserve(1)
-                        .map_err(|_| allocation_error())?;
+                        .map_err(|_| Error::layout_allocation_failed("grid"))?;
                     result.self_loops.insert(edge.edge, span);
                 }
             } else if direct_parent(forest, edge.target) == Some(parent) {
                 result
                     .by_container
                     .try_reserve(1)
-                    .map_err(|_| allocation_error())?;
+                    .map_err(|_| Error::layout_allocation_failed("grid"))?;
                 let children = result.by_container.entry(parent).or_default();
-                children.try_reserve(1).map_err(|_| allocation_error())?;
+                children
+                    .try_reserve(1)
+                    .map_err(|_| Error::layout_allocation_failed("grid"))?;
                 children.push(edge);
             }
         }
@@ -101,7 +103,7 @@ impl GridLabelRequirements {
         work.charge(tracks.placement.placements.len())?;
         cells
             .try_reserve(tracks.placement.placements.len())
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("grid"))?;
         for placement in &tracks.placement.placements {
             work.charge(1)?;
             cells.insert(child_slots[placement.item_index], placement.cell);
@@ -146,10 +148,6 @@ impl GridLabelRequirements {
 
 fn direct_parent(forest: &GridForest<'_>, item: usize) -> Option<usize> {
     forest.parents.get(item).copied().flatten()
-}
-
-fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "grid" }
 }
 
 fn are_consecutive(

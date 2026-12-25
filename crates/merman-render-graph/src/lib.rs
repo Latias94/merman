@@ -3,24 +3,17 @@
 #![forbid(unsafe_code)]
 
 #[cfg(any(
-    feature = "diagram-architecture",
-    feature = "diagram-c4",
-    feature = "diagram-class",
     feature = "diagram-er",
-    feature = "diagram-git-graph",
-    feature = "diagram-mindmap",
-    feature = "diagram-requirement",
-    feature = "diagram-state",
-    feature = "diagram-usecase",
+    all(
+        feature = "layout-grid",
+        any(feature = "diagram-class", feature = "diagram-requirement")
+    ),
+    all(
+        feature = "layout-layered",
+        any(feature = "diagram-class", feature = "diagram-requirement")
+    )
 ))]
-fn require_rough_svg(diagram_type: &str, requested: bool) -> merman_render_core::Result<()> {
-    if requested && !cfg!(feature = "rough-svg") {
-        return Err(merman_render_core::missing_rough_svg_capability(
-            diagram_type,
-        ));
-    }
-    Ok(())
-}
+mod line_hops;
 
 #[cfg(all(
     not(feature = "rough-svg"),

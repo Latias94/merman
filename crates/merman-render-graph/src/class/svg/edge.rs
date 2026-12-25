@@ -404,7 +404,10 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             #[cfg(feature = "layout-layered")]
             if let Some(layered) = ctx.layered {
                 let axes = axis_tags.ok_or_else(|| {
-                    crate::class::layered::invalid_projection("missing Class relation axis tags")
+                    merman_render_core::Error::invalid_projection(
+                        "Class Layered",
+                        "missing Class relation axis tags",
+                    )
                 })?;
                 parity_d = super::layered::shaft(
                     &edge_raw_points,

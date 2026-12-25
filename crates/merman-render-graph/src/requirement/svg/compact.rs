@@ -125,7 +125,18 @@ mod tests {
         )
         .with_canonical_routes(&painter);
         with_native_compact_scene(
-            &prepared, &model, &theme, &config, None, &measurer, &context, None, false, visit,
+            RequirementCompactRequest {
+                prepared: &prepared,
+                model: &model,
+                paint_theme: &theme,
+                config: &config,
+                diagram_title: None,
+                canvas: None,
+                trusted_theme_css: false,
+            },
+            &measurer,
+            &context,
+            visit,
         )
     }
 
@@ -197,20 +208,32 @@ use merman_render_core::{
 };
 use merman_theme_contract::v2::Color;
 
+pub struct RequirementCompactRequest<'a> {
+    pub prepared: &'a RequirementPreparedArtifact,
+    pub model: &'a RequirementDiagramModel,
+    pub paint_theme: &'a RequirementPaintThemePlan,
+    pub config: &'a PresentationConfig,
+    pub diagram_title: Option<&'a str>,
+    pub canvas: Option<Color>,
+    pub trusted_theme_css: bool,
+}
+
 #[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
 pub fn with_native_compact_scene<T>(
-    prepared: &RequirementPreparedArtifact,
-    model: &RequirementDiagramModel,
-    paint_theme: &RequirementPaintThemePlan,
-    config: &PresentationConfig,
-    diagram_title: Option<&str>,
+    request: RequirementCompactRequest<'_>,
     measurer: &dyn TextMeasurer,
     context: &RequirementSvgContext<'_>,
-    canvas: Option<Color>,
-    trusted_theme_css: bool,
     visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgId<'_>) -> Result<T>,
 ) -> Result<T> {
+    let RequirementCompactRequest {
+        prepared,
+        model,
+        paint_theme,
+        config,
+        diagram_title,
+        canvas,
+        trusted_theme_css,
+    } = request;
     let meter = context.work_meter;
     meter.checkpoint(OperationPhase::Emit)?;
     merman_render_core::config::admit_compact_theme_css(
@@ -225,7 +248,7 @@ pub fn with_native_compact_scene<T>(
     let native = binding.native.as_ref();
     let edge_style = binding.edge_style();
     if settings.look.is_hand_drawn() || edge_style == Some(EdgeStyle::Sketch) {
-        crate::require_rough_svg("requirement", true)?;
+        merman_render_core::require_rough_svg("requirement", true)?;
         return Err(unsupported("requirement-hand-drawn"));
     }
     if PreparedLookDefs::new(config).uses_gradient()

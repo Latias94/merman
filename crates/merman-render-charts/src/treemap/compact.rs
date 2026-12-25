@@ -109,7 +109,9 @@ pub fn with_treemap_compact_scene<T>(
         },
         width: view_box.width,
         height: view_box.height,
-        canvas: canvas.map(checked_color).transpose()?,
+        canvas: canvas
+            .map(|color| checked_svg_color(color, "Treemap color channels"))
+            .transpose()?,
     };
 
     let mut sections = Vec::new();
@@ -500,7 +502,7 @@ impl CompactLabel<'_> {
             family: self.font.family,
             size: self.font.size,
             weight: self.font.weight,
-            fill: checked_color(ink(self.fill)?)?,
+            fill: checked_svg_color(ink(self.fill)?, "Treemap color channels")?,
         }
         .with_font_style(self.font.style);
         if let Some(label) = label_styled(
@@ -554,18 +556,6 @@ fn metadata<'a>(value: Option<&'a str>, work: &OperationWorkMeter) -> Result<Opt
 
 fn svg_number(value: f64) -> bool {
     value.abs() <= f64::from(f32::MAX)
-}
-
-fn checked_color(color: SceneColor) -> Result<SceneColor> {
-    if [color.red, color.green, color.blue]
-        .into_iter()
-        .all(|value| (0.0..=255.0).contains(&value))
-        && (0.0..=1.0).contains(&color.alpha)
-    {
-        Ok(color)
-    } else {
-        Err(unsupported("Treemap color channels"))
-    }
 }
 
 fn check_node_style(
@@ -640,7 +630,9 @@ fn node_paint<'a>(
     })?;
     let fill_with_opacity = |color, opacity| {
         fill(color)?
-            .map(|color| opacity_color(checked_color(color)?, opacity))
+            .map(|color| {
+                opacity_color(checked_svg_color(color, "Treemap color channels")?, opacity)
+            })
             .transpose()
     };
     work.charge_emit_work(fill_css.len().div_ceil(32) + stroke_css.len().div_ceil(32))?;

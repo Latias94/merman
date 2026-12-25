@@ -56,7 +56,11 @@ pub(super) fn layout(
     use OperationPhase::Layout;
     work.checkpoint(Layout)?;
     if model.nodes.len() != nodes.len() || model.edges.len() != edge_indices.len() {
-        return Err(invalid_projection("measurement slots do not match the model").into());
+        return Err(Error::invalid_projection(
+            "Mindmap Layered",
+            "measurement slots do not match the model",
+        )
+        .into());
     }
     let routing = EdgeRouting::from_name(
         config
@@ -82,13 +86,13 @@ pub(super) fn layout(
     let mut ids = FxHashSet::default();
     work.charge(edge_indices.len())?;
     ids.try_reserve(edge_indices.len())
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     for (edge, &(source, target)) in model.edges.iter().zip(edge_indices) {
         work.charge(edge.id.len().max(1))?;
         if !ids.insert(edge.id.as_str()) {
             let mut id = String::new();
             id.try_reserve_exact(edge.id.len())
-                .map_err(|_| allocation_error())?;
+                .map_err(|_| Error::layout_allocation_failed("layered"))?;
             id.push_str(&edge.id);
             return Err(MindmapAttemptError::Layered(Rejection::DuplicateEdgeId(id)));
         }
@@ -128,12 +132,16 @@ pub(super) fn layout(
     .map_err(|error| match error {
         LayeredError::Work(error) => error.into(),
         LayeredError::ArithmeticOverflow => work.arithmetic_overflow().into(),
-        LayeredError::AllocationFailed => allocation_error().into(),
+        LayeredError::AllocationFailed => Error::layout_allocation_failed("layered").into(),
         error => MindmapAttemptError::Layered(Rejection::Provider(error)),
     })?
     .graph;
     if solved.nodes.len() != nodes.len() || solved.edges.len() != model.edges.len() {
-        return Err(invalid_projection("solver slots do not match the model").into());
+        return Err(Error::invalid_projection(
+            "Mindmap Layered",
+            "solver slots do not match the model",
+        )
+        .into());
     }
     for (node, rect) in nodes.iter_mut().zip(solved.nodes) {
         work.charge(1)?;
@@ -193,16 +201,19 @@ impl Paint {
             route.clear();
             route
                 .try_reserve(solved.points.len())
-                .map_err(|_| allocation_error())?;
+                .map_err(|_| Error::layout_allocation_failed("layered"))?;
             route.extend(solved.points.iter().copied());
             let (Endpoint::Node(source), Endpoint::Node(target)) = (solved.source, solved.target)
             else {
-                return Err(invalid_projection("a tree edge has a group endpoint"));
+                return Err(Error::invalid_projection(
+                    "Mindmap Layered",
+                    "a tree edge has a group endpoint",
+                ));
             };
             let last = route
                 .len()
                 .checked_sub(1)
-                .ok_or_else(|| invalid_projection("empty edge route"))?;
+                .ok_or_else(|| Error::invalid_projection("Mindmap Layered", "empty edge route"))?;
             for (knot, node) in [(0, source as usize), (last, target as usize)] {
                 let source_node = &model.nodes[node];
                 if !outline::needs_clip(source_node) {
@@ -233,7 +244,7 @@ impl Paint {
             points.extend(route.iter().map(layout_point));
             axes.clear();
             axes.try_reserve(route.len())
-                .map_err(|_| allocation_error())?;
+                .map_err(|_| Error::layout_allocation_failed("layered"))?;
             axes.extend(route.iter().map(|point| point.axis));
             json.clear();
             work.charge_emit_work(route.len())?;
@@ -289,18 +300,8 @@ fn buffer<T>(count: usize, phase: OperationPhase, work: &OperationWorkMeter) -> 
     let mut buffer = Vec::new();
     buffer
         .try_reserve_exact(count)
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     Ok(buffer)
-}
-
-fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "layered" }
-}
-
-pub(super) fn invalid_projection(detail: &str) -> Error {
-    Error::InvalidModel {
-        message: format!("Invalid Mindmap Layered projection: {detail}"),
-    }
 }
 
 #[cfg(test)]

@@ -149,7 +149,7 @@ pub fn layout(
     .map_err(|error| match error {
         LayeredError::Work(error) => error.into(),
         LayeredError::ArithmeticOverflow => work.arithmetic_overflow().into(),
-        LayeredError::AllocationFailed => allocation_error().into(),
+        LayeredError::AllocationFailed => Error::layout_allocation_failed("layered").into(),
         error => StateLayeredError::Provider(error),
     })?;
     if let Some(slot) = measured.unrouted {
@@ -271,7 +271,7 @@ impl Measurements<'_> {
 
         let mut ids = FxHashSet::default();
         ids.try_reserve(model.edges.len())
-            .map_err(|_| allocation_error())?;
+            .map_err(|_| Error::layout_allocation_failed("layered"))?;
         let mut unrouted = None;
         let mut transitions = buffer(model.edges.len(), work)?;
         for (index, edge) in model.edges.iter().enumerate() {
@@ -521,7 +521,8 @@ impl MeasuredState<'_> {
             || solved.groups.len() != self.graph.groups.len()
             || solved.edges.len() != self.transitions.len()
         {
-            return Err(invalid_projection(
+            return Err(Error::invalid_projection(
+                "State Layered",
                 "solver geometry does not match State source slots",
             ));
         }
@@ -568,7 +569,12 @@ impl MeasuredState<'_> {
                 self.input
                     .node_slot(id)
                     .and_then(|index| nodes.get(index))
-                    .ok_or_else(|| invalid_projection("transition endpoint lost its node"))
+                    .ok_or_else(|| {
+                        Error::invalid_projection(
+                            "State Layered",
+                            "transition endpoint lost its node",
+                        )
+                    })
             };
             let from = get_node(&semantic.start)?;
             let to = get_node(&semantic.end)?;
@@ -590,7 +596,8 @@ impl MeasuredState<'_> {
                 }),
                 (None, None) => None,
                 _ => {
-                    return Err(invalid_projection(
+                    return Err(Error::invalid_projection(
+                        "State Layered",
                         "label anchor differs from transition measurement",
                     ));
                 }
@@ -715,17 +722,7 @@ fn owned(text: &str, work: &OperationWorkMeter) -> Result<String> {
     let mut output = String::new();
     output
         .try_reserve_exact(text.len())
-        .map_err(|_| allocation_error())?;
+        .map_err(|_| Error::layout_allocation_failed("layered"))?;
     output.push_str(text);
     Ok(output)
-}
-
-pub(super) fn allocation_error() -> Error {
-    Error::LayoutAllocationFailed { backend: "layered" }
-}
-
-pub(super) fn invalid_projection(detail: &str) -> Error {
-    Error::InvalidModel {
-        message: format!("Invalid State Layered projection: {detail}"),
-    }
 }
