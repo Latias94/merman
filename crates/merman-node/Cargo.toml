@@ -14,12 +14,12 @@ crate-type = ["cdylib", "rlib"]
 doctest = false
 
 [package.metadata.wasm-pack.profile.release]
-# Keep the default -O pipeline and limit combined function size during inlining.
-wasm-opt = ["-O", "--inline-max-combined-binary-size=65536"]
+# Optimize for size with a 4 KiB combined-body inlining cap to reduce WASM code bloat.
+wasm-opt = ["-Oz", "--inline-max-combined-binary-size=4096"]
 
 [package.metadata.wasm-pack.profile.custom]
 # Use the same optimizer settings with the workspace wasm-size profile.
-wasm-opt = ["-O", "--inline-max-combined-binary-size=65536"]
+wasm-opt = ["-Oz", "--inline-max-combined-binary-size=4096"]
 
 [features]
 # Private artifact hosts select the complete source family set.

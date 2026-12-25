@@ -242,17 +242,48 @@ debug = 0
 [profile.test.package.merman-layout-shoal]
 opt-level = 2
 
-# The profile that 'dist' will build with
+# The profile that 'dist' will build with.
+# Size-optimize cold diagram families and parsers while pinning compute-hot kernels to O3.
 [profile.dist]
 inherits = "release"
-lto = "thin"
+opt-level = "s"
+lto = true
 codegen-units = 1
 strip = "symbols"
 
+[profile.dist.package.merman-layout-shoal]
+opt-level = 3
+[profile.dist.package.merman-core-flow]
+opt-level = 3
+[profile.dist.package.merman-render-flow]
+opt-level = 3
+[profile.dist.package.merman-core-sequence]
+opt-level = 3
+[profile.dist.package.merman-render-sequence]
+opt-level = 3
+[profile.dist.package.merman-core-preprocess]
+opt-level = 3
+[profile.dist.package.kurbo]
+opt-level = 3
+[profile.dist.package.ryu-js]
+opt-level = 3
+[profile.dist.package.memchr]
+opt-level = 3
+[profile.dist.package.rustc-hash]
+opt-level = 3
+[profile.dist.package.hashbrown]
+opt-level = 3
+[profile.dist.package.indexmap]
+opt-level = 3
+[profile.dist.package.serde_json]
+opt-level = 3
+[profile.dist.package.tiny-skia]
+opt-level = 3
+
 [profile.native-sdk]
 inherits = "release"
-opt-level = 3
-lto = "thin"
+opt-level = "s"
+lto = true
 codegen-units = 1
 debug = false
 strip = "debuginfo"
@@ -261,6 +292,35 @@ incremental = false
 debug-assertions = false
 overflow-checks = false
 rpath = false
+
+[profile.native-sdk.package.merman-layout-shoal]
+opt-level = 3
+[profile.native-sdk.package.merman-core-flow]
+opt-level = 3
+[profile.native-sdk.package.merman-render-flow]
+opt-level = 3
+[profile.native-sdk.package.merman-core-sequence]
+opt-level = 3
+[profile.native-sdk.package.merman-render-sequence]
+opt-level = 3
+[profile.native-sdk.package.merman-core-preprocess]
+opt-level = 3
+[profile.native-sdk.package.kurbo]
+opt-level = 3
+[profile.native-sdk.package.ryu-js]
+opt-level = 3
+[profile.native-sdk.package.memchr]
+opt-level = 3
+[profile.native-sdk.package.rustc-hash]
+opt-level = 3
+[profile.native-sdk.package.hashbrown]
+opt-level = 3
+[profile.native-sdk.package.indexmap]
+opt-level = 3
+[profile.native-sdk.package.serde_json]
+opt-level = 3
+[profile.native-sdk.package.libmimalloc-sys]
+opt-level = 3
 
 [profile.node-release]
 inherits = "native-sdk"
