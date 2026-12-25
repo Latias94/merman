@@ -910,6 +910,7 @@ fn render_state_diagram_svg_model_inner(
     let diagram_id = options.diagram_id;
     let _g_build_ctx = timing.section(&mut timings.build_ctx);
     let svg_style_plan = style_plan.for_svg();
+    #[cfg_attr(not(feature = "layout-shoal"), allow(unused_mut))]
     let (mut ctx, roots) = prepare_state_paint(
         layout,
         model,
