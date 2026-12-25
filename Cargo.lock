@@ -4066,7 +4066,7 @@ dependencies = [
 
 [[package]]
 name = "roughr-merman"
-version = "0.13.0"
+version = "0.13.1"
 dependencies = [
  "euclid",
  "getrandom 0.4.4",

@@ -853,4 +853,110 @@ mod tests {
             assert_eq!(curve[4..], endpoint);
         }
     }
+
+    #[test]
+    fn normalize_arc_no_nan_control_points() {
+        for path in [
+            "M0 0 A7 7 30 0 0 -7 0",
+            "M0 0 A6 3 90 0 0 -3 -6",
+            "M170 39 A34 5 180 0 0 170 155",
+        ] {
+            let segments: Vec<PathSegment> = PathParser::from(path).flatten().collect();
+            for segment in normalize(absolutize(segments.iter())) {
+                if let PathSegment::CurveTo {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    x,
+                    y,
+                    ..
+                } = segment
+                {
+                    assert!(
+                        x1.is_finite()
+                            && y1.is_finite()
+                            && x2.is_finite()
+                            && y2.is_finite()
+                            && x.is_finite()
+                            && y.is_finite(),
+                        "non-finite control point in {path}: {segment:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn normalize_reflects_consecutive_smooth_cubic_and_quadratic_chains() {
+        let cubic_segments: Vec<PathSegment> =
+            PathParser::from("M0 0 C 5 10 15 10 20 0 S 35 -10 40 0 S 55 10 60 0")
+                .flatten()
+                .collect();
+        let cubic_out: Vec<PathSegment> = normalize(absolutize(cubic_segments.iter())).collect();
+        assert_eq!(
+            cubic_out,
+            vec![
+                PathSegment::MoveTo {
+                    abs: true,
+                    x: 0.0,
+                    y: 0.0,
+                },
+                PathSegment::CurveTo {
+                    abs: true,
+                    x1: 5.0,
+                    y1: 10.0,
+                    x2: 15.0,
+                    y2: 10.0,
+                    x: 20.0,
+                    y: 0.0,
+                },
+                PathSegment::CurveTo {
+                    abs: true,
+                    x1: 25.0,
+                    y1: -10.0,
+                    x2: 35.0,
+                    y2: -10.0,
+                    x: 40.0,
+                    y: 0.0,
+                },
+                PathSegment::CurveTo {
+                    abs: true,
+                    x1: 45.0,
+                    y1: 10.0,
+                    x2: 55.0,
+                    y2: 10.0,
+                    x: 60.0,
+                    y: 0.0,
+                },
+            ]
+        );
+
+        let quad_segments: Vec<PathSegment> = PathParser::from("M0 0 Q 10 20 20 0 T 40 0 T 60 0")
+            .flatten()
+            .collect();
+        let quad_out: Vec<PathSegment> = normalize(absolutize(quad_segments.iter())).collect();
+        // Reflected quadratic control points are (30, -20) then (50, 20);
+        // converted to cubics, the second T must bulge positively in y (y1 > 0, y2 > 0).
+        match quad_out.as_slice() {
+            [PathSegment::MoveTo { .. }, PathSegment::CurveTo { y1: q0_y1, .. }, PathSegment::CurveTo { y1: q1_y1, .. }, PathSegment::CurveTo {
+                x1: q2_x1,
+                y1: q2_y1,
+                x2: q2_x2,
+                y2: q2_y2,
+                x: q2_x,
+                y: q2_y,
+                ..
+            }] => {
+                assert!(*q0_y1 > 0.0);
+                assert!(*q1_y1 < 0.0);
+                assert!((*q2_x1 - (40.0 + 20.0 / 3.0)).abs() < 1e-9);
+                assert!((*q2_y1 - (40.0 / 3.0)).abs() < 1e-9);
+                assert!((*q2_x2 - (60.0 - 20.0 / 3.0)).abs() < 1e-9);
+                assert!((*q2_y2 - (40.0 / 3.0)).abs() < 1e-9);
+                assert_eq!((*q2_x, *q2_y), (60.0, 0.0));
+            }
+            other => panic!("expected MoveTo + 3 CurveTo segments, got {other:?}"),
+        }
+    }
 }

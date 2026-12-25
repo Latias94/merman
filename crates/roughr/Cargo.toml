@@ -12,7 +12,7 @@
 [package]
 edition = "2021"
 name = "roughr-merman"
-version = "0.13.0"
+version = "0.13.1"
 authors = ["orhanbalci@gmail.com <orhanbalci@gmail.com>"]
 build = false
 publish = true
@@ -63,10 +63,10 @@ version = "0.10.3"
 optional = true
 
 [dependencies.ryu-js]
-version = "1.0.3"
+version = "1.0.4"
 
 [dependencies.svgtypes]
-version = "0.16.1"
+version = "0.16.2"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies.getrandom]
 version = "0.4.3"

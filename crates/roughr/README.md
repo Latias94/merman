@@ -23,6 +23,8 @@ This lets one Merman render operation replay Rough.js decisions deterministicall
 
 `roughr-merman` follows its own SemVer line because it is a maintained fork of rough-rs whose API and Rough.js parity work do not move in lockstep with Merman releases. Merman selects a compatible roughr minor line through an ordinary Cargo requirement. For `0.y.z` releases, patch versions preserve compatibility and breaking changes increment `y`.
 
+Version `0.13.1` aligns `ryu-js` (`1.0.4`) and `svgtypes` (`0.16.2`) requirements, re-exports `euclid::Trig` and `num_traits::{Float, FromPrimitive}` while keeping `euclid::Point2D` for `0.13.x` SemVer compatibility, and cherry-picks regression coverage and cleanups through upstream `rough-rs@0e66e76` (`0.14.0` + post-0.14 `ops_to_path` fix) while retaining Merman's inlined RoughJS 4.6.6 path/curve geometry and bounded work controls.
+
 Version `0.13.0` has no default features. Pass `svgtypes` 0.16 segments to path helpers, or use the re-exported `roughr::PathParser` and `roughr::PathSegment`. Callers that still require `svgtypes` 0.11 can stay on the `0.12` line.
 
 Use `OptionsBuilder::randomness` for explicit control of both streams. The `OptionsBuilder::seed` convenience method now seeds the fallback stream deterministically by default. Enable `host-random` to use host randomness for that fallback.
