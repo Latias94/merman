@@ -6,6 +6,9 @@ use std::fmt::{self, Display};
 use std::io::Write;
 use std::ops::Range;
 
+use filtra_types::{
+    ColorMatrix, CompositeOperator, Input, LightSource, Primitive, TransferFunction,
+};
 use svgtypes::{FontFamily, parse_font_families};
 
 use crate::parser::{AId, EId};
@@ -598,72 +601,89 @@ impl<'a, E> BoundedXmlWriter<'a, E> {
         })
     }
 
-    fn write_filter_input(&mut self, id: AId, input: &filter::Input) -> Result<(), WriteError<E>> {
-        let value = match input {
-            filter::Input::SourceGraphic => "SourceGraphic",
-            filter::Input::SourceAlpha => "SourceAlpha",
-            filter::Input::Reference(s) => s.as_str(),
-        };
-        self.write_attribute_str(id.to_str(), value)
+    fn write_filter_color(
+        &mut self,
+        id: AId,
+        color: filtra_types::Color,
+    ) -> Result<(), WriteError<E>> {
+        let to_u8 = |c: f32| (c * 255.0).round() as u8;
+        self.write_color(
+            id,
+            Color::new_rgb(to_u8(color.r), to_u8(color.g), to_u8(color.b)),
+        )
+    }
+
+    fn write_flood(
+        &mut self,
+        color: filtra_types::Color,
+        opacity: f32,
+    ) -> Result<(), WriteError<E>> {
+        self.write_filter_color(AId::FloodColor, color)?;
+        self.write_svg_attribute(AId::FloodOpacity, &color.with_opacity(opacity).a)
+    }
+
+    fn write_filter_input(&mut self, id: AId, input: Input) -> Result<(), WriteError<E>> {
+        match input {
+            Input::SourceGraphic => self.write_attribute_str(id.to_str(), "SourceGraphic"),
+            Input::SourceAlpha => self.write_attribute_str(id.to_str(), "SourceAlpha"),
+            Input::Result(index) => self.write_attribute_str(id.to_str(), &result_name(index)),
+        }
     }
 
     fn write_filter_primitive_attrs(
         &mut self,
-        parent_rect: NonZeroRect,
-        fe: &filter::Primitive,
+        index: usize,
+        fe: &filtra_types::Node<Group>,
     ) -> Result<(), WriteError<E>> {
-        if parent_rect.x() != fe.rect().x() {
-            self.write_svg_attribute(AId::X, &fe.rect().x())?;
-        }
-        if parent_rect.y() != fe.rect().y() {
-            self.write_svg_attribute(AId::Y, &fe.rect().y())?;
-        }
-        if parent_rect.width() != fe.rect().width() {
-            self.write_svg_attribute(AId::Width, &fe.rect().width())?;
-        }
-        if parent_rect.height() != fe.rect().height() {
-            self.write_svg_attribute(AId::Height, &fe.rect().height())?;
+        let subregion = fe.subregion;
+        let attributes = [
+            (AId::X, subregion.x),
+            (AId::Y, subregion.y),
+            (AId::Width, subregion.width),
+            (AId::Height, subregion.height),
+        ];
+        for (aid, value) in attributes {
+            if let Some(value) = value {
+                self.write_svg_attribute(aid, &value)?;
+            }
         }
 
         self.write_attribute_str(
             AId::ColorInterpolationFilters.to_str(),
-            match fe.color_interpolation {
-                filter::ColorInterpolation::SRGB => "sRGB",
-                filter::ColorInterpolation::LinearRGB => "linearRGB",
-            },
-        )
+            fe.color_interpolation.keyword(),
+        )?;
+
+        if !matches!(fe.primitive, Primitive::Merge(_)) {
+            for (aid, input) in [AId::In, AId::In2].into_iter().zip(&fe.inputs) {
+                self.write_filter_input(aid, *input)?;
+            }
+        }
+
+        self.write_svg_attribute_str(AId::Result, &result_name(index))
     }
 
     fn write_filter_transfer_function(
         &mut self,
         eid: EId,
-        fe: &filter::TransferFunction,
+        fe: &TransferFunction,
     ) -> Result<(), WriteError<E>> {
         self.start_svg_element(eid)?;
+        self.write_svg_attribute_str(AId::Type, fe.keyword())?;
 
         match fe {
-            filter::TransferFunction::Identity => {
-                self.write_svg_attribute_str(AId::Type, "identity")?;
-            }
-            filter::TransferFunction::Table(values) => {
-                self.write_svg_attribute_str(AId::Type, "table")?;
+            TransferFunction::Identity => {}
+            TransferFunction::Table(values) | TransferFunction::Discrete(values) => {
                 self.write_numbers(AId::TableValues, values)?;
             }
-            filter::TransferFunction::Discrete(values) => {
-                self.write_svg_attribute_str(AId::Type, "discrete")?;
-                self.write_numbers(AId::TableValues, values)?;
-            }
-            filter::TransferFunction::Linear { slope, intercept } => {
-                self.write_svg_attribute_str(AId::Type, "linear")?;
+            TransferFunction::Linear { slope, intercept } => {
                 self.write_svg_attribute(AId::Slope, slope)?;
                 self.write_svg_attribute(AId::Intercept, intercept)?;
             }
-            filter::TransferFunction::Gamma {
+            TransferFunction::Gamma {
                 amplitude,
                 exponent,
                 offset,
             } => {
-                self.write_svg_attribute_str(AId::Type, "gamma")?;
                 self.write_svg_attribute(AId::Amplitude, amplitude)?;
                 self.write_svg_attribute(AId::Exponent, exponent)?;
                 self.write_svg_attribute(AId::Offset, offset)?;
@@ -903,9 +923,11 @@ fn write_filters<E>(
     let mut written_fe_image_nodes: Vec<String> = Vec::new();
     for filter in tree.filters() {
         xml.checkpoint()?;
-        for fe in &filter.primitives {
-            if let filter::Kind::Image(ref img) = fe.kind {
-                if let Some(child) = img.root().children.first() {
+        let region = filter.region;
+        let nodes = filter.nodes();
+        for fe in nodes {
+            if let Primitive::Image(ref root) = fe.primitive {
+                if let Some(child) = root.children.first() {
                     if !written_fe_image_nodes.iter().any(|id| id == child.id()) {
                         write_element(child, false, opt, xml)?;
                         written_fe_image_nodes.push(child.id().to_string());
@@ -916,120 +938,92 @@ fn write_filters<E>(
 
         xml.start_svg_element(EId::Filter)?;
         xml.write_id_attribute(filter.id(), opt)?;
-        xml.write_rect_attrs(filter.rect)?;
+        xml.write_svg_attribute(AId::X, &region.x)?;
+        xml.write_svg_attribute(AId::Y, &region.y)?;
+        xml.write_svg_attribute(AId::Width, &region.width)?;
+        xml.write_svg_attribute(AId::Height, &region.height)?;
         xml.write_units(
             AId::FilterUnits,
             Units::UserSpaceOnUse,
             Units::ObjectBoundingBox,
         )?;
 
-        for fe in &filter.primitives {
-            match fe.kind {
-                filter::Kind::DropShadow(ref shadow) => {
+        for (index, fe) in nodes.iter().enumerate() {
+            match fe.primitive {
+                Primitive::DropShadow(ref shadow) => {
                     xml.start_svg_element(EId::FeDropShadow)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_filter_input(AId::In, &shadow.input)?;
+                    xml.write_filter_primitive_attrs(index, fe)?;
                     xml.write_attribute_fmt(
                         AId::StdDeviation.to_str(),
-                        format_args!("{} {}", shadow.std_dev_x.get(), shadow.std_dev_y.get()),
+                        format_args!("{} {}", shadow.std_dev_x, shadow.std_dev_y),
                     )?;
                     xml.write_svg_attribute(AId::Dx, &shadow.dx)?;
                     xml.write_svg_attribute(AId::Dy, &shadow.dy)?;
-                    xml.write_color(AId::FloodColor, shadow.color)?;
-                    xml.write_svg_attribute(AId::FloodOpacity, &shadow.opacity.get())?;
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
+                    xml.write_flood(shadow.color, shadow.opacity)?;
                     xml.end_element()?;
                 }
-                filter::Kind::GaussianBlur(ref blur) => {
+                Primitive::GaussianBlur(ref blur) => {
                     xml.start_svg_element(EId::FeGaussianBlur)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_filter_input(AId::In, &blur.input)?;
+                    xml.write_filter_primitive_attrs(index, fe)?;
                     xml.write_attribute_fmt(
                         AId::StdDeviation.to_str(),
-                        format_args!("{} {}", blur.std_dev_x.get(), blur.std_dev_y.get()),
+                        format_args!("{} {}", blur.std_dev_x, blur.std_dev_y),
                     )?;
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
                     xml.end_element()?;
                 }
-                filter::Kind::Offset(ref offset) => {
+                Primitive::Offset(ref offset) => {
                     xml.start_svg_element(EId::FeOffset)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_filter_input(AId::In, &offset.input)?;
+                    xml.write_filter_primitive_attrs(index, fe)?;
                     xml.write_svg_attribute(AId::Dx, &offset.dx)?;
                     xml.write_svg_attribute(AId::Dy, &offset.dy)?;
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
                     xml.end_element()?;
                 }
-                filter::Kind::Blend(ref blend) => {
+                Primitive::Blend(ref blend) => {
                     xml.start_svg_element(EId::FeBlend)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_filter_input(AId::In, &blend.input1)?;
-                    xml.write_filter_input(AId::In2, &blend.input2)?;
-                    xml.write_svg_attribute(AId::Mode, &blend.mode)?;
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
+                    xml.write_filter_primitive_attrs(index, fe)?;
+                    xml.write_svg_attribute_str(AId::Mode, blend.mode.keyword())?;
                     xml.end_element()?;
                 }
-                filter::Kind::Flood(ref flood) => {
+                Primitive::Flood(ref flood) => {
                     xml.start_svg_element(EId::FeFlood)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_color(AId::FloodColor, flood.color)?;
-                    xml.write_svg_attribute(AId::FloodOpacity, &flood.opacity.get())?;
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
+                    xml.write_filter_primitive_attrs(index, fe)?;
+                    xml.write_flood(flood.color, flood.opacity)?;
                     xml.end_element()?;
                 }
-                filter::Kind::Composite(ref composite) => {
+                Primitive::Composite(ref composite) => {
                     xml.start_svg_element(EId::FeComposite)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_filter_input(AId::In, &composite.input1)?;
-                    xml.write_filter_input(AId::In2, &composite.input2)?;
-                    xml.write_svg_attribute_str(
-                        AId::Operator,
-                        match composite.operator {
-                            filter::CompositeOperator::Over => "over",
-                            filter::CompositeOperator::In => "in",
-                            filter::CompositeOperator::Out => "out",
-                            filter::CompositeOperator::Atop => "atop",
-                            filter::CompositeOperator::Xor => "xor",
-                            filter::CompositeOperator::Lighter => "lighter",
-                            filter::CompositeOperator::Arithmetic { .. } => "arithmetic",
-                        },
-                    )?;
+                    xml.write_filter_primitive_attrs(index, fe)?;
+                    xml.write_svg_attribute_str(AId::Operator, composite.operator.keyword())?;
 
-                    if let filter::CompositeOperator::Arithmetic { k1, k2, k3, k4 } =
-                        composite.operator
-                    {
+                    if let CompositeOperator::Arithmetic { k1, k2, k3, k4 } = composite.operator {
                         xml.write_svg_attribute(AId::K1, &k1)?;
                         xml.write_svg_attribute(AId::K2, &k2)?;
                         xml.write_svg_attribute(AId::K3, &k3)?;
                         xml.write_svg_attribute(AId::K4, &k4)?;
                     }
 
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
                     xml.end_element()?;
                 }
-                filter::Kind::Merge(ref merge) => {
+                Primitive::Merge(_) => {
                     xml.start_svg_element(EId::FeMerge)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
-                    for input in &merge.inputs {
+                    xml.write_filter_primitive_attrs(index, fe)?;
+                    for input in &fe.inputs {
                         xml.start_svg_element(EId::FeMergeNode)?;
-                        xml.write_filter_input(AId::In, input)?;
+                        xml.write_filter_input(AId::In, *input)?;
                         xml.end_element()?;
                     }
 
                     xml.end_element()?;
                 }
-                filter::Kind::Tile(ref tile) => {
+                Primitive::Tile(_) => {
                     xml.start_svg_element(EId::FeTile)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_filter_input(AId::In, &tile.input)?;
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
+                    xml.write_filter_primitive_attrs(index, fe)?;
                     xml.end_element()?;
                 }
-                filter::Kind::Image(ref img) => {
+                Primitive::Image(ref root) => {
                     xml.start_svg_element(EId::FeImage)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    if let Some(child) = img.root.children.first() {
+                    xml.write_filter_primitive_attrs(index, fe)?;
+                    if let Some(child) = root.children.first() {
                         xml.write_attribute_raw("xlink:href", |xml| {
                             xml.push_byte(b'#')?;
                             if let Some(ref prefix) = opt.id_prefix {
@@ -1039,71 +1033,56 @@ fn write_filters<E>(
                         })?;
                     }
 
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
                     xml.end_element()?;
                 }
-                filter::Kind::ComponentTransfer(ref transfer) => {
+                Primitive::ComponentTransfer(ref transfer) => {
                     xml.start_svg_element(EId::FeComponentTransfer)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_filter_input(AId::In, &transfer.input)?;
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
+                    xml.write_filter_primitive_attrs(index, fe)?;
 
-                    xml.write_filter_transfer_function(EId::FeFuncR, &transfer.func_r)?;
-                    xml.write_filter_transfer_function(EId::FeFuncG, &transfer.func_g)?;
-                    xml.write_filter_transfer_function(EId::FeFuncB, &transfer.func_b)?;
-                    xml.write_filter_transfer_function(EId::FeFuncA, &transfer.func_a)?;
+                    xml.write_filter_transfer_function(EId::FeFuncR, &transfer.red)?;
+                    xml.write_filter_transfer_function(EId::FeFuncG, &transfer.green)?;
+                    xml.write_filter_transfer_function(EId::FeFuncB, &transfer.blue)?;
+                    xml.write_filter_transfer_function(EId::FeFuncA, &transfer.alpha)?;
 
                     xml.end_element()?;
                 }
-                filter::Kind::ColorMatrix(ref matrix) => {
+                Primitive::ColorMatrix(ref matrix) => {
                     xml.start_svg_element(EId::FeColorMatrix)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_filter_input(AId::In, &matrix.input)?;
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
+                    xml.write_filter_primitive_attrs(index, fe)?;
 
-                    match matrix.kind {
-                        filter::ColorMatrixKind::Matrix(ref values) => {
-                            xml.write_svg_attribute_str(AId::Type, "matrix")?;
+                    xml.write_svg_attribute_str(AId::Type, matrix.keyword())?;
+                    match *matrix {
+                        ColorMatrix::Matrix(ref values) => {
                             xml.write_numbers(AId::Values, values)?;
                         }
-                        filter::ColorMatrixKind::Saturate(value) => {
-                            xml.write_svg_attribute_str(AId::Type, "saturate")?;
-                            xml.write_svg_attribute(AId::Values, &value.get())?;
+                        ColorMatrix::Saturate(value) | ColorMatrix::HueRotate(value) => {
+                            xml.write_svg_attribute(AId::Values, &value)?;
                         }
-                        filter::ColorMatrixKind::HueRotate(angle) => {
-                            xml.write_svg_attribute_str(AId::Type, "hueRotate")?;
-                            xml.write_svg_attribute(AId::Values, &angle)?;
-                        }
-                        filter::ColorMatrixKind::LuminanceToAlpha => {
-                            xml.write_svg_attribute_str(AId::Type, "luminanceToAlpha")?;
-                        }
+                        ColorMatrix::LuminanceToAlpha => {}
                     }
 
                     xml.end_element()?;
                 }
-                filter::Kind::ConvolveMatrix(ref matrix) => {
+                Primitive::ConvolveMatrix(ref matrix) => {
                     xml.start_svg_element(EId::FeConvolveMatrix)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_filter_input(AId::In, &matrix.input)?;
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
+                    xml.write_filter_primitive_attrs(index, fe)?;
 
                     xml.write_attribute_fmt(
                         AId::Order.to_str(),
-                        format_args!("{} {}", matrix.matrix.columns, matrix.matrix.rows),
+                        format_args!("{} {}", matrix.order_x, matrix.order_y),
                     )?;
-                    xml.write_numbers(AId::KernelMatrix, &matrix.matrix.data)?;
-                    xml.write_svg_attribute(AId::Divisor, &matrix.divisor.get())?;
+                    xml.write_numbers(AId::KernelMatrix, &matrix.kernel)?;
+                    if let Some(divisor) = matrix.divisor {
+                        xml.write_svg_attribute(AId::Divisor, &divisor)?;
+                    }
                     xml.write_svg_attribute(AId::Bias, &matrix.bias)?;
-                    xml.write_svg_attribute(AId::TargetX, &matrix.matrix.target_x)?;
-                    xml.write_svg_attribute(AId::TargetY, &matrix.matrix.target_y)?;
-                    xml.write_svg_attribute_str(
-                        AId::EdgeMode,
-                        match matrix.edge_mode {
-                            filter::EdgeMode::None => "none",
-                            filter::EdgeMode::Duplicate => "duplicate",
-                            filter::EdgeMode::Wrap => "wrap",
-                        },
-                    )?;
+                    if let Some(target_x) = matrix.target_x {
+                        xml.write_svg_attribute(AId::TargetX, &target_x)?;
+                    }
+                    if let Some(target_y) = matrix.target_y {
+                        xml.write_svg_attribute(AId::TargetY, &target_y)?;
+                    }
+                    xml.write_svg_attribute_str(AId::EdgeMode, matrix.edge_mode.keyword())?;
                     xml.write_svg_attribute_str(
                         AId::PreserveAlpha,
                         if matrix.preserve_alpha {
@@ -1115,67 +1094,38 @@ fn write_filters<E>(
 
                     xml.end_element()?;
                 }
-                filter::Kind::Morphology(ref morphology) => {
+                Primitive::Morphology(ref morphology) => {
                     xml.start_svg_element(EId::FeMorphology)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_filter_input(AId::In, &morphology.input)?;
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
+                    xml.write_filter_primitive_attrs(index, fe)?;
 
-                    xml.write_svg_attribute_str(
-                        AId::Operator,
-                        match morphology.operator {
-                            filter::MorphologyOperator::Erode => "erode",
-                            filter::MorphologyOperator::Dilate => "dilate",
-                        },
-                    )?;
+                    xml.write_svg_attribute_str(AId::Operator, morphology.operator.keyword())?;
                     xml.write_attribute_fmt(
                         AId::Radius.to_str(),
-                        format_args!(
-                            "{} {}",
-                            morphology.radius_x.get(),
-                            morphology.radius_y.get()
-                        ),
+                        format_args!("{} {}", morphology.radius_x, morphology.radius_y),
                     )?;
 
                     xml.end_element()?;
                 }
-                filter::Kind::DisplacementMap(ref map) => {
+                Primitive::DisplacementMap(ref map) => {
                     xml.start_svg_element(EId::FeDisplacementMap)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_filter_input(AId::In, &map.input1)?;
-                    xml.write_filter_input(AId::In2, &map.input2)?;
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
+                    xml.write_filter_primitive_attrs(index, fe)?;
 
                     xml.write_svg_attribute(AId::Scale, &map.scale)?;
 
-                    for (channel, aid) in [
-                        (map.x_channel_selector, AId::XChannelSelector),
-                        (map.y_channel_selector, AId::YChannelSelector),
-                    ] {
-                        xml.write_svg_attribute_str(
-                            aid,
-                            match channel {
-                                filter::ColorChannel::R => "R",
-                                filter::ColorChannel::G => "G",
-                                filter::ColorChannel::B => "B",
-                                filter::ColorChannel::A => "A",
-                            },
-                        )?;
-                    }
+                    xml.write_svg_attribute_str(AId::XChannelSelector, map.x_channel.keyword())?;
+                    xml.write_svg_attribute_str(AId::YChannelSelector, map.y_channel.keyword())?;
 
                     xml.end_element()?;
                 }
-                filter::Kind::Turbulence(ref turbulence) => {
+                Primitive::Turbulence(ref turbulence) => {
                     xml.start_svg_element(EId::FeTurbulence)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
+                    xml.write_filter_primitive_attrs(index, fe)?;
 
                     xml.write_attribute_fmt(
                         AId::BaseFrequency.to_str(),
                         format_args!(
                             "{} {}",
-                            turbulence.base_frequency_x.get(),
-                            turbulence.base_frequency_y.get()
+                            turbulence.base_frequency_x, turbulence.base_frequency_y
                         ),
                     )?;
                     xml.write_svg_attribute(AId::NumOctaves, &turbulence.num_octaves)?;
@@ -1188,39 +1138,29 @@ fn write_filters<E>(
                             "noStitch"
                         },
                     )?;
-                    xml.write_svg_attribute_str(
-                        AId::Type,
-                        match turbulence.kind {
-                            filter::TurbulenceKind::FractalNoise => "fractalNoise",
-                            filter::TurbulenceKind::Turbulence => "turbulence",
-                        },
-                    )?;
+                    xml.write_svg_attribute_str(AId::Type, turbulence.kind.keyword())?;
 
                     xml.end_element()?;
                 }
-                filter::Kind::DiffuseLighting(ref light) => {
+                Primitive::DiffuseLighting(ref light) => {
                     xml.start_svg_element(EId::FeDiffuseLighting)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_filter_input(AId::In, &light.input)?;
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
+                    xml.write_filter_primitive_attrs(index, fe)?;
 
                     xml.write_svg_attribute(AId::SurfaceScale, &light.surface_scale)?;
                     xml.write_svg_attribute(AId::DiffuseConstant, &light.diffuse_constant)?;
-                    xml.write_color(AId::LightingColor, light.lighting_color)?;
+                    xml.write_filter_color(AId::LightingColor, light.lighting_color)?;
                     write_light_source(&light.light_source, xml)?;
 
                     xml.end_element()?;
                 }
-                filter::Kind::SpecularLighting(ref light) => {
+                Primitive::SpecularLighting(ref light) => {
                     xml.start_svg_element(EId::FeSpecularLighting)?;
-                    xml.write_filter_primitive_attrs(filter.rect(), fe)?;
-                    xml.write_filter_input(AId::In, &light.input)?;
-                    xml.write_svg_attribute_str(AId::Result, &fe.result)?;
+                    xml.write_filter_primitive_attrs(index, fe)?;
 
                     xml.write_svg_attribute(AId::SurfaceScale, &light.surface_scale)?;
                     xml.write_svg_attribute(AId::SpecularConstant, &light.specular_constant)?;
                     xml.write_svg_attribute(AId::SpecularExponent, &light.specular_exponent)?;
-                    xml.write_color(AId::LightingColor, light.lighting_color)?;
+                    xml.write_filter_color(AId::LightingColor, light.lighting_color)?;
                     write_light_source(&light.light_source, xml)?;
 
                     xml.end_element()?;
@@ -1231,6 +1171,10 @@ fn write_filters<E>(
         xml.end_element()?;
     }
     Ok(())
+}
+
+fn result_name(index: usize) -> String {
+    format!("result{}", index + 1)
 }
 
 fn write_defs<E>(
@@ -1309,6 +1253,9 @@ fn write_defs<E>(
         xml.write_id_attribute(mask.id(), opt)?;
         if mask.kind == MaskType::Alpha {
             xml.write_svg_attribute_str(AId::MaskType, "alpha")?;
+        }
+        if mask.color_interpolation == ColorInterpolation::LinearRGB {
+            xml.write_svg_attribute_str(AId::ColorInterpolation, "linearRGB")?;
         }
         xml.write_units(
             AId::MaskUnits,
@@ -1633,12 +1580,15 @@ fn write_text_chunks<E>(
                 ("overline", &span.decoration.overline),
             ];
             // Decoration paint precedes the span paint, which may use different colors.
+            let mut paint_order = PaintOrder::default();
             for (name, decoration) in decorations {
                 if let Some(decoration) = decoration {
                     xml.start_svg_element(EId::Tspan)?;
                     xml.write_svg_attribute_str(AId::TextDecoration, name)?;
                     write_fill(&decoration.fill, false, opt, xml)?;
                     write_stroke(&decoration.stroke, opt, xml)?;
+                    write_text_paint_order(decoration.paint_order, paint_order, xml)?;
+                    paint_order = decoration.paint_order;
                 }
             }
             write_span(
@@ -1649,6 +1599,7 @@ fn write_text_chunks<E>(
                 span,
                 index == 0,
                 text.right_to_left,
+                paint_order,
             )?;
             for _ in decorations.iter().filter(|(_, d)| d.is_some()) {
                 xml.end_element()?;
@@ -1781,9 +1732,9 @@ fn has_xlink<E>(
                 Node::Group(g) => {
                     for filter in &g.filters {
                         if filter
-                            .primitives
+                            .nodes()
                             .iter()
-                            .any(|p| matches!(p.kind, filter::Kind::Image(_)))
+                            .any(|node| matches!(node.primitive, Primitive::Image(_)))
                         {
                             return Ok(true);
                         }
@@ -1826,6 +1777,10 @@ fn write_base_grad<E>(
         SpreadMethod::Pad => {}
         SpreadMethod::Reflect => xml.write_svg_attribute_str(AId::SpreadMethod, "reflect")?,
         SpreadMethod::Repeat => xml.write_svg_attribute_str(AId::SpreadMethod, "repeat")?,
+    }
+
+    if g.color_interpolation == ColorInterpolation::LinearRGB {
+        xml.write_svg_attribute_str(AId::ColorInterpolation, "linearRGB")?;
     }
 
     for s in &g.stops {
@@ -2033,22 +1988,22 @@ fn write_paint<E>(
 }
 
 fn write_light_source<E>(
-    light: &filter::LightSource,
+    light: &LightSource,
     xml: &mut BoundedXmlWriter<'_, E>,
 ) -> Result<(), WriteError<E>> {
     match light {
-        filter::LightSource::DistantLight(light) => {
+        LightSource::Distant(light) => {
             xml.start_svg_element(EId::FeDistantLight)?;
             xml.write_svg_attribute(AId::Azimuth, &light.azimuth)?;
             xml.write_svg_attribute(AId::Elevation, &light.elevation)?;
         }
-        filter::LightSource::PointLight(light) => {
+        LightSource::Point(light) => {
             xml.start_svg_element(EId::FePointLight)?;
             xml.write_svg_attribute(AId::X, &light.x)?;
             xml.write_svg_attribute(AId::Y, &light.y)?;
             xml.write_svg_attribute(AId::Z, &light.z)?;
         }
-        filter::LightSource::SpotLight(light) => {
+        LightSource::Spot(light) => {
             xml.start_svg_element(EId::FeSpotLight)?;
             xml.write_svg_attribute(AId::X, &light.x)?;
             xml.write_svg_attribute(AId::Y, &light.y)?;
@@ -2154,6 +2109,21 @@ fn write_num<E>(
     xml.push_bytes(&scratch[..len])
 }
 
+fn write_text_paint_order<E>(
+    order: PaintOrder,
+    inherited: PaintOrder,
+    xml: &mut BoundedXmlWriter<'_, E>,
+) -> Result<(), WriteError<E>> {
+    if order != inherited {
+        let value = match order {
+            PaintOrder::FillAndStroke => "normal",
+            PaintOrder::StrokeAndFill => "stroke fill",
+        };
+        xml.write_svg_attribute_str(AId::PaintOrder, value)?;
+    }
+    Ok(())
+}
+
 /// Write all of the tspan attributes except for decorations.
 fn write_span<E>(
     is_clip_path: bool,
@@ -2163,6 +2133,7 @@ fn write_span<E>(
     span: &TextSpan,
     first_in_chunk: bool,
     root_rtl: bool,
+    inherited_paint_order: PaintOrder,
 ) -> Result<(), WriteError<E>> {
     xml.start_svg_element(EId::Tspan)?;
 
@@ -2286,6 +2257,26 @@ fn write_span<E>(
             write!(font_css, "' {}", axis.value).unwrap();
         }
     }
+    if !span.font_features.is_empty() {
+        use std::fmt::Write;
+
+        if !font_css.is_empty() && !font_css.ends_with(';') {
+            font_css.push(';');
+        }
+        font_css.push_str("font-feature-settings:");
+        for (index, feature) in span.font_features.iter().enumerate() {
+            if index != 0 {
+                font_css.push_str(", ");
+            }
+            write!(
+                font_css,
+                "'{}' {}",
+                String::from_utf8_lossy(&feature.tag),
+                feature.value
+            )
+            .unwrap();
+        }
+    }
     if !font_css.is_empty() {
         xml.write_svg_attribute_str(AId::Style, &font_css)?;
     }
@@ -2309,9 +2300,7 @@ fn write_span<E>(
         xml.write_svg_attribute_str(AId::FontVariant, "small-caps")?;
     }
 
-    if span.paint_order == PaintOrder::StrokeAndFill {
-        xml.write_svg_attribute_str(AId::PaintOrder, "stroke fill")?;
-    }
+    write_text_paint_order(span.paint_order, inherited_paint_order, xml)?;
 
     if span.dominant_baseline != DominantBaseline::Auto {
         let name = match span.dominant_baseline {
@@ -2393,7 +2382,7 @@ mod tests {
                 <rect id="rect&lt;&gt;&amp;" width="10" height="10" fill="red"/>
             </g>
         </svg>"#;
-        let tree = Tree::from_str(input, &Options::default()).unwrap();
+        let tree = Tree::from_str(input, &Options::default(), &Resolvers::default()).unwrap();
         let output = tree
             .try_to_string_with_root(
                 &WriteOptions {
@@ -2430,6 +2419,7 @@ mod tests {
         let tree = Tree::from_str(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect id="a&#x9;b&#xA;c&#xD;d" width="10" height="10"/></svg>"#,
             &Options::default(),
+            &Resolvers::default(),
         )
         .unwrap();
         let output = tree.to_string(&WriteOptions::default());
@@ -2445,7 +2435,7 @@ mod tests {
         let input = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400000 400000" width="10" height="10">
             <rect width="400000" height="400000" fill="black"/>
         </svg>"#;
-        let tree = Tree::from_str(input, &Options::default()).unwrap();
+        let tree = Tree::from_str(input, &Options::default(), &Resolvers::default()).unwrap();
         let output = tree.to_string(&WriteOptions {
             transforms_precision: 4,
             indent: Indent::None,
@@ -2455,22 +2445,24 @@ mod tests {
             !output.contains("matrix(0 0 0 0"),
             "transform must not round to singular matrix: {output}"
         );
-        let reparsed = Tree::from_str(&output, &Options::default()).unwrap();
+        let reparsed = Tree::from_str(&output, &Options::default(), &Resolvers::default()).unwrap();
         assert!(
             reparsed.root().abs_bounding_box().unwrap().width() > 0.0,
             "reparsed tree must retain visible bounds: {output}"
         );
     }
 
-    #[cfg(feature = "text")]
+    #[cfg(feature = "fontdb")]
     #[test]
     fn outlined_mode_skips_dead_text_path_defs() {
         let mut fontdb = fontdb::Database::new();
         fontdb.load_font_data(include_bytes!("../tests/fonts/slant-only.ttf").to_vec());
         let family = fontdb.faces().next().unwrap().families[0].0.clone();
-        let opt = Options {
-            fontdb: std::sync::Arc::new(fontdb),
-            ..Options::default()
+        let opt = Options::default();
+        let font_resolver = FontdbResolver::new(move || fontdb);
+        let resolvers = Resolvers {
+            font: &font_resolver,
+            ..Resolvers::default()
         };
         let input = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="40">
@@ -2478,7 +2470,7 @@ mod tests {
             <text font-family="{family}" font-size="12"><textPath xlink:href="#tp">A</textPath></text>
         </svg>"##
         );
-        let tree = Tree::from_str(&input, &opt).unwrap();
+        let tree = Tree::from_str(&input, &opt, &resolvers).unwrap();
         let outlined = tree.to_string(&WriteOptions {
             preserve_text: false,
             indent: Indent::None,
@@ -2525,15 +2517,17 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "text")]
+    #[cfg(feature = "fontdb")]
     #[test]
     fn preserved_text_paths_share_one_definition_across_mask_subroots() {
         let mut fontdb = fontdb::Database::new();
         fontdb.load_font_data(include_bytes!("../tests/fonts/slant-only.ttf").to_vec());
         let family = fontdb.faces().next().unwrap().families[0].0.clone();
-        let opt = Options {
-            fontdb: std::sync::Arc::new(fontdb),
-            ..Options::default()
+        let opt = Options::default();
+        let font_resolver = FontdbResolver::new(move || fontdb);
+        let resolvers = Resolvers {
+            font: &font_resolver,
+            ..Resolvers::default()
         };
         let input = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="100" height="40">
@@ -2546,7 +2540,7 @@ mod tests {
                 <rect width="100" height="40" mask="url(#mask-second)"/>
             </svg>"##,
         );
-        let tree = Tree::from_str(&input, &opt).unwrap();
+        let tree = Tree::from_str(&input, &opt, &resolvers).unwrap();
         let output = tree.to_string(&WriteOptions {
             preserve_text: true,
             ..Default::default()
@@ -2582,8 +2576,11 @@ mod tests {
         let tree = Tree::try_from_str_with_text_fonts(
             &source,
             &Options::default(),
+            &Resolvers::default(),
             ImageHrefPolicy::DataOnly,
-            |_| true,
+            |_| -> Option<Box<dyn FontResolver>> {
+                unreachable!("nested rect-only SVG has no text")
+            },
         )
         .unwrap()
         .unwrap();
@@ -2603,7 +2600,7 @@ mod tests {
             <rect x="20" width="10" height="10" fill="blue"/>
             <rect x="40" width="10" height="10" fill="green"/>
         </svg>"#;
-        let tree = Tree::from_str(input, &Options::default()).unwrap();
+        let tree = Tree::from_str(input, &Options::default(), &Resolvers::default()).unwrap();
         let opts = WriteOptions {
             indent: Indent::None,
             ..Default::default()
@@ -2639,7 +2636,7 @@ mod tests {
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>{defs}</defs><rect width="10" height="10" mask="url(#m0)"/></svg>"#,
         );
-        let tree = Tree::from_str(&svg, &Options::default()).unwrap();
+        let tree = Tree::from_str(&svg, &Options::default(), &Resolvers::default()).unwrap();
         let opts = WriteOptions {
             indent: Indent::None,
             ..Default::default()
@@ -2683,7 +2680,7 @@ mod tests {
             </defs>
             <rect width="100" height="100" fill="url(#rg)" filter="url(#lf)" clip-path="url(#outer)"/>
         </svg>"##;
-        let tree = Tree::from_str(svg, &Options::default()).unwrap();
+        let tree = Tree::from_str(svg, &Options::default(), &Resolvers::default()).unwrap();
         let output = tree.to_string(&WriteOptions::default());
         let doc = roxmltree::Document::parse(&output).unwrap();
 
@@ -2719,15 +2716,17 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "text")]
+    #[cfg(feature = "fontdb")]
     #[test]
     fn writer_preserves_transformed_clip_text_and_quotes_ambiguous_font_families() {
         let mut fontdb = fontdb::Database::new();
         fontdb.load_font_data(include_bytes!("../tests/fonts/slant-only.ttf").to_vec());
         let family = fontdb.faces().next().unwrap().families[0].0.clone();
-        let opt = Options {
-            fontdb: std::sync::Arc::new(fontdb),
-            ..Options::default()
+        let opt = Options::default();
+        let font_resolver = FontdbResolver::new(move || fontdb);
+        let resolvers = Resolvers {
+            font: &font_resolver,
+            ..Resolvers::default()
         };
         let svg = format!(
             r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
@@ -2740,7 +2739,7 @@ mod tests {
                 <text x="10" y="50" font-family="'serif', 'A, B', &quot;Foo'Bar&quot;, {family}" font-size="12">A</text>
             </svg>"##,
         );
-        let tree = Tree::from_str(&svg, &opt).unwrap();
+        let tree = Tree::from_str(&svg, &opt, &resolvers).unwrap();
 
         let preserved = tree.to_string(&WriteOptions {
             preserve_text: true,

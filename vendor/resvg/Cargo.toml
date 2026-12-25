@@ -1,21 +1,21 @@
 [package]
 name = "merman-resvg"
-version = "0.50.1"
+version = "0.51.0"
 edition = "2024"
-rust-version = "1.87.0"
+rust-version = "1.89.0"
 description = "Merman's SVG rasterizer, based on resvg."
 documentation = "https://docs.rs/merman-resvg"
 readme = "README.md"
 keywords = ["svg", "render", "raster"]
 categories = ["multimedia::images"]
-license = "(MIT OR Apache-2.0) AND BSD-2-Clause"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/Latias94/merman"
 
 [lib]
 name = "resvg"
 
 [dependencies]
-bytemuck = "1.16"
+filtra = "0.1.0"
 gif = { version = "0.14.1", optional = true }
 image-webp = { version = "0.2.4", optional = true }
 log = "0.4"
@@ -29,6 +29,7 @@ zune-jpeg = { version = "0.5.9", optional = true }
 default = ["svgz", "text", "system-fonts", "memmap-fonts", "raster-images"]
 svgz = ["usvg/svgz"]
 text = ["usvg/text"]
-system-fonts = ["usvg/system-fonts"]
-memmap-fonts = ["usvg/memmap-fonts"]
+fontdb = ["text", "usvg/fontdb"]
+system-fonts = ["fontdb", "usvg/system-fonts"]
+memmap-fonts = ["fontdb", "usvg/memmap-fonts"]
 raster-images = ["gif", "image-webp", "dep:zune-jpeg"]

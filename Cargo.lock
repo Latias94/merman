@@ -1111,6 +1111,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6a7107516a8be9a4ffe92495f3dbfe04348be0ad18f17c67a1d846511f99e599"
 
 [[package]]
+name = "filtra"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4fe2f96c3e8a70b25d12e19aee14e2680d8a8655e568debdc42803873014adc"
+dependencies = [
+ "filtra_core",
+ "filtra_kernels",
+ "filtra_types",
+]
+
+[[package]]
+name = "filtra_core"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d882e6081d3977a22432dd752f4b031e0ec36b0dc7b038dd245b48c79b59a85"
+dependencies = [
+ "filtra_types",
+]
+
+[[package]]
+name = "filtra_kernels"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "db6d702fd6fdb7ee6853aa518ede0e9eeb872f3ae0808e461d9f9c0ab2b851dc"
+dependencies = [
+ "fearless_simd 1.3.0",
+ "filtra_core",
+ "filtra_types",
+]
+
+[[package]]
+name = "filtra_types"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41f1c187a92e1ee39a2e70ca7c569d53302c13ed721cce8deefe834595263d9f"
+
+[[package]]
 name = "find-msvc-tools"
 version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1197,11 +1234,11 @@ dependencies = [
 name = "fonttide"
 version = "0.5.0"
 dependencies = [
- "harfrust",
+ "harfrust 0.16.2",
  "libloading",
  "objc2-core-foundation",
  "objc2-core-text",
- "read-fonts 0.46.0",
+ "read-fonts 0.47.0",
  "sha2",
  "unicase",
  "unicode-bidi-mirroring",
@@ -1422,6 +1459,19 @@ dependencies = [
  "bitflags",
  "bytemuck",
  "read-fonts 0.46.0",
+ "smallvec",
+ "yoke",
+]
+
+[[package]]
+name = "harfrust"
+version = "0.16.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d29463af2039b1bd7ccf60cb9f11fafbfe14b18ab6fb1790dab57aba456e155f"
+dependencies = [
+ "bitflags",
+ "bytemuck",
+ "read-fonts 0.47.0",
  "smallvec",
  "yoke",
 ]
@@ -2215,7 +2265,7 @@ dependencies = [
  "base64",
  "criterion",
  "dhat",
- "harfrust",
+ "harfrust 0.16.2",
  "merman-analysis",
  "merman-ascii",
  "merman-ascii-test-contracts",
@@ -2506,7 +2556,7 @@ dependencies = [
  "cssparser",
  "data-url",
  "fonttide",
- "harfrust",
+ "harfrust 0.16.2",
  "image",
  "merman-krilla",
  "merman-krilla-svg",
@@ -2516,7 +2566,7 @@ dependencies = [
  "merman-usvg",
  "png",
  "quick-xml",
- "read-fonts 0.46.0",
+ "read-fonts 0.47.0",
  "sha2",
  "skrifa 0.49.0",
  "svgtypes",
@@ -2589,7 +2639,7 @@ dependencies = [
  "flate2",
  "float-cmp",
  "gif",
- "harfrust",
+ "harfrust 0.15.0",
  "hayro-write",
  "image-webp",
  "indexmap",
@@ -2887,9 +2937,9 @@ dependencies = [
 
 [[package]]
 name = "merman-resvg"
-version = "0.50.1"
+version = "0.51.0"
 dependencies = [
- "bytemuck",
+ "filtra",
  "gif",
  "image-webp",
  "log",
@@ -2953,13 +3003,14 @@ dependencies = [
 
 [[package]]
 name = "merman-usvg"
-version = "0.50.4"
+version = "0.51.0"
 dependencies = [
  "base64",
  "data-url",
+ "filtra_types",
  "flate2",
  "fontdb",
- "harfrust",
+ "harfrust 0.16.2",
  "imagesize",
  "kurbo",
  "log",
@@ -2967,7 +3018,7 @@ dependencies = [
  "roxmltree",
  "simplecss",
  "siphasher",
- "skrifa 0.49.0",
+ "skrifa 0.50.0",
  "strict-num",
  "svgtypes",
  "tiny-skia-path",
@@ -4079,9 +4130,9 @@ dependencies = [
 
 [[package]]
 name = "roxmltree"
-version = "0.21.2"
+version = "0.21.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
 dependencies = [
  "memchr",
 ]

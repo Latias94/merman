@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use svgtypes::{AspectRatio, Length};
 
 use super::svgtree::{AId, SvgNode};
-use super::{Error, OptionLog, Options, ParseBudget, converter};
+use super::{Error, OptionLog, Options, ParseBudget, Resolvers, converter};
 use crate::tree::GroupBoundingBoxes;
 use crate::{
     ClipPath, Group, Image, ImageKind, ImageRendering, Node, NonZeroRect, Path, Size, Transform,
@@ -17,11 +17,11 @@ use crate::{
 
 /// A shorthand for [ImageHrefResolver]'s data function.
 pub type ImageHrefDataResolverFn<'a> =
-    Box<dyn Fn(&str, Arc<Vec<u8>>, &Options) -> Option<ImageKind> + Send + Sync + 'a>;
+    Box<dyn Fn(&str, Arc<Vec<u8>>, &Options, &Resolvers) -> Option<ImageKind> + Send + Sync + 'a>;
 
 /// A shorthand for [ImageHrefResolver]'s string function.
 pub type ImageHrefStringResolverFn<'a> =
-    Box<dyn Fn(&str, &Options) -> Option<ImageKind> + Send + Sync + 'a>;
+    Box<dyn Fn(&str, &Options, &Resolvers) -> Option<ImageKind> + Send + Sync + 'a>;
 
 /// Image resolution during a parse with deferred font configuration.
 #[cfg(feature = "text")]
@@ -44,7 +44,7 @@ pub struct ImageHrefResolver<'a> {
     /// Resolver function that will be used when `xlink:href` contains a
     /// [Data URL](https://developer.mozilla.org/en-US/docs/Web/HTTP/Basics_of_HTTP/Data_URIs).
     ///
-    /// A function would be called with mime, decoded base64 data and parsing options.
+    /// A function would be called with mime, decoded base64 data, parsing options and resolvers.
     pub resolve_data: ImageHrefDataResolverFn<'a>,
 
     /// Resolver function that will be used to handle an arbitrary string in `xlink:href`.
@@ -72,7 +72,7 @@ impl ImageHrefResolver<'_> {
     /// The actual images would not be decoded. It's up to the renderer.
     /// When called by the parser, nested SVG images share the enclosing image byte budget.
     pub fn default_data_resolver() -> ImageHrefDataResolverFn<'static> {
-        Box::new(|mime, data, opts| {
+        Box::new(|mime, data, opts, resolvers| {
             let context = DATA_RESOLVER_CONTEXT.with(|slot| {
                 slot.borrow()
                     .as_ref()
@@ -81,17 +81,25 @@ impl ImageHrefResolver<'_> {
             });
             resolve_data(mime, data, |data| {
                 let Some(context) = context else {
-                    return load_sub_svg(data, opts);
+                    return load_sub_svg(data, opts, resolvers);
                 };
-                let tree = load_nested(data, opts, &context.budget, true, |text, options| {
-                    Tree::from_str_with_budget(
-                        text,
-                        options,
-                        Rc::clone(&context.budget),
-                        #[cfg(feature = "text")]
-                        false,
-                    )
-                });
+                let tree = load_nested(
+                    data,
+                    opts,
+                    resolvers,
+                    &context.budget,
+                    true,
+                    |text, options, nested_resolvers| {
+                        Tree::from_str_with_budget(
+                            text,
+                            options,
+                            nested_resolvers,
+                            Rc::clone(&context.budget),
+                            #[cfg(feature = "text")]
+                            false,
+                        )
+                    },
+                );
                 if tree.as_ref().is_err_and(Error::is_limit_exceeded) {
                     context.limit_exceeded.set(true);
                 }
@@ -108,7 +116,7 @@ impl ImageHrefResolver<'_> {
     /// Paths have to be absolute or relative to the input SVG file or relative to
     /// [Options::resources_dir](crate::Options::resources_dir).
     pub fn default_string_resolver() -> ImageHrefStringResolverFn<'static> {
-        Box::new(|href, opts| {
+        Box::new(|href, opts, resolvers| {
             let scoped = STRING_RESOLVER_CONTEXT.with(|slot| {
                 slot.borrow()
                     .as_ref()
@@ -116,18 +124,26 @@ impl ImageHrefResolver<'_> {
                     .cloned()
             });
             let Some(context) = scoped else {
-                return resolve_path(href, opts, |data| load_sub_svg(data, opts));
+                return resolve_path(href, opts, |data| load_sub_svg(data, opts, resolvers));
             };
             resolve_path(href, opts, |data| {
-                let tree = load_nested(data, opts, &context.budget, false, |text, options| {
-                    Tree::from_str_with_budget(
-                        text,
-                        options,
-                        Rc::clone(&context.budget),
-                        #[cfg(feature = "text")]
-                        false,
-                    )
-                });
+                let tree = load_nested(
+                    data,
+                    opts,
+                    resolvers,
+                    &context.budget,
+                    false,
+                    |text, options, nested_resolvers| {
+                        Tree::from_str_with_budget(
+                            text,
+                            options,
+                            nested_resolvers,
+                            Rc::clone(&context.budget),
+                            #[cfg(feature = "text")]
+                            false,
+                        )
+                    },
+                );
                 if tree.as_ref().is_err_and(Error::is_limit_exceeded) {
                     context.limit_exceeded.set(true);
                 }
@@ -194,12 +210,45 @@ fn resolve_data(
     }
 }
 
+fn percent_decode(text: &str) -> Result<std::borrow::Cow<'_, str>, ()> {
+    if !text.contains('%') {
+        return Ok(std::borrow::Cow::Borrowed(text));
+    }
+
+    let hex = |b: u8| (b as char).to_digit(16).map(|d| d as u8);
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if let (Some(hi), Some(lo)) = (
+                bytes.get(i + 1).copied().and_then(hex),
+                bytes.get(i + 2).copied().and_then(hex),
+            ) {
+                decoded.push(hi << 4 | lo);
+                i += 3;
+                continue;
+            }
+        }
+        decoded.push(bytes[i]);
+        i += 1;
+    }
+
+    String::from_utf8(decoded)
+        .map(std::borrow::Cow::Owned)
+        .map_err(|_| ())
+}
+
 fn resolve_path(
     href: &str,
     opts: &Options,
     load_svg: impl FnOnce(&[u8]) -> Option<ImageKind>,
 ) -> Option<ImageKind> {
-    let path = opts.get_abs_path(std::path::Path::new(href));
+    let Ok(decoded) = percent_decode(href) else {
+        log::warn!("'{}' does not percent-decode to valid UTF-8.", href);
+        return None;
+    };
+    let path = opts.get_abs_path(std::path::Path::new(&*decoded));
 
     if path.exists() {
         let data = match std::fs::read(&path) {
@@ -380,27 +429,12 @@ pub(crate) fn convert_inner(
         let mut clip = ClipPath::empty(cache.gen_clip_path_id());
         clip.root.children.push(Node::Path(Box::new(path)));
 
-        // Clip path should not be affected by the image viewbox transform.
-        // The final structure should look like:
-        // <g clip-path="url(#clipPath1)">
-        //     <g transform="matrix(1 0 0 1 10 20)">
-        //         <image/>
-        //     </g>
-        // </g>
-
         let mut g2 = Group::empty();
         std::mem::swap(&mut g.id, &mut g2.id);
         g2.abs_transform = parent.abs_transform;
         g2.clip_path = Some(Arc::new(clip));
         g2.children.push(Node::Group(Box::new(g)));
 
-        // With `slice`, the image is scaled to *cover* the viewport and the
-        // overflow is cut away by the rectangular clip above. The bounding box
-        // of the element is therefore its `rect` (the viewport), not the
-        // larger scaled-to-cover image that the children's bounding boxes
-        // would give. Without this correction an `objectBoundingBox`
-        // clip/mask/filter applied to the `<image>` would be resolved against
-        // the oversized image. See https://github.com/linebender/resvg/issues/1034
         let bbox = rect.to_rect();
         let mut bounding_boxes = GroupBoundingBoxes {
             bounding_box: OnceLock::from(Some(bbox)),
@@ -436,17 +470,25 @@ pub(crate) fn get_href_data(
         let tree = load_nested(
             data,
             state.opt,
+            state.resolvers,
             budget,
             embedded,
-            |text, options| match built_in {
+            |text, options, nested_resolvers| match built_in {
                 Some((session, _)) => Tree::from_str_with_session(
                     text,
                     options,
+                    nested_resolvers,
                     session,
                     ImageHrefPolicy::DataOnly,
                     Rc::clone(budget),
                 ),
-                None => Tree::from_str_with_budget(text, options, Rc::clone(budget), true),
+                None => Tree::from_str_with_budget(
+                    text,
+                    options,
+                    nested_resolvers,
+                    Rc::clone(budget),
+                    true,
+                ),
             },
         );
         if tree.as_ref().is_err_and(Error::is_limit_exceeded) {
@@ -500,7 +542,8 @@ pub(crate) fn get_href_data(
         let _restore = RestoreDataResolverContext(
             DATA_RESOLVER_CONTEXT.with(|slot| slot.replace(Some(Rc::clone(&context)))),
         );
-        let kind = (state.opt.image_href_resolver.resolve_data)(&mime, data, state.opt);
+        let kind =
+            (state.resolvers.image_href.resolve_data)(&mime, data, state.opt, state.resolvers);
         cache.limit_exceeded |= context.limit_exceeded.get();
         kind
     } else {
@@ -525,7 +568,7 @@ pub(crate) fn get_href_data(
         let _restore = RestoreStringResolverContext(
             STRING_RESOLVER_CONTEXT.with(|slot| slot.replace(Some(Rc::clone(&context)))),
         );
-        let kind = (state.opt.image_href_resolver.resolve_string)(href, state.opt);
+        let kind = (state.resolvers.image_href.resolve_string)(href, state.opt, state.resolvers);
         cache.limit_exceeded |= context.limit_exceeded.get();
         kind
     }
@@ -534,9 +577,10 @@ pub(crate) fn get_href_data(
 fn load_nested(
     data: &[u8],
     opt: &Options,
+    resolvers: &Resolvers,
     budget: &ParseBudget,
     embedded: bool,
-    parse: impl FnOnce(&str, &Options) -> Result<Tree, Error>,
+    parse: impl FnOnce(&str, &Options, &Resolvers) -> Result<Tree, Error>,
 ) -> Result<Tree, Error> {
     if opt.max_depth == 0 {
         return Err(Error::ElementsLimitReached);
@@ -554,7 +598,11 @@ fn load_nested(
         return Err(Error::ElementsLimitReached);
     }
     let text = std::str::from_utf8(&decoded).map_err(|_| Error::NotAnUtf8Str)?;
-    parse(text, &Tree::nested_options(opt))
+    parse(
+        text,
+        &Tree::nested_options(opt),
+        &Tree::nested_resolvers(resolvers),
+    )
 }
 
 /// Checks that file has a PNG, a GIF, a JPEG or a WebP magic bytes.
@@ -580,8 +628,8 @@ fn get_image_data_format(data: &[u8]) -> Option<ImageFormat> {
 }
 
 /// Tries to load the `ImageData` content as an SVG image or emits a warning and returns `None`.
-pub(crate) fn load_sub_svg(data: &[u8], opt: &Options) -> Option<ImageKind> {
-    sub_svg_image(Tree::from_data_nested(data, opt))
+pub(crate) fn load_sub_svg(data: &[u8], opt: &Options, resolvers: &Resolvers) -> Option<ImageKind> {
+    sub_svg_image(Tree::from_data_nested(data, opt, resolvers))
 }
 
 fn sub_svg_image(tree: Result<Tree, super::Error>) -> Option<ImageKind> {
@@ -652,6 +700,26 @@ mod tests {
         )
     }
 
+    #[cfg(feature = "text")]
+    struct EmptyFonts;
+    #[cfg(feature = "text")]
+    impl crate::FontResolver for EmptyFonts {
+        fn select_font(&self, _: &crate::Font) -> Option<crate::FontKey> {
+            None
+        }
+        fn select_fallback(
+            &self,
+            _: char,
+            _: &crate::Font,
+            _: &[crate::FontKey],
+        ) -> Option<crate::FontKey> {
+            None
+        }
+        fn load(&self, _: crate::FontKey) -> Option<crate::FontData> {
+            None
+        }
+    }
+
     #[test]
     fn embedded_svgz_charges_expansion_to_both_image_limits() {
         let raw = format!(
@@ -661,7 +729,14 @@ mod tests {
         let compressed = svgz(raw.as_bytes());
         let source = svg_with_images(&compressed, 2);
         check_svgz_image_limits(
-            |limits| Tree::from_str_with_limits(&source, &Options::default(), limits),
+            |limits| {
+                Tree::from_str_with_limits(
+                    &source,
+                    &Options::default(),
+                    &Resolvers::default(),
+                    limits,
+                )
+            },
             raw.len(),
         );
         #[cfg(feature = "text")]
@@ -670,9 +745,10 @@ mod tests {
                 Tree::try_from_str_with_text_fonts_and_limits(
                     &source,
                     &Options::default(),
+                    &Resolvers::default(),
                     ImageHrefPolicy::DataOnly,
                     limits,
-                    |_| true,
+                    |_| Some(Box::new(EmptyFonts)),
                 )
                 .map(Option::unwrap)
             },
@@ -716,28 +792,29 @@ mod tests {
         let source = svg_with_images(intermediate.as_bytes(), 1);
         let calls = AtomicUsize::new(0);
         let default_resolver = ImageHrefResolver::default_data_resolver();
-        let options = Options {
-            image_href_resolver: ImageHrefResolver {
-                resolve_data: Box::new(|mime, data, opt| {
+        let resolvers = Resolvers {
+            image_href: ImageHrefResolver {
+                resolve_data: Box::new(|mime, data, opt, resolvers| {
                     calls.fetch_add(1, Ordering::Relaxed);
-                    default_resolver(mime, data, opt)
+                    default_resolver(mime, data, opt, resolvers)
                 }),
-                resolve_string: Box::new(|_, _| None),
+                resolve_string: Box::new(|_, _, _| None),
             },
-            ..Options::default()
+            ..Resolvers::default()
         };
         let mut limits = crate::ParseLimits {
             max_total_embedded_image_bytes: Some(intermediate.len() + nested.len() - 1),
             ..Default::default()
         };
         assert!(matches!(
-            Tree::from_str_with_limits(&source, &options, &limits),
+            Tree::from_str_with_limits(&source, &Options::default(), &resolvers, &limits),
             Err(Error::ElementsLimitReached)
         ));
         assert_eq!(calls.load(Ordering::Relaxed), 1);
 
         limits.max_total_embedded_image_bytes = Some(intermediate.len() + nested.len());
-        let tree = Tree::from_str_with_limits(&source, &options, &limits).unwrap();
+        let tree =
+            Tree::from_str_with_limits(&source, &Options::default(), &resolvers, &limits).unwrap();
         assert!(!tree.root().children().is_empty());
         assert_eq!(calls.load(Ordering::Relaxed), 3);
     }
@@ -748,7 +825,14 @@ mod tests {
         let compressed = svgz(&invalid);
         let source = svg_with_images(&compressed, 2);
         check_invalid_svgz_limit(
-            |limits| Tree::from_str_with_limits(&source, &Options::default(), limits),
+            |limits| {
+                Tree::from_str_with_limits(
+                    &source,
+                    &Options::default(),
+                    &Resolvers::default(),
+                    limits,
+                )
+            },
             invalid.len(),
         );
         #[cfg(feature = "text")]
@@ -757,9 +841,10 @@ mod tests {
                 Tree::try_from_str_with_text_fonts_and_limits(
                     &source,
                     &Options::default(),
+                    &Resolvers::default(),
                     ImageHrefPolicy::DataOnly,
                     limits,
-                    |_| true,
+                    |_| Some(Box::new(EmptyFonts)),
                 )
                 .map(Option::unwrap)
             },
@@ -788,7 +873,7 @@ mod tests {
             ..Options::default()
         };
         assert!(matches!(
-            Tree::from_data_nested(&[0x1f, 0x8b], &options),
+            Tree::from_data_nested(&[0x1f, 0x8b], &options, &Resolvers::default()),
             Err(Error::ElementsLimitReached)
         ));
 
@@ -796,7 +881,7 @@ mod tests {
         let source = svg_with_images(nested.as_bytes(), 1);
         options.max_depth = 2;
         assert!(matches!(
-            Tree::from_str(&source, &options),
+            Tree::from_str(&source, &options, &Resolvers::default()),
             Err(Error::ElementsLimitReached)
         ));
     }

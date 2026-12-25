@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -5,46 +7,216 @@ use base64::Engine;
 use usvg::fontdb::{Database, ID, Source};
 use usvg::layout::PositionedGlyph;
 use usvg::{
-    FontFamily, FontInstance, FontOpticalSizing, FontStretch, FontStyle, FontVariation,
-    ImageHrefPolicy, ImageKind, Node, Options, Text, Tree,
+    Font, FontData, FontFamily, FontInstance, FontKey, FontOpticalSizing, FontResolver,
+    FontStretch, FontStyle, FontVariation, FontdbResolver, ImageHrefPolicy, ImageKind, Node,
+    Options, Resolvers, Text, Tree, load_shared_font_source,
 };
 
 const COLLECTION: &[u8] = include_bytes!("fonts/instance-transport.ttc");
 
-fn static_face(db: &mut Database) -> ID {
+type SelectFontFn = Box<dyn Fn(&Font) -> Option<FontKey>>;
+type PrimaryInstanceFn = Box<dyn Fn(&Font, &TestOptions) -> Option<FontInstance>>;
+type ClusterFallbackFn = Box<
+    dyn Fn(&Font, &str, Option<&str>, bool, &[FontInstance], &TestOptions) -> Option<FontInstance>,
+>;
+
+struct FontStore {
+    db: Database,
+    ids: Vec<ID>,
+    keys: HashMap<ID, FontKey>,
+}
+
+impl FontStore {
+    fn new() -> Self {
+        Self {
+            db: Database::new(),
+            ids: Vec::new(),
+            keys: HashMap::new(),
+        }
+    }
+
+    fn key_for(&mut self, id: ID) -> FontKey {
+        if let Some(&key) = self.keys.get(&id) {
+            return key;
+        }
+        let key = FontKey(self.ids.len() as u64);
+        self.ids.push(id);
+        self.keys.insert(id, key);
+        key
+    }
+}
+
+struct TestOptions {
+    options: Options,
+    store: RefCell<FontStore>,
+    default_language: Option<String>,
+    select_font: Option<SelectFontFn>,
+    primary_instance: Option<PrimaryInstanceFn>,
+    cluster_fallback: Option<ClusterFallbackFn>,
+    panic_scalar_fallback: bool,
+}
+
+impl Default for TestOptions {
+    fn default() -> Self {
+        Self {
+            options: Options::default(),
+            store: RefCell::new(FontStore::new()),
+            default_language: None,
+            select_font: None,
+            primary_instance: None,
+            cluster_fallback: None,
+            panic_scalar_fallback: false,
+        }
+    }
+}
+
+impl TestOptions {
+    fn static_face(&self) -> FontKey {
+        let mut store = self.store.borrow_mut();
+        let id = store
+            .db
+            .load_font_source(Source::Binary(Arc::new(COLLECTION)))[0];
+        store.key_for(id)
+    }
+
+    fn variable_face(&self) -> FontKey {
+        let mut store = self.store.borrow_mut();
+        let ids = store
+            .db
+            .load_font_source(Source::Binary(Arc::new(COLLECTION)));
+        let id = ids[1];
+        assert_eq!(store.db.face(id).unwrap().index, 1);
+        store.key_for(id)
+    }
+
+    fn load_collection(&self) -> (FontKey, FontKey) {
+        let mut store = self.store.borrow_mut();
+        let ids = store
+            .db
+            .load_font_source(Source::Binary(Arc::new(COLLECTION)));
+        let first = store.key_for(ids[0]);
+        let second = store.key_for(ids[1]);
+        (first, second)
+    }
+
+    fn load_binary(&self, bytes: Arc<dyn AsRef<[u8]> + Send + Sync>) -> FontKey {
+        let mut store = self.store.borrow_mut();
+        let id = store.db.load_font_source(Source::Binary(bytes))[0];
+        store.key_for(id)
+    }
+
+    fn alias_face(&self, key: FontKey) -> FontKey {
+        let mut store = self.store.borrow_mut();
+        let id = store.ids[usize::try_from(key.0).unwrap()];
+        let face = store.db.face(id).unwrap().clone();
+        let alias = store.db.push_face_info(face);
+        assert_ne!(id, alias);
+        store.key_for(alias)
+    }
+
+    fn set_select_font(&mut self, select: impl Fn(&Font) -> Option<FontKey> + 'static) {
+        self.select_font = Some(Box::new(select));
+    }
+
+    fn set_font_instances(
+        &mut self,
+        primary: Option<PrimaryInstanceFn>,
+        fallback: Option<ClusterFallbackFn>,
+    ) {
+        self.primary_instance = primary;
+        self.cluster_fallback = fallback;
+    }
+
+    fn resolvers(&self) -> Resolvers<'_> {
+        Resolvers {
+            font: self,
+            ..Resolvers::default()
+        }
+    }
+
+    fn parse(&self, svg: &str) -> Tree {
+        Tree::from_str(svg, &self.options, &self.resolvers()).unwrap()
+    }
+}
+
+impl FontResolver for TestOptions {
+    fn select_font(&self, font: &Font) -> Option<FontKey> {
+        self.select_font.as_ref().and_then(|f| f(font))
+    }
+
+    fn select_fallback(&self, _c: char, _font: &Font, _used: &[FontKey]) -> Option<FontKey> {
+        if self.panic_scalar_fallback {
+            panic!("the installed instance resolver owns fallback selection");
+        }
+        None
+    }
+
+    fn load(&self, key: FontKey) -> Option<FontData> {
+        let store = self.store.borrow();
+        let id = *store.ids.get(usize::try_from(key.0).ok()?)?;
+        let face = store.db.face(id)?;
+        let data = load_shared_font_source(&face.source)?;
+        Some(FontData {
+            data,
+            index: face.index,
+        })
+    }
+
+    fn default_language(&self) -> Option<&str> {
+        self.default_language.as_deref()
+    }
+
+    fn select_font_instance(&self, font: &Font) -> Option<FontInstance> {
+        if let Some(primary) = &self.primary_instance {
+            primary(font, self)
+        } else {
+            self.select_font(font).map(|key| (key, 1.0, Vec::new()))
+        }
+    }
+
+    fn select_cluster_fallback(
+        &self,
+        font: &Font,
+        text: &str,
+        language: Option<&str>,
+        rtl: bool,
+        used: &[FontInstance],
+    ) -> Option<FontInstance> {
+        if let Some(fallback) = &self.cluster_fallback {
+            fallback(font, text, language, rtl, used, self)
+        } else {
+            let ch = text.chars().next()?;
+            let keys: Vec<FontKey> = used.iter().map(|(key, _, _)| *key).collect();
+            self.select_fallback(ch, font, &keys)
+                .filter(|key| !keys.contains(key))
+                .map(|key| (key, 1.0, Vec::new()))
+        }
+    }
+
+    fn uses_cluster_fallback(&self) -> bool {
+        self.cluster_fallback.is_some()
+    }
+}
+
+fn static_face_db(db: &mut Database) -> ID {
     db.load_font_source(Source::Binary(Arc::new(COLLECTION)))[0]
 }
 
-fn variable_face(db: &mut Database) -> ID {
-    let ids = db.load_font_source(Source::Binary(Arc::new(COLLECTION)));
-    let id = ids[1];
-    assert_eq!(db.face(id).unwrap().index, 1);
-    id
-}
-
-fn render(options: &Options, attrs: &str, content: &str) -> Tree {
-    Tree::from_str(
-        &format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="150">
+fn render(options: &TestOptions, attrs: &str, content: &str) -> Tree {
+    options.parse(&format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="150">
                 <text id="label" x="20" y="60" {attrs}>{content}</text>
             </svg>"#
-        ),
-        options,
-    )
-    .unwrap()
+    ))
 }
 
-fn render_on_path(options: &Options, d: &str, offset: f32, attrs: &str, content: &str) -> Tree {
-    Tree::from_str(
-        &format!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" width="420" height="180">
+fn render_on_path(options: &TestOptions, d: &str, offset: f32, attrs: &str, content: &str) -> Tree {
+    options.parse(&format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="420" height="180">
                 <defs><path id="line" d="{d}"/></defs>
                 <text id="label" {attrs}><textPath href="#line" startOffset="{offset}">{content}</textPath></text>
             </svg>"##,
-        ),
-        options,
-    )
-    .unwrap()
+    ))
 }
 
 fn text(tree: &Tree) -> &Text {
@@ -69,24 +241,24 @@ fn axis(tag: &[u8; 4], value: f32) -> FontVariation {
     FontVariation::new(*tag, value)
 }
 
-fn weight(id: ID, scale: f32, value: f32) -> FontInstance {
-    (id, scale, vec![axis(b"wght", value)])
+fn weight(key: FontKey, scale: f32, value: f32) -> FontInstance {
+    (key, scale, vec![axis(b"wght", value)])
 }
 
-fn scalar_options(db: &Arc<Database>, id: ID) -> Options<'static> {
-    let mut options = Options {
-        fontdb: db.clone(),
-        ..Options::default()
-    };
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+fn scalar_static_options() -> TestOptions {
+    let mut options = TestOptions::default();
+    let id = options.static_face();
+    options.set_select_font(move |_| Some(id));
     options
 }
 
 #[test]
 fn effective_axes_size_and_metrics_match_explicit_coordinates() {
-    let mut options = Options::default();
-    let id = variable_face(options.fontdb_mut());
-    let direct = scalar_options(&options.fontdb, id);
+    let mut options = TestOptions::default();
+    let id = options.variable_face();
+    let mut direct = TestOptions::default();
+    let direct_id = direct.variable_face();
+    direct.set_select_font(move |_| Some(direct_id));
     let native = vec![
         axis(b"wght", 850.0),
         axis(b"wght", f32::NAN),
@@ -186,8 +358,8 @@ fn effective_axes_size_and_metrics_match_explicit_coordinates() {
 
 #[test]
 fn preserve_text_keeps_authored_axes_with_the_same_native_selector() {
-    let mut options = Options::default();
-    let id = variable_face(options.fontdb_mut());
+    let mut options = TestOptions::default();
+    let id = options.variable_face();
     options.set_font_instances(
         Some(Box::new(move |_, _| {
             Some((
@@ -238,7 +410,7 @@ fn preserve_text_keeps_authored_axes_with_the_same_native_selector() {
                 );
             }
         }
-        let restored = Tree::from_str(&svg, &options).unwrap();
+        let restored = options.parse(&svg);
         let axes = |t: &Tree| {
             text(t)
                 .layouted()
@@ -257,9 +429,9 @@ fn preserve_text_keeps_authored_axes_with_the_same_native_selector() {
 
 #[test]
 fn preserved_variation_tags_survive_css_and_xml_escaping() {
-    let mut options = Options::default();
-    let id = variable_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let mut options = TestOptions::default();
+    let id = options.variable_face();
+    options.set_select_font(move |_| Some(id));
     let original = render(
         &options,
         r#"font-variation-settings="'ABC\' 1, 'wght' 800, &quot;A'B,&quot; 2, 'A&lt;&amp;&quot;' 3""#,
@@ -281,7 +453,7 @@ fn preserved_variation_tags_survive_css_and_xml_escaping() {
             use_single_quote,
             ..Default::default()
         });
-        let restored = Tree::from_str(&svg, &options).unwrap();
+        let restored = options.parse(&svg);
         assert_eq!(
             text(&restored).chunks()[0].spans()[0].font().variations(),
             expected,
@@ -296,11 +468,9 @@ fn preserved_variation_tags_survive_css_and_xml_escaping() {
 
 #[test]
 fn italic_keeps_the_native_angle_of_a_slant_only_face() {
-    let mut options = Options::default();
+    let mut options = TestOptions::default();
     let source = include_bytes!("fonts/slant-only.ttf").as_slice();
-    let id = options
-        .fontdb_mut()
-        .load_font_source(Source::Binary(Arc::new(source)))[0];
+    let id = options.load_binary(Arc::new(source));
     options.set_font_instances(
         Some(Box::new(move |_, _| {
             Some((id, 1.0, vec![axis(b"slnt", -12.0)]))
@@ -341,8 +511,8 @@ fn italic_keeps_the_native_angle_of_a_slant_only_face() {
 
 #[test]
 fn fallback_retries_the_same_face_and_keeps_distinct_instances_apart() {
-    let mut options = Options::default();
-    let id = variable_face(options.fontdb_mut());
+    let mut options = TestOptions::default();
+    let id = options.variable_face();
     let calls = Arc::new(AtomicUsize::new(0));
     let fallback_calls = calls.clone();
     options.set_font_instances(
@@ -366,12 +536,8 @@ fn fallback_retries_the_same_face_and_keeps_distinct_instances_apart() {
             }
         })),
     );
-    options.set_text_fallback(
-        Some("fr".into()),
-        Some(Box::new(|_, _, _, _, _, _| {
-            panic!("the installed instance resolver owns fallback selection");
-        })),
-    );
+    options.default_language = Some("fr".into());
+    options.panic_scalar_fallback = true;
 
     let tree = render(&options, "xml:lang='sr-Latn' font-size='20'", "XAVA");
     let text = text(&tree);
@@ -401,11 +567,9 @@ fn fallback_retries_the_same_face_and_keeps_distinct_instances_apart() {
 
 #[test]
 fn equivalent_fallback_instances_join_across_physical_face_aliases() {
-    let mut options = Options::default();
-    let id = variable_face(options.fontdb_mut());
-    let face = options.fontdb.face(id).unwrap().clone();
-    let alias = options.fontdb_mut().push_face_info(face);
-    assert_ne!(id, alias);
+    let mut options = TestOptions::default();
+    let id = options.variable_face();
+    let alias = options.alias_face(id);
     options.set_font_instances(
         Some(Box::new(move |_, _| Some(weight(id, 1.0, 100.0)))),
         Some(Box::new(move |_, cluster, _, _, _, _| {
@@ -430,10 +594,9 @@ fn equivalent_fallback_instances_join_across_physical_face_aliases() {
 
 #[test]
 fn normal_weight_preserves_lam_alef_when_the_primary_instances_match() {
-    let mut options = Options::default();
-    let id = variable_face(options.fontdb_mut());
-    let face = options.fontdb.face(id).unwrap().clone();
-    let alias = options.fontdb_mut().push_face_info(face);
+    let mut options = TestOptions::default();
+    let id = options.variable_face();
+    let alias = options.alias_face(id);
     options.set_font_instances(
         Some(Box::new(move |font, _| {
             let face = if font.families() == [FontFamily::Named("Alias".into())] {
@@ -487,10 +650,10 @@ fn normal_weight_preserves_lam_alef_when_the_primary_instances_match() {
 
 #[test]
 fn arabic_decoration_boundary_paints_only_the_decorated_part_of_the_ligature() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    let variable = variable_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let mut options = TestOptions::default();
+    let id = options.static_face();
+    let variable = options.variable_face();
+    options.set_select_font(move |_| Some(id));
 
     let reference = render(&options, "font-size='20'", "لا");
     let expected = glyphs(&reference).next().unwrap();
@@ -542,13 +705,9 @@ fn arabic_decoration_boundary_paints_only_the_decorated_part_of_the_ligature() {
 
 #[test]
 fn fallback_keeps_each_clusters_authored_request_and_joining_context() {
-    let mut options = Options::default();
-    let ids = options
-        .fontdb_mut()
-        .load_font_source(Source::Binary(Arc::new(COLLECTION)));
-    let (fallback, primary) = (ids[0], ids[1]);
-    let face = options.fontdb.face(primary).unwrap().clone();
-    let alias = options.fontdb_mut().push_face_info(face);
+    let mut options = TestOptions::default();
+    let (fallback, primary) = options.load_collection();
+    let alias = options.alias_face(primary);
 
     let attrs = r#"font-family='Primary' font-size='20' xml:lang='ar'
         font-variation-settings="'wght' 100, 'wdth' 100, 'ital' 0, 'slnt' 0""#;
@@ -614,7 +773,7 @@ fn fallback_keeps_each_clusters_authored_request_and_joining_context() {
     }
 }
 
-fn assert_ligature_decoration_and_offsets(options: &Options) {
+fn assert_ligature_decoration_and_offsets(options: &TestOptions) {
     let decorated = render(
         options,
         "font-family='Calibri' font-size='40'",
@@ -678,9 +837,7 @@ fn assert_ligature_decoration_and_offsets(options: &Options) {
 
 #[test]
 fn cross_span_text_keeps_its_decoration_and_ligature_offsets() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     assert_ligature_decoration_and_offsets(&options);
 }
 
@@ -690,23 +847,17 @@ fn cross_span_text_keeps_its_decoration_and_ligature_offsets() {
 fn calibri_ligature_keeps_its_cross_span_geometry() {
     let font =
         std::path::PathBuf::from(std::env::var_os("WINDIR").unwrap()).join("Fonts/calibri.ttf");
-    let mut options = Options::default();
-    let ids = options
-        .fontdb_mut()
-        .load_font_source(Source::Binary(Arc::new(std::fs::read(font).unwrap())));
-    let id = ids[0];
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let mut options = TestOptions::default();
+    let id = options.load_binary(Arc::new(std::fs::read(font).unwrap()));
+    options.set_select_font(move |_| Some(id));
     assert_ligature_decoration_and_offsets(&options);
 }
 
 #[test]
 fn devanagari_keeps_its_script_before_and_after_a_latin_run() {
-    let mut options = Options::default();
-    let ids = options
-        .fontdb_mut()
-        .load_font_source(Source::Binary(Arc::new(COLLECTION)));
-    let (direct, partial) = (ids[0], ids[1]);
-    options.font_resolver.select_font = Box::new(move |_, _| Some(direct));
+    let mut options = TestOptions::default();
+    let (direct, partial) = options.load_collection();
+    options.set_select_font(move |_| Some(direct));
     let standalone = render(&options, "font-size='20'", "कि");
     let ids_and_offsets = |tree: &Tree| {
         glyphs(tree)
@@ -744,9 +895,7 @@ fn devanagari_keeps_its_script_before_and_after_a_latin_run() {
 
 #[test]
 fn rtl_text_path_places_each_cluster_at_its_own_distance() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     let positions = |path, dx, start_offset| {
         let tree = render_on_path(
             &options,
@@ -790,9 +939,7 @@ fn rtl_text_path_places_each_cluster_at_its_own_distance() {
 
 #[test]
 fn rtl_path_keeps_glyphs_when_spacing_makes_the_advance_negative() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     for d in ["M10 96 H250", "M10 96 H88 H250"] {
         for (style, content, offset, expected) in [
             (
@@ -827,9 +974,7 @@ fn rtl_path_keeps_glyphs_when_spacing_makes_the_advance_negative() {
 
 #[test]
 fn text_path_uses_the_limiting_direction_at_degenerate_curve_endpoints() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     for (d, offset, angle) in [
         ("M80 20 Q80 20 80 120", -10.5, 90.0_f32),
         ("M80 20 C80 20 80 20 80 120", -10.5, 90.0),
@@ -844,9 +989,7 @@ fn text_path_uses_the_limiting_direction_at_degenerate_curve_endpoints() {
 
 #[test]
 fn an_independently_anchored_chunk_starts_at_the_natural_advance() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     for (letters, visual, natural_width) in [("ABC", "ABC", 21.0), ("אבג", "גבא", 25.0)] {
         for mode in ["spacing", "spacingAndGlyphs"] {
             let tree = render(
@@ -884,9 +1027,7 @@ fn an_independently_anchored_chunk_starts_at_the_natural_advance() {
 
 #[test]
 fn spacing_and_glyphs_scales_existing_spacing_and_rotates_the_scaled_glyph() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     for relative_gap in [0.0, 10.0] {
         let tree = render(
             &options,
@@ -916,9 +1057,7 @@ fn spacing_and_glyphs_scales_existing_spacing_and_rotates_the_scaled_glyph() {
 
 #[test]
 fn rotated_spacing_and_glyphs_scales_ink_along_the_svg_inline_axis() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     let plain = render(&options, "font-size='50' rotate='90'", "W");
     let scaled = render(
         &options,
@@ -932,12 +1071,12 @@ fn rotated_spacing_and_glyphs_scales_ink_along_the_svg_inline_axis() {
     assert_near(scaled.top(), plain.top());
 }
 
-fn assert_preserved_text_geometry(tree: &Tree, options: &Options) -> String {
+fn assert_preserved_text_geometry(tree: &Tree, options: &TestOptions) -> String {
     let svg = tree.to_string(&usvg::WriteOptions {
         preserve_text: true,
         ..usvg::WriteOptions::default()
     });
-    let reparsed = Tree::from_str(&svg, options).unwrap();
+    let reparsed = options.parse(&svg);
     let geometry = |tree: &Tree| {
         glyphs(tree)
             .map(|glyph| (glyph.id, glyph.text.clone(), glyph.transform()))
@@ -949,9 +1088,7 @@ fn assert_preserved_text_geometry(tree: &Tree, options: &Options) -> String {
 
 #[test]
 fn adjusted_decoration_bridges_only_continuing_lines() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     let tree = render(
         &options,
         "font-size='50' textLength='120' text-decoration='underline'",
@@ -969,9 +1106,7 @@ fn adjusted_decoration_bridges_only_continuing_lines() {
 
 #[test]
 fn splitting_an_underlined_ligature_preserves_its_entire_line() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     let attrs = "font-size='50' text-decoration='underline' textLength='120'";
     let reference = render(&options, attrs, "fiX");
     let split = render(&options, attrs, "f<tspan>i</tspan>X");
@@ -1006,9 +1141,7 @@ fn splitting_an_underlined_ligature_preserves_its_entire_line() {
 
 #[test]
 fn splitting_a_stroked_ligature_adds_no_decoration_edges() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     let attrs = "font-size='50' fill='white' stroke='black' stroke-width='2' text-decoration='underline' textLength='120'";
     let reference = render(&options, attrs, "fiX");
     let expected = text(&reference).layouted()[0].underline.as_ref().unwrap();
@@ -1058,9 +1191,7 @@ fn splitting_a_stroked_ligature_adds_no_decoration_edges() {
 
 #[test]
 fn coalesced_decorations_keep_their_flattened_paths_and_paint_order() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     let attrs = "font-size='50' fill='none' stroke='black' text-decoration='underline overline line-through'";
     let whole = render(&options, attrs, "<tspan stroke='none'>AQ</tspan>");
     let split = render(
@@ -1096,9 +1227,7 @@ fn coalesced_decorations_keep_their_flattened_paths_and_paint_order() {
 
 #[test]
 fn decoration_paint_tracks_positive_layout_members() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     for (position, spacing, missing_is_painted) in [
         ("dx='0 32'", -25, false),
         ("x='20 57'", -25, false),
@@ -1133,9 +1262,7 @@ fn decoration_paint_tracks_positive_layout_members() {
 
 #[test]
 fn vertical_overline_is_half_a_font_height_from_the_strike() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     let tree = render(
         &options,
         "font-size='50' writing-mode='vertical-rl' text-decoration='overline line-through underline'",
@@ -1151,9 +1278,7 @@ fn vertical_overline_is_half_a_font_height_from_the_strike() {
 
 #[test]
 fn rotated_decoration_scales_inline_and_ends_before_an_upright_glyph() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     let bounds = |tree: &Tree| {
         text(tree).layouted()[0]
             .underline
@@ -1184,9 +1309,7 @@ fn rotated_decoration_scales_inline_and_ends_before_an_upright_glyph() {
 
 #[test]
 fn text_length_measures_tracked_cells_and_disjoint_visual_ranges() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     for mode in ["spacing", "spacingAndGlyphs"] {
         let tracked = render(
             &options,
@@ -1223,9 +1346,7 @@ fn text_length_measures_tracked_cells_and_disjoint_visual_ranges() {
 
 #[test]
 fn one_text_length_is_shared_across_y_positioned_chunks() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     for (mode, step) in [("spacing", 33.0), ("spacingAndGlyphs", 30.0)] {
         for (trailing, trailing_x, trailing_y) in [
             ("X", 160.0, 140.0),
@@ -1267,9 +1388,7 @@ fn one_text_length_is_shared_across_y_positioned_chunks() {
 
 #[test]
 fn preserve_text_keeps_one_path_and_length_declaration_across_chunks() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     let tree = render_on_path(
         &options,
         "M10 96 H250",
@@ -1290,9 +1409,7 @@ fn preserve_text_keeps_one_path_and_length_declaration_across_chunks() {
 
 #[test]
 fn nested_text_lengths_keep_the_child_extent_and_outer_continuation() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     for (outer_mode, expected_b, expected_d, outer_scale) in [
         ("spacing", 85.0, 139.0, 1.0),
         ("spacingAndGlyphs", 75.0, 125.0, 120.0 / 72.0),
@@ -1356,9 +1473,7 @@ fn nested_text_lengths_keep_the_child_extent_and_outer_continuation() {
 
 #[test]
 fn end_anchor_uses_the_extent_of_the_only_resolved_child() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     for mode in ["spacing", "spacingAndGlyphs"] {
         let tree = render(
             &options,
@@ -1395,9 +1510,7 @@ fn end_anchor_uses_the_extent_of_the_only_resolved_child() {
 
 #[test]
 fn text_length_matches_the_natural_tracked_chunk_at_each_anchor() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     for (anchor, first_x) in [("start", 20.0), ("middle", -9.0), ("end", -38.0)] {
         let attrs = format!("font-size='50' letter-spacing='8' text-anchor='{anchor}'");
         let natural = render(&options, &attrs, "AB");
@@ -1422,9 +1535,7 @@ fn text_length_matches_the_natural_tracked_chunk_at_each_anchor() {
 
 #[test]
 fn text_length_includes_css_spacing_at_the_trailing_edge() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    options.font_resolver.select_font = Box::new(move |_, _| Some(id));
+    let options = scalar_static_options();
     let attrs = "font-size='50' xml:space='preserve'";
     let natural = render(&options, attrs, "<tspan word-spacing='20'>A </tspan>X");
     for (mode, b, scale) in [
@@ -1459,8 +1570,8 @@ fn text_length_includes_css_spacing_at_the_trailing_edge() {
 
 #[test]
 fn variable_colr_layers_use_the_selected_outline() {
-    let mut options = Options::default();
-    let id = variable_face(options.fontdb_mut());
+    let mut options = TestOptions::default();
+    let id = options.variable_face();
     options.set_font_instances(
         Some(Box::new(move |_, _| Some(weight(id, 1.0, 850.0)))),
         None,
@@ -1488,19 +1599,17 @@ fn variable_colr_layers_use_the_selected_outline() {
 
 #[test]
 fn nested_svg_inherits_the_hooks_and_keeps_its_admitted_collection() {
-    let mut options = Options {
-        font_family: "Custom default family".into(),
-        ..Options::default()
-    };
-    options.set_text_fallback(Some("sv".into()), None);
+    let mut options = TestOptions::default();
+    options.options.font_family = "Custom default family".into();
+    options.default_language = Some("sv".into());
     options.set_font_instances(
-        Some(Box::new(|font, db| {
+        Some(Box::new(|font, resolver| {
             assert_eq!(
                 font.families(),
                 &[usvg::FontFamily::Named("Custom default family".into())]
             );
             assert_eq!(font.selection_language(), Some("sv"));
-            let id = variable_face(Arc::make_mut(db));
+            let id = resolver.variable_face();
             Some(weight(id, 1.0, 100.0))
         })),
         Some(Box::new(|_, cluster, language, rtl, tried, _| {
@@ -1514,28 +1623,18 @@ fn nested_svg_inherits_the_hooks_and_keeps_its_admitted_collection() {
     let nested = r#"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60">
         <text id="label" x="5" y="30" font-size="15">A</text></svg>"#;
     let nested = base64::engine::general_purpose::STANDARD.encode(nested);
-    let tree = Tree::from_str(
-        &format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60">
+    let tree = options.parse(&format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60">
                 <image id="image" width="60" height="60" href="data:image/svg+xml;base64,{nested}"/>
             </svg>"#
-        ),
-        &options,
-    )
-    .unwrap();
+    ));
     let nested = nested_image(&tree);
     let span = &text(nested).layouted()[0];
     assert_eq!(span.font_size.get(), 30.0);
     assert_eq!(span.variations, [axis(b"opsz", 30.0), axis(b"wght", 900.0)]);
-    assert_eq!(
-        nested
-            .fontdb()
-            .face(span.positioned_glyphs[0].font)
-            .unwrap()
-            .index,
-        1
-    );
-    assert!(options.fontdb.is_empty());
+    let glyph_font = span.positioned_glyphs[0].font;
+    assert_eq!(nested.font(glyph_font).unwrap().index, 1);
+    assert!(tree.font(glyph_font).is_none());
 }
 
 fn nested_image(tree: &Tree) -> &Tree {
@@ -1570,12 +1669,16 @@ fn lazy_fonts_shape_svg_images_in_document_order() {
         let tree = Tree::try_from_str_with_text_fonts(
             &source,
             &Options::default(),
+            &Resolvers::default(),
             ImageHrefPolicy::DataOnly,
             |options| {
                 calls += 1;
                 options.font_family = "Merman Instance Test".into();
-                static_face(options.fontdb_mut());
-                true
+                Some(Box::new(FontdbResolver::new(|| {
+                    let mut db = Database::new();
+                    static_face_db(&mut db);
+                    db
+                })) as Box<dyn FontResolver>)
             },
         )
         .unwrap()
@@ -1586,7 +1689,7 @@ fn lazy_fonts_shape_svg_images_in_document_order() {
             assert_eq!(glyphs.len(), 1);
             assert_eq!(glyphs[0].text, "A");
             assert_ne!(glyphs[0].id.0, 0);
-            assert!(tree.fontdb().face(glyphs[0].font).is_some());
+            assert!(tree.font(glyphs[0].font).is_some());
         };
         assert_letter(nested_image(&tree));
         if !before.is_empty() || !after.is_empty() {
@@ -1601,6 +1704,7 @@ fn lazy_fonts_skip_empty_image_text_and_propagate_nested_decline() {
     let tree = Tree::try_from_str_with_text_fonts(
         &svg_document(&blank),
         &Options::default(),
+        &Resolvers::default(),
         ImageHrefPolicy::DataOnly,
         |_| panic!("trimmed text does not need fonts"),
     )
@@ -1613,10 +1717,11 @@ fn lazy_fonts_skip_empty_image_text_and_propagate_nested_decline() {
     let tree = Tree::try_from_str_with_text_fonts(
         &svg_document(&image),
         &Options::default(),
+        &Resolvers::default(),
         ImageHrefPolicy::DataOnly,
         |_| {
             calls += 1;
-            false
+            None
         },
     )
     .unwrap();
@@ -1654,17 +1759,24 @@ fn lazy_fonts_file_images_allow_only_embedded_descendants() {
     let tree = Tree::try_from_str_with_text_fonts(
         &source,
         &options,
+        &Resolvers::default(),
         ImageHrefPolicy::DataAndFiles,
         |fonts| {
             fonts.font_family = "Merman Instance Test".into();
-            static_face(fonts.fontdb_mut());
-            true
+            Some(Box::new(FontdbResolver::new(|| {
+                let mut db = Database::new();
+                static_face_db(&mut db);
+                db
+            })) as Box<dyn FontResolver>)
         },
     );
-    let data_only =
-        Tree::try_from_str_with_text_fonts(&source, &options, ImageHrefPolicy::DataOnly, |_| {
-            panic!("a blocked file cannot request fonts")
-        });
+    let data_only = Tree::try_from_str_with_text_fonts(
+        &source,
+        &options,
+        &Resolvers::default(),
+        ImageHrefPolicy::DataOnly,
+        |_| panic!("a blocked file cannot request fonts"),
+    );
     std::fs::remove_file(child).unwrap();
     std::fs::remove_file(leaf).unwrap();
     let tree = tree.unwrap().unwrap();
@@ -1677,19 +1789,21 @@ fn lazy_fonts_file_images_allow_only_embedded_descendants() {
 #[test]
 fn lazy_fonts_configured_image_resolvers_own_their_result() {
     let calls = AtomicUsize::new(0);
-    let mut options = Options::default();
-    options.image_href_resolver.resolve_data = Box::new(|mime, _, _| {
+    let options = Options::default();
+    let mut resolvers = Resolvers::default();
+    resolvers.image_href.resolve_data = Box::new(|mime, _, _, _| {
         assert_eq!(mime, "image/svg+xml");
         calls.fetch_add(1, Ordering::Relaxed);
         None
     });
-    options.image_href_resolver.resolve_string = Box::new(|href, _| {
+    resolvers.image_href.resolve_string = Box::new(|href, _, _| {
         assert_eq!(href, "custom:image");
         calls.fetch_add(1, Ordering::Relaxed);
         Some(ImageKind::SVG(
             Tree::from_str(
                 &svg_document(r#"<path d="M0 0h5v5z"/>"#),
                 &Options::default(),
+                &Resolvers::default(),
             )
             .unwrap(),
         ))
@@ -1698,12 +1812,17 @@ fn lazy_fonts_configured_image_resolvers_own_their_result() {
         r#"{}<image id="custom" href="custom:image"/>"#,
         svg_image("<text>A</text>")
     ));
-    let tree =
-        Tree::try_from_str_with_text_fonts(&source, &options, ImageHrefPolicy::Configured, |_| {
-            panic!("custom image resolvers supplied no text to convert")
-        })
-        .unwrap()
-        .unwrap();
+    let tree = Tree::try_from_str_with_text_fonts(
+        &source,
+        &options,
+        &resolvers,
+        ImageHrefPolicy::Configured,
+        |_| -> Option<Box<dyn FontResolver>> {
+            panic!("custom image resolvers supplied no text to convert");
+        },
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(calls.load(Ordering::Relaxed), 2);
     assert!(tree.node_by_id("image").is_none());
     assert!(tree.node_by_id("custom").is_some());
@@ -1711,20 +1830,16 @@ fn lazy_fonts_configured_image_resolvers_own_their_result() {
 
 #[test]
 fn text_path_extreme_scale_and_huge_cubic_do_not_panic_or_stall() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    let options = scalar_options(&options.fontdb, id);
+    let options = scalar_static_options();
 
-    let scaled = Tree::from_str(
+    let scaled = options.parse(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
             <defs><path id="p" d="M 0 0 C 10 0 10 10 20 10"/></defs>
             <g transform="scale(1e16)">
                 <text font-size="10"><textPath href="#p">AX</textPath></text>
             </g>
         </svg>"##,
-        &options,
-    )
-    .unwrap();
+    );
     let _ = scaled.root().children().len();
 
     let huge = render_on_path(
@@ -1748,9 +1863,7 @@ fn text_path_extreme_scale_and_huge_cubic_do_not_panic_or_stall() {
 
 #[test]
 fn bidi_chunk_with_embedded_paragraph_separator_preserves_trailing_text() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    let options = scalar_options(&options.fontdb, id);
+    let options = scalar_static_options();
 
     let tree = render(
         &options,
@@ -1766,9 +1879,7 @@ fn bidi_chunk_with_embedded_paragraph_separator_preserves_trailing_text() {
 
 #[test]
 fn vertical_writing_mode_dx_advances_next_chunk_in_positive_x() {
-    let mut options = Options::default();
-    let id = static_face(options.fontdb_mut());
-    let options = scalar_options(&options.fontdb, id);
+    let options = scalar_static_options();
 
     let tree = render(
         &options,

@@ -6,6 +6,16 @@ use std::sync::Arc;
 use strict_num::NonZeroPositiveF32;
 pub use svgtypes::FontFamily;
 
+/// An OpenType feature setting.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct FontFeature {
+    /// The feature tag.
+    pub tag: [u8; 4],
+    /// The feature value: 0 disables the feature, 1 enables it,
+    /// and larger values select an alternate.
+    pub value: u32,
+}
+
 #[cfg(feature = "text")]
 use crate::layout::Span;
 use crate::{Fill, Group, NonEmptyString, PaintOrder, Rect, Stroke, TextRendering, Transform};
@@ -32,7 +42,7 @@ impl Default for FontStretch {
     }
 }
 
-#[cfg(feature = "text")]
+#[cfg(feature = "fontdb")]
 impl From<fontdb::Stretch> for FontStretch {
     fn from(stretch: fontdb::Stretch) -> Self {
         match stretch {
@@ -49,7 +59,7 @@ impl From<fontdb::Stretch> for FontStretch {
     }
 }
 
-#[cfg(feature = "text")]
+#[cfg(feature = "fontdb")]
 impl From<FontStretch> for fontdb::Stretch {
     fn from(stretch: FontStretch) -> Self {
         match stretch {
@@ -117,7 +127,7 @@ impl Default for FontStyle {
     }
 }
 
-#[cfg(feature = "text")]
+#[cfg(feature = "fontdb")]
 impl From<fontdb::Style> for FontStyle {
     fn from(style: fontdb::Style) -> Self {
         match style {
@@ -128,7 +138,7 @@ impl From<fontdb::Style> for FontStyle {
     }
 }
 
-#[cfg(feature = "text")]
+#[cfg(feature = "fontdb")]
 impl From<FontStyle> for fontdb::Style {
     fn from(style: FontStyle) -> Self {
         match style {
@@ -298,6 +308,7 @@ impl Default for FontOpticalSizing {
 pub struct TextDecorationStyle {
     pub(crate) fill: Option<Fill>,
     pub(crate) stroke: Option<Stroke>,
+    pub(crate) paint_order: PaintOrder,
 }
 
 impl TextDecorationStyle {
@@ -309,6 +320,11 @@ impl TextDecorationStyle {
     /// A stroke style.
     pub fn stroke(&self) -> Option<&Stroke> {
         self.stroke.as_ref()
+    }
+
+    /// A paint order style.
+    pub fn paint_order(&self) -> PaintOrder {
+        self.paint_order
     }
 }
 
@@ -353,6 +369,7 @@ pub struct TextSpan {
     pub(crate) font_size: NonZeroPositiveF32,
     pub(crate) small_caps: bool,
     pub(crate) apply_kerning: bool,
+    pub(crate) font_features: Vec<FontFeature>,
     pub(crate) font_optical_sizing: FontOpticalSizing,
     pub(crate) decoration: TextDecoration,
     pub(crate) dominant_baseline: DominantBaseline,
@@ -431,6 +448,11 @@ impl TextSpan {
     /// Supports both `kerning` and `font-kerning` properties.
     pub fn apply_kerning(&self) -> bool {
         self.apply_kerning
+    }
+
+    /// OpenType feature settings, one per tag.
+    pub fn font_features(&self) -> &[FontFeature] {
+        &self.font_features
     }
 
     /// Font optical sizing mode.
@@ -551,7 +573,7 @@ pub enum TextFlow {
     Path(Arc<TextPath>),
 }
 
-#[cfg(feature = "writer")]
+#[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct TextLengthAdjustment {
     // Offsets into the concatenated chunk text.
@@ -619,6 +641,8 @@ pub enum WritingMode {
 /// A text element.
 ///
 /// `text` element in SVG.
+///
+/// Without the `text` build feature, text is parsed but not laid out.
 #[derive(Clone, Debug)]
 pub struct Text {
     pub(crate) id: String,
@@ -630,7 +654,7 @@ pub struct Text {
     #[cfg(feature = "writer")]
     pub(crate) right_to_left: bool,
     pub(crate) chunks: Vec<TextChunk>,
-    #[cfg(feature = "writer")]
+    #[allow(dead_code)]
     pub(crate) length_adjustments: Vec<TextLengthAdjustment>,
     pub(crate) abs_transform: Transform,
     pub(crate) bounding_box: Rect,
@@ -708,9 +732,7 @@ impl Text {
     /// [here](https://razrfalcon.github.io/notes-on-svg-parsing/text/bbox.html).
     ///
     /// `objectBoundingBox` in SVG terms. Meaning it isn't affected by parent transforms.
-    ///
-    /// Returns `None` when the `text` build feature was disabled.
-    /// This is because we have to perform a text layout before calculating a bounding box.
+    #[cfg(feature = "text")]
     pub fn bounding_box(&self) -> Rect {
         self.bounding_box
     }
@@ -718,6 +740,7 @@ impl Text {
     /// Element's text bounding box in canvas coordinates.
     ///
     /// `userSpaceOnUse` in SVG terms.
+    #[cfg(feature = "text")]
     pub fn abs_bounding_box(&self) -> Rect {
         self.abs_bounding_box
     }
@@ -727,11 +750,13 @@ impl Text {
     /// Similar to `bounding_box`, but includes stroke.
     ///
     /// Will have the same value as `bounding_box` when path has no stroke.
+    #[cfg(feature = "text")]
     pub fn stroke_bounding_box(&self) -> Rect {
         self.stroke_bounding_box
     }
 
     /// Element's bounding box including stroke in canvas coordinates.
+    #[cfg(feature = "text")]
     pub fn abs_stroke_bounding_box(&self) -> Rect {
         self.abs_stroke_bounding_box
     }

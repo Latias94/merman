@@ -6,14 +6,12 @@ use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::Arc;
 
-#[cfg(feature = "text")]
-use fontdb::Database;
 use svgtypes::{Length, LengthUnit as Unit, PaintOrderKind, TransformOrigin};
 use tiny_skia_path::PathBuilder;
 
 use super::svgtree::{self, AId, EId, FromValue, SvgNode};
 use super::units::{self, convert_length};
-use super::{Error, Options, ParseBudget, marker};
+use super::{Error, Options, ParseBudget, Resolvers, marker};
 use crate::parser::paint_server::process_paint;
 use crate::*;
 
@@ -34,7 +32,8 @@ pub struct State<'a> {
     /// Used only during nested `svg` size resolving.
     /// Width and height can be set independently.
     pub(crate) use_size: (Option<f32>, Option<f32>),
-    pub(crate) opt: &'a Options<'a>,
+    pub(crate) opt: &'a Options,
+    pub(crate) resolvers: &'a Resolvers<'a>,
 }
 
 #[derive(Clone, Default)]
@@ -45,15 +44,57 @@ pub(crate) struct ContextPaint {
     pub(crate) stroke_omissions: TextFontOmissions,
 }
 
+#[cfg(feature = "text")]
+pub(crate) trait TextFontSessionAccess {
+    fn config(&self) -> Option<(&Options, &dyn FontResolver)>;
+    fn declined(&self) -> bool;
+}
+
+#[cfg(feature = "text")]
+pub(super) struct TextFontSession<'cfg, 'res> {
+    configure: &'cfg dyn Fn() -> Option<(Options, Box<dyn FontResolver + 'res>)>,
+    configured: std::cell::OnceCell<Option<(Options, Box<dyn FontResolver + 'res>)>>,
+}
+
+#[cfg(feature = "text")]
+impl<'cfg, 'res> TextFontSession<'cfg, 'res> {
+    pub(super) fn new(
+        configure: &'cfg dyn Fn() -> Option<(Options, Box<dyn FontResolver + 'res>)>,
+    ) -> Self {
+        Self {
+            configure,
+            configured: std::cell::OnceCell::new(),
+        }
+    }
+
+    pub(super) fn declined(&self) -> bool {
+        matches!(self.configured.get(), Some(None))
+    }
+}
+
+#[cfg(feature = "text")]
+impl TextFontSessionAccess for TextFontSession<'_, '_> {
+    fn config(&self) -> Option<(&Options, &dyn FontResolver)> {
+        self.configured
+            .get_or_init(self.configure)
+            .as_ref()
+            .map(|(options, resolver)| (options, resolver.as_ref()))
+    }
+
+    fn declined(&self) -> bool {
+        TextFontSession::declined(self)
+    }
+}
+
 pub struct Cache<'a> {
     #[cfg(feature = "text")]
     pub(crate) fonts: crate::text::cache::FontCache,
     #[cfg(feature = "text")]
     pub(super) text_anchor_probe: Option<TextAnchorProbe>,
     #[cfg(feature = "text")]
-    pub(super) text_font_session: Option<(&'a TextFontSession<'a>, ImageHrefPolicy)>,
+    pub(super) text_font_session: Option<(&'a dyn TextFontSessionAccess, ImageHrefPolicy)>,
     #[cfg(feature = "text")]
-    pub(super) text_font_options: Option<&'a Options<'static>>,
+    text_font_config: Option<(&'a Options, &'a dyn FontResolver)>,
 
     pub clip_paths: HashMap<String, Arc<ClipPath>>,
     pub masks: HashMap<String, Arc<Mask>>,
@@ -68,7 +109,6 @@ pub struct Cache<'a> {
     radial_gradient_index: usize,
     pattern_index: usize,
     clip_path_index: usize,
-    #[cfg(feature = "text")]
     text_path_index: usize,
     mask_index: usize,
     filter_index: usize,
@@ -84,30 +124,6 @@ pub struct Cache<'a> {
 }
 
 #[cfg(feature = "text")]
-pub(super) struct TextFontSession<'a> {
-    configure: &'a dyn Fn() -> Option<Options<'static>>,
-    options: std::cell::OnceCell<Option<Options<'static>>>,
-}
-
-#[cfg(feature = "text")]
-impl<'a> TextFontSession<'a> {
-    pub(super) fn new(configure: &'a dyn Fn() -> Option<Options<'static>>) -> Self {
-        Self {
-            configure,
-            options: std::cell::OnceCell::new(),
-        }
-    }
-
-    fn options(&self) -> Option<&Options<'static>> {
-        self.options.get_or_init(self.configure).as_ref()
-    }
-
-    pub(super) fn declined(&self) -> bool {
-        matches!(self.options.get(), Some(None))
-    }
-}
-
-#[cfg(feature = "text")]
 pub(super) struct TextAnchorProbe {
     pub(super) id: Box<str>,
     pub(super) supported: bool,
@@ -115,21 +131,17 @@ pub(super) struct TextAnchorProbe {
 }
 
 impl<'a> Cache<'a> {
-    pub(crate) fn new(
-        svg_doc: &'a svgtree::Document<'a>,
-        budget: Rc<ParseBudget>,
-        #[cfg(feature = "text")] fontdb: Arc<Database>,
-    ) -> Self {
+    pub(crate) fn new(svg_doc: &'a svgtree::Document<'a>, budget: Rc<ParseBudget>) -> Self {
         Self {
             #[cfg(feature = "text")]
-            fonts: crate::text::cache::FontCache::new(fontdb),
+            fonts: crate::text::cache::FontCache::default(),
 
             #[cfg(feature = "text")]
             text_anchor_probe: None,
             #[cfg(feature = "text")]
             text_font_session: None,
             #[cfg(feature = "text")]
-            text_font_options: None,
+            text_font_config: None,
 
             clip_paths: HashMap::new(),
             masks: HashMap::new(),
@@ -141,7 +153,6 @@ impl<'a> Cache<'a> {
             radial_gradient_index: 0,
             pattern_index: 0,
             clip_path_index: 0,
-            #[cfg(feature = "text")]
             text_path_index: 0,
             mask_index: 0,
             filter_index: 0,
@@ -228,17 +239,33 @@ impl<'a> Cache<'a> {
 
     #[cfg(feature = "text")]
     pub(super) fn ensure_text_fonts(&mut self) -> bool {
-        if self.text_font_options.is_none() {
+        if self.text_font_config.is_none() {
             let Some((session, _)) = self.text_font_session else {
                 return true;
             };
-            let Some(options) = session.options() else {
+            let Some(config) = session.config() else {
                 return false;
             };
-            self.fonts.fontdb = options.fontdb.clone();
-            self.text_font_options = Some(options);
+            self.text_font_config = Some(config);
         }
         true
+    }
+
+    #[cfg(feature = "text")]
+    pub(super) fn text_font_options<'s>(&self, state: &'s State<'s>) -> &'s Options
+    where
+        'a: 's,
+    {
+        self.text_font_config.map_or(state.opt, |(opt, _)| opt)
+    }
+
+    #[cfg(feature = "text")]
+    pub(super) fn text_font_resolver<'s>(&self, state: &'s State<'s>) -> &'s dyn FontResolver
+    where
+        'a: 's,
+    {
+        self.text_font_config
+            .map_or(state.resolvers.font, |(_, resolver)| resolver)
     }
 
     #[cfg(feature = "text")]
@@ -288,7 +315,6 @@ impl<'a> Cache<'a> {
         }
     }
 
-    #[cfg(feature = "text")]
     pub(crate) fn gen_text_path_id(&mut self) -> NonEmptyString {
         loop {
             self.text_path_index += 1;
@@ -448,20 +474,23 @@ impl SvgColorExt for svgtypes::Color {
 ///
 /// - If `Document` doesn't have an SVG node - returns an empty tree.
 /// - If `Document` doesn't have a valid size - returns `Error::InvalidSize`.
-pub(crate) fn convert_doc(svg_doc: &svgtree::Document, opt: &Options) -> Result<Tree, Error> {
-    let mut cache = Cache::new(
-        svg_doc,
-        Rc::default(),
-        #[cfg(feature = "text")]
-        opt.fontdb.clone(),
-    );
-    convert_doc_with_cache(&mut cache, opt)
+pub(crate) fn convert_doc(
+    svg_doc: &svgtree::Document,
+    opt: &Options,
+    resolvers: &Resolvers,
+) -> Result<Tree, Error> {
+    let mut cache = Cache::new(svg_doc, Rc::default());
+    convert_doc_with_cache(&mut cache, opt, resolvers)
 }
 
-pub(super) fn convert_doc_with_cache(cache: &mut Cache, opt: &Options) -> Result<Tree, Error> {
+pub(super) fn convert_doc_with_cache(
+    cache: &mut Cache,
+    opt: &Options,
+    resolvers: &Resolvers,
+) -> Result<Tree, Error> {
     let svg_doc = cache.svg_doc;
     let svg = svg_doc.root_element();
-    let (size, restore_viewbox) = resolve_svg_size(&svg, opt);
+    let (size, restore_viewbox) = resolve_svg_size(&svg, opt, resolvers);
     let size = size?;
     let size_rect = super::size_to_non_zero_rect(size).ok_or(Error::InvalidSize)?;
     let view_box = ViewBox {
@@ -487,7 +516,7 @@ pub(super) fn convert_doc_with_cache(cache: &mut Cache, opt: &Options) -> Result
         masks: Vec::new(),
         filters: Vec::new(),
         #[cfg(feature = "text")]
-        fontdb: opt.fontdb.clone(),
+        fonts: Default::default(),
     };
 
     if !svg.is_visible_element(opt) {
@@ -503,6 +532,7 @@ pub(super) fn convert_doc_with_cache(cache: &mut Cache, opt: &Options) -> Result
         view_box: view_box.rect,
         use_size: (None, None),
         opt,
+        resolvers,
     };
 
     // The root transform wraps the viewBox mapping, so its origin is resolved
@@ -559,12 +589,9 @@ pub(super) fn convert_doc_with_cache(cache: &mut Cache, opt: &Options) -> Result
     tree.root.collect_clip_paths(&mut tree.clip_paths);
     tree.root.collect_masks(&mut tree.masks);
     tree.root.collect_filters(&mut tree.filters);
-
-    // The fontdb might have been mutated and we want to apply these changes to
-    // the tree's fontdb.
     #[cfg(feature = "text")]
     {
-        std::mem::swap(&mut tree.fontdb, &mut cache.fonts.fontdb);
+        tree.fonts = std::mem::take(&mut cache.fonts).into_used_fonts();
     }
 
     if restore_viewbox {
@@ -593,7 +620,11 @@ fn background_path(background_color: svgtypes::Color, area: Rect) -> Option<Path
     Some(path)
 }
 
-fn resolve_svg_size(svg: &SvgNode, opt: &Options) -> (Result<Size, Error>, bool) {
+fn resolve_svg_size(
+    svg: &SvgNode,
+    opt: &Options,
+    resolvers: &Resolvers,
+) -> (Result<Size, Error>, bool) {
     let view_box = svg.parse_viewbox();
     let default_rect = super::size_to_non_zero_rect(opt.default_size)
         .unwrap_or_else(|| NonZeroRect::from_xywh(0.0, 0.0, 100.0, 100.0).unwrap());
@@ -606,6 +637,7 @@ fn resolve_svg_size(svg: &SvgNode, opt: &Options) -> (Result<Size, Error>, bool)
         view_box: view_box.unwrap_or(default_rect),
         use_size: (None, None),
         opt,
+        resolvers,
     };
 
     let def = Length::new(100.0, Unit::Percent);
@@ -639,8 +671,8 @@ fn resolve_svg_size(svg: &SvgNode, opt: &Options) -> (Result<Size, Error>, bool)
         }
     } else {
         Size::from_wh(
-            svg.convert_user_length(AId::Width, &state, def),
-            svg.convert_user_length(AId::Height, &state, def),
+            units::convert_user_length(width, *svg, AId::Width, &state),
+            units::convert_user_length(height, *svg, AId::Height, &state),
         )
     };
 
@@ -751,10 +783,7 @@ fn convert_element_impl(
             super::image::convert(node, state, cache, parent);
         }
         EId::Text => {
-            #[cfg(feature = "text")]
-            {
-                super::text::convert(node, state, cache, parent);
-            }
+            super::text::convert(node, state, cache, parent);
         }
         EId::Svg => {
             // Only the outermost `svg` reaches this point; nested `svg` elements are
@@ -830,10 +859,7 @@ fn convert_clip_path_elements_impl(
             }
         }
         EId::Text => {
-            #[cfg(feature = "text")]
-            {
-                super::text::convert(node, state, cache, parent);
-            }
+            super::text::convert(node, state, cache, parent);
         }
         _ => {
             log::warn!("'{}' is no a valid 'clip-path' child.", tag_name);
@@ -962,10 +988,12 @@ pub(crate) fn convert_group(
     let mut mask = None;
     if let Some(link) = mask_link {
         let mut omissions = TextFontOmissions::default();
+        let mode = super::mask::mask_mode(node);
         mask = super::mask::convert(
             link,
             state,
             &object_bbox,
+            mode,
             cache,
             &missing_bbox_text,
             &mut omissions,
@@ -994,14 +1022,6 @@ pub(crate) fn convert_group(
                 //
                 // Unlike `clip-path` and `mask`, when a `filter` link is invalid
                 // then the whole element should be ignored.
-                //
-                // This is kinda an undefined behaviour.
-                // In most cases, Chrome, Firefox and rsvg will ignore such elements,
-                // but in some cases Chrome allows it. Not sure why.
-                // Inkscape (0.92) simply ignores such attributes, rendering element as is.
-                // Batik (1.12) crashes.
-                //
-                // Test file: e-filter-051.svg
                 preserve_pruned_attachment(parent, &g, omissions, true);
                 return None;
             }
@@ -1153,6 +1173,7 @@ fn convert_path(
     }
 
     if let Some(stroke) = stroke.as_mut() {
+        super::style::calibrate_path_dashes(node, &tiny_skia_path, stroke);
         if let (Some(ContextElement::PathNode), Some((context_transform, context_bbox))) =
             (stroke.context_element, state.context_path)
         {
@@ -1172,6 +1193,7 @@ fn convert_path(
     let mut marker = None;
     if marker::is_valid(node) && visibility == Visibility::Visible {
         let mut marker_group = Group {
+            is_marker_group: true,
             abs_transform: parent.abs_transform,
             ..Group::empty()
         };
