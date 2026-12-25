@@ -593,6 +593,7 @@ pub(crate) fn artifact_analysis_options(
         fixed_unix_millis: options.analysis.fixed_unix_millis,
         fixed_local_offset_minutes: options.analysis.fixed_local_offset_minutes,
         site_config: options.analysis.site_config.clone(),
+        compatibility: options.compatibility.clone(),
         resources: (!limits.is_empty()).then_some(merman_analysis::ResourceOptionsJson { limits }),
         lint: options.analysis.lint.clone(),
     };

@@ -5,10 +5,23 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { resolveMermanBinary, type BinaryInvocation } from "./binaries.js";
-import { previewLayoutFrameCapability, readCliMetadata, supportsLayoutFitWidth } from "./cli-capabilities.js";
+import {
+  gateRenderSettingsForCli,
+  previewLayoutFrameCapability,
+  readCliMetadata,
+  supportsLayoutFitWidth,
+  supportsOutlinedSvg,
+  supportsPdfExport,
+} from "./cli-capabilities.js";
 import { getCliSettings } from "./config.js";
 import { runRenderProcess } from "./render-process.js";
-import { isFitWidth, renderMermanArgs, type DiagramRenderSettings, type RenderFormat } from "./render-options.js";
+import {
+  hasAdvancedRenderOptions,
+  isFitWidth,
+  renderMermanArgs,
+  type DiagramRenderSettings,
+  type RenderFormat,
+} from "./render-options.js";
 import { workspaceRoots } from "./workspace.js";
 
 export type { RenderFormat } from "./render-options.js";
@@ -58,13 +71,24 @@ export async function renderMermanSource(request: RenderRequest): Promise<Render
   const { themeFileContent } = request;
   const preview = request.format === "svg" && request.outputPath === undefined && request.inputKind === undefined;
   const fitWidth = preview && isFitWidth(request.previewFitWidth) ? request.previewFitWidth : undefined;
-  const capabilities = preview && (request.previewLayoutFrame || fitWidth !== undefined)
+  const isGraphicalSource = request.format !== "ascii" && request.format !== "unicode" && request.inputKind !== "svg";
+  const needsAdvancedProbe = request.format === "pdf" || (isGraphicalSource && hasAdvancedRenderOptions(request));
+  const capabilities = (preview && (request.previewLayoutFrame || fitWidth !== undefined)) || needsAdvancedProbe
     ? await readCliMetadata(withArgs(["capabilities", "--json"])).catch(() => undefined)
     : undefined;
   const frame = preview && request.previewLayoutFrame ? previewLayoutFrameCapability(capabilities) : undefined;
   const previous = request.previewLayoutFrame?.previous;
   const replayFrame = frame && previous && previous.byteLength <= frame.maxBytes ? previous : undefined;
   request.signal?.throwIfAborted();
+  if (request.format === "pdf" && !supportsPdfExport(capabilities)) {
+    throw new Error("PDF export requires a merman-cli build with PDF output support.");
+  }
+  if (request.format === "svg" && request.inputKind !== "svg" && request.svgOutlines === true && !supportsOutlinedSvg(capabilities)) {
+    throw new Error("Outlined SVG export requires a merman-cli build with outlined-svg support.");
+  }
+  const effectiveRequest = isGraphicalSource && hasAdvancedRenderOptions(request)
+    ? gateRenderSettingsForCli(request, capabilities)
+    : request;
   const directory = themeFileContent !== undefined || replayFrame || (frame && !frame.privateOutput)
     ? await fs.mkdtemp(path.join(os.tmpdir(), "merman-render-"))
     : undefined;
@@ -77,7 +101,7 @@ export async function renderMermanSource(request: RenderRequest): Promise<Render
       themeFilePath = path.join(directory, "theme.json");
       await fs.writeFile(themeFilePath, themeFileContent, { encoding: "utf8", mode: 0o600 });
     }
-    const args = renderMermanArgs({ ...request, themeFilePath });
+    const args = renderMermanArgs({ ...effectiveRequest, themeFilePath });
     if (fitWidth !== undefined && supportsLayoutFitWidth(capabilities)) {
       args.push("--fit-width", "--width", String(fitWidth));
     }

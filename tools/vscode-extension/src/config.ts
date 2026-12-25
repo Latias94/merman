@@ -8,7 +8,14 @@ import type {
   PreviewViewerBackground,
 } from "./preview-model.js";
 import { isDiagramTheme, isThemePreference, type ThemeAppearancePreference } from "./theme-selection.js";
-import { isFitWidth } from "./render-options.js";
+import {
+  isFitWidth,
+  type PreferShoalSetting,
+  type RenderCompatibilitySetting,
+  type RenderLayoutSetting,
+  type RenderSettings,
+  type SvgProfileSetting,
+} from "./render-options.js";
 import {
   BUNDLED_ANALYSIS_CONFIG,
   type NegotiatedAnalysisConfig,
@@ -114,6 +121,18 @@ export function getPreviewFitWidth(resource: vscode.Uri): number | undefined {
   return isFitWidth(width) ? width : undefined;
 }
 
+export function getRenderSettings(resource?: vscode.Uri): RenderSettings {
+  const config = getMermanConfiguration(resource);
+  return {
+    svgProfile: normalizeSvgProfile(config.get<string>("render.svgProfile", "auto")),
+    compatibility: normalizeRenderCompatibility(
+      config.get<string>("render.compatibility", "mermaid-13"),
+    ),
+    layout: normalizeRenderLayout(config.get<string>("render.layout", "auto")),
+    preferShoal: normalizePreferShoal(config.get<string>("render.preferShoal", "auto")),
+  };
+}
+
 export function getLanguageIntelligenceSettings(): LanguageIntelligenceSettings {
   const config = getMermanConfiguration();
   return {
@@ -186,6 +205,33 @@ function normalizeAppearance(value: string): ThemeAppearancePreference {
 
 function normalizeViewerBackground(value: string): PreviewViewerBackground {
   return value === "paper" || value === "dark" || value === "transparent" ? value : "auto";
+}
+
+function normalizeSvgProfile(value: string): SvgProfileSetting {
+  return value === "compact" || value === "parity" ? value : "auto";
+}
+
+function normalizeRenderCompatibility(value: string): RenderCompatibilitySetting {
+  return value === "mermaid-12" ? "mermaid-12" : "mermaid-13";
+}
+
+function normalizeRenderLayout(value: string): RenderLayoutSetting {
+  switch (value) {
+    case "shoal":
+    case "dagre":
+    case "elk":
+    case "cose-bilkent":
+    case "grid":
+    case "layered":
+    case "tidy-tree":
+      return value;
+    default:
+      return "auto";
+  }
+}
+
+function normalizePreferShoal(value: string): PreferShoalSetting {
+  return value === "on" || value === "off" ? value : "auto";
 }
 
 function sanitizeStringArray(value: unknown[] | undefined): string[] {

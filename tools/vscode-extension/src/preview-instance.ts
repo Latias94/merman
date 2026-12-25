@@ -1,9 +1,9 @@
 import * as vscode from "vscode";
 
-import { getPreviewFitWidth, getPreviewSettings } from "./config.js";
+import { getPreviewFitWidth, getPreviewSettings, getRenderSettings } from "./config.js";
 import { previewCliBackground } from "./preview-background.js";
 import { configuredThemeFileUri } from "./render-settings.js";
-import { resolvedRenderSettings } from "./render-options.js";
+import { renderSettingsSignature, resolvedRenderSettings } from "./render-options.js";
 import { checkThemeFile, discoverThemes } from "./theme-runtime.js";
 import {
   editorThemeAppearance,
@@ -97,7 +97,11 @@ export class PreviewInstance implements vscode.Disposable {
     private readonly onDidChangeActiveState: (instance: PreviewInstance, active: boolean) => void,
     private readonly onDidChangeLockState: (instance: PreviewInstance) => void,
   ) {
-    this.session = new PreviewSession(getPreviewSettings(), (uri) => getPreviewFitWidth(vscode.Uri.parse(uri)));
+    this.session = new PreviewSession(
+      getPreviewSettings(),
+      (uri) => getPreviewFitWidth(vscode.Uri.parse(uri)),
+      (uri) => renderSettingsSignature(getRenderSettings(vscode.Uri.parse(uri))),
+    );
     this.webviewClient = new PreviewWebviewClient(context.extensionUri);
   }
 
@@ -380,7 +384,8 @@ export class PreviewInstance implements vscode.Disposable {
   private handleConfigurationChange(event: vscode.ConfigurationChangeEvent): void {
     const resource = this.configurationResource();
     const cliChanged = event.affectsConfiguration("merman.cli");
-    if (!cliChanged && !event.affectsConfiguration("merman.preview", resource)) {
+    const renderChanged = event.affectsConfiguration("merman.render", resource);
+    if (!cliChanged && !renderChanged && !event.affectsConfiguration("merman.preview", resource)) {
       return;
     }
     const affectsPreview = (setting: string) =>
@@ -405,7 +410,7 @@ export class PreviewInstance implements vscode.Disposable {
     if (cliChanged || themeChanged || themeFileChanged || appearanceChanged) {
       this.themeGeneration += 1;
     }
-    if (cliChanged || themeChanged || appearanceChanged || displayModeChanged ||
+    if (cliChanged || renderChanged || themeChanged || appearanceChanged || displayModeChanged ||
       backgroundChanged || fitWidthChanged || themeFileChanged) {
       this.renderQueue.discardLayoutFrame();
       this.invalidateRenderedOutput("configuration");
@@ -657,11 +662,16 @@ export class PreviewInstance implements vscode.Disposable {
     signal: AbortSignal,
     previousLayoutFrame: Buffer | undefined,
   ): Promise<PreviewRenderContent> {
+    const renderSettings = getRenderSettings(vscode.Uri.parse(snapshot.documentUri));
     const result = await renderMermanSource({
       context: this.context,
       source: snapshot.input.source,
       format: snapshot.displayMode,
-      ...resolvedRenderSettings(snapshot.resolvedTheme, previewCliBackground(snapshot.background)),
+      ...resolvedRenderSettings(
+        snapshot.resolvedTheme,
+        previewCliBackground(snapshot.background),
+        renderSettings,
+      ),
       outputChannel: this.outputChannel,
       signalLabel: "preview",
       signal,
@@ -720,7 +730,7 @@ export class PreviewInstance implements vscode.Disposable {
         await this.copySvg(message.svg, message.sourceKey);
         return;
       case "exportRendered":
-        await this.exportRendered(message.format, message.sourceKey);
+        await this.exportRendered(message.format, message.sourceKey, message.svgOutlines);
         return;
       case "revealDiagnostic":
         await this.revealCurrentDiagnostic();
@@ -850,17 +860,23 @@ export class PreviewInstance implements vscode.Disposable {
     void vscode.window.showInformationMessage("Copied Mermaid SVG to clipboard.");
   }
 
-  private async exportRendered(format: ExportFormat, renderedSourceKey: PreviewSourceKey): Promise<void> {
+  private async exportRendered(
+    format: ExportFormat,
+    renderedSourceKey: PreviewSourceKey,
+    svgOutlines?: boolean,
+  ): Promise<void> {
     const snapshot = this.currentRenderedOutputSnapshot(renderedSourceKey);
     if (!snapshot) {
       return;
     }
-    const exportKey = `${format}\u0000${previewSourceKeyId(renderedSourceKey)}`;
+    const outlineSuffix = format === "svg" && svgOutlines ? "-outlines" : "";
+    const exportKey = `${format}${outlineSuffix}\u0000${previewSourceKeyId(renderedSourceKey)}`;
     if (this.activeRenderedExports.has(exportKey)) {
       return;
     }
 
     const documentUri = vscode.Uri.parse(snapshot.documentUri);
+    const renderSettings = getRenderSettings(documentUri);
     this.activeRenderedExports.add(exportKey);
     try {
       await exportRenderedDiagram({
@@ -870,8 +886,13 @@ export class PreviewInstance implements vscode.Disposable {
         exportBaseName: snapshot.input.exportBaseName,
         source: snapshot.input.source,
         format,
-        ...resolvedRenderSettings(snapshot.resolvedTheme, previewCliBackground(snapshot.background)),
-        signalLabel: `preview-export-${format}`,
+        ...resolvedRenderSettings(
+          snapshot.resolvedTheme,
+          previewCliBackground(snapshot.background),
+          renderSettings,
+        ),
+        ...(format === "svg" && svgOutlines ? { svgOutlines: true } : {}),
+        signalLabel: `preview-export-${format}${outlineSuffix}`,
         failureMessagePrefix: "Merman preview export failed",
       });
     } finally {

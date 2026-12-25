@@ -2,6 +2,8 @@ import {
   copyASCIIToClipboard,
   copySVGToClipboard,
   exportASCII,
+  exportDrawListBinary,
+  exportDrawListJson,
 } from "../lib/export.ts";
 import { mermanRuntimeStore } from "./merman.ts";
 import { selectWorkspaceSnapshot, useAppStore } from "../store/index.ts";
@@ -20,6 +22,8 @@ export const executeArtifactAction = createArtifactActionOwner({
     copyAscii: copyASCIIToClipboard,
     copySvg: copySVGToClipboard,
     downloadAscii: exportASCII,
+    downloadDrawListJson: exportDrawListJson,
+    downloadDrawListBinary: exportDrawListBinary,
   },
 });
 

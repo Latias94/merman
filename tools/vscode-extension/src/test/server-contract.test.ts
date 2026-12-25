@@ -59,9 +59,16 @@ describe("analysis config negotiation", () => {
     assert.equal(contract.version, 2);
     assert.deepEqual(contract.acceptedRoots, BUNDLED_ANALYSIS_CONFIG.acceptedRoots);
     assert.deepEqual(contract.configurableRuleIds, ["merman.future.rule"]);
-    assert.equal(contract.settings.length, 10);
+    assert.equal(contract.settings.length, 11);
     assert.equal(contract.settings[0]?.changeScope, "snapshot_affecting");
-    assert.equal(contract.settings[6]?.changeScope, "diagnostics_only");
+    assert.equal(
+      contract.settings.find((setting) => setting.path === "compatibility")?.changeScope,
+      "snapshot_affecting",
+    );
+    assert.equal(
+      contract.settings.find((setting) => setting.path === "lint.profile")?.changeScope,
+      "diagnostics_only",
+    );
     assert.deepEqual(contract.settings[0]?.runtimeConstraints[1], {
       kind: "representable_local_midnight",
       offsetSettingPath: "fixed_local_offset_minutes",
@@ -111,7 +118,13 @@ describe("analysis config negotiation", () => {
   });
 
   it("loads the generated bundled baseline through the same DTO parser", () => {
-    assert.equal(BUNDLED_ANALYSIS_CONFIG.settings.length, 10);
+    assert.equal(BUNDLED_ANALYSIS_CONFIG.settings.length, 11);
+    assert.equal(
+      BUNDLED_ANALYSIS_CONFIG.settings.find((setting) =>
+        setting.path === "compatibility"
+      )?.changeScope,
+      "snapshot_affecting",
+    );
     assert.equal(
       BUNDLED_ANALYSIS_CONFIG.settings.find((setting) =>
         setting.path === "resources.limits.max_source_bytes"
@@ -177,8 +190,8 @@ describe("analysis config negotiation", () => {
         negotiateAnalysisConfig(response({
           constraints: {
             version: 1,
-            settings: bundledClientSettings().map((setting, index) =>
-              index === 9
+            settings: bundledClientSettings().map((setting) =>
+              (setting as { path?: unknown }).path === "lint.rule_severities"
                 ? {
                     ...(setting as Record<string, unknown>),
                     normalization: {

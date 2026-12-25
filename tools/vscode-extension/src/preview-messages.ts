@@ -101,7 +101,7 @@ export type PreviewFromWebviewMessage =
   | { type: "refresh" }
   | { type: "showSource" }
   | { type: "copySvg"; svg: string; sourceKey: PreviewSourceKey }
-  | { type: "exportRendered"; format: "svg" | "png"; sourceKey: PreviewSourceKey }
+  | { type: "exportRendered"; format: "svg" | "png" | "pdf"; svgOutlines?: boolean; sourceKey: PreviewSourceKey }
   | { type: "revealDiagnostic" }
   | { type: "selectSource"; sourceId: string }
   | { type: "setLocked"; locked: boolean }
@@ -159,7 +159,9 @@ export function isPreviewFromWebviewMessage(value: unknown): value is PreviewFro
       return typeof record.svg === "string" && isPreviewSourceKey(record.sourceKey);
     case "exportRendered":
       return (
-        (record.format === "svg" || record.format === "png") &&
+        (record.format === "svg" || record.format === "png" || record.format === "pdf") &&
+        (record.svgOutlines === undefined ||
+          (record.format === "svg" && typeof record.svgOutlines === "boolean")) &&
         isPreviewSourceKey(record.sourceKey)
       );
     case "revealDiagnostic":
@@ -204,6 +206,10 @@ function isPreviewSourceKey(value: unknown): value is PreviewSourceKey {
     isPreviewDisplayMode(record.displayMode) &&
     (record.themeSelection === undefined || (typeof record.themeSelection === "string" && record.themeSelection.length < 256)) &&
     (record.fitWidth === undefined || (record.displayMode === "svg" && isFitWidth(record.fitWidth))) &&
+    (record.renderSettingsKey === undefined ||
+      (record.displayMode === "svg" &&
+        typeof record.renderSettingsKey === "string" &&
+        record.renderSettingsKey.length < 512)) &&
     (record.background === "theme" || record.background === "transparent" ||
       record.background === "paper" ||
       record.background === "dark")

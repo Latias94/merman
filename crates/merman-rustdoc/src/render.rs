@@ -9,6 +9,7 @@ use merman::{
         RenderCapability, RenderCapabilityPolicy, RenderResourcePolicy, ResourceLimitId,
         SvgOutputPolicy, SvgPipelinePreset,
     },
+    theme::{Appearance, ThemeSelection},
 };
 use serde_json::Value;
 
@@ -73,6 +74,7 @@ pub(crate) fn render_mermaid_diagram(
                 options,
                 &format!("{base_id}-light"),
                 Some("default"),
+                None,
                 "rustdoc light theme",
                 origin,
             )?;
@@ -82,6 +84,7 @@ pub(crate) fn render_mermaid_diagram(
                 options,
                 &format!("{base_id}-dark"),
                 Some("dark"),
+                None,
                 "rustdoc dark theme",
                 origin,
             )?;
@@ -94,33 +97,90 @@ pub(crate) fn render_mermaid_diagram(
                 options,
                 &base_id,
                 None,
+                None,
                 "Mermaid theme",
                 origin,
             )?;
             Ok(RenderedDiagram::Single(svg))
         }
+        ThemeMode::Preset(preset) => {
+            let supported = preset.supported_appearances();
+            if supported.contains(&Appearance::Light) && supported.contains(&Appearance::Dark) {
+                let light = render_mermaid_svg(
+                    source,
+                    index,
+                    options,
+                    &format!("{base_id}-light"),
+                    None,
+                    Some(ThemeSelection::preset(preset, Some(Appearance::Light))),
+                    &format!("Merman theme `{}` (light)", preset.as_str()),
+                    origin,
+                )?;
+                let dark = render_mermaid_svg(
+                    source,
+                    index,
+                    options,
+                    &format!("{base_id}-dark"),
+                    None,
+                    Some(ThemeSelection::preset(preset, Some(Appearance::Dark))),
+                    &format!("Merman theme `{}` (dark)", preset.as_str()),
+                    origin,
+                )?;
+                Ok(RenderedDiagram::RustdocTheme { light, dark })
+            } else {
+                let svg = render_mermaid_svg(
+                    source,
+                    index,
+                    options,
+                    &base_id,
+                    None,
+                    Some(ThemeSelection::preset(
+                        preset,
+                        Some(preset.default_appearance()),
+                    )),
+                    &format!("Merman theme `{}`", preset.as_str()),
+                    origin,
+                )?;
+                Ok(RenderedDiagram::Single(svg))
+            }
+        }
         ThemeMode::Fixed(theme) => {
-            let svg =
-                render_mermaid_svg(source, index, options, &base_id, Some(theme), theme, origin)?;
+            let svg = render_mermaid_svg(
+                source,
+                index,
+                options,
+                &base_id,
+                Some(theme),
+                None,
+                theme,
+                origin,
+            )?;
             Ok(RenderedDiagram::Single(svg))
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_mermaid_svg(
     source: &str,
     index: usize,
     options: &Options,
     diagram_id: &str,
     site_theme: Option<&str>,
+    native_theme: Option<ThemeSelection>,
     context: &str,
     origin: DiagramOrigin,
 ) -> Result<String> {
     let resources = options.resource_policy()?;
     let mut engine = merman::MermaidEngine::new();
-    if let Some(theme) = site_theme {
+    if site_theme.is_some() || options.layout.is_some() {
         let mut config = SourcePresentationConfig::empty_object();
-        config.set_value("theme", Value::String(theme.to_string()));
+        if let Some(theme) = site_theme {
+            config.set_value("theme", Value::String(theme.to_string()));
+        }
+        if let Some(layout) = &options.layout {
+            config.set_value("layout", Value::String(layout.clone()));
+        }
         engine = engine.with_site_config(config);
     }
 
@@ -161,7 +221,11 @@ fn render_mermaid_svg(
             capability_policy = capability_policy.with_denied(capability);
         }
     }
-    let request = SvgRequest {
+    let legacy = options.compat.is_mermaid_12();
+    let prefer_shoal = options.prefer_shoal.unwrap_or(!legacy)
+        && options.layout.is_none()
+        && cfg!(feature = "layout-shoal");
+    let mut request = SvgRequest {
         environment: SvgEnvironment::deterministic()
             .with_capability_policy(capability_policy)
             .with_resource_policy(resources),
@@ -171,14 +235,22 @@ fn render_mermaid_svg(
             ..Default::default()
         },
         ..Default::default()
-    };
+    }
+    .with_prefer_shoal_layout(prefer_shoal);
+    if let Some(theme) = native_theme {
+        request = request.with_native_theme(theme);
+    }
     let request = if cfg!(feature = "parity-svg") {
         request.with_output_profile(merman::svg::SvgOutputProfile::MermaidV12Parity)
     } else {
         request
     };
-    let rendered = Renderer::new()
+    let rendered = Renderer::builder()
+        .with_prefer_shoal_layout(prefer_shoal)
+        .build()
+        .expect("default renderer configuration is valid")
         .with_presentation_engine(engine)
+        .with_compatibility_policy(options.compat)
         .render(RenderRequest::svg(source, OperationControl::new(), request))
         .map_err(|err| {
             let hint = match &err {
@@ -193,6 +265,12 @@ fn render_mermaid_svg(
                         && error.missing_capability() == Some(RenderCapability::Math) =>
                 {
                     "; enable the `math` feature on the `merman-rustdoc` dependency"
+                }
+                RenderError::Svg(error)
+                    if matches!(origin, DiagramOrigin::Inline)
+                        && error.missing_capability() == Some(RenderCapability::ParitySvg) =>
+                {
+                    "; enable the `parity-svg` feature on the `merman-rustdoc` dependency"
                 }
                 _ => "",
             };
@@ -981,6 +1059,97 @@ A[Source theme] --> B[Rustdoc theme]
             strip_theme_suffixes(&source_default_svg),
             strip_theme_suffixes(&dark)
         );
+    }
+
+    #[test]
+    #[cfg(all(
+        feature = "diagram-flowchart",
+        feature = "layout-shoal",
+        feature = "native-compact"
+    ))]
+    fn layout_and_compat_options_render_under_default_compact_profile() {
+        let rendered = render(
+            "flowchart LR\nA[Start] --> B[End]",
+            0,
+            Options {
+                theme: ThemeMode::Mermaid,
+                layout: Some("shoal".to_string()),
+                prefer_shoal: Some(true),
+                compat: merman::CompatibilityPolicy::Mermaid13,
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(rendered, RenderedDiagram::Single(_)));
+    }
+
+    #[test]
+    #[cfg(all(
+        feature = "diagram-flowchart",
+        any(feature = "layout-shoal", feature = "layout-dagre"),
+        feature = "parity-svg"
+    ))]
+    fn theme_v2_dual_and_single_appearance_presets_render_expected_variants() {
+        let source = "flowchart LR\nA[Start] --> B[End]";
+
+        let dual = render(
+            source,
+            0,
+            Options {
+                theme: ThemeMode::Preset(merman::theme::BuiltinPreset::Studio),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        let RenderedDiagram::RustdocTheme { light, dark } = dual else {
+            panic!("dual-appearance Theme v2 preset must emit light and dark rustdoc variants");
+        };
+        assert_ne!(light, dark);
+
+        let single = render(
+            source,
+            0,
+            Options {
+                theme: ThemeMode::Preset(merman::theme::BuiltinPreset::Blueprint),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(single, RenderedDiagram::Single(_)));
+    }
+
+    #[test]
+    #[cfg(all(
+        feature = "diagram-flowchart",
+        feature = "layout-shoal",
+        feature = "parity-svg"
+    ))]
+    fn compat_mermaid12_enables_yaml_anchors_and_prefer_shoal_override() {
+        let source = concat!(
+            "---\n",
+            "anchor: &shared default\n",
+            "config:\n",
+            "  theme: *shared\n",
+            "---\n",
+            "flowchart TD\n",
+            "A --> B\n",
+        );
+
+        assert!(
+            render(source, 0, Options::default()).is_err(),
+            "default Mermaid 13 compatibility must reject YAML anchors"
+        );
+        let rendered = render(
+            source,
+            0,
+            Options {
+                compat: merman::CompatibilityPolicy::Mermaid12,
+                prefer_shoal: Some(true),
+                ..Options::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(rendered, RenderedDiagram::RustdocTheme { .. }));
     }
 
     #[cfg(all(

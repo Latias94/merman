@@ -24,6 +24,8 @@ pub const FIXED_TODAY_SCHEMA_PATTERN: &str = concat!(
     r"21474836[0-3]\d|214748364[0-8]))-\d{2}-\d{2}$",
 );
 
+pub const COMPATIBILITY_SCHEMA_PATTERN: &str = r"^(?:mermaid-?12|mermaid-?13|v12|v13)$";
+
 /// Version of the host-neutral client constraints projected from the analysis contract.
 pub const ANALYSIS_CONFIG_CLIENT_CONSTRAINTS_VERSION: u32 = 1;
 
@@ -152,6 +154,7 @@ enum AnalysisOptionsFieldId {
     FixedLocalOffsetMinutes,
     FixedUnixMillis,
     SiteConfig,
+    Compatibility,
     Resources,
     Lint,
 }
@@ -179,6 +182,7 @@ enum RuleSeverityOverrideFieldId {
 enum AnalysisConfigPolicyId {
     Runtime,
     SiteConfig,
+    Compatibility,
     Resources,
     Lint,
 }
@@ -194,6 +198,9 @@ impl AnalysisConfigPolicyDescriptor {
         match self.id {
             AnalysisConfigPolicyId::Runtime => current.runtime_policy() != next.runtime_policy(),
             AnalysisConfigPolicyId::SiteConfig => current.site_config() != next.site_config(),
+            AnalysisConfigPolicyId::Compatibility => {
+                current.compatibility_policy() != next.compatibility_policy()
+            }
             AnalysisConfigPolicyId::Resources => {
                 current.snapshot_policy().resources != next.snapshot_policy().resources
             }
@@ -202,13 +209,17 @@ impl AnalysisConfigPolicyDescriptor {
     }
 }
 
-const ANALYSIS_CONFIG_POLICIES: [AnalysisConfigPolicyDescriptor; 4] = [
+const ANALYSIS_CONFIG_POLICIES: [AnalysisConfigPolicyDescriptor; 5] = [
     AnalysisConfigPolicyDescriptor {
         id: AnalysisConfigPolicyId::Runtime,
         change_scope: AnalysisConfigChangeScope::SnapshotAffecting,
     },
     AnalysisConfigPolicyDescriptor {
         id: AnalysisConfigPolicyId::SiteConfig,
+        change_scope: AnalysisConfigChangeScope::SnapshotAffecting,
+    },
+    AnalysisConfigPolicyDescriptor {
+        id: AnalysisConfigPolicyId::Compatibility,
         change_scope: AnalysisConfigChangeScope::SnapshotAffecting,
     },
     AnalysisConfigPolicyDescriptor {
@@ -268,6 +279,7 @@ enum AnalysisConfigValueKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AnalysisConfigDefault {
     None,
+    CompatibilityPolicy(merman_model::config::CompatibilityPolicy),
     RuleProfile(AnalysisRuleProfile),
     EmptyArray,
 }
@@ -327,7 +339,7 @@ const ANALYSIS_CONFIG_OBJECTS: [AnalysisConfigObjectDescriptor; 4] = [
     },
 ];
 
-const ANALYSIS_CONFIG_FIELDS: [AnalysisConfigFieldDescriptor; 13] = [
+const ANALYSIS_CONFIG_FIELDS: [AnalysisConfigFieldDescriptor; 14] = [
     AnalysisConfigFieldDescriptor {
         id: AnalysisConfigFieldId::Options(AnalysisOptionsFieldId::FixedToday),
         key: "fixed_today",
@@ -388,6 +400,23 @@ const ANALYSIS_CONFIG_FIELDS: [AnalysisConfigFieldDescriptor; 13] = [
         required: false,
         default: AnalysisConfigDefault::None,
         description: "Mermaid site configuration forwarded to the shared parser/config layer.",
+        runtime_constraints: &[],
+    },
+    AnalysisConfigFieldDescriptor {
+        id: AnalysisConfigFieldId::Options(AnalysisOptionsFieldId::Compatibility),
+        key: "compatibility",
+        path: "compatibility",
+        policy: AnalysisConfigPolicyId::Compatibility,
+        value_kind: AnalysisConfigValueKind::String {
+            enum_source: None,
+            pattern: Some(COMPATIBILITY_SCHEMA_PATTERN),
+        },
+        nullable: true,
+        required: false,
+        default: AnalysisConfigDefault::CompatibilityPolicy(
+            merman_model::config::CompatibilityPolicy::Mermaid13,
+        ),
+        description: "Input Mermaid compatibility policy (`mermaid-13` or `mermaid-12`).",
         runtime_constraints: &[],
     },
     AnalysisConfigFieldDescriptor {
@@ -1018,7 +1047,9 @@ fn field_by_id(id: AnalysisConfigFieldId) -> AnalysisConfigFieldDescriptor {
 pub(crate) fn default_lint_profile() -> AnalysisRuleProfile {
     match field_by_id(AnalysisConfigFieldId::Lint(LintOptionsFieldId::Profile)).default {
         AnalysisConfigDefault::RuleProfile(profile) => profile,
-        AnalysisConfigDefault::None | AnalysisConfigDefault::EmptyArray => {
+        AnalysisConfigDefault::None
+        | AnalysisConfigDefault::CompatibilityPolicy(_)
+        | AnalysisConfigDefault::EmptyArray => {
             unreachable!("lint profile descriptor must declare a rule-profile default")
         }
     }

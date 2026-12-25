@@ -21,6 +21,7 @@ export interface AnalysisSettings {
   fixed_local_offset_minutes?: number;
   fixed_unix_millis?: number;
   site_config?: Record<string, unknown>;
+  compatibility?: string;
   resources?: {
     limits?: {
       max_source_bytes?: number;

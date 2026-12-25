@@ -30,7 +30,9 @@ export async function exportRenderedDiagram(
   const target = await vscode.window.showSaveDialog({
     defaultUri: defaultExportUri(request.sourceUri, request.exportBaseName, request.format),
     filters: exportFilters(request.format),
-    saveLabel: `Export ${request.format.toUpperCase()}`,
+    saveLabel: request.format === "svg" && request.svgOutlines
+      ? "Export Outlined SVG"
+      : `Export ${request.format.toUpperCase()}`,
   });
   if (!target) {
     return false;
@@ -94,6 +96,10 @@ async function writeRenderedExport(request: WriteRenderedExportRequest): Promise
     themeFileContent: request.themeFileContent,
     themeAppearance: request.themeAppearance,
     background: request.background,
+    svgProfile: request.svgProfile,
+    compatibility: request.compatibility,
+    layout: request.layout,
+    preferShoal: request.preferShoal,
   });
 }
 
@@ -109,12 +115,13 @@ export interface RenderSafeRasterRequest extends DiagramRenderSettings {
 export async function renderSafeRaster(
   request: RenderSafeRasterRequest,
 ): Promise<void> {
+  const { svgOutlines: _ignoredOutlines, ...svgSettings } = request;
   const svg = await renderSafeSvg(
     request.context,
     request.outputChannel,
     request.source,
     request.signalLabel,
-    request,
+    svgSettings,
   );
   await renderMermanSource({
     context: request.context,
@@ -143,6 +150,11 @@ export async function renderSafeSvg(
     themeFileContent: settings.themeFileContent,
     themeAppearance: settings.themeAppearance,
     background: settings.background,
+    svgProfile: settings.svgProfile,
+    compatibility: settings.compatibility,
+    layout: settings.layout,
+    preferShoal: settings.preferShoal,
+    svgOutlines: settings.svgOutlines,
     outputChannel,
     signalLabel,
   });

@@ -194,6 +194,9 @@ pub(super) fn field_schema(
     }
     match field.default {
         AnalysisConfigDefault::None => {}
+        AnalysisConfigDefault::CompatibilityPolicy(policy) => {
+            schema["default"] = json!(policy.as_str());
+        }
         AnalysisConfigDefault::RuleProfile(profile) => {
             schema["default"] = json!(profile.as_str());
         }

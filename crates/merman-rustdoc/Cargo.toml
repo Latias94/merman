@@ -145,6 +145,10 @@ required-features = ["svg", "diagram-flowchart", "layout-dagre"]
 name = "feature_selection"
 required-features = ["svg"]
 
+[[test]]
+name = "v013_options"
+required-features = ["svg", "diagram-flowchart", "layout-shoal", "parity-svg"]
+
 [dev-dependencies]
 roxmltree.workspace = true
 tempfile = "3.27.0"

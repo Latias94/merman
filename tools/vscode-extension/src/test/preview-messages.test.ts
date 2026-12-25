@@ -30,7 +30,9 @@ describe("preview message validation", () => {
     assert.equal(isPreviewFromWebviewMessage({ type: "showSource" }), true);
     assert.equal(isPreviewFromWebviewMessage({ type: "copySvg", svg: "<svg></svg>", sourceKey }), true);
     assert.equal(isPreviewFromWebviewMessage({ type: "exportRendered", format: "svg", sourceKey }), true);
+    assert.equal(isPreviewFromWebviewMessage({ type: "exportRendered", format: "svg", svgOutlines: true, sourceKey }), true);
     assert.equal(isPreviewFromWebviewMessage({ type: "exportRendered", format: "png", sourceKey }), true);
+    assert.equal(isPreviewFromWebviewMessage({ type: "exportRendered", format: "pdf", sourceKey }), true);
     assert.equal(isPreviewFromWebviewMessage({ type: "revealDiagnostic" }), true);
     assert.equal(isPreviewFromWebviewMessage({ type: "selectSource", sourceId: "fence-2" }), true);
     assert.equal(isPreviewFromWebviewMessage({ type: "setDiagramTheme", theme: "studio" }), true);
@@ -48,7 +50,9 @@ describe("preview message validation", () => {
     assert.equal(isPreviewFromWebviewMessage({ type: "copySvg", svg: 1, sourceKey }), false);
     assert.equal(isPreviewFromWebviewMessage({ type: "copySvg", svg: "<svg></svg>" }), false);
     assert.equal(isPreviewFromWebviewMessage({ type: "exportRendered", format: "svg" }), false);
-    assert.equal(isPreviewFromWebviewMessage({ type: "exportRendered", format: "pdf" }), false);
+    assert.equal(isPreviewFromWebviewMessage({ type: "exportRendered", format: "jpeg", sourceKey }), false);
+    assert.equal(isPreviewFromWebviewMessage({ type: "exportRendered", format: "pdf", svgOutlines: true, sourceKey }), false);
+    assert.equal(isPreviewFromWebviewMessage({ type: "exportRendered", format: "svg", svgOutlines: "yes", sourceKey }), false);
     assert.equal(isPreviewFromWebviewMessage({ type: "revealDiagnostic", target: "{}" }), false);
     assert.equal(isPreviewFromWebviewMessage({ type: "selectSource" }), false);
     assert.equal(isPreviewFromWebviewMessage({ type: "setDisplayMode", mode: "png" }), false);

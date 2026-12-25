@@ -180,6 +180,7 @@ unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining 
 _arguments "${_arguments_options[@]}" : \
 '-t+[Mermaid theme override]:THEME:(default base dark forest neutral neo neo-dark redux redux-dark redux-color redux-dark-color)' \
 '--theme=[Mermaid theme override]:THEME:(default base dark forest neutral neo neo-dark redux redux-dark redux-color redux-dark-color)' \
+'--compat=[Input compatibility policy (\`mermaid-12\` or \`mermaid-13\`)]:POLICY:_default' \
 '-c+[JSON Mermaid configuration file]:CONFIG_FILE:_files' \
 '--config-file=[JSON Mermaid configuration file]:CONFIG_FILE:_files' \
 '--runtime=[Runtime source for clock, local timezone, and operation randomness]:POLICY:(deterministic native)' \
@@ -443,6 +444,7 @@ _arguments "${_arguments_options[@]}" : \
 '--format=[Output format for diagnostics]:FORMAT:(json text)' \
 '-c+[JSON Mermaid configuration file]:CONFIG_FILE:_files' \
 '--config-file=[JSON Mermaid configuration file]:CONFIG_FILE:_files' \
+'--compat=[Input compatibility policy (\`mermaid-12\` or \`mermaid-13\`)]:POLICY:_default' \
 '--runtime=[Runtime source for clock, local timezone, and operation randomness]:POLICY:(deterministic native)' \
 '--fixed-today=[Override the local "today" date for time-dependent diagrams]:FIXED_TODAY:_default' \
 '(--fixed-today)--fixed-unix-millis=[Override the clock with exact Unix milliseconds within the JavaScript Date range.]:FIXED_UNIX_MILLIS:_default' \
@@ -478,6 +480,7 @@ _arguments "${_arguments_options[@]}" : \
 '*--fix=[Select an exact stable fix id. Can be repeated]:STABLE_FIX_ID:_default' \
 '-c+[JSON Mermaid configuration file]:CONFIG_FILE:_files' \
 '--config-file=[JSON Mermaid configuration file]:CONFIG_FILE:_files' \
+'--compat=[Input compatibility policy (\`mermaid-12\` or \`mermaid-13\`)]:POLICY:_default' \
 '--runtime=[Runtime source for clock, local timezone, and operation randomness]:POLICY:(deterministic native)' \
 '--fixed-today=[Override the local "today" date for time-dependent diagrams]:FIXED_TODAY:_default' \
 '(--fixed-today)--fixed-unix-millis=[Override the clock with exact Unix milliseconds within the JavaScript Date range.]:FIXED_UNIX_MILLIS:_default' \
@@ -521,6 +524,7 @@ _arguments "${_arguments_options[@]}" : \
 _arguments "${_arguments_options[@]}" : \
 '-t+[Mermaid theme override]:THEME:(default base dark forest neutral neo neo-dark redux redux-dark redux-color redux-dark-color)' \
 '--theme=[Mermaid theme override]:THEME:(default base dark forest neutral neo neo-dark redux redux-dark redux-color redux-dark-color)' \
+'--compat=[Input compatibility policy (\`mermaid-12\` or \`mermaid-13\`)]:POLICY:_default' \
 '-c+[JSON Mermaid configuration file]:CONFIG_FILE:_files' \
 '--config-file=[JSON Mermaid configuration file]:CONFIG_FILE:_files' \
 '--runtime=[Runtime source for clock, local timezone, and operation randomness]:POLICY:(deterministic native)' \

@@ -46,7 +46,8 @@ pub(crate) fn engine_for(
 ) -> Result<MermaidEngine, CliError> {
     let runtime = ResolvedCliRuntimePolicy::from_cli(&parse.source.runtime)?;
     let site_config = site_config_for(parse, resources)?;
-    Ok(engine_from_config(runtime, site_config))
+    Ok(engine_from_config(runtime, site_config)
+        .with_compatibility_policy(parse.compat.unwrap_or_default()))
 }
 
 fn engine_from_config(
@@ -260,6 +261,7 @@ pub(crate) fn renderer_for_parse(
     let engine = engine_from_config(runtime, site_config_for(parse, resources)?);
     Ok(merman::Renderer::new()
         .with_presentation_engine(engine)
+        .with_compatibility_policy(parse.compat.unwrap_or_default())
         .with_parse_options(parse_options_from_suppress_errors(
             parse.source.suppress_errors,
         ))

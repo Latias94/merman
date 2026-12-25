@@ -429,7 +429,12 @@ function freezeLayoutEnvironment(
 
 /** Keep authored JSON intact so Rust can reject duplicate fields and unknown schema members. */
 export function encodeMermanOptions(
-  options: Readonly<HostTextMeasurerSvgBindingOptions & Pick<RenderPreferences, "compatibility">>,
+  options: Readonly<
+    HostTextMeasurerSvgBindingOptions &
+    Pick<RenderPreferences, "compatibility"> & {
+      readonly draw_list?: { readonly expand_markers?: boolean };
+    }
+  >,
   documentJson: string | null,
 ): string {
   const { theme, ...base } = options;

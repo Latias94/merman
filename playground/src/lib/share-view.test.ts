@@ -59,6 +59,22 @@ test("distinguishes an absent view from current and legacy rv=1 descriptors", ()
       warning: null,
     },
   );
+  assert.deepEqual(
+    decodeShareView(
+      "?rv=1&workspacePane=preview&editorMode=code&previewMode=canvas",
+    ),
+    {
+      status: "valid",
+      view: {
+        workspacePane: "preview",
+        editorMode: "code",
+        previewMode: "canvas",
+        showSvgBounds: false,
+        svgPresentationMode: "infinite",
+      },
+      warning: null,
+    },
+  );
 });
 
 test("round-trips pane, editor, Preview mode, presentation, and SVG Bounds without Host keys", () => {

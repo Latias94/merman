@@ -1177,6 +1177,7 @@ class FakeDocument {
   readonly showSource = new FakeButtonElement({ dataset: { action: "show-source" } });
   readonly exportSvg = new FakeButtonElement({ dataset: { action: "export-svg" } });
   readonly exportPng = new FakeButtonElement({ dataset: { action: "export-png" } });
+  readonly exportPdf = new FakeButtonElement({ dataset: { action: "export-pdf" } });
   readonly lock = new FakeButtonElement({ dataset: { previewLock: "", action: "lock" } });
   readonly fit = new FakeButtonElement({ dataset: { action: "fit" } });
   readonly reset = new FakeButtonElement({ dataset: { action: "reset" } });
@@ -1238,6 +1239,8 @@ class FakeDocument {
         return this.exportSvg;
       case '[data-action="export-png"]':
         return this.exportPng;
+      case '[data-action="export-pdf"]':
+        return this.exportPdf;
       case "[data-preview-lock]":
         return this.lock;
       case '[data-action="fit"]':

@@ -1,5 +1,9 @@
 use crate::client_profile::ClientProtocolProfile;
-use crate::code_actions::{allows_quickfix, append_action_diagnostic, code_action_for_server_fix};
+#[cfg(feature = "fixes")]
+use crate::code_actions::source_fix_all_code_action;
+use crate::code_actions::{
+    allows_quickfix, allows_source_fix_all, append_action_diagnostic, code_action_for_server_fix,
+};
 use crate::diagnostics::editor_diagnostic_to_lsp_with_data;
 use crate::protocol::{DiagnosticIdentityData, range_to_lsp};
 use crate::snapshot::{
@@ -151,57 +155,103 @@ impl DiagnosticRoundTrip {
             .collect()
     }
 
+    #[cfg(test)]
     pub(crate) fn code_actions_with_profile(
         &self,
         params: &CodeActionParams,
         profile: &ClientProtocolProfile,
     ) -> Option<CodeActionResponse> {
+        self.code_actions_with_snapshot(params, profile, None)
+    }
+
+    pub(crate) fn code_actions_for_request(
+        &self,
+        params: &CodeActionParams,
+        profile: &ClientProtocolProfile,
+        snapshot: &DocumentSnapshot,
+    ) -> Option<CodeActionResponse> {
+        self.code_actions_with_snapshot(params, profile, Some(snapshot))
+    }
+
+    fn code_actions_with_snapshot(
+        &self,
+        params: &CodeActionParams,
+        profile: &ClientProtocolProfile,
+        snapshot: Option<&DocumentSnapshot>,
+    ) -> Option<CodeActionResponse> {
         let projection = profile.code_actions.as_ref()?;
-        if params.text_document.uri != self.scope.uri || !allows_quickfix(&params.context) {
+        if params.text_document.uri != self.scope.uri {
+            return None;
+        }
+        let want_quickfix = projection.quickfix && allows_quickfix(&params.context);
+        let want_source_fix_all =
+            projection.source_fix_all && allows_source_fix_all(&params.context);
+        if !want_quickfix && !want_source_fix_all {
             return None;
         }
 
-        let mut seen = HashSet::with_capacity(params.context.diagnostics.len());
-        let mut requested = Vec::with_capacity(params.context.diagnostics.len());
-        for diagnostic in &params.context.diagnostics {
-            if diagnostic.source.as_deref() != Some("merman") {
-                continue;
-            }
-            let Some((identity, server_diagnostic)) = self.resolve(diagnostic) else {
-                continue;
-            };
-            if !seen.insert(identity) {
-                return None;
-            }
-            requested.push((diagnostic, server_diagnostic));
-        }
-
         let mut actions = Vec::<CodeActionOrCommand>::new();
-        let mut materialized_fixes = HashMap::<SharedFixIdentity, usize>::new();
-        for (lsp_diagnostic, server_diagnostic) in requested {
-            let Some(data) = server_diagnostic.data.as_ref() else {
-                continue;
-            };
-            for fix in &data.fixes {
-                let identity = SharedFixIdentity::new(fix);
-                if let Some(index) = materialized_fixes.get(&identity).copied() {
-                    append_action_diagnostic(&mut actions[index], lsp_diagnostic);
+
+        if want_quickfix {
+            let mut seen = HashSet::with_capacity(params.context.diagnostics.len());
+            let mut requested = Vec::with_capacity(params.context.diagnostics.len());
+            for diagnostic in &params.context.diagnostics {
+                if diagnostic.source.as_deref() != Some("merman") {
                     continue;
                 }
-                let Some(action) = code_action_for_server_fix(
-                    fix,
-                    lsp_diagnostic,
-                    &self.scope.uri,
-                    self.scope.document_version,
-                    profile.workspace_edit_encoding,
-                    projection.is_preferred,
-                ) else {
+                let Some((identity, server_diagnostic)) = self.resolve(diagnostic) else {
                     continue;
                 };
-                materialized_fixes.insert(identity, actions.len());
-                actions.push(action);
+                if !seen.insert(identity) {
+                    return None;
+                }
+                requested.push((diagnostic, server_diagnostic));
+            }
+
+            let mut materialized_fixes = HashMap::<SharedFixIdentity, usize>::new();
+            for (lsp_diagnostic, server_diagnostic) in requested {
+                let Some(data) = server_diagnostic.data.as_ref() else {
+                    continue;
+                };
+                for fix in &data.fixes {
+                    let identity = SharedFixIdentity::new(fix);
+                    if let Some(index) = materialized_fixes.get(&identity).copied() {
+                        append_action_diagnostic(&mut actions[index], lsp_diagnostic);
+                        continue;
+                    }
+                    let Some(action) = code_action_for_server_fix(
+                        fix,
+                        lsp_diagnostic,
+                        &self.scope.uri,
+                        self.scope.document_version,
+                        profile.workspace_edit_encoding,
+                        projection.is_preferred,
+                    ) else {
+                        continue;
+                    };
+                    materialized_fixes.insert(identity, actions.len());
+                    actions.push(action);
+                }
             }
         }
+
+        #[cfg(feature = "fixes")]
+        if want_source_fix_all
+            && let Some(snapshot) = snapshot
+            && matches!(self.scope.source, DiagnosticResultSource::Analysis(_))
+            && let Some(fix_all) = source_fix_all_code_action(
+                snapshot.as_editor().text(),
+                snapshot.as_editor().source_map(),
+                &self.diagnostics,
+                &self.scope.uri,
+                self.scope.document_version,
+                profile.workspace_edit_encoding,
+            )
+        {
+            actions.push(fix_all);
+        }
+        #[cfg(not(feature = "fixes"))]
+        let _ = snapshot;
 
         (!actions.is_empty()).then_some(actions)
     }
@@ -851,6 +901,131 @@ mod tests {
             .code_actions_with_profile(&params(uri, equal_diagnostics), &profile)
             .expect("equal but independently owned fixes");
         assert_eq!(equal_actions.len(), 2);
+    }
+
+    #[cfg(feature = "fixes")]
+    #[test]
+    fn source_fix_all_skips_conflicting_edits_and_applies_non_conflicting_batch() {
+        let uri = Uri::from_str("file:///tmp/fix-all-conflict.mmd").unwrap();
+        let source = "flowchart\nA-->B\n";
+        let snapshot = snapshot_for_test(uri.clone(), DOCUMENT_VERSION, source);
+        let source_map = snapshot.as_editor().source_map();
+        let first_span = source_map.span(0, 9).unwrap();
+        let overlapping_span = source_map.span(4, 9).unwrap();
+        let disjoint_span = source_map.span(10, 11).unwrap();
+        let payload = AnalysisPayload::new(
+            SourceDescriptor::diagram(),
+            vec![
+                AnalysisDiagnostic::new(
+                    "merman.test.first",
+                    DiagnosticSeverity::Warning,
+                    DiagnosticCategory::Semantic,
+                    "first fix",
+                )
+                .with_span(first_span)
+                .with_fix(
+                    DiagnosticFix::new(
+                        "Rewrite header",
+                        vec![DiagnosticFixEdit::new(first_span, "flowchart TD")],
+                    )
+                    .preferred(),
+                ),
+                AnalysisDiagnostic::new(
+                    "merman.test.conflict",
+                    DiagnosticSeverity::Warning,
+                    DiagnosticCategory::Semantic,
+                    "conflicting fix",
+                )
+                .with_span(overlapping_span)
+                .with_fix(
+                    DiagnosticFix::new(
+                        "Conflicting header edit",
+                        vec![DiagnosticFixEdit::new(overlapping_span, "chart LR")],
+                    )
+                    .preferred(),
+                ),
+                AnalysisDiagnostic::new(
+                    "merman.test.disjoint",
+                    DiagnosticSeverity::Warning,
+                    DiagnosticCategory::Semantic,
+                    "disjoint fix",
+                )
+                .with_span(disjoint_span)
+                .with_fix(
+                    DiagnosticFix::new(
+                        "Rename node",
+                        vec![DiagnosticFixEdit::new(disjoint_span, "Start")],
+                    )
+                    .preferred(),
+                ),
+            ],
+        );
+        let round_trip = build_round_trip(
+            &snapshot,
+            DocumentEpoch(1),
+            DiagnosticGeneration(1),
+            &payload,
+        );
+        let profile = ClientProtocolProfile::permissive();
+        let fix_all_params = CodeActionParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            range: Range::default(),
+            context: CodeActionContext {
+                diagnostics: Vec::new(),
+                only: Some(vec![CodeActionKind::SOURCE_FIX_ALL]),
+                trigger_kind: None,
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        };
+        let actions = round_trip
+            .code_actions_for_request(&fix_all_params, &profile, &snapshot)
+            .expect("source.fixAll should emit one batch code action");
+        assert_eq!(actions.len(), 1);
+        let CodeActionOrCommand::CodeAction(action) = &actions[0] else {
+            panic!("expected code action");
+        };
+        assert_eq!(
+            action.kind,
+            Some(crate::code_actions::source_fix_all_kind())
+        );
+        let Some(tower_lsp_server::ls_types::DocumentChanges::Edits(document_edits)) = action
+            .edit
+            .as_ref()
+            .and_then(|edit| edit.document_changes.as_ref())
+        else {
+            panic!("expected versioned text edits");
+        };
+        assert_eq!(document_edits.len(), 1);
+        assert_eq!(
+            document_edits[0].edits.len(),
+            2,
+            "conflicting edit must be skipped while retaining both non-conflicting edits"
+        );
+        let applied: Vec<_> = document_edits[0]
+            .edits
+            .iter()
+            .map(|edit| match edit {
+                tower_lsp_server::ls_types::OneOf::Left(edit) => edit.new_text.as_str(),
+                _ => panic!("expected plain text edit"),
+            })
+            .collect();
+        assert_eq!(applied, vec!["flowchart TD", "Start"]);
+
+        let quickfix_only = CodeActionParams {
+            context: CodeActionContext {
+                diagnostics: Vec::new(),
+                only: Some(vec![CodeActionKind::QUICKFIX]),
+                trigger_kind: None,
+            },
+            ..fix_all_params
+        };
+        assert!(
+            round_trip
+                .code_actions_for_request(&quickfix_only, &profile, &snapshot)
+                .is_none(),
+            "source.fixAll must not be emitted when only quickfix is requested"
+        );
     }
 
     #[cfg(feature = "fixes")]

@@ -69,6 +69,7 @@ function renderToolbar(): string {
       <button type="button" data-action="copy-svg" title="Copy rendered SVG">Copy SVG</button>
       <button type="button" data-action="export-svg" title="Export SVG">Export SVG</button>
       <button type="button" data-action="export-png" title="Export PNG">Export PNG</button>
+      <button type="button" data-action="export-pdf" title="Export PDF">Export PDF</button>
     </span>
     <span class="toolbar-group">
       <button type="button" data-action="lock" data-preview-lock title="Open a Mermaid preview before locking it to a source" disabled>Follow</button>

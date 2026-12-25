@@ -317,6 +317,16 @@ pub(crate) struct AnalysisCliArgs {
     )]
     pub(crate) config_file: Option<PathBuf>,
 
+    /// Input compatibility policy (`mermaid-12` or `mermaid-13`).
+    #[arg(
+        long,
+        value_name = "POLICY",
+        value_parser = merman::CompatibilityPolicy::parse,
+        help_heading = "Analysis options",
+        hide_short_help = true
+    )]
+    pub(crate) compat: Option<merman::CompatibilityPolicy>,
+
     #[command(flatten)]
     pub(crate) runtime: RuntimeCliArgs,
 

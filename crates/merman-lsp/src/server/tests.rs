@@ -549,6 +549,10 @@ fn capabilities_report_the_full_server_envelope() {
         Some(OneOf::Left(true))
     ));
     assert!(matches!(
+        capabilities.document_highlight_provider,
+        Some(OneOf::Left(true))
+    ));
+    assert!(matches!(
         capabilities.rename_provider,
         Some(OneOf::Right(options)) if options.prepare_provider == Some(true)
     ));
@@ -2671,4 +2675,226 @@ async fn lsp_service_serves_rule_catalog_custom_request() {
                 .iter()
                 .any(|value| value == "docs/adr/0072-lint-rule-governance.md")
     }));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn document_highlight_highlights_symbol_declaration_and_references() {
+    let (_service, _socket, server) = test_service();
+    initialize_test_backend(&server, serde_json::json!({})).await;
+    let uri = Uri::from_str("file:///tmp/document-highlight.mmd").unwrap();
+
+    server
+        .did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri.clone(),
+                language_id: "mermaid".to_string(),
+                version: 1,
+                text: "sequenceDiagram\nparticipant Alice\nAlice->>Bob: hi\nBob-->>Alice: ok\n"
+                    .to_string(),
+            },
+        })
+        .await;
+
+    let highlights = server
+        .document_highlight(tower_lsp_server::ls_types::DocumentHighlightParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                position: Position::new(2, 1),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .await
+        .unwrap()
+        .expect("expected highlights for Alice");
+
+    assert_eq!(highlights.len(), 3);
+    assert_eq!(
+        highlights[0].kind,
+        Some(tower_lsp_server::ls_types::DocumentHighlightKind::WRITE)
+    );
+    assert_eq!(highlights[0].range.start.line, 1);
+    assert!(highlights[1..].iter().all(|highlight| {
+        highlight.kind == Some(tower_lsp_server::ls_types::DocumentHighlightKind::READ)
+    }));
+
+    let none = server
+        .document_highlight(tower_lsp_server::ls_types::DocumentHighlightParams {
+            text_document_position_params: TextDocumentPositionParams {
+                text_document: TextDocumentIdentifier { uri },
+                position: Position::new(0, 0),
+            },
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .await
+        .unwrap();
+    assert!(none.is_none());
+}
+
+#[cfg(feature = "fixes")]
+#[tokio::test(flavor = "current_thread")]
+async fn source_fix_all_code_action_combines_safe_non_conflicting_fixes() {
+    let (_service, _socket, server) = test_service();
+    initialize_test_backend(
+        &server,
+        serde_json::json!({
+            "textDocument": {
+                "publishDiagnostics": { "dataSupport": true },
+                "codeAction": {
+                    "codeActionLiteralSupport": {
+                        "codeActionKind": {
+                            "valueSet": ["quickfix", "source.fixAll"]
+                        }
+                    }
+                }
+            },
+            "workspace": {
+                "workspaceEdit": { "documentChanges": true }
+            }
+        }),
+    )
+    .await;
+    server
+        .did_change_configuration(DidChangeConfigurationParams {
+            settings: serde_json::json!({
+                "analysis": {
+                    "lint": { "profile": "recommended" }
+                }
+            }),
+        })
+        .await;
+
+    let uri = Uri::from_str("file:///tmp/source-fix-all.mmd").unwrap();
+    let source = "%%{ init: {\"theme\":\"dark\"} }%%\nflowchart\nA-->B\n";
+    server
+        .did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri.clone(),
+                language_id: "mermaid".to_string(),
+                version: 3,
+                text: source.to_string(),
+            },
+        })
+        .await;
+
+    for requested in [
+        CodeActionKind::SOURCE,
+        CodeActionKind::SOURCE_FIX_ALL,
+        crate::code_actions::source_fix_all_kind(),
+    ] {
+        let actions = server
+            .code_action(CodeActionParams {
+                text_document: TextDocumentIdentifier { uri: uri.clone() },
+                range: Range::default(),
+                context: CodeActionContext {
+                    diagnostics: Vec::new(),
+                    only: Some(vec![requested]),
+                    trigger_kind: None,
+                },
+                work_done_progress_params: Default::default(),
+                partial_result_params: Default::default(),
+            })
+            .await
+            .unwrap()
+            .expect("expected source.fixAll.merman action");
+        assert_eq!(actions.len(), 1);
+        let CodeActionOrCommand::CodeAction(action) = &actions[0] else {
+            panic!("expected code action");
+        };
+        assert_eq!(
+            action.kind,
+            Some(crate::code_actions::source_fix_all_kind())
+        );
+        let Some(tower_lsp_server::ls_types::DocumentChanges::Edits(document_edits)) = action
+            .edit
+            .as_ref()
+            .and_then(|edit| edit.document_changes.as_ref())
+        else {
+            panic!("expected versioned document edits");
+        };
+        assert_eq!(document_edits.len(), 1);
+        assert_eq!(document_edits[0].text_document.version, Some(3));
+        assert!(
+            document_edits[0].edits.len() >= 2,
+            "expected both prefer_frontmatter_config and explicit_direction edits: {:?}",
+            document_edits[0].edits
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn lsp_compatibility_setting_switches_between_mermaid13_and_mermaid12() {
+    let (_service, _socket, server) = test_service();
+    initialize_test_backend(&server, serde_json::json!({})).await;
+    let uri = Uri::from_str("file:///tmp/compat-yaml-anchor.mmd").unwrap();
+    let source = concat!(
+        "---\n",
+        "anchor: &shared default\n",
+        "config:\n",
+        "  theme: *shared\n",
+        "---\n",
+        "flowchart TD\n",
+        "A --> B\n",
+    );
+
+    server
+        .did_open(DidOpenTextDocumentParams {
+            text_document: TextDocumentItem {
+                uri: uri.clone(),
+                language_id: "mermaid".to_string(),
+                version: 1,
+                text: source.to_string(),
+            },
+        })
+        .await;
+
+    let report_v13 = server
+        .diagnostic(DocumentDiagnosticParams {
+            text_document: TextDocumentIdentifier { uri: uri.clone() },
+            identifier: None,
+            previous_result_id: None,
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .await
+        .unwrap();
+    let DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(full_v13)) =
+        report_v13
+    else {
+        panic!("expected full diagnostic report");
+    };
+    assert!(
+        !full_v13.full_document_diagnostic_report.items.is_empty(),
+        "default Mermaid 13 compatibility must flag YAML anchors/aliases"
+    );
+
+    server
+        .did_change_configuration(DidChangeConfigurationParams {
+            settings: serde_json::json!({
+                "analysis": { "compatibility": "mermaid-12" }
+            }),
+        })
+        .await;
+
+    let report_v12 = server
+        .diagnostic(DocumentDiagnosticParams {
+            text_document: TextDocumentIdentifier { uri },
+            identifier: None,
+            previous_result_id: None,
+            work_done_progress_params: Default::default(),
+            partial_result_params: Default::default(),
+        })
+        .await
+        .unwrap();
+    let DocumentDiagnosticReportResult::Report(DocumentDiagnosticReport::Full(full_v12)) =
+        report_v12
+    else {
+        panic!("expected full diagnostic report");
+    };
+    assert!(
+        full_v12.full_document_diagnostic_report.items.is_empty(),
+        "Mermaid 12 compatibility must accept YAML anchors/aliases: {:?}",
+        full_v12.full_document_diagnostic_report.items
+    );
 }

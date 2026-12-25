@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import * as vscode from "vscode";
 
-import { getPreviewSettings } from "./config.js";
+import { getPreviewSettings, getRenderSettings } from "./config.js";
 import { previewCliBackground } from "./preview-background.js";
 import { resolvedRenderSettings, type DiagramRenderSettings } from "./render-options.js";
 import { checkThemeFile, discoverThemes } from "./theme-runtime.js";
@@ -12,6 +12,7 @@ export async function configuredRenderSettings(
   resource: vscode.Uri,
 ): Promise<DiagramRenderSettings> {
   const settings = getPreviewSettings(resource);
+  const renderSettings = getRenderSettings(resource);
   const discovery = await discoverThemes(context);
   const imported = settings.diagramTheme === "file"
     ? await checkThemeFile(context, configuredThemeFileUri(settings.themeFile, resource), discovery, settings.appearance)
@@ -23,7 +24,7 @@ export async function configuredRenderSettings(
     editorThemeAppearance(vscode.window.activeColorTheme.kind),
     imported,
   );
-  return resolvedRenderSettings(resolved, previewCliBackground(settings.background));
+  return resolvedRenderSettings(resolved, previewCliBackground(settings.background), renderSettings);
 }
 
 export function configuredThemeFileUri(file: string, resource?: vscode.Uri): vscode.Uri {

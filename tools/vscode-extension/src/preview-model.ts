@@ -31,6 +31,7 @@ export interface PreviewSourceKey {
   background: PreviewBackground;
   themeSelection?: string;
   fitWidth?: number;
+  renderSettingsKey?: string;
 }
 
 export interface PreviewSnapshot {
@@ -71,6 +72,7 @@ export interface CreatePreviewSnapshotRequest {
   lockedSourceMissing?: boolean;
   sourceLocationKey?: string;
   fitWidth?: number;
+  renderSettingsKey?: string;
   appearancePreference?: ThemeAppearancePreference;
   hostAppearance?: ThemeAppearance;
   resolvedTheme?: ResolvedTheme;
@@ -79,7 +81,11 @@ export interface CreatePreviewSnapshotRequest {
   viewerBackground?: PreviewViewerBackground;
 }
 
-export function createPreviewSnapshot({ fitWidth, ...request }: CreatePreviewSnapshotRequest): PreviewSnapshot {
+export function createPreviewSnapshot({
+  fitWidth,
+  renderSettingsKey,
+  ...request
+}: CreatePreviewSnapshotRequest): PreviewSnapshot {
   return {
     ...request,
     sourceLocationKey: request.sourceLocationKey ?? [request.documentUri, request.input.sourceId].join("\u0000"),
@@ -91,6 +97,7 @@ export function createPreviewSnapshot({ fitWidth, ...request }: CreatePreviewSna
       displayMode: request.displayMode,
       background: request.background,
       ...(request.displayMode === "svg" && fitWidth !== undefined ? { fitWidth } : {}),
+      ...(request.displayMode === "svg" && renderSettingsKey !== undefined ? { renderSettingsKey } : {}),
       themeSelection: request.resolvedTheme ? createHash("sha256").update(JSON.stringify({
         requested: request.diagramTheme,
         preference: request.appearancePreference,
@@ -119,7 +126,8 @@ export function samePreviewSourceKey(a: PreviewSourceKey, b: PreviewSourceKey): 
     a.displayMode === b.displayMode &&
     a.background === b.background &&
     a.themeSelection === b.themeSelection &&
-    a.fitWidth === b.fitWidth
+    a.fitWidth === b.fitWidth &&
+    a.renderSettingsKey === b.renderSettingsKey
   );
 }
 
@@ -133,5 +141,6 @@ export function previewSourceKeyId(key: PreviewSourceKey): string {
     key.background,
     key.themeSelection ?? "",
     ...(key.fitWidth === undefined ? [] : [key.fitWidth]),
+    ...(key.renderSettingsKey === undefined ? [] : [key.renderSettingsKey]),
   ].join("\u0000");
 }

@@ -34,7 +34,7 @@ const VIEW_PARAMETER_KEYS = [
 
 export type ShareWorkspacePane = "editor" | "preview";
 export type ShareEditorMode = "code" | "config";
-export type SharePreviewMode = "svg" | "ascii" | "compare" | "diagnostics";
+export type SharePreviewMode = "svg" | "canvas" | "ascii" | "compare" | "diagnostics";
 
 export interface ShareViewDescriptor {
   readonly workspacePane: ShareWorkspacePane;
@@ -298,6 +298,7 @@ function isEditorMode(value: unknown): value is ShareEditorMode {
 function isPreviewMode(value: unknown): value is SharePreviewMode {
   return (
     value === "svg" ||
+    value === "canvas" ||
     value === "ascii" ||
     value === "compare" ||
     value === "diagnostics"

@@ -88,6 +88,36 @@ export type MermanAsciiResult =
       readonly status: "failure";
     };
 
+export interface PlaygroundDrawListRenderOptions {
+  readonly expandMarkers?: boolean;
+}
+
+export type MermanDrawListBinaryResult =
+  | {
+      readonly bytes: Uint8Array;
+      readonly renderMs: number;
+      readonly error: null;
+      readonly status: "success";
+    }
+  | {
+      readonly bytes: null;
+      readonly error: ErrorProjection;
+      readonly status: "failure";
+    };
+
+export type MermanDrawListJsonResult =
+  | {
+      readonly json: string;
+      readonly renderMs: number;
+      readonly error: null;
+      readonly status: "success";
+    }
+  | {
+      readonly json: null;
+      readonly error: ErrorProjection;
+      readonly status: "failure";
+    };
+
 export interface MermanDomainFacade {
   readonly packageVersion: string;
   exportThemePreset(id: string): ThemeDocument;
@@ -106,6 +136,14 @@ export interface MermanDomainFacade {
     input: ConfiguredMermanOperationInput,
     asciiOptions?: PlaygroundAsciiRenderOptions,
   ): MermanAsciiResult;
+  renderDrawListBinary?(
+    input: ConfiguredMermanOperationInput,
+    options?: PlaygroundDrawListRenderOptions,
+  ): MermanDrawListBinaryResult;
+  renderDrawListJson?(
+    input: ConfiguredMermanOperationInput,
+    options?: PlaygroundDrawListRenderOptions,
+  ): MermanDrawListJsonResult;
   validate(code: string): ValidationResult;
 }
 

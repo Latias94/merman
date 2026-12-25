@@ -46,6 +46,7 @@ describe("preview html", () => {
     assert.match(html, /data-action="show-source"/);
     assert.match(html, /data-action="export-svg"/);
     assert.match(html, /data-action="export-png"/);
+    assert.match(html, /data-action="export-pdf"/);
     assert.match(html, /data-action="lock"/);
     assert.match(html, /data-preview-lock/);
     assert.match(html, /data-preview-lock[^>]*disabled/);

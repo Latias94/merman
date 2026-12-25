@@ -78,6 +78,12 @@ pub(super) fn normalize_layout(
     if parse.theme.is_some() {
         parse.theme_precedence = Some(merman::theme::ThemePrecedence::Source);
     }
+    let mut render = resolve_render_options(
+        args.render.into_render_args(),
+        #[cfg(feature = "native-fonts")]
+        ResolvedFontContext::None,
+    );
+    render.compatibility_policy = args.parse.compat.unwrap_or_default();
     Ok(ResolvedLayout {
         explain_layout: args.explain_layout,
         input: resolve_native_input(args.input, facts.stdin_is_terminal, "layout")?,
@@ -85,11 +91,7 @@ pub(super) fn normalize_layout(
         snapshot: args.snapshot,
         operation_timeout: args.operation.timeout_ms.map(Duration::from_millis),
         parse,
-        render: resolve_render_options(
-            args.render.into_render_args(),
-            #[cfg(feature = "native-fonts")]
-            ResolvedFontContext::None,
-        ),
+        render,
         resources: resolve_resource_policy(args.resources)?,
     })
 }

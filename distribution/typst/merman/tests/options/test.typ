@@ -101,4 +101,15 @@
   (background: "#ffffff", layout: (container_width: 96)),
 )
 
+#assert(not "compatibility" in default-options)
+#assert(not "prefer_shoal" in default-options.layout)
+#let v12-profile = mermaid-profile(compatibility: "mermaid-12", prefer-shoal: false)
+#let v12-options = render-config(profile: v12-profile).binding_options
+#assert.eq(v12-options.compatibility, "mermaid-12")
+#assert.eq(v12-options.layout.prefer_shoal, false)
+#let v13-override = render-config(profile: v12-profile, compatibility: "mermaid-13", prefer-shoal: true).binding_options
+#assert.eq(v13-override.compatibility, "mermaid-13")
+#assert.eq(v13-override.layout.prefer_shoal, true)
+#assert.eq(render-config(profile: (prefer_shoal: true)).binding_options.layout.prefer_shoal, true)
+
 Options contract fixture passed.

@@ -3,6 +3,7 @@
 
 #let render-keys = (
   "site-config", "typography", "theme", "appearance", "theme-precedence", "pipeline", "svg-profile",
+  "compatibility", "prefer-shoal",
   "id", "diagram-id", "background", "layout", "environment", "drop-native-duplicate-fallbacks",
   "text-measurement", "math-renderer", "container-width", "container-height",
   "fixed-today", "fixed-local-offset-minutes", "resources", "max-layout-work-units", "max-source-bytes",
@@ -295,7 +296,7 @@
 #let build-layout-options(profile, direct) = {
   build-group-options(
     "layout",
-    (container-width: "container_width", container-height: "container_height"),
+    (container-width: "container_width", container-height: "container_height", prefer-shoal: "prefer_shoal"),
     profile,
     direct,
   )
@@ -399,6 +400,17 @@
       background = white
     }
   }
+  let prefer-shoal = value("prefer-shoal")
+  if prefer-shoal != none and type(prefer-shoal) != bool {
+    panic("merman `prefer-shoal` must be a boolean")
+  }
+  let compatibility = value("compatibility")
+  if compatibility != none and (
+    type(compatibility) != str
+      or lower(compatibility.trim()) not in ("mermaid-12", "mermaid-13", "mermaid12", "mermaid13", "v12", "v13")
+  ) {
+    panic("merman `compatibility` must be `mermaid-12` or `mermaid-13`")
+  }
   let layout = build-layout-options(defaults, direct)
   let resources = build-resource-options(defaults, direct)
   let svg-profile = value("svg-profile")
@@ -429,6 +441,7 @@
       ..if svg-profile == none { (:) } else { (profile: svg-profile) },
     ),
   )
+  if compatibility != none { binding-options.insert("compatibility", compatibility) }
   let preset-origin = none
   if native {
     let selection = native-theme-selection(theme, appearance, precedence, context-dark, inferred, explicit)

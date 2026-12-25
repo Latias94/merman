@@ -88,6 +88,8 @@ pub struct AnalysisSnapshotPolicy {
     pub source: SourceDescriptor,
     /// Mermaid site configuration applied from pinned defaults.
     pub site_config: Option<MermaidConfig>,
+    /// Input semantic compatibility policy (`mermaid-12` or `mermaid-13`).
+    pub compatibility_policy: merman_model::config::CompatibilityPolicy,
     /// Deterministic or host-backed runtime values used during parsing.
     pub runtime_policy: merman_model::runtime::RuntimePolicy,
     /// Deterministic admission budgets for the host document and its diagram models.
@@ -180,6 +182,7 @@ impl Default for AnalysisSnapshotPolicy {
         Self {
             source: SourceDescriptor::diagram(),
             site_config: None,
+            compatibility_policy: merman_model::config::CompatibilityPolicy::default(),
             runtime_policy: merman_model::runtime::RuntimePolicy::deterministic(),
             resources: AnalysisResourceLimits::default(),
         }
@@ -194,6 +197,14 @@ impl AnalysisOptions {
 
     pub fn with_site_config(mut self, site_config: MermaidConfig) -> Self {
         self.snapshot.site_config = Some(site_config);
+        self
+    }
+
+    pub fn with_compatibility_policy(
+        mut self,
+        policy: merman_model::config::CompatibilityPolicy,
+    ) -> Self {
+        self.snapshot.compatibility_policy = policy;
         self
     }
 
@@ -289,6 +300,10 @@ impl AnalysisOptions {
 
     pub fn site_config(&self) -> Option<&MermaidConfig> {
         self.snapshot.site_config.as_ref()
+    }
+
+    pub const fn compatibility_policy(&self) -> merman_model::config::CompatibilityPolicy {
+        self.snapshot.compatibility_policy
     }
 
     pub fn runtime_policy(&self) -> &merman_model::runtime::RuntimePolicy {
@@ -431,13 +446,7 @@ impl Analyzer {
         options: AnalysisOptions,
         policy: merman_model::config::CompatibilityPolicy,
     ) -> Self {
-        Self {
-            backend: AnalysisBackend::Semantic(
-                semantic_parser_from_options(&options).with_compatibility_policy(policy),
-            ),
-            options,
-            environment_identity: AnalysisEnvironmentIdentity::new(),
-        }
+        Self::with_options(options.with_compatibility_policy(policy))
     }
 
     pub fn with_options(options: AnalysisOptions) -> Self {
@@ -1324,7 +1333,9 @@ pub(crate) struct CapturedDiagram {
 }
 
 fn semantic_parser_from_options(options: &AnalysisOptions) -> SemanticParser {
-    let parser = SemanticParser::new().with_runtime_policy(options.runtime_policy().clone());
+    let parser = SemanticParser::new()
+        .with_runtime_policy(options.runtime_policy().clone())
+        .with_compatibility_policy(options.compatibility_policy());
     match options.site_config() {
         Some(config) => parser.with_site_config(config.clone()),
         None => parser,
@@ -1340,6 +1351,7 @@ fn apply_options_to_engine(engine: MermaidEngine, options: &AnalysisOptions) -> 
                 .cloned()
                 .map(SourcePresentationConfig::from_config),
         )
+        .with_compatibility_policy(options.compatibility_policy())
         .with_runtime_policy(options.runtime_policy().clone())
 }
 

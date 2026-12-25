@@ -36,6 +36,11 @@
       readyTitle: "Export PNG",
       staleTitle: "Export PNG is disabled while the preview shows the last successful render",
     },
+    {
+      element: document.querySelector('[data-action="export-pdf"]'),
+      readyTitle: "Export PDF",
+      staleTitle: "Export PDF is disabled while the preview shows the last successful render",
+    },
   ];
   const persisted = vscode.getState?.() || {};
   const state = {
@@ -831,6 +836,9 @@
         break;
       case "export-png":
         exportRendered("png");
+        break;
+      case "export-pdf":
+        exportRendered("pdf");
         break;
       case "lock":
         state.locked = !state.locked;

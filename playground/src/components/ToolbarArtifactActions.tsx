@@ -107,6 +107,34 @@ export function useToolbarArtifactActions() {
     }
   }, [asciiOptions, currentBatch, t]);
 
+  const handleExportDrawListBinary = useCallback(async () => {
+    try {
+      if (!currentBatch) throw new Error("Current render is unavailable.");
+      await executeArtifactAction({
+        action: "download-drawlist-binary",
+        publicationId: currentBatch.snapshot.publicationId,
+        expandMarkers: true,
+      });
+      toast.success(t("export.drawListBinarySuccess"));
+    } catch (error) {
+      toast.error(t("export.failed"), { description: projectError(error).summary });
+    }
+  }, [currentBatch, t]);
+
+  const handleExportDrawListJson = useCallback(async () => {
+    try {
+      if (!currentBatch) throw new Error("Current render is unavailable.");
+      await executeArtifactAction({
+        action: "download-drawlist-json",
+        publicationId: currentBatch.snapshot.publicationId,
+        expandMarkers: false,
+      });
+      toast.success(t("export.drawListJsonSuccess"));
+    } catch (error) {
+      toast.error(t("export.failed"), { description: projectError(error).summary });
+    }
+  }, [currentBatch, t]);
+
   const handleCopyCode = useCallback(async () => {
     if (!code.trim()) {
       toast.error(t("share.copyFailed"));
@@ -206,6 +234,8 @@ export function useToolbarArtifactActions() {
     handleCopySVG,
     handleCopyWorkspaceLink,
     handleExportASCII,
+    handleExportDrawListBinary,
+    handleExportDrawListJson,
     handleOpenExport,
     handleOpenMermaidLive,
   };
@@ -285,6 +315,22 @@ export function ToolbarArtifactActions({
           >
             <Copy className="size-4" />
             {t("export.copySvg")}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onClick={owner.handleExportDrawListBinary}
+            disabled={!owner.artifactActionsEnabled}
+          >
+            <Download className="size-4" />
+            {t("export.drawListBinary")}
+            <span className="ml-auto font-mono text-xs text-muted-foreground">.mdlb</span>
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            onClick={owner.handleExportDrawListJson}
+            disabled={!owner.artifactActionsEnabled}
+          >
+            <FileText className="size-4" />
+            {t("export.drawListJson")}
+            <span className="ml-auto font-mono text-xs text-muted-foreground">.drawlist.json</span>
           </DropdownMenuItem>
           {compact && (
             <>

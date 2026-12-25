@@ -89,6 +89,15 @@ export const BUNDLED_ANALYSIS_CONFIG_PROJECTION = {
         }
       },
       {
+        "path": "compatibility",
+        "change_scope": "snapshot_affecting",
+        "runtime_constraints": [],
+        "normalization": {
+          "kind": "string",
+          "pattern": "^(?:mermaid-?12|mermaid-?13|v12|v13)$"
+        }
+      },
+      {
         "path": "resources.limits.max_source_bytes",
         "change_scope": "snapshot_affecting",
         "runtime_constraints": [],

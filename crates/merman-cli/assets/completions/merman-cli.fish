@@ -111,6 +111,7 @@ redux\t''
 redux-dark\t''
 redux-color\t''
 redux-dark-color\t''"
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand parse" -l compat -d 'Input compatibility policy (`mermaid-12` or `mermaid-13`)' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand parse" -s c -l config-file -d 'JSON Mermaid configuration file' -r -F
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand parse" -l runtime -d 'Runtime source for clock, local timezone, and operation randomness' -r -f -a "deterministic\t''
 native\t''"
@@ -362,6 +363,7 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand lint" -l stdin-fil
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand lint" -l format -d 'Output format for diagnostics' -r -f -a "json\t''
 text\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand lint" -s c -l config-file -d 'JSON Mermaid configuration file' -r -F
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand lint" -l compat -d 'Input compatibility policy (`mermaid-12` or `mermaid-13`)' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand lint" -l runtime -d 'Runtime source for clock, local timezone, and operation randomness' -r -f -a "deterministic\t''
 native\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand lint" -l fixed-today -d 'Override the local "today" date for time-dependent diagrams' -r
@@ -389,6 +391,7 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand fix" -s o -l outpu
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand fix" -l rule -d 'Restrict fixes to this fixable lint rule id. Can be repeated' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand fix" -l fix -d 'Select an exact stable fix id. Can be repeated' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand fix" -s c -l config-file -d 'JSON Mermaid configuration file' -r -F
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand fix" -l compat -d 'Input compatibility policy (`mermaid-12` or `mermaid-13`)' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand fix" -l runtime -d 'Runtime source for clock, local timezone, and operation randomness' -r -f -a "deterministic\t''
 native\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand fix" -l fixed-today -d 'Override the local "today" date for time-dependent diagrams' -r
@@ -427,6 +430,7 @@ redux\t''
 redux-dark\t''
 redux-color\t''
 redux-dark-color\t''"
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand layout" -l compat -d 'Input compatibility policy (`mermaid-12` or `mermaid-13`)' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand layout" -s c -l config-file -d 'JSON Mermaid configuration file' -r -F
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand layout" -l runtime -d 'Runtime source for clock, local timezone, and operation randomness' -r -f -a "deterministic\t''
 native\t''"

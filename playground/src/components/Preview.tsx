@@ -20,6 +20,7 @@ import {
 } from "@/src/runtime/use-merman-runtime";
 import { retryMermanRuntime } from "@/src/runtime/merman";
 import type {
+  MermanDrawListBinaryResult,
   MermanRuntimeFailure,
 } from "@/src/runtime/merman-core";
 import { useAsciiSupport } from "@/src/lib/ascii-capabilities";
@@ -35,7 +36,7 @@ import {
   asciiSupportLabelKey,
   type AsciiCapability,
 } from "@/src/lib/ascii-support";
-import { selectComparePresets, useAppStore, type PreviewBacking } from "@/src/store";
+import { selectComparePresets, useAppStore, type PreviewBacking, type PreviewMode } from "@/src/store";
 import { currentWorkspaceRender } from "@/src/runtime/render-coordinator";
 import { ThemeRenderStatus } from "./ThemeRenderStatus";
 import { MERMAID_JS_VERSION } from "@/src/runtime/mermaid-requirements";
@@ -61,10 +62,14 @@ import type {
   MermaidRenderSuccess,
   RenderPublicationId,
 } from "@/src/runtime/render-coordinator";
-import { renderAsciiArtifact } from "@/src/runtime/artifact-actions";
+import {
+  renderAsciiArtifact,
+  renderDrawListBinaryArtifact,
+} from "@/src/runtime/artifact-actions";
 import { projectError } from "@/src/runtime/error-projection";
 import { executeArtifactAction } from "@/src/runtime/artifact-actions-browser";
 import { useExportWorkbench } from "@/src/components/ExportDialog";
+import { CanvasViewport } from "@/src/components/CanvasViewport";
 import {
   SvgViewport,
   useSvgViewportController,
@@ -106,7 +111,6 @@ interface PreviewProps {
   className?: string;
 }
 
-type PreviewMode = "svg" | "ascii" | "compare" | "diagnostics";
 type SvgDisplayMode = "visual" | "source";
 type EngineKey = CompareEngineKey;
 type DiagnosticKey = "parse" | "layout";
@@ -246,8 +250,14 @@ export function Preview({ active = true, className }: PreviewProps) {
       : { status: "failure", error: rendered.error };
   }, [asciiOptions, currentBatch, facade, previewMode]);
   const svgViewport = useSvgViewportController();
+  const canvasViewport = useSvgViewportController();
+  const drawListResult = useMemo<MermanDrawListBinaryResult | null>(() => {
+    if (previewMode !== "canvas" || !visibleBatch || !facade) return null;
+    return renderDrawListBinaryArtifact(facade, visibleBatch.snapshot.operation, true);
+  }, [facade, previewMode, visibleBatch]);
   const canvasTone = previewBacking === "dark" ? "dark" : previewBacking === "light" || previewBacking === "transparency" ? "light" : automaticCanvasTone;
-  const canvasMode = previewMode === "svg" || previewMode === "compare";
+  const canvasMode = previewMode === "svg" || previewMode === "canvas" || previewMode === "compare";
+  const svgLayoutControls = previewMode === "svg" || previewMode === "compare";
 
   useEffect(() => {
     setRenderCoordinatorEnabled(active);
@@ -423,20 +433,24 @@ export function Preview({ active = true, className }: PreviewProps) {
       <>
         {canvasMode && (
           <>
-            <SvgPresentationModeToggle
-              value={svgPresentationMode}
-              groupLabel={t("preview.presentationMode")}
-              infiniteLabel={t("preview.infiniteCanvas")}
-              infiniteShortLabel={t("preview.infiniteCanvasShort")}
-              viewBoxLabel={t("preview.viewBoxFrame")}
-              viewBoxShortLabel={t("preview.viewBoxFrameShort")}
-              onValueChange={setSvgPresentationMode}
-            />
-            <SvgBoundsToggle
-              pressed={showSvgBounds}
-              label={t("preview.svgBounds")}
-              onPressedChange={setShowSvgBounds}
-            />
+            {svgLayoutControls && (
+              <>
+                <SvgPresentationModeToggle
+                  value={svgPresentationMode}
+                  groupLabel={t("preview.presentationMode")}
+                  infiniteLabel={t("preview.infiniteCanvas")}
+                  infiniteShortLabel={t("preview.infiniteCanvasShort")}
+                  viewBoxLabel={t("preview.viewBoxFrame")}
+                  viewBoxShortLabel={t("preview.viewBoxFrameShort")}
+                  onValueChange={setSvgPresentationMode}
+                />
+                <SvgBoundsToggle
+                  pressed={showSvgBounds}
+                  label={t("preview.svgBounds")}
+                  onPressedChange={setShowSvgBounds}
+                />
+              </>
+            )}
             <select className="h-7 max-w-28 rounded border bg-background px-1 text-xs" aria-label={t("themePanel.previewBacking")}
               title={t("themePanel.previewBackingHint")}
               value={previewBacking} onChange={(event) => setPreviewBacking(event.target.value as PreviewBacking)}>
@@ -446,6 +460,9 @@ export function Preview({ active = true, className }: PreviewProps) {
         )}
         {showToolbarActions && (
           <>
+            {previewMode === "canvas" && drawListResult?.status === "success" && (
+              <ViewportControls controller={canvasViewport} t={t} />
+            )}
             {previewMode === "svg" && (
               <>
                 {svgDisplayMode === "visual" && (
@@ -545,6 +562,45 @@ export function Preview({ active = true, className }: PreviewProps) {
                 )}
               </IconButton>
             )}
+            {previewMode === "canvas" &&
+              (renderingCurrent && !drawListResult ? (
+                <CenteredMessage icon={<Loader2 className="size-8 animate-spin" />}>
+                  {t("preview.renderingCurrent")}
+                </CenteredMessage>
+              ) : !drawListResult ? (
+                <CenteredMessage icon={<AlertCircle className="size-8" />}>
+                  {t("preview.canvasNotAvailable")}
+                </CenteredMessage>
+              ) : drawListResult.status === "failure" ? (
+                <RenderError
+                  engine={t("preview.mermanEngine")}
+                  stage="canvas-drawlist"
+                  message={drawListResult.error.summary}
+                  detail={drawListResult.error.detail}
+                  t={t}
+                />
+              ) : (
+                <CanvasViewport
+                  bytes={drawListResult.bytes}
+                  renderMs={drawListResult.renderMs}
+                  svgBytes={visibleMerman?.telemetry.svgBytes ?? null}
+                  canvasTone={canvasTone}
+                  documentRevision={documentRevision}
+                  label={t("preview.canvasViewport")}
+                  controller={canvasViewport}
+                  t={t}
+                  renderError={(canvasError) => (
+                    <RenderError
+                      engine={t("preview.mermanEngine")}
+                      stage="canvas-paint"
+                      message={canvasError.message}
+                      detail={canvasError.stack}
+                      t={t}
+                    />
+                  )}
+                />
+              ))}
+
             {previewMode === "compare" && (
               <IconButton
                 label={t("preview.refreshCompare")}
@@ -635,6 +691,45 @@ export function Preview({ active = true, className }: PreviewProps) {
                       );
                     }
                   }}
+                />
+              ))}
+
+            {previewMode === "canvas" &&
+              (renderingCurrent && !drawListResult ? (
+                <CenteredMessage icon={<Loader2 className="size-8 animate-spin" />}>
+                  {t("preview.renderingCurrent")}
+                </CenteredMessage>
+              ) : !drawListResult ? (
+                <CenteredMessage icon={<AlertCircle className="size-8" />}>
+                  {t("preview.canvasNotAvailable")}
+                </CenteredMessage>
+              ) : drawListResult.status === "failure" ? (
+                <RenderError
+                  engine={t("preview.mermanEngine")}
+                  stage="canvas-drawlist"
+                  message={drawListResult.error.summary}
+                  detail={drawListResult.error.detail}
+                  t={t}
+                />
+              ) : (
+                <CanvasViewport
+                  bytes={drawListResult.bytes}
+                  renderMs={drawListResult.renderMs}
+                  svgBytes={visibleMerman?.telemetry.svgBytes ?? null}
+                  canvasTone={canvasTone}
+                  documentRevision={documentRevision}
+                  label={t("preview.canvasViewport")}
+                  controller={canvasViewport}
+                  t={t}
+                  renderError={(canvasError) => (
+                    <RenderError
+                      engine={t("preview.mermanEngine")}
+                      stage="canvas-paint"
+                      message={canvasError.message}
+                      detail={canvasError.stack}
+                      t={t}
+                    />
+                  )}
                 />
               ))}
 
@@ -751,6 +846,13 @@ function TabBar({
             onClick={() => onModeChange("svg")}
           >
             SVG
+          </TabButton>
+          <TabButton
+            value="canvas"
+            active={mode === "canvas"}
+            onClick={() => onModeChange("canvas")}
+          >
+            {t("preview.canvasMode")}
           </TabButton>
           <TabButton
             value="ascii"
