@@ -84,6 +84,7 @@ pub(crate) struct AndroidFontConfig {
 }
 
 #[derive(Debug)]
+#[allow(dead_code)]
 pub(crate) enum XmlParseError {
     TooLarge,
     InvalidUtf8,

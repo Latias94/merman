@@ -1339,6 +1339,7 @@ mod tests {
             style: Style::Normal,
             monospaced: false,
             classification: FontClassification::Unclassified,
+            color_tables: crate::ColorTableFlags::default(),
             locale: Some("en-US".to_owned()),
             variations: Vec::new(),
             variation_axes: Vec::new(),
