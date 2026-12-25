@@ -6066,6 +6066,7 @@ dependencies = [
  "merman-bindings-core",
  "merman-core",
  "merman-fixture-render-context",
+ "merman-fs-tx",
  "merman-render",
  "merman-typst-plugin",
  "regex",

@@ -241,7 +241,7 @@ fn collect_tracked_asset_paths(
         let path = entry.path();
         let metadata = std::fs::symlink_metadata(&path)
             .map_err(|error| format!("inspect generated asset {}: {error}", path.display()))?;
-        if metadata.file_type().is_symlink() {
+        if merman_fs_tx::is_link(&metadata) {
             return Err(format!(
                 "generated asset path {} must not be a symlink",
                 path.display()

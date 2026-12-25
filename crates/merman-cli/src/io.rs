@@ -76,7 +76,7 @@ impl AcquiredFixSource {
         })?;
         let target_metadata =
             std::fs::symlink_metadata(path).map_err(|source| snapshot_io_error(path, source))?;
-        if target_metadata.file_type().is_symlink() {
+        if merman_fs_tx::is_link(&target_metadata) {
             return Err(concurrent_change(path, "target became a symbolic link"));
         }
         if !target_metadata.file_type().is_file() {

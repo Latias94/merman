@@ -486,14 +486,7 @@ fn inspect_icon_component(path: &Path) -> Result<Option<Metadata>, CliError> {
 }
 
 fn is_icon_link(metadata: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt as _;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
-    metadata.file_type().is_symlink()
+    merman_fs_tx::is_link(metadata)
 }
 
 fn icon_path_inspection_error(path: &Path, source: std::io::Error) -> CliError {

@@ -117,7 +117,7 @@ pub(crate) fn load_typst_profiles() -> Result<TypstProfileCatalog, XtaskError> {
         path: manifest_path.display().to_string(),
         source,
     })?;
-    if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
+    if !metadata.file_type().is_file() || merman_fs_tx::is_link(&metadata) {
         return Err(profile_error(format!(
             "manifest_path must resolve to a regular file: {}",
             manifest_path.display()

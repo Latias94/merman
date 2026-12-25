@@ -190,6 +190,31 @@ pub(crate) fn read_bounded_file(
     Ok(())
 }
 
+fn is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt as _;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        metadata.file_type().is_symlink()
+            || (metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        metadata.file_type().is_symlink()
+    }
+}
+
+fn is_dir_entry_link(entry: &fs::DirEntry) -> std::io::Result<bool> {
+    #[cfg(windows)]
+    {
+        Ok(is_link(&entry.metadata()?))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(entry.file_type()?.is_symlink())
+    }
+}
+
 fn verify_font_file(
     path: &Path,
     control: &OperationControl,
@@ -201,10 +226,9 @@ fn verify_font_file(
         if ancestor.as_os_str().is_empty() {
             continue;
         }
-        if fs::symlink_metadata(ancestor)
-            .map_err(|error| source_error(ancestor, error))?
-            .is_symlink()
-        {
+        let ancestor_meta =
+            fs::symlink_metadata(ancestor).map_err(|error| source_error(ancestor, error))?;
+        if is_link(&ancestor_meta) {
             return Err(source_error(path, "font source or ancestor is a symlink"));
         }
     }
@@ -304,7 +328,7 @@ impl SystemDirectoryWalk<'_> {
             .terminal_checkpoint_at(OperationPhase::Admission)?;
         check_limit("system-directory-depth", depth, self.max_depth)?;
         let metadata = fs::symlink_metadata(path).map_err(|error| source_error(path, error))?;
-        if metadata.is_symlink() || !metadata.is_dir() {
+        if is_link(&metadata) || !metadata.is_dir() {
             return Err(source_error(path, "expected a directory, not a symlink"));
         }
         let mut entries = Vec::new();
@@ -320,12 +344,12 @@ impl SystemDirectoryWalk<'_> {
             self.control
                 .terminal_checkpoint_at(OperationPhase::Admission)?;
             let path = entry.path();
+            if is_dir_entry_link(&entry).map_err(|error| source_error(&path, error))? {
+                continue;
+            }
             let kind = entry
                 .file_type()
                 .map_err(|error| source_error(&path, error))?;
-            if kind.is_symlink() {
-                continue;
-            }
             if kind.is_dir() {
                 self.directory(&path, depth.saturating_add(1), visit)?;
             } else if kind.is_file() && is_font_path(&path) {

@@ -797,7 +797,7 @@ fn reject_rustdoc_output_symlink_components(
     for component in relative.components() {
         current.push(component.as_os_str());
         match std::fs::symlink_metadata(&current) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
+            Ok(metadata) if merman_fs_tx::is_link(&metadata) => {
                 return Err(CliError::InvalidOutput(format!(
                     "managed Rustdoc output root {} contains symlink component {}",
                     safe_path(output_root),
@@ -1707,7 +1707,7 @@ fn inspect_file_target(
 
     match std::fs::symlink_metadata(absolute) {
         Ok(metadata) => {
-            if metadata.file_type().is_symlink() {
+            if merman_fs_tx::is_link(&metadata) {
                 return Err(CliError::InvalidOutput(format!(
                     "output target {} is a symlink; choose a new regular file path",
                     safe_path(requested)
@@ -1822,6 +1822,27 @@ fn preflight_numbered_namespace(
         match std::fs::symlink_metadata(&candidate_absolute) {
             Ok(candidate_metadata) => {
                 if candidate.file_name() != Some(entry.file_name().as_ref()) {
+                    let entry_is_link = match merman_fs_tx::is_dir_entry_link(&entry) {
+                        Ok(is_link) => is_link,
+                        Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(source) => {
+                            return Err(CliError::file(
+                                FileOperation::Inspect,
+                                entry.path(),
+                                source,
+                            ));
+                        }
+                    };
+                    if entry_is_link {
+                        if merman_fs_tx::is_link(&candidate_metadata) {
+                            // On case-insensitive or normalizing filesystems, a differently cased
+                            // symlink can still resolve through `candidate`. Let
+                            // `preflight_file_target` reject `candidate` cleanly without following
+                            // any symlink via `same_file`.
+                            preflight_file_target(&candidate, cwd, inputs, MissingParent::Reject)?;
+                        }
+                        continue;
+                    }
                     let entry_type = match entry.file_type() {
                         Ok(file_type) => file_type,
                         Err(source) if source.kind() == std::io::ErrorKind::NotFound => continue,
@@ -1833,16 +1854,6 @@ fn preflight_numbered_namespace(
                             ));
                         }
                     };
-                    if entry_type.is_symlink() {
-                        if candidate_metadata.file_type().is_symlink() {
-                            // On case-insensitive or normalizing filesystems, a differently cased
-                            // symlink can still resolve through `candidate`. Let
-                            // `preflight_file_target` reject `candidate` cleanly without following
-                            // any symlink via `same_file`.
-                            preflight_file_target(&candidate, cwd, inputs, MissingParent::Reject)?;
-                        }
-                        continue;
-                    }
                     if !candidate_metadata.is_file() {
                         preflight_file_target(&candidate, cwd, inputs, MissingParent::Reject)?;
                         continue;
@@ -1943,7 +1954,7 @@ fn prospective_directory(
 ) -> Result<DirectoryGuard, CliError> {
     match std::fs::symlink_metadata(absolute) {
         Ok(metadata) => {
-            let followed = if metadata.file_type().is_symlink() {
+            let followed = if merman_fs_tx::is_link(&metadata) {
                 std::fs::metadata(absolute)
                     .map_err(|source| CliError::file(FileOperation::Inspect, requested, source))?
             } else {
@@ -2421,7 +2432,7 @@ fn verify_publication_target(
     protected: &[GuardedInput],
 ) -> Result<(), CliError> {
     match std::fs::symlink_metadata(&approved.path) {
-        Ok(metadata) if metadata.file_type().is_symlink() => Err(CliError::file(
+        Ok(metadata) if merman_fs_tx::is_link(&metadata) => Err(CliError::file(
             FileOperation::VerifyPublication,
             &approved.path,
             std::io::Error::other("output target became a symlink after local preflight"),

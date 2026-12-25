@@ -264,6 +264,7 @@ pub(crate) fn verify_architecture(args: Vec<String>) -> Result<(), XtaskError> {
     check_icon_registry_single_xml_parser(&root, &mut violations)?;
     check_production_fixture_override_ban(&root, &mut violations)?;
     check_production_domain_purity(&root, &mut violations)?;
+    check_no_raw_is_symlink_in_production(&root, &mut violations)?;
 
     if !violations.is_empty() {
         return Err(XtaskError::ArchitectureViolation(violations.join("\n")));
@@ -878,6 +879,64 @@ fn check_production_domain_purity(
     Ok(())
 }
 
+/// Core cross-platform link-detection helpers (checking Windows `FILE_ATTRIBUTE_REPARSE_POINT`
+/// alongside `is_symlink()`) plus Unix-only platform code where NTFS junctions do not exist.
+const RAW_IS_SYMLINK_ALLOWLIST: &[&str] = &[
+    "crates/merman-fs-tx/src/lib.rs",
+    "crates/fonttide/src/source.rs",
+    "crates/fonttide/src/platform/fontconfig.rs",
+    "crates/merman-export/src/font_source/system_only.rs",
+];
+
+const FORBIDDEN_RAW_SYMLINK_TOKENS: &[&str] = &[concat!(".", "is_symlink(")];
+
+fn check_no_raw_is_symlink_in_production(
+    root: &Path,
+    violations: &mut Vec<String>,
+) -> Result<(), XtaskError> {
+    let crates_dir = root.join("crates");
+    if !crates_dir.is_dir() {
+        return Ok(());
+    }
+    let mut entries: Vec<_> = fs::read_dir(&crates_dir)
+        .map_err(|source| XtaskError::ReadFile {
+            path: crates_dir.display().to_string(),
+            source,
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|source| XtaskError::ReadFile {
+            path: crates_dir.display().to_string(),
+            source,
+        })?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let src_dir = entry.path().join("src");
+        if !src_dir.is_dir() {
+            continue;
+        }
+        let mut files = Vec::new();
+        collect_rs_files(&src_dir, &mut files)?;
+        for path in files {
+            let rel = rel_posix(root, &path);
+            if is_test_rs_path(&rel) || RAW_IS_SYMLINK_ALLOWLIST.contains(&rel.as_str()) {
+                continue;
+            }
+            let source = fs::read_to_string(&path).map_err(|source| XtaskError::ReadFile {
+                path: path.display().to_string(),
+                source,
+            })?;
+            scan_production_tokens(
+                &rel,
+                &source,
+                FORBIDDEN_RAW_SYMLINK_TOKENS,
+                "Windows NTFS junction guard (use merman_fs_tx::is_link / fonttide::source::is_link)",
+                violations,
+            );
+        }
+    }
+    Ok(())
+}
+
 fn scan_production_tokens(
     rel: &str,
     source: &str,
@@ -1459,5 +1518,20 @@ fn prod_after_tests() {
             "expected exactly 1 hit after test block, got {lit_v:?}"
         );
         assert!(lit_v[0].contains("BAD_IN_PROD") || lit_v[0].contains("lit.rs:14"));
+
+        let symlink_src = "fn bad(m: &std::fs::Metadata) -> bool { m.is_symlink() }\n#[cfg(test)]\nmod t { fn ok(m: &std::fs::Metadata) -> bool { m.is_symlink() } }\n";
+        let mut symlink_v = Vec::new();
+        scan_production_tokens(
+            "crates/merman-cli/src/sample.rs",
+            symlink_src,
+            FORBIDDEN_RAW_SYMLINK_TOKENS,
+            "Windows NTFS junction guard",
+            &mut symlink_v,
+        );
+        assert_eq!(
+            symlink_v.len(),
+            1,
+            "expected 1 raw is_symlink hit in production, got {symlink_v:?}"
+        );
     }
 }

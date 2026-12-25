@@ -45,6 +45,7 @@ merman-bindings-core = { workspace = true, features = [
 ] }
 merman-core = { path = "../merman-core", features = ["all-diagrams", "system-clock", "system-timezone", "presentation", "compat-json", "editor-facts"] }
 merman-fixture-render-context = { path = "../merman-fixture-render-context" }
+merman-fs-tx.workspace = true
 merman-render = { workspace = true, optional = true, features = [
     "all-diagrams",
     "layout-cytoscape",
