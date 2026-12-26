@@ -1,7 +1,7 @@
 #import "options.typ": dictionary-or-none, profile-field
 #import "render.typ": mermaid
 
-#let _unset = (merman-unset: true)
+#let unset-sentinel = (merman-unset: true)
 
 #let figure-caption(caption, caption-position, caption-separator) = {
   if caption == none or (type(caption) == content and caption.func() == figure.caption) {
@@ -21,10 +21,10 @@
   let defaults = dictionary-or-none(profile-field(profile, "figure"), "merman figure profile")
   let out = (:)
   for (key, value) in direct {
-    let value = if value == _unset and defaults != none {
-      defaults.at(key, default: defaults.at(key.replace("-", "_"), default: _unset))
+    let value = if value == unset-sentinel and defaults != none {
+      defaults.at(key, default: defaults.at(key.replace("-", "_"), default: unset-sentinel))
     } else { value }
-    if value != _unset { out.insert(key, value) }
+    if value != unset-sentinel { out.insert(key, value) }
   }
   let position = out.remove("caption-position", default: none)
   let separator = out.remove("caption-separator", default: none)
@@ -36,15 +36,15 @@
   source,
   caption: none,
   document-context: false,
-  kind: _unset,
-  placement: _unset,
-  scope: _unset,
-  supplement: _unset,
-  numbering: _unset,
-  outlined: _unset,
-  gap: _unset,
-  caption-position: _unset,
-  caption-separator: _unset,
+  kind: unset-sentinel,
+  placement: unset-sentinel,
+  scope: unset-sentinel,
+  supplement: unset-sentinel,
+  numbering: unset-sentinel,
+  outlined: unset-sentinel,
+  gap: unset-sentinel,
+  caption-position: unset-sentinel,
+  caption-separator: unset-sentinel,
   profile: none,
   width: auto,
   height: auto,
