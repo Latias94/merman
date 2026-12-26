@@ -3024,12 +3024,8 @@ fn language_aware_generic_families_respect_script_region_and_underscore_separato
             (GenericFamily::Cursive, "cursive"),
             (GenericFamily::Fantasy, "fantasy"),
         ] {
-            let names = family_names(
-                &FamilyName::Generic(generic),
-                None,
-                None,
-                DisplayDensity::Standard,
-            );
+            let family = FamilyName::Generic(generic);
+            let names = family_names(&family, None, None, DisplayDensity::Standard);
             assert_eq!(names[0], expected_first, "{generic:?}");
         }
     }
