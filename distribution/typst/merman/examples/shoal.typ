@@ -1,4 +1,4 @@
-#import "@preview/merman:0.7.0": mermaid, mermaid-profile, show-mermaid-blocks
+#import "@preview/merman:0.8.0": mermaid, mermaid-profile, show-mermaid-blocks
 
 = Shoal layout
 

@@ -7,34 +7,10 @@ The wrapper and Merman-authored code remain under the project license; each comp
 ## Artifact scope
 
 - ID: `typst-publish`
-- Description: The Typst WASM publish profile with Cytoscape, Dagre, Shoal, and wasm-minimal-protocol, excluding ELK and RaTeX.
-- Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `fmin`, `graphlib`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `non-layered-tidy-tree-layout`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `unicode-linebreak`, `venn-js`, `zenuml-core`, `wasm-minimal-protocol`
+- Description: The Typst WASM publish profile with Shoal layout and wasm-minimal-protocol, excluding legacy Dagre, Cytoscape FCoSE/CoSE-Bilkent, ELK, and RaTeX.
+- Components: `cytoscape`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dompurify`, `fmin`, `mermaid`, `non-layered-tidy-tree-layout`, `rough-rs`, `roughjs`, `sanitize-url`, `unicode-linebreak`, `venn-js`, `wasm-minimal-protocol`, `zenuml-core`
 
 ## Components
-
-### cose-base 1.x
-
-Manatee contains Rust translations and adaptations of CoSE layout behavior from this baseline.
-
-- Version: `1.0.3`
-- Source: https://github.com/iVis-at-Bilkent/cose-base.git @ `914bfe712991534af1d8b795d6f262687edc2563`
-- Source path: `.`
-- Relationship: `modified`, `translated`
-- License: `MIT`
-- Local evidence: `crates/manatee`
-- Legal file: `THIRD_PARTY_LICENSES/cose-base-v1/LICENSE`
-
-### cose-base 2.x
-
-Manatee contains Rust translations and adaptations of the newer CoSE base behavior from this baseline.
-
-- Version: `2.2.0`
-- Source: https://github.com/iVis-at-Bilkent/cose-base.git @ `37f07ed2b8803211ec6c74110574cc47c156a136`
-- Source path: `.`
-- Relationship: `modified`, `translated`
-- License: `MIT`
-- Local evidence: `crates/manatee`
-- Legal file: `THIRD_PARTY_LICENSES/cose-base-v2/LICENSE`
 
 ### Cytoscape.js
 
@@ -47,30 +23,6 @@ Architecture layout and styling use source-backed Cytoscape behavior and default
 - License: `MIT`
 - Local evidence: `crates/manatee`, `crates/merman-render-graph/src/architecture/renderer/fcose.rs`, `crates/merman-render-graph/src/architecture/renderer/metrics.rs`, `crates/merman-render-graph/src/architecture/renderer/mod.rs`
 - Legal file: `THIRD_PARTY_LICENSES/cytoscape/LICENSE`
-
-### cytoscape.js-cose-bilkent
-
-Manatee includes source-backed CoSE-Bilkent layout behavior translated to Rust.
-
-- Version: `4.1.0`
-- Source: https://github.com/iVis-at-Bilkent/cytoscape.js-cose-bilkent.git @ `999090a8438b4f14788d636ef4fd7a5355e29e8c`
-- Source path: `.`
-- Relationship: `modified`, `translated`
-- License: `MIT`
-- Local evidence: `crates/manatee`
-- Legal file: `THIRD_PARTY_LICENSES/cytoscape-cose-bilkent/LICENSE`
-
-### cytoscape.js-fcose
-
-The headless Architecture layout is a modified Rust implementation of FCoSE behavior.
-
-- Version: `2.2.0`
-- Source: https://github.com/iVis-at-Bilkent/cytoscape.js-fcose.git @ `78afcf96512a409abc903699277ad616c02dfad9`
-- Source path: `.`
-- Relationship: `modified`, `translated`
-- License: `MIT`
-- Local evidence: `crates/manatee`, `crates/merman-render-graph/src/architecture/renderer/fcose.rs`
-- Legal file: `THIRD_PARTY_LICENSES/cytoscape-fcose/LICENSE`
 
 ### d3-hierarchy
 
@@ -120,18 +72,6 @@ The SVG parity layer translates D3 curve algorithms, including basis, natural, s
 - Local evidence: `crates/merman-render-charts/src/pie/geometry.rs`, `crates/merman-render-core/src/svg_edge_parity/curve.rs`
 - Legal file: `THIRD_PARTY_LICENSES/d3-shape/LICENSE`
 
-### Dagre
-
-Dugong is a modified Rust translation of Dagre's directed graph layout pipeline.
-
-- Version: `2.0.2`
-- Source: https://github.com/dagrejs/dagre.git @ `ba986662394f8f3ed608717194e5958f3386ce01`
-- Source path: `lib`
-- Relationship: `modified`, `translated`
-- License: `MIT`
-- Local evidence: `crates/dugong`
-- Legal file: `THIRD_PARTY_LICENSES/dagre/LICENSE`
-
 ### DOMPurify
 
 Merman selects DOMPurify's Apache-2.0 option for generated sanitizer defaults; the exact upstream Apache-2.0 license file is preserved.
@@ -155,42 +95,6 @@ The Venn layout kernel translates the fmin Nelder-Mead and conjugate-gradient op
 - License: `BSD-3-Clause`
 - Local evidence: `crates/merman-render-charts/src/venn/solver.rs`
 - Legal file: `THIRD_PARTY_LICENSES/fmin/LICENSE`
-
-### Graphlib
-
-dugong-graphlib is a modified Rust translation of the graph model used by Dagre.
-
-- Version: `2.2.4`
-- Source: https://github.com/dagrejs/graphlib.git @ `380d5efa1f4ab0904539f046bdba583d14ac2add`
-- Source path: `lib`
-- Relationship: `modified`, `translated`
-- License: `MIT`
-- Local evidence: `crates/dugong-graphlib`
-- Legal file: `THIRD_PARTY_LICENSES/graphlib/LICENSE`
-
-### layout-base 1.x
-
-Manatee translates shared layout-base geometry, graph, and force-layout primitives from this baseline.
-
-- Version: `1.0.2`
-- Source: https://github.com/iVis-at-Bilkent/layout-base.git @ `836898aa4a88e2794774997d7128b383108a3d5a`
-- Source path: `.`
-- Relationship: `modified`, `translated`
-- License: `MIT`
-- Local evidence: `crates/manatee`
-- Legal file: `THIRD_PARTY_LICENSES/layout-base-v1/LICENSE`
-
-### layout-base 2.x
-
-Manatee also follows the newer layout-base behavior selected by the FCoSE dependency graph.
-
-- Version: `2.0.1`
-- Source: https://github.com/iVis-at-Bilkent/layout-base.git @ `3f7549940feef31416cc35ef8256282ebc4d1ecd`
-- Source path: `.`
-- Relationship: `modified`, `translated`
-- License: `MIT`
-- Local evidence: `crates/manatee`
-- Legal file: `THIRD_PARTY_LICENSES/layout-base-v2/LICENSE`
 
 ### Mermaid
 
@@ -240,18 +144,6 @@ The roughr fork aligns its randomization and drawing-operation semantics with Ro
 - Local evidence: `crates/roughr`
 - Legal file: `THIRD_PARTY_LICENSES/roughjs/LICENSE`
 
-### ego-tree code in roxmltree
-
-roxmltree identifies its tree structure as derived from ego-tree under ISC. This notice supplements the roxmltree crate licenses listed in the Rust dependency report.
-
-- Version: `roxmltree 0.21.3`
-- Source: https://github.com/RazrFalcon/roxmltree @ `0aa28fcc127d6a938e222830a6c90e4276bd3adf`
-- Source path: `src/lib.rs`
-- Relationship: `linked`
-- License: `ISC`
-- Local evidence: `Cargo.lock`, `crates/merman-render/Cargo.toml`, `crates/merman-render-core/Cargo.toml`, `crates/merman-render-graph/Cargo.toml`, `vendor/usvg/Cargo.toml`
-- Legal file: `THIRD_PARTY_LICENSES/roxmltree-ego-tree/LICENSE-ISC`
-
 ### sanitize-url
 
 Merman's URL sanitization behavior is a source-backed Rust translation of sanitize-url.
@@ -288,18 +180,6 @@ The Venn family uses a modified Rust translation of the venn.js geometry and lay
 - Local evidence: `crates/merman-render-charts/src/venn/solver.rs`, `crates/merman-render-charts/src/venn/theme/css_binding.rs`
 - Legal file: `THIRD_PARTY_LICENSES/venn-js/LICENSE`
 
-### ZenUML Core
-
-Merman's ZenUML grammar, model, renderer, emoji/icon data, and behavior probes follow the admitted ZenUML Core 3.50.1 source baseline.
-
-- Version: `3.50.1`
-- Source: https://github.com/mermaid-js/zenuml-core.git @ `38404ccc14243ed54ab45b804b2eb6f2ca73af36`
-- Source path: `.`
-- Relationship: `behavior-reference`, `copied`, `modified`, `translated`
-- License: `MIT`
-- Local evidence: `crates/merman-core-sequence/src/zenuml`, `crates/merman-render-sequence/assets/zenuml`, `crates/merman-render-sequence/src/zenuml`
-- Legal file: `THIRD_PARTY_LICENSES/zenuml-core/LICENSE`
-
 ### wasm-minimal-protocol
 
 The Typst WASM transport links wasm-minimal-protocol; its upstream license file is the Unlicense text.
@@ -311,3 +191,15 @@ The Typst WASM transport links wasm-minimal-protocol; its upstream license file 
 - License: `Unlicense`
 - Local evidence: `Cargo.lock`, `crates/merman-typst-plugin`
 - Legal file: `THIRD_PARTY_LICENSES/wasm-minimal-protocol/LICENSE`
+
+### ZenUML Core
+
+Merman's ZenUML grammar, model, renderer, emoji/icon data, and behavior probes follow the admitted ZenUML Core 3.50.1 source baseline.
+
+- Version: `3.50.1`
+- Source: https://github.com/mermaid-js/zenuml-core.git @ `38404ccc14243ed54ab45b804b2eb6f2ca73af36`
+- Source path: `.`
+- Relationship: `behavior-reference`, `copied`, `modified`, `translated`
+- License: `MIT`
+- Local evidence: `crates/merman-core-sequence/src/zenuml`, `crates/merman-render-sequence/assets/zenuml`, `crates/merman-render-sequence/src/zenuml`
+- Legal file: `THIRD_PARTY_LICENSES/zenuml-core/LICENSE`

@@ -2,6 +2,26 @@
 
 The Typst package has its own version axis; its bundled Merman version is recorded separately.
 
+## [0.8.0] - 2026-12-26
+
+Bundles Merman `0.14.0` with Mermaid `13.0.0` input semantics, all 35 diagram families, all 21 Theme v2 presets, and a Shoal-only WebAssembly plugin comfortably under Typst Universe's 15 MiB limit. Plugin ABI (`4`), binding options schema (`4`), theme schema (`2`), and the minimum compiler (`Typst 0.15.0`) are unchanged.
+
+### Breaking changes
+
+- Update imports to `@preview/merman:0.8.0`.
+- The published Typst Universe WASM plugin now omits legacy Dagre (`layout-dagre`) and Cytoscape (`layout-cytoscape`) alongside ELK (`layout-elk`) so the complete package stays below Typst Universe's 15 MiB ceiling without dropping diagram families or Theme v2 presets. Flowchart, State, Class, ER, Architecture, Requirement, Usecase, Agentflow, Block, C4, and Swimlane use Shoal by default; Mindmap uses its native tidy-tree layout; requesting `"dagre"`, `"cose-bilkent"`, or `"elk"` returns a structured `missing-capability` error. [Upgrading from 0.7.0](README.md#upgrading-from-070)
+
+### Added
+
+- Support all 35 Merman `0.14.0` diagram families, adding `json` / `yaml` and `c4-beta` alongside Mermaid `13.0.0` parser and theme-alias semantics.
+- Expose `compatibility` (`"mermaid-13"` / `"mermaid-12"`) and `prefer-shoal` (`layout.prefer_shoal`) parameters across `mermaid`, `mermaid-figure`, `mermaid-profile`, `mermaid-svg`, `mermaid-result`, `analyze-mermaid`, and `show-mermaid-blocks`.
+- Add `svg-profile` (`"parity"`, `"compact"`, or `"auto"`) so custom builds compiled with `native-compact` can opt into Compact SVG while safely falling back to Parity on the published plugin.
+
+### Changed
+
+- Upgrade the bundled renderer from Merman `0.12.1` to `0.14.0`, incorporating calibrated Arimo text metrics, Shoal layout geometry refinements, stricter XML 1.0 SVG fragment handling, and slimmer WebAssembly codegen.
+- Trim `THIRD_PARTY_NOTICES.md` and `THIRD_PARTY_LICENSES/` for the `typst-publish` artifact scope so excluded Dagre, Cytoscape FCoSE/CoSE-Bilkent, and `roxmltree` notices are no longer bundled in the Typst package.
+
 ## [0.7.0] - 2026-12-06
 
 Bundles Merman `0.12.1` with Mermaid `12.4.1` behavior and the Cytoscape, Dagre, and experimental Shoal layout engines. The minimum compiler is Typst `0.15.0`.

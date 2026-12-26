@@ -4,14 +4,14 @@
 
 Render Mermaid diagrams directly in your Typst documents. Write a diagram, choose a theme, and use it as an image, a numbered figure, or a Mermaid code block.
 
-Package **0.7.0** bundles the Merman **0.12.1** Rust renderer (Theme v2, Shoal layout, and Mermaid **12.4.1** behavior) as a WebAssembly plugin. Requires **Typst 0.15.0 or newer**.
+Package **0.8.0** bundles the Merman **0.14.0** Rust renderer (Theme v2, Shoal layout, all 35 diagram families including JSON/YAML and C4 beta, and Mermaid **13.0.0** input semantics) as a WebAssembly plugin. Requires **Typst 0.15.0 or newer**.
 
 ## Quick Start
 
 Save this as `document.typ`:
 
 ```typst
-#import "@preview/merman:0.7.0": mermaid
+#import "@preview/merman:0.8.0": mermaid
 
 #mermaid("
 flowchart LR
@@ -33,7 +33,7 @@ The same Mermaid source can use a Merman preset, a Theme v2 document, or a class
 [Open the Playground](https://frankorz.com/merman/) · [Run the Typst gallery](examples/theme-gallery.typ)
 
 ```typst
-#import "@preview/merman:0.7.0": mermaid
+#import "@preview/merman:0.8.0": mermaid
 
 #let source = "flowchart TD
   A[Write] --> B{Review}
@@ -60,7 +60,7 @@ A direct `theme` replaces the profile's theme, appearance, and precedence. Use `
 Turn Mermaid fences into diagrams with one show rule:
 
 ````typst
-#import "@preview/merman:0.7.0": show-mermaid-blocks
+#import "@preview/merman:0.8.0": show-mermaid-blocks
 
 #show raw.where(lang: "mermaid"): show-mermaid-blocks(
   theme: "studio",
@@ -85,7 +85,7 @@ Raw-block handlers default to `error-mode: "placeholder"`, so an invalid fence s
 As an ordinary Typst function, `mermaid` takes reusable defaults through `.with(...)`. Bind a profile to your own `diagram` function and use that same profile in the raw-block rule:
 
 ````typst
-#import "@preview/merman:0.7.0": mermaid, mermaid-profile, show-mermaid-blocks
+#import "@preview/merman:0.8.0": mermaid, mermaid-profile, show-mermaid-blocks
 
 #let diagram-style = mermaid-profile(
   theme: "studio",
@@ -115,7 +115,7 @@ Single calls can still override arguments, for example `diagram("flowchart LR\nA
 Keep common diagram settings in a profile, then reuse them for images, figures, and raw blocks:
 
 ```typst
-#import "@preview/merman:0.7.0": (
+#import "@preview/merman:0.8.0": (
   mermaid, mermaid-figure, mermaid-profile, show-mermaid-blocks,
 )
 
@@ -150,7 +150,7 @@ Profiles also work with `mermaid-svg`, `mermaid-result`, and `analyze-mermaid`. 
 Rendering is explicit by default. Set `document-context: true` to use the current Typst font, text size, available width, and page appearance. You can also supply font intent yourself.
 
 ```typst
-#import "@preview/merman:0.7.0": mermaid
+#import "@preview/merman:0.8.0": mermaid
 
 #set text(font: "Arial", size: 12pt)
 #let source = "flowchart LR\n  Document --> Diagram"
@@ -177,7 +177,7 @@ The renderer uses its built-in `deterministic` measurer. Check wrapping in the f
 Use the [Playground](https://frankorz.com/merman/) to preview themes and export Theme v2 JSON. Keep the export beside your document and pass the loaded dictionary to `theme`.
 
 ```typst
-#import "@preview/merman:0.7.0": mermaid
+#import "@preview/merman:0.8.0": mermaid
 
 #let source = "flowchart LR\n  SavedTheme --> Diagram"
 #mermaid(source, theme: json("custom.theme.json"))
@@ -186,7 +186,7 @@ Use the [Playground](https://frankorz.com/merman/) to preview themes and export 
 A short document can inherit a preset and override specific values.
 
 ```typst
-#import "@preview/merman:0.7.0": mermaid, resolve-theme
+#import "@preview/merman:0.8.0": mermaid, resolve-theme
 
 #let source = "flowchart LR\n  Theme --> YourDocument"
 #let custom = (
@@ -280,7 +280,7 @@ Returns the SVG as a string. This value-returning API does not enter Typst `cont
 Returns a structured render payload, including `ok`, `svg`, `message`, `operation`, `kind`, and `capability_id`. A successful render reports the effective theme mode, optional preset and appearance, and notices in `metadata.theme_outcome`. A source error with a diagnostic span also provides `location: (line: ..., column: ...)`, both 1-based. Resource failures expose `details.resource` with the stable limit ID, profile, and actual/max values.
 
 ```typst
-#import "@preview/merman:0.7.0": mermaid-result
+#import "@preview/merman:0.8.0": mermaid-result
 
 #let source = "flowchart LR\n  Input --> Output"
 #let result = mermaid-result(source)
@@ -296,7 +296,7 @@ Returns a structured render payload, including `ok`, `svg`, `message`, `operatio
 Returns canonical diagnostic analysis schema 1. Invalid Mermaid stays in this payload with `valid: false`. Transport, options, and missing-capability errors panic.
 
 ```typst
-#import "@preview/merman:0.7.0": analyze-mermaid
+#import "@preview/merman:0.8.0": analyze-mermaid
 
 #let source = "flowchart LR\n  Input --> Output"
 #let analysis = analyze-mermaid(source)
@@ -323,7 +323,7 @@ Validates a Theme v2 dictionary and returns `ok: true`, `resolved`, and `notices
 Returns the compiled capability payload, including capability, output, operation, registry, and resource sets:
 
 ```typst
-#import "@preview/merman:0.7.0": merman-capabilities
+#import "@preview/merman:0.8.0": merman-capabilities
 
 #let capabilities = merman-capabilities()
 #capabilities.capabilities.text_measurement.provider_ids
@@ -352,6 +352,8 @@ Without raw options, precedence is field-specific:
 | --- | --- |
 | `pipeline` | `"resvg-safe"` defaults to compact static SVG without HTML `foreignObject` labels. Use `"parity"` for Mermaid-like SVG DOM or `"readable"` for inspection; the latter two can emit HTML labels that Typst cannot render. |
 | `svg-profile` | `"parity"`, `"compact"`, or `"auto"`. `"auto"` selects Compact on builds compiled with `native-compact` (and `pipeline: "parity"`), and falls back to Parity on the size-capped default Typst Universe plugin. |
+| `compatibility` | `"mermaid-13"` (default) or `"mermaid-12"` (also accepts `"v13"` / `"v12"`) to select Mermaid input compatibility mode. |
+| `prefer-shoal` | Boolean (`layout.prefer_shoal`). Prefer Shoal for graph-layout families in a shared multi-family profile without affecting chart, sequence, or structured families such as Kanban or Pie. |
 | `site-config` | Bounded Mermaid site configuration, including algorithm selection. |
 | `layout` | Binding layout fields for container geometry and supported layout adaptation. |
 | `container-width`, `container-height` | `layout.container_width` / `layout.container_height` shorthands, as absolute Typst lengths or CSS pixel numbers. |
@@ -371,7 +373,7 @@ SVG rendering defaults to **14,100,000 layout work units**, using the shared `in
 An omitted or null `resources.profile` inherits the Typst SVG default. Explicit `resources.profile: "constrained"` keeps **125,000** layout work units unless overridden. In either case, a finite positive integer `resources.limits.max_layout_work_units` can lower **or raise** the allowance:
 
 ```typst
-#import "@preview/merman:0.7.0": mermaid, mermaid-profile
+#import "@preview/merman:0.8.0": mermaid, mermaid-profile
 
 #let source = "flowchart LR\n  Source --> Diagram"
 #mermaid(source, max-layout-work-units: 20000000)
@@ -388,15 +390,15 @@ The 20,000,000-unit override illustrates raising the allowance; it is not a meas
 
 **Shoal** is the bundled layout engine in the published Typst Universe plugin. To keep the distributed WebAssembly module comfortably below Typst Universe's 15 MiB package limit while retaining all 35 diagram families and all 21 Theme v2 presets, the published package omits legacy Dagre (`layout-dagre`), Cytoscape (`layout-cytoscape`), and ELK (`layout-elk`). Flowchart, State, Class, ER, Architecture, Requirement, Usecase, Agentflow, Block, C4, and Swimlane use Shoal by default, Mindmap uses its native tidy-tree layout, and chart/sequence/structured families keep their native layouts. `flowchart LR` chooses a direction, not an algorithm.
 
-Select Shoal explicitly with Mermaid site configuration or a reusable profile:
+Select Shoal explicitly for a single graph diagram with Mermaid site configuration, or set `prefer-shoal: true` on a reusable multi-family profile (recommended when one profile serves Flowchart alongside Kanban, Pie, or Sequence):
 
 ```typst
-#import "@preview/merman:0.7.0": mermaid, mermaid-profile
+#import "@preview/merman:0.8.0": mermaid, mermaid-profile
 
 #let source = "flowchart LR\n  Source --> Layout\n  Layout --> SVG"
 #mermaid(source, site-config: (layout: "shoal"))
 
-#let diagrams = mermaid-profile(site-config: (layout: "shoal"))
+#let diagrams = mermaid-profile(prefer-shoal: true)
 #mermaid(source, profile: diagrams)
 ```
 
@@ -414,6 +416,14 @@ value from `mermaid-profile` for that call.
 The wrapper's top-level `layout` controls container geometry; use `site-config.layout` to select `"shoal"`. Custom source builds of `merman-typst-plugin` can still opt into `layout-dagre`, `layout-cytoscape`, or `layout-elk` if a legacy layout engine is required.
 
 ## Upgrading
+
+### Upgrading from 0.7.0
+
+Update imports to `@preview/merman:0.8.0` and use the wrapper with its bundled WebAssembly plugin. Plugin ABI (`4`), binding options schema (`4`), theme schema (`2`), and the minimum Typst compiler (`0.15.0`) are unchanged.
+
+- **Bundled runtime & Mermaid 13.0 semantics**: The plugin advances from Merman `0.12.1` to `0.14.0`, bringing Mermaid `13.0.0` input semantics (with `compatibility: "mermaid-12"` available for opt-in rollback), all 35 diagram families (adding `json`/`yaml` and `c4-beta`), calibrated Arimo metrics, and Shoal geometry improvements.
+- **Shoal-only WASM (< 15 MiB)**: To keep the complete Typst Universe package comfortably below the 15 MiB limit while retaining all 35 diagram families and all 21 Theme v2 presets, `0.8.0` omits legacy Dagre (`layout-dagre`) and Cytoscape (`layout-cytoscape`) in addition to ELK (`layout-elk`). Graph-layout families now default to Shoal, Mindmap uses native tidy-tree, and requesting `"dagre"`, `"cose-bilkent"`, or `"elk"` returns a structured `missing-capability` error.
+- **Multi-family profiles**: Prefer `prefer-shoal: true` over root `site-config: (layout: "shoal")` on profiles shared with non-graph families such as Kanban, Pie, or Sequence.
 
 ### Upgrading from 0.6.0
 
@@ -450,7 +460,7 @@ Review geometry, wrapping, typography, and document snapshots after the Mermaid 
 
 ### Upgrading from 0.4.0
 
-Package `0.5.0` bundled Merman `0.9.0`, keeping ABI 2, options schema 2, and Typst `0.15.0`. It improved Unicode line breaking, Markdown code and escaped markup, hollow relationship markers, and Block metadata. Pass `background: "white"` for opaque artwork. A direct jump to `0.7.0` also requires the migrations above. [0.5.0 changelog](CHANGELOG.md#050---2026-10-13)
+Package `0.5.0` bundled Merman `0.9.0`, keeping ABI 2, options schema 2, and Typst `0.15.0`. It improved Unicode line breaking, Markdown code and escaped markup, hollow relationship markers, and Block metadata. Pass `background: "white"` for opaque artwork. A direct jump to `0.8.0` also requires the migrations above. [0.5.0 changelog](CHANGELOG.md#050---2026-10-13)
 
 ### Earlier 0.3.0 to 0.4.0 Migration
 
@@ -463,7 +473,8 @@ Package `0.5.0` bundled Merman `0.9.0`, keeping ABI 2, options schema 2, and Typ
 
 | Typst package | Merman source | Typst plugin ABI | Notes |
 | --- | --- | --- | --- |
-| `0.7.0` | `0.12.1` | `4` | Options 4, Theme v2, and Shoal layout (without ELK). |
+| `0.8.0` | `0.14.0` | `4` | Mermaid 13.0 semantics, 35 families (incl. JSON/YAML & `c4-beta`), Shoal-only WASM (< 15 MiB), `compatibility`, and `prefer-shoal`. |
+| `0.7.0` | `0.12.1` | `4` | Options 4, Theme v2, and Dagre/Cytoscape/Shoal layouts (without ELK). |
 | `0.6.0` | `0.10.0` | `3` | Options 3 and the original theme API. |
 | `0.5.0` | `0.9.0` | `2` | Options 2 and Mermaid 12.1 rendering. |
 | `0.4.0` | `0.8.0` | `2` | Mermaid 12.1; requires Typst `0.15.0` or newer. |
@@ -491,14 +502,14 @@ Build the publish package locally:
 cargo run --locked -p xtask --features wasm-host -- build-typst-package --profile publish
 ```
 
-Output: `dist/typst/merman/0.7.0`. The build requires `wasm-tools` and Binaryen `wasm-opt version 133`; the builder applies pinned `wasm-opt -Oz` before stripping custom sections and records both tool versions in the artifact manifest.
+Output: `dist/typst/merman/0.8.0`. The build requires `wasm-tools` and Binaryen `wasm-opt version 133`; the builder applies pinned `wasm-opt -Oz` before stripping custom sections and records both tool versions in the artifact manifest.
 
 For a manual local install, copy that directory to a preview package path:
 
 ```text
-<package-root>/preview/merman/0.7.0/typst.toml
-<package-root>/preview/merman/0.7.0/lib.typ
-<package-root>/preview/merman/0.7.0/merman_typst_plugin.wasm
+<package-root>/preview/merman/0.8.0/typst.toml
+<package-root>/preview/merman/0.8.0/lib.typ
+<package-root>/preview/merman/0.8.0/merman_typst_plugin.wasm
 ```
 
 Compile with `typst compile --package-path <package-root> document.typ`. The package smoke command creates this layout automatically:
@@ -509,7 +520,7 @@ cargo run --locked -p xtask --features wasm-host -- typst-package-smoke --profil
 
 Append `--typst /path/to/typst` when the CLI is outside `PATH`. Each run owns an independent temporary directory under `target/typst-package-smoke/`. Positive fixtures preserve nested output paths; `tests/compile-fail/` fixtures must fail with their adjacent `.error.txt` diagnostic. Successful runs remove artifacts unless `--keep-artifacts` is passed.
 
-Source fixtures cover API, options, themes, environments, context, errors, figures, raw blocks, README examples, historical issues, and visual smoke behavior. The package submission includes the examples. Find the fixtures in the [source repository](https://github.com/Latias94/merman/tree/2e494feb5873d4b4f3f21f854480755408ce2381/distribution/typst/merman/tests).
+Source fixtures cover API, options, themes, environments, context, errors, figures, raw blocks, README examples, historical issues, and visual smoke behavior. The package submission includes the examples. Find the fixtures in the [source repository](https://github.com/Latias94/merman/tree/v0.14.0/distribution/typst/merman/tests).
 
 The builder verifies artifact-recipe provenance in its private build directory, stages only the runtime wrapper, WASM, examples, and legal materials, then snapshots and verifies their complete file shape and contents. It rechecks live source identity before atomically replacing the version directory. Build receipts are not published.
 

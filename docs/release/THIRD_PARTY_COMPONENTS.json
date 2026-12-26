@@ -242,12 +242,25 @@
     },
     {
       "id": "typst-publish",
-      "description": "The Typst WASM publish profile with Cytoscape, Dagre, Shoal, and wasm-minimal-protocol, excluding ELK and RaTeX.",
-      "extends": [
-        "rust-render-base"
-      ],
+      "description": "The Typst WASM publish profile with Shoal layout and wasm-minimal-protocol, excluding legacy Dagre, Cytoscape FCoSE/CoSE-Bilkent, ELK, and RaTeX.",
+      "extends": [],
       "components": [
-        "wasm-minimal-protocol"
+        "cytoscape",
+        "d3-hierarchy",
+        "d3-path",
+        "d3-sankey",
+        "d3-shape",
+        "dompurify",
+        "fmin",
+        "mermaid",
+        "non-layered-tidy-tree-layout",
+        "rough-rs",
+        "roughjs",
+        "sanitize-url",
+        "unicode-linebreak",
+        "venn-js",
+        "wasm-minimal-protocol",
+        "zenuml-core"
       ]
     },
     {
