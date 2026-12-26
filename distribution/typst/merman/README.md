@@ -176,7 +176,7 @@ The renderer uses its built-in `deterministic` measurer. Check wrapping in the f
 
 Use the [Playground](https://frankorz.com/merman/) to preview themes and export Theme v2 JSON. Keep the export beside your document and pass the loaded dictionary to `theme`.
 
-```typst
+```typst no-run
 #import "@preview/merman:0.8.0": mermaid
 
 #let source = "flowchart LR\n  SavedTheme --> Diagram"
@@ -409,7 +409,9 @@ enabled (and safely fall back to Parity on the default Typst Universe plugin), p
 `svg-profile: "auto"` with `pipeline: "parity"`. A direct `svg-profile` setting overrides the
 value from `mermaid-profile` for that call.
 
-```typ
+```typst no-run
+#import "@preview/merman:0.8.0": mermaid
+
 #mermaid("flowchart LR\nA --> B", svg-profile: "auto", pipeline: "parity")
 ```
 
