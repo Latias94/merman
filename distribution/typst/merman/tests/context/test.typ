@@ -1,4 +1,4 @@
-#import "@preview/merman:0.7.0": mermaid, mermaid-result, mermaid-svg
+#import "@preview/merman:0.8.0": mermaid, mermaid-result, mermaid-svg
 #import "../../src/options.typ": config-with-context-width, context-text-style, mermaid-profile, render-config
 #import "../../src/render.typ": render-svg-result-with-config, with-document-render-config
 #import "../../src/units.typ": context-width-css-px, typst-length-to-css-px

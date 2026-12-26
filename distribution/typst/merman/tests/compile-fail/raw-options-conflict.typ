@@ -1,4 +1,4 @@
-#import "@preview/merman:0.7.0": mermaid-result
+#import "@preview/merman:0.8.0": mermaid-result
 
 #mermaid-result(
   "flowchart TD\nA --> B",

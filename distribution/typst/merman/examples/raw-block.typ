@@ -1,4 +1,4 @@
-#import "@preview/merman:0.7.0": show-mermaid-blocks
+#import "@preview/merman:0.8.0": show-mermaid-blocks
 
 #show raw.where(lang: "mermaid"): show-mermaid-blocks(
   document-context: true,

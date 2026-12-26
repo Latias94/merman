@@ -1,4 +1,4 @@
-#import "@preview/merman:0.7.0": mermaid, mermaid-svg, show-mermaid-blocks
+#import "@preview/merman:0.8.0": mermaid, mermaid-svg, show-mermaid-blocks
 
 #show raw.where(lang: "mermaid-issue"): show-mermaid-blocks(
   width: 100%,

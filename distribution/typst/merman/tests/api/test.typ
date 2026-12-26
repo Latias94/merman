@@ -1,4 +1,4 @@
-#import "@preview/merman:0.7.0": (
+#import "@preview/merman:0.8.0": (
   analyze-mermaid,
   mermaid,
   mermaid-figure,
@@ -297,7 +297,7 @@
 #let capabilities = merman-capabilities()
 #assert.eq(
   capabilities.package_version,
-  sys.inputs.at("merman-version", default: "0.12.1"),
+  sys.inputs.at("merman-version", default: "0.14.0"),
   message: "Typst package must bundle the expected Merman runtime",
 )
 #assert.eq(capabilities.schema_version, 1)
@@ -324,6 +324,21 @@
 #assert.eq(dagre-result.capability_id, "layout-dagre")
 #let shoal-result = mermaid-result(source, site-config: (layout: "shoal"))
 #assert(shoal-result.ok, message: "the packaged runtime should render an explicit Shoal request")
+#let prefer-shoal-profile = mermaid-profile(prefer-shoal: true)
+#let prefer-shoal-flow = mermaid-result(source, profile: prefer-shoal-profile)
+#assert(prefer-shoal-flow.ok, message: "prefer-shoal profile should render Flowchart")
+#let prefer-shoal-kanban = mermaid-result(
+  "kanban\n  Todo\n    id1[Ship Typst 0.8.0]",
+  profile: prefer-shoal-profile,
+)
+#assert(prefer-shoal-kanban.ok, message: "prefer-shoal profile must not reject non-graph families such as Kanban")
+#let json-result = mermaid-result("json\n{\"release\": \"0.14.0\"}")
+#assert(json-result.ok, message: "Mermaid 13 json family should render in Typst 0.8.0")
+#let c4-beta-source = "c4-beta\nperson user \"Customer\"\nsoftwareSystem app \"App\"\nuser --> app : \"Uses\""
+#let c4-beta-v13 = mermaid-result(c4-beta-source, compatibility: "mermaid-13")
+#assert(c4-beta-v13.ok, message: "c4-beta should render under Mermaid 13 compatibility")
+#let c4-beta-v12 = mermaid-result(c4-beta-source, compatibility: "mermaid-12")
+#assert(not c4-beta-v12.ok, message: "c4-beta should not be detected under Mermaid 12 compatibility")
 #assert.eq(
   capabilities.capabilities.operation_ids,
   (
