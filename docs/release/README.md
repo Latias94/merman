@@ -187,7 +187,7 @@ Historical `0.8.0-alpha.*` upgrade guides and release reports are preserved in i
 | --- | --- | --- |
 | Tree-sitter grammar and queries | [Query migration](../../distribution/tree-sitter-mermaid/docs/query-migration.md) and [owner release guide](TREE_SITTER_MERMAID.md) | Cargo and npm serve `0.3.7` for Merman LSP `0.13.0`–`0.14.0`. The grammar version and language ABI have their own release cycle. |
 | C and Flutter native integration | [FFI protocol and contract evolution](../bindings/FFI_PROTOCOL.md) | Rolling source protocol; use generated headers and documentation from the same Merman release |
-| Typst package | [Package README](../../distribution/typst/merman/README.md) | Shoal-only WASM package (< 15 MiB) following its own release track independent of the workspace version |
+| Typst package | [Package README](../../distribution/typst/merman/README.md) | Wrapper `0.8.0` bundles Merman `0.14.0` (Shoal-only WASM, `13.86 MiB` WASM / `14.09 MiB` complete submission, staged for Typst Universe) on an independent release track |
 | VS Code extension | [Extension README](../../tools/vscode-extension/README.md) | Independent extension version and artifact channel |
 
 ## Release operations and evidence
