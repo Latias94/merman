@@ -598,6 +598,18 @@ fn apply_single_control(
     match op {
         PendingControl::ResidentByteLimit(max_bytes) => {
             state.limits.max_bytes = max_bytes;
+            if !state.pruned_explicit.is_empty()
+                && (max_bytes < state.stats.resident_font_bytes
+                    || state
+                        .stats
+                        .resident_font_bytes
+                        .saturating_add(state.pruned_explicit_bytes())
+                        > max_bytes)
+            {
+                cleanup
+                    .pruned_explicit
+                    .push(std::mem::take(&mut state.pruned_explicit));
+            }
             state.evict_resident_into(catalog, max_bytes, Some(cleanup));
         }
         PendingControl::ResidentEvictionPolicy(policy) => {
@@ -1784,7 +1796,7 @@ impl FontRegistry {
         self.with_state_cancellable(Some((control, Stage::Admission)), |state| {
             control.check(Stage::Admission)?;
             let mut changed =
-                state.retain_misses(|key| !selection_key_references_family(key, family));
+                state.retain_misses(|key| !miss_invalidated_by_family_refresh(key, family));
             changed |= state.retain_selections(|key, record| {
                 !selection_key_references_family(key, family)
                     && !record.selected.face.metadata().matches_family(family)
@@ -3134,6 +3146,22 @@ fn selection_key_references_family(key: &SelectionKey, target: &str) -> bool {
     }
 }
 
+fn miss_invalidated_by_family_refresh(key: &SelectionKey, target: &str) -> bool {
+    if selection_key_references_family(key, target) {
+        return true;
+    }
+    match key {
+        SelectionKey::Fallback { .. } | SelectionKey::PostScript(_) => true,
+        SelectionKey::Primary(query) => {
+            query.family_fallback.is_some()
+                || query
+                    .families
+                    .iter()
+                    .any(|family| matches!(family, FamilyName::Generic(_)))
+        }
+    }
+}
+
 impl State {
     fn has_native_queries(&self) -> bool {
         #[cfg(all(
@@ -3657,6 +3685,12 @@ impl State {
         }
     }
 
+    fn pruned_explicit_bytes(&self) -> usize {
+        self.pruned_explicit
+            .values()
+            .fold(0usize, |acc, face| acc.saturating_add(face.bytes().len()))
+    }
+
     fn trim_caches_gentle(&mut self, catalog: &Catalog, cleanup: &mut ControlCleanup) {
         if !self.misses.is_empty() {
             cleanup.misses.push(std::mem::take(&mut self.misses));
@@ -3664,6 +3698,11 @@ impl State {
             self.stats.cached_misses = 0;
             self.stats.cached_miss_bytes = 0;
             self.prune_authored_stacks();
+        }
+        if !self.pruned_explicit.is_empty() {
+            cleanup
+                .pruned_explicit
+                .push(std::mem::take(&mut self.pruned_explicit));
         }
         let floor = catalog.stats().initial_resident_bytes;
         let dynamic_bytes = self.stats.resident_font_bytes.saturating_sub(floor);
@@ -4128,3 +4167,129 @@ impl SelectionKey {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod v051_tests {
+    use super::*;
+    use crate::{GenericFamily, NoopCheckpoint, test_font::font};
+
+    #[test]
+    fn refresh_family_evicts_fallback_postscript_and_generic_misses_only() {
+        let catalog = Catalog::builder().build(&NoopCheckpoint).unwrap();
+        let registry = FontRegistry::new(catalog);
+
+        // Named-only miss unrelated to the refreshed family must survive.
+        assert!(
+            registry
+                .resolve(&FontQuery::new(["MissingNamed"]), &NoopCheckpoint)
+                .unwrap()
+                .is_none()
+        );
+        // Generic-family primary miss and named+generic-fallback miss must be evicted.
+        assert!(
+            registry
+                .resolve(
+                    &FontQuery::new([FamilyName::Generic(GenericFamily::Cursive)]),
+                    &NoopCheckpoint,
+                )
+                .unwrap()
+                .is_none()
+        );
+        let mut with_generic_fallback = FontQuery::new(["MissingWithFallback"]);
+        with_generic_fallback.family_fallback = Some(GenericFamily::Cursive);
+        assert!(
+            registry
+                .resolve(&with_generic_fallback, &NoopCheckpoint)
+                .unwrap()
+                .is_none()
+        );
+        // PostScript miss must be evicted.
+        assert!(
+            registry
+                .resolve_post_script_name("Missing-PostScript", &NoopCheckpoint)
+                .unwrap()
+                .is_none()
+        );
+        // Fallback miss must be evicted.
+        assert!(
+            registry
+                .resolve_fallback(&ClusterQuery::new("Ω"), &NoopCheckpoint)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(registry.stats().cached_misses, 5);
+
+        registry
+            .refresh_family("NewDownloadFam", &NoopCheckpoint)
+            .unwrap();
+        assert_eq!(registry.stats().cached_misses, 1);
+
+        // Refreshing the surviving named family clears its miss too.
+        registry
+            .refresh_family("missingnamed", &NoopCheckpoint)
+            .unwrap();
+        assert_eq!(registry.stats().cached_misses, 0);
+    }
+
+    #[test]
+    fn trim_caches_gentle_and_resident_limit_release_pruned_explicit() {
+        let catalog = Catalog::builder()
+            .with_source(font("PrunableExplicit", 400, &[('A', 1)]))
+            .build(&NoopCheckpoint)
+            .unwrap();
+        let registry = FontRegistry::new(catalog)
+            .with_default_materialize_options(MaterializeOptions::external_outlines_cached());
+
+        let matched = registry
+            .resolve(&FontQuery::new(["PrunableExplicit"]), &NoopCheckpoint)
+            .unwrap()
+            .expect("explicit face resolves");
+        assert!(matched.face.bytes().len() < registry.resident_font_bytes());
+        assert_eq!(
+            registry
+                .with_state(|state| Ok(state.pruned_explicit.len()))
+                .unwrap(),
+            1
+        );
+
+        // Gentle trim must release cached `pruned_explicit` snapshots.
+        registry.trim_caches(false);
+        assert_eq!(
+            registry
+                .with_state(|state| Ok(state.pruned_explicit.len()))
+                .unwrap(),
+            0
+        );
+
+        // Re-populate `pruned_explicit` (clearing selection first so resolve re-runs pruning).
+        registry.clear_caches();
+        assert!(
+            registry
+                .resolve(&FontQuery::new(["PrunableExplicit"]), &NoopCheckpoint)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            registry
+                .with_state(|state| Ok(state.pruned_explicit.len()))
+                .unwrap(),
+            1
+        );
+
+        // Raising the limit preserves `pruned_explicit`, shrinking below usage drops it.
+        registry.set_resident_byte_limit(usize::MAX);
+        assert_eq!(
+            registry
+                .with_state(|state| Ok(state.pruned_explicit.len()))
+                .unwrap(),
+            1
+        );
+        registry.set_resident_byte_limit(1);
+        assert_eq!(
+            registry
+                .with_state(|state| Ok(state.pruned_explicit.len()))
+                .unwrap(),
+            0
+        );
+    }
+}

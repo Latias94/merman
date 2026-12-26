@@ -649,10 +649,7 @@ impl LocatedFace {
     /// Returns `true` when `self` and `other` identify the same physical face without
     /// performing filesystem I/O or full-file admission.
     pub fn is_same_face(&self, other: &Self) -> bool {
-        if self.index != other.index {
-            return false;
-        }
-        if Arc::ptr_eq(&self.backing, &other.backing) {
+        if Arc::ptr_eq(&self.backing, &other.backing) && self.index == other.index {
             return true;
         }
         if let (Some(a), Some(b)) = (self.key, other.key) {
@@ -660,11 +657,12 @@ impl LocatedFace {
         }
         match (self.backing.as_ref(), other.backing.as_ref()) {
             (LocatedSource::Memory(a), LocatedSource::Memory(b)) => {
-                a.content_digest() == b.content_digest()
+                self.index == other.index && a.content_digest() == b.content_digest()
             }
             #[cfg(all(feature = "platform-query", windows))]
             (LocatedSource::DirectWrite(a), LocatedSource::DirectWrite(b)) => {
-                DirectWriteIdentity(a.clone()) == DirectWriteIdentity(b.clone())
+                self.index == other.index
+                    && DirectWriteIdentity(a.clone()) == DirectWriteIdentity(b.clone())
             }
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
             (
@@ -683,7 +681,7 @@ impl LocatedFace {
                     ..
                 },
             ) => {
-                if pa != pb {
+                if self.index != other.index || !same_font_path(pa, pb) {
                     return false;
                 }
                 if let (Some(a), Some(b)) = (sa.get(), sb.get()) {
@@ -691,10 +689,18 @@ impl LocatedFace {
                 }
                 #[cfg(all(feature = "platform-query", windows))]
                 if let (Some(a), Some(b)) = (
-                    ea.as_ref().and_then(|f| f.location_identity.as_ref()),
-                    eb.as_ref().and_then(|f| f.location_identity.as_ref()),
+                    sa.get().map(|s| s.last_write_time).or_else(|| {
+                        ea.as_ref()
+                            .and_then(|f| f.location_identity.as_ref())
+                            .map(|id| id.last_write_time)
+                    }),
+                    sb.get().map(|s| s.last_write_time).or_else(|| {
+                        eb.as_ref()
+                            .and_then(|f| f.location_identity.as_ref())
+                            .map(|id| id.last_write_time)
+                    }),
                 ) {
-                    return a.last_write_time == b.last_write_time;
+                    return a == b;
                 }
                 true
             }
@@ -706,6 +712,46 @@ impl LocatedFace {
                 };
                 stamps_ok && a.is_same_physical_face(b)
             }
+            #[cfg(all(
+                feature = "fs",
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                target_vendor = "apple"
+            ))]
+            (
+                LocatedSource::Disk {
+                    path: disk_path,
+                    stamp: disk_stamp,
+                    ..
+                },
+                LocatedSource::CoreText(native, _),
+            ) => same_disk_and_coretext_face(
+                disk_path,
+                disk_stamp.get().copied(),
+                self.metadata().post_script_name.as_deref(),
+                native,
+                other.native_stamp,
+            ),
+            #[cfg(all(
+                feature = "fs",
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                target_vendor = "apple"
+            ))]
+            (
+                LocatedSource::CoreText(native, _),
+                LocatedSource::Disk {
+                    path: disk_path,
+                    stamp: disk_stamp,
+                    ..
+                },
+            ) => same_disk_and_coretext_face(
+                disk_path,
+                disk_stamp.get().copied(),
+                other.metadata().post_script_name.as_deref(),
+                native,
+                self.native_stamp,
+            ),
             #[cfg(any(
                 all(feature = "fs", not(target_family = "wasm")),
                 all(feature = "platform-query", any(windows, target_vendor = "apple"))
@@ -723,17 +769,35 @@ impl LocatedFace {
         if self.matches_resolved_instance(resolved.instance_key()) {
             return true;
         }
+        let same_path = matches!(
+            (self.provenance().path(), resolved.provenance().path()),
+            (Some(a), Some(b)) if same_font_path(a, b)
+        );
         if self.face_key().is_none()
-            && self.provenance().path().is_some()
-            && self.provenance().path() == resolved.provenance().path()
+            && same_path
             && self.scale().to_bits() == resolved.scale().to_bits()
             && self.variations() == resolved.variations()
         {
             #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
             if matches!(self.backing.as_ref(), LocatedSource::CoreText(..)) {
-                return self.metadata().post_script_name == resolved.metadata().post_script_name;
+                return self.metadata().post_script_name.is_some()
+                    && self.metadata().post_script_name == resolved.metadata().post_script_name;
             }
-            return self.index == resolved.face_index();
+            if self.index == resolved.face_index() {
+                return match (
+                    self.metadata().post_script_name.as_deref(),
+                    resolved.metadata().post_script_name.as_deref(),
+                ) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                };
+            }
+            // A pruned/repackaged standalone snapshot resets `face_index` to 0 while preserving
+            // provenance path and PostScript name of the original TTC member (`self.index > 0`).
+            if resolved.face_index() == 0 && self.index > 0 {
+                return self.metadata().post_script_name.is_some()
+                    && self.metadata().post_script_name == resolved.metadata().post_script_name;
+            }
         }
         false
     }
@@ -1179,4 +1243,237 @@ pub(crate) fn validate_output(bytes: &[u8]) -> Result<(), Error> {
         return Err(invalid("invalid hmtx or cmap"));
     }
     Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn normalize_windows_font_path(path: &str) -> String {
+    let mut normalized = String::with_capacity(path.len());
+    for ch in path.chars() {
+        normalized.push(if ch == '/' { '\\' } else { ch });
+    }
+    let stripped = if normalized.len() >= 8
+        && normalized.as_bytes()[..4] == *br"\\?\"
+        && normalized.as_bytes()[4..8].eq_ignore_ascii_case(br"UNC\")
+    {
+        let mut unc = String::with_capacity(normalized.len() - 6);
+        unc.push_str(r"\\");
+        unc.push_str(&normalized[8..]);
+        unc
+    } else if let Some(rest) = normalized.strip_prefix(r"\\?\") {
+        rest.to_owned()
+    } else {
+        normalized
+    };
+    let (prefix, rest) = match stripped.strip_prefix(r"\\") {
+        Some(rest) => (r"\\", rest),
+        None => ("", stripped.as_str()),
+    };
+    let mut collapsed = String::with_capacity(stripped.len());
+    collapsed.push_str(prefix);
+    let mut prev_sep = false;
+    for ch in rest.chars() {
+        if ch == '\\' {
+            if !prev_sep {
+                collapsed.push('\\');
+                prev_sep = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_sep = false;
+        }
+    }
+    collapsed
+}
+
+#[cfg(any(windows, test))]
+fn same_windows_font_path_str(a: &str, b: &str) -> bool {
+    let a = normalize_windows_font_path(a);
+    let b = normalize_windows_font_path(b);
+    unicase::UniCase::new(a.as_str()) == unicase::UniCase::new(b.as_str())
+}
+
+/// Zero-I/O lexical path equality for font paths.
+///
+/// On Windows, strips `\\?\UNC\` and `\\?\` verbatim prefixes, normalizes `/` vs `\`, and
+/// compares case-insensitively so canonicalized catalog paths match raw platform paths.
+pub(crate) fn same_font_path(a: &std::path::Path, b: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        if a == b {
+            return true;
+        }
+        if let (Some(a_str), Some(b_str)) = (a.to_str(), b.to_str()) {
+            return same_windows_font_path_str(a_str, b_str);
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        a == b
+    }
+}
+
+#[cfg(all(
+    feature = "fs",
+    feature = "platform-query",
+    not(target_family = "wasm"),
+    target_vendor = "apple"
+))]
+fn same_disk_and_coretext_face(
+    disk_path: &std::path::Path,
+    disk_stamp: Option<FileStamp>,
+    disk_post_script_name: Option<&str>,
+    native: &crate::platform::coretext::NativeFace,
+    native_stamp: Option<FileStamp>,
+) -> bool {
+    let Some(native_path) = native.path.as_deref() else {
+        return false;
+    };
+    if !same_font_path(disk_path, native_path) {
+        return false;
+    }
+    if let (Some(a), Some(b)) = (disk_stamp, native_stamp)
+        && a != b
+    {
+        return false;
+    }
+    !native.post_script_name.is_empty()
+        && disk_post_script_name == Some(native.post_script_name.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_path_normalization_handles_verbatim_unc_slashes_and_case() {
+        assert!(same_windows_font_path_str(
+            r"\\?\C:\Windows\Fonts\arial.ttf",
+            r"C:\Windows\Fonts\arial.ttf",
+        ));
+        assert!(same_windows_font_path_str(
+            r"\\?\C:\Windows\Fonts\arial.ttf",
+            "c:/windows/fonts/ARIAL.TTF",
+        ));
+        assert!(same_windows_font_path_str(
+            r"\\?\UNC\fileserver\Fonts\Arial.ttf",
+            r"\\FILESERVER\fonts/arial.ttf",
+        ));
+        assert!(same_windows_font_path_str(
+            r"\\?\unc\server\share\dir\\sub\font.otf",
+            r"\\server\share\DIR\SUB\FONT.OTF",
+        ));
+        assert!(!same_windows_font_path_str(
+            r"\\?\C:\Windows\Fonts\arial.ttf",
+            r"\\?\C:\Windows\Fonts\times.ttf",
+        ));
+        assert!(!same_windows_font_path_str(
+            r"\\?\C:\Windows\Fonts\arial.ttf",
+            r"D:\Windows\Fonts\arial.ttf",
+        ));
+        assert!(!same_windows_font_path_str(
+            r"\\?\UNC\serverA\share\font.ttf",
+            r"\\serverB\share\font.ttf",
+        ));
+    }
+
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    fn synthetic_disk_located(
+        path: std::path::PathBuf,
+        index: u32,
+        post_script_name: Option<&str>,
+    ) -> LocatedFace {
+        let info = FaceInfo {
+            metadata: Arc::new(FaceMetadata {
+                families: Vec::new(),
+                post_script_name: post_script_name.map(str::to_owned),
+                weight: Default::default(),
+                stretch: Default::default(),
+                style: Default::default(),
+                classification: Default::default(),
+                color_tables: Default::default(),
+                monospaced: false,
+                variation_axes: Vec::new(),
+            }),
+            provenance: FaceProvenance::File(path.clone()),
+            variations: Vec::new(),
+            scale: 1.0,
+        };
+        let backing = LocatedSource::Disk {
+            path,
+            strict_symlinks: false,
+            stamp: OnceLock::new(),
+            pool: Arc::new(crate::io_pool::OpenFilePool::new()),
+            loaded: None,
+            #[cfg(feature = "system-scan")]
+            scanned: None,
+            #[cfg(all(
+                feature = "platform-query",
+                any(
+                    windows,
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            ))]
+            expected: None,
+        };
+        LocatedFace::new(
+            info,
+            index,
+            None,
+            MatchSource::Platform,
+            backing,
+            Arc::default(),
+            Arc::default(),
+        )
+    }
+
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    #[test]
+    fn matches_resolved_face_handles_pruned_standalone_ttc_member() {
+        let path = std::path::PathBuf::from("/fonts/PingFang.ttc");
+        let member2 = synthetic_disk_located(path.clone(), 2, Some("PingFangSC-Semibold"));
+        let member0 = synthetic_disk_located(path.clone(), 0, Some("PingFangSC-Regular"));
+
+        let standalone_meta = Arc::new(FaceMetadata {
+            families: Vec::new(),
+            post_script_name: Some("PingFangSC-Semibold".to_owned()),
+            weight: Default::default(),
+            stretch: Default::default(),
+            style: Default::default(),
+            classification: Default::default(),
+            color_tables: Default::default(),
+            monospaced: false,
+            variation_axes: Vec::new(),
+        });
+        let standalone = crate::ResolvedFace::new(
+            FontData::new(Vec::new(), [7u8; 32]),
+            0,
+            standalone_meta,
+            FaceProvenance::File(path),
+        );
+
+        assert!(member2.matches_resolved_face(&standalone));
+        assert!(!member0.matches_resolved_face(&standalone));
+    }
+
+    #[cfg(all(windows, feature = "fs"))]
+    #[test]
+    fn windows_is_same_face_and_matches_resolved_face_ignore_verbatim_prefix_and_case() {
+        let verbatim = std::path::PathBuf::from(r"\\?\C:\Windows\Fonts\arial.ttf");
+        let raw_upper = std::path::PathBuf::from("c:/Windows/Fonts/ARIAL.TTF");
+        let a = synthetic_disk_located(verbatim, 0, Some("ArialMT"));
+        let b = synthetic_disk_located(raw_upper.clone(), 0, Some("ArialMT"));
+        assert!(a.is_same_face(&b));
+        assert!(b.is_same_face(&a));
+
+        let resolved = crate::ResolvedFace::new(
+            FontData::new(Vec::new(), [9u8; 32]),
+            0,
+            Arc::clone(&b.info.metadata),
+            FaceProvenance::File(raw_upper),
+        );
+        assert!(a.matches_resolved_face(&resolved));
+    }
 }

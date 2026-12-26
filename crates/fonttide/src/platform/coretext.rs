@@ -45,12 +45,20 @@ const FVAR: u32 = u32::from_be_bytes(*b"fvar");
 const HVGL: u32 = u32::from_be_bytes(*b"hvgl");
 const HEAD: u32 = u32::from_be_bytes(*b"head");
 const NAME: u32 = u32::from_be_bytes(*b"name");
+const MAXP: u32 = u32::from_be_bytes(*b"maxp");
+const LOCA: u32 = u32::from_be_bytes(*b"loca");
+const GLYF: u32 = u32::from_be_bytes(*b"glyf");
+const CBLC: u32 = u32::from_be_bytes(*b"CBLC");
+const CBDT: u32 = u32::from_be_bytes(*b"CBDT");
+const EBLC: u32 = u32::from_be_bytes(*b"EBLC");
+const EBDT: u32 = u32::from_be_bytes(*b"EBDT");
+const SBIX: u32 = u32::from_be_bytes(*b"sbix");
 const REQUIRED_TABLES: [u32; 5] = [
     HEAD,
     NAME,
     u32::from_be_bytes(*b"cmap"),
     u32::from_be_bytes(*b"hhea"),
-    u32::from_be_bytes(*b"maxp"),
+    MAXP,
 ];
 const LOCAL_FONT_OPTIONS: CTFontOptions =
     CTFontOptions::PreventAutoActivation.union(CTFontOptions::PreventAutoDownload);
@@ -439,19 +447,50 @@ impl NativeFace {
             .is_some_and(|tags| tags.contains(&wanted)))
     }
 
+    pub(crate) fn table_len(
+        &self,
+        tag: &[u8; 4],
+        control: &dyn Checkpoint,
+    ) -> Result<Option<usize>, Error> {
+        let data = read_table(
+            &self.font,
+            u32::from_be_bytes(*tag),
+            Some(control),
+            Stage::Load,
+        )?;
+        Ok(data.map(|d| d.len()))
+    }
+
     pub(crate) fn read_table_bounded(
         &self,
         tag: &[u8; 4],
         max_bytes: usize,
         control: &dyn Checkpoint,
     ) -> Result<Option<Vec<u8>>, Error> {
-        let Some(data) = read_table(
-            &self.font,
-            u32::from_be_bytes(*tag),
-            Some(control),
-            Stage::Load,
-        )?
-        else {
+        if !self.has_table(tag, control)? {
+            return Ok(None);
+        }
+        let tag_u32 = u32::from_be_bytes(*tag);
+        if tag_u32 == GLYF
+            && let Some(min_glyf) =
+                self.estimate_glyf_min_bytes_via_coretext(Some(control), Stage::Load)?
+        {
+            check_limit(ResourceKind::SystemTableBytes, min_glyf, max_bytes)?;
+        } else if matches!(tag_u32, CBDT | EBDT) {
+            let loc_tag = if tag_u32 == CBDT { CBLC } else { EBLC };
+            if let Some(loc_data) = read_table(&self.font, loc_tag, Some(control), Stage::Load)?
+                && let Some(min_data) =
+                    crate::materialize::bitmap::estimate_eblc_cbdt_min_data_bytes(
+                        table_bytes(&loc_data),
+                        crate::BitmapStrikeFilter::All,
+                        control,
+                        Stage::Load,
+                    )?
+            {
+                check_limit(ResourceKind::SystemTableBytes, min_data, max_bytes)?;
+            }
+        }
+        let Some(data) = read_table(&self.font, tag_u32, Some(control), Stage::Load)? else {
             return Ok(None);
         };
         let bytes = table_bytes(&data);
@@ -461,6 +500,27 @@ impl NativeFace {
             .map_err(|err| source_error(self.diagnostic_path(), err))?;
         out.extend_from_slice(bytes);
         Ok(Some(out))
+    }
+
+    fn estimate_glyf_min_bytes_via_coretext(
+        &self,
+        control: Option<&dyn Checkpoint>,
+        stage: Stage,
+    ) -> Result<Option<usize>, Error> {
+        let Some(head) = read_table(&self.font, HEAD, control, stage)? else {
+            return Ok(None);
+        };
+        let Some(maxp) = read_table(&self.font, MAXP, control, stage)? else {
+            return Ok(None);
+        };
+        let Some(loca) = read_table(&self.font, LOCA, control, stage)? else {
+            return Ok(None);
+        };
+        Ok(crate::sfnt::estimate_glyf_min_bytes(
+            table_bytes(&head),
+            table_bytes(&maxp),
+            table_bytes(&loca),
+        ))
     }
 
     pub(crate) fn read_table_range(
@@ -632,6 +692,19 @@ impl NativeFace {
         budget.check(header_and_dir as u64)?;
         if bitmap_strikes.is_all() {
             check_disk_snapshot_budget(&self.font, self.path.as_deref(), &tags, budget, control)?;
+        } else {
+            let non_bitmap_tags: Vec<u32> = tags
+                .iter()
+                .copied()
+                .filter(|tag| !matches!(*tag, SBIX | CBLC | CBDT | EBLC | EBDT))
+                .collect();
+            check_disk_snapshot_budget(
+                &self.font,
+                self.path.as_deref(),
+                &non_bitmap_tags,
+                budget,
+                control,
+            )?;
         }
         tags.sort_unstable_by_key(|&tag| (is_large_artwork_or_outline_table(tag), tag));
         enum HeldTable {
@@ -648,96 +721,178 @@ impl NativeFace {
         }
         let mut held: Vec<(u32, HeldTable)> = Vec::with_capacity(count);
         let mut size = header_and_dir;
-        let has_tag = |t: &[u8; 4]| tags.contains(&u32::from_be_bytes(*t));
-        let mut handled_pairs: HashSet<u32> = HashSet::new();
-
-        if !bitmap_strikes.is_all() {
-            for (loc_tag, data_tag) in [(b"CBLC", b"CBDT"), (b"EBLC", b"EBDT")] {
-                if has_tag(loc_tag) && has_tag(data_tag) {
-                    let loc_u32 = u32::from_be_bytes(*loc_tag);
-                    let data_u32 = u32::from_be_bytes(*data_tag);
-                    let loc_cf = read_table(&self.font, loc_u32, Some(control), Stage::Repackage)?
-                        .ok_or_else(|| source_error(path, "missing advertised Core Text table"))?;
-                    let data_cf =
-                        read_table(&self.font, data_u32, Some(control), Stage::Repackage)?
-                            .ok_or_else(|| {
-                                source_error(path, "missing advertised Core Text table")
-                            })?;
-                    let data_slice = table_bytes(&data_cf);
-                    if data_slice.len() >= 4
-                        && let Ok(data_len_u32) = u32::try_from(data_slice.len())
-                        && let crate::materialize::bitmap::BitmapPairPlan::Pruned {
-                            loc_bytes,
-                            data_plan,
-                        } = crate::materialize::bitmap::plan_eblc_cbdt_prune(
-                            table_bytes(&loc_cf),
-                            [data_slice[0], data_slice[1], data_slice[2], data_slice[3]],
-                            data_len_u32,
-                            bitmap_strikes,
-                            control,
-                        )?
-                    {
-                        let pruned_data = data_plan.materialize_from_slice(data_slice, control)?;
-                        for (t, bytes) in [(loc_u32, loc_bytes), (data_u32, pruned_data)] {
-                            size = bytes
-                                .len()
-                                .checked_add(3)
-                                .and_then(|len| size.checked_add(len & !3))
-                                .ok_or_else(|| {
-                                    source_error(path, "Core Text table size overflow")
-                                })?;
-                            budget.check(size as u64)?;
-                            held.push((t, HeldTable::Owned(bytes)));
-                        }
-                        handled_pairs.insert(loc_u32);
-                        handled_pairs.insert(data_u32);
-                    }
-                }
-            }
-        }
+        let has_cbdt_pair = tags.contains(&CBLC) && tags.contains(&CBDT);
+        let has_ebdt_pair = tags.contains(&EBLC) && tags.contains(&EBDT);
 
         for tag in tags {
-            if handled_pairs.contains(&tag) {
-                continue;
+            // Preflight single-table budget BEFORE invoking `CTFontCopyTable` on multi-megabyte
+            // `glyf` or `CBDT`/`EBDT` tables on pathless/sandboxed Core Text handles.
+            if tag == GLYF {
+                let held_bytes = |wanted: u32| {
+                    held.iter()
+                        .find(|(t, _)| *t == wanted)
+                        .map(|(_, entry)| entry.bytes())
+                };
+                let min_glyf = match (held_bytes(HEAD), held_bytes(MAXP), held_bytes(LOCA)) {
+                    (Some(head), Some(maxp), Some(loca)) => {
+                        crate::sfnt::estimate_glyf_min_bytes(head, maxp, loca)
+                    }
+                    _ => {
+                        self.estimate_glyf_min_bytes_via_coretext(Some(control), Stage::Repackage)?
+                    }
+                };
+                if let Some(min_glyf) = min_glyf {
+                    let projected = checked_add_padded(size, min_glyf, path)?;
+                    budget.check(projected as u64)?;
+                }
+            } else if matches!(tag, CBDT | EBDT) {
+                let loc_tag = if tag == CBDT { CBLC } else { EBLC };
+                let paired = (tag == CBDT && has_cbdt_pair) || (tag == EBDT && has_ebdt_pair);
+                // When unpaired (e.g. Custom filter kept `CBDT`/`EBDT` without `CBLC`/`EBLC`),
+                // strike pruning will not run on this table, so estimate the full raw minimum.
+                let preflight_filter = if paired {
+                    bitmap_strikes
+                } else {
+                    crate::BitmapStrikeFilter::All
+                };
+                let min_data =
+                    if let Some((_, loc_entry)) = held.iter().find(|(t, _)| *t == loc_tag) {
+                        crate::materialize::bitmap::estimate_eblc_cbdt_min_data_bytes(
+                            loc_entry.bytes(),
+                            preflight_filter,
+                            control,
+                            Stage::Repackage,
+                        )?
+                    } else if let Some(loc_data) =
+                        read_table(&self.font, loc_tag, Some(control), Stage::Repackage)?
+                    {
+                        crate::materialize::bitmap::estimate_eblc_cbdt_min_data_bytes(
+                            table_bytes(&loc_data),
+                            preflight_filter,
+                            control,
+                            Stage::Repackage,
+                        )?
+                    } else {
+                        None
+                    };
+                if let Some(min_data) = min_data {
+                    let projected = checked_add_padded(size, min_data, path)?;
+                    budget.check(projected as u64)?;
+                }
             }
+
             let data = read_table(&self.font, tag, Some(control), Stage::Repackage)?
                 .ok_or_else(|| source_error(path, "missing advertised Core Text table"))?;
-            let entry = if !bitmap_strikes.is_all() && tag == u32::from_be_bytes(*b"sbix") {
-                let slice = table_bytes(&data);
-                if let Ok(len_u32) = u32::try_from(slice.len())
-                    && let crate::materialize::bitmap::SbixPlan::Pruned(plan) =
-                        crate::materialize::bitmap::plan_sbix_prune(
-                            len_u32,
-                            bitmap_strikes,
-                            control,
-                            |off, dest| {
-                                let start = off as usize;
-                                let end = start
-                                    .checked_add(dest.len())
-                                    .ok_or_else(|| source_error(path, "sbix slice overflow"))?;
-                                let src = slice.get(start..end).ok_or_else(|| {
-                                    source_error(path, "sbix slice outside Core Text table")
-                                })?;
-                                dest.copy_from_slice(src);
-                                Ok(())
-                            },
-                        )?
-                {
-                    HeldTable::Owned(plan.materialize_from_slice(slice, control)?)
-                } else {
-                    HeldTable::Cf(data)
+
+            // Defer charging `CBLC`/`EBLC` raw bytes when strike pruning is active and its paired
+            // `CBDT`/`EBDT` is also retained, so a multi-strike location table is budgeted at its
+            // pruned length (while rejecting oversized unprunable tables immediately).
+            if !bitmap_strikes.is_all()
+                && ((tag == CBLC && has_cbdt_pair) || (tag == EBLC && has_ebdt_pair))
+            {
+                let loc_len = table_bytes(&data).len();
+                if loc_len > crate::materialize::bitmap::MAX_CBLC_TABLE_BYTES {
+                    let projected = checked_add_padded(size, loc_len, path)?;
+                    budget.check(projected as u64)?;
                 }
-            } else {
-                HeldTable::Cf(data)
-            };
-            size = entry
-                .bytes()
-                .len()
-                .checked_add(3)
-                .and_then(|len| size.checked_add(len & !3))
-                .ok_or_else(|| source_error(path, "Core Text table size overflow"))?;
+                held.push((tag, HeldTable::Cf(data)));
+                continue;
+            }
+
+            if !bitmap_strikes.is_all()
+                && ((tag == CBDT && has_cbdt_pair) || (tag == EBDT && has_ebdt_pair))
+            {
+                let loc_tag = if tag == CBDT { CBLC } else { EBLC };
+                let Some(loc_idx) = held.iter().position(|(t, _)| *t == loc_tag) else {
+                    return Err(source_error(path, "missing paired Core Text bitmap index"));
+                };
+                let data_slice = table_bytes(&data);
+                let pruned = if data_slice.len() >= 4
+                    && let Ok(data_len_u32) = u32::try_from(data_slice.len())
+                {
+                    match crate::materialize::bitmap::plan_eblc_cbdt_prune(
+                        held[loc_idx].1.bytes(),
+                        [data_slice[0], data_slice[1], data_slice[2], data_slice[3]],
+                        data_len_u32,
+                        bitmap_strikes,
+                        budget,
+                        control,
+                    )? {
+                        crate::materialize::bitmap::BitmapPairPlan::Pruned {
+                            loc_bytes,
+                            data_plan,
+                        } => Some((loc_bytes, data_plan)),
+                        crate::materialize::bitmap::BitmapPairPlan::KeepOriginal => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some((loc_bytes, data_plan)) = pruned {
+                    let size_with_loc = checked_add_padded(size, loc_bytes.len(), path)?;
+                    budget.check(size_with_loc as u64)?;
+                    let projected = checked_add_padded(size_with_loc, data_plan.total_len, path)?;
+                    budget.check(projected as u64)?;
+                    let pruned_data = data_plan.materialize_from_slice(
+                        data_slice,
+                        size_with_loc,
+                        budget,
+                        control,
+                    )?;
+                    held[loc_idx].1 = HeldTable::Owned(loc_bytes);
+                    held.push((tag, HeldTable::Owned(pruned_data)));
+                    size = projected;
+                } else {
+                    let raw_loc_len = held[loc_idx].1.bytes().len();
+                    size = checked_add_padded(size, raw_loc_len, path)?;
+                    size = checked_add_padded(size, data_slice.len(), path)?;
+                    budget.check(size as u64)?;
+                    held.push((tag, HeldTable::Cf(data)));
+                }
+                continue;
+            }
+
+            if !bitmap_strikes.is_all() && tag == SBIX {
+                let slice = table_bytes(&data);
+                let plan = if let Ok(len_u32) = u32::try_from(slice.len()) {
+                    match crate::materialize::bitmap::plan_sbix_prune(
+                        len_u32,
+                        bitmap_strikes,
+                        control,
+                        |off, dest| {
+                            let start = off as usize;
+                            let end = start
+                                .checked_add(dest.len())
+                                .ok_or_else(|| source_error(path, "sbix slice overflow"))?;
+                            let src = slice.get(start..end).ok_or_else(|| {
+                                source_error(path, "sbix slice outside Core Text table")
+                            })?;
+                            dest.copy_from_slice(src);
+                            Ok(())
+                        },
+                    )? {
+                        crate::materialize::bitmap::SbixPlan::Pruned(plan) => Some(plan),
+                        crate::materialize::bitmap::SbixPlan::KeepOriginal => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(plan) = plan {
+                    let projected = checked_add_padded(size, plan.total_len, path)?;
+                    budget.check(projected as u64)?;
+                    let pruned = plan.materialize_from_slice(slice, size, budget, control)?;
+                    size = projected;
+                    held.push((tag, HeldTable::Owned(pruned)));
+                } else {
+                    size = checked_add_padded(size, slice.len(), path)?;
+                    budget.check(size as u64)?;
+                    held.push((tag, HeldTable::Cf(data)));
+                }
+                continue;
+            }
+
+            size = checked_add_padded(size, table_bytes(&data).len(), path)?;
             budget.check(size as u64)?;
-            held.push((tag, entry));
+            held.push((tag, HeldTable::Cf(data)));
         }
         sfnt::from_tables(
             held.iter().map(|(tag, data)| (*tag, data.bytes())),
@@ -773,17 +928,12 @@ impl NativeFace {
             }
         }
         let mut largest = None;
-        for tag in [b"glyf", b"CFF ", b"CFF2"].map(crate::sfnt::Tag::new) {
-            if let Some(table) = read_table(
-                &self.font,
-                u32::from_be_bytes(tag.to_be_bytes()),
-                Some(control),
-                Stage::Load,
-            )? {
-                let length = table.len();
-                if length > 0 && largest.is_none_or(|(_, previous)| length > previous) {
-                    largest = Some((tag, length));
-                }
+        for raw in [b"glyf", b"CFF ", b"CFF2"] {
+            if let Some(length) = self.table_len(raw, control)?
+                && length > 0
+                && largest.is_none_or(|(_, previous)| length > previous)
+            {
+                largest = Some((crate::sfnt::Tag::new(raw), length));
             }
         }
         Ok(largest)
@@ -1215,6 +1365,12 @@ fn snapshot_table_count(tags: &[u32]) -> Result<usize, Error> {
     let count = tags.iter().filter(|&&tag| tag != DSIG).count();
     check_limit(ResourceKind::FontTables, count, sfnt::MAX_TABLES)?;
     Ok(count)
+}
+
+fn checked_add_padded(size: usize, len: usize, path: &Path) -> Result<usize, Error> {
+    len.checked_add(3)
+        .and_then(|padded| size.checked_add(padded & !3))
+        .ok_or_else(|| source_error(path, "Core Text table size overflow"))
 }
 
 fn is_large_artwork_or_outline_table(tag: u32) -> bool {

@@ -634,6 +634,7 @@ impl Scan<'_> {
         cached: crate::scan_cache::CachedFileEntry,
     ) -> Result<ScannedFileEntry, Error> {
         self.control.check(Stage::Discovery)?;
+        verify_font_file(path, self.control, Stage::Discovery)?;
         self.stats.system_files = self.stats.system_files.saturating_add(1);
         check_limit(
             ResourceKind::SystemFiles,
@@ -706,12 +707,12 @@ impl Scan<'_> {
                     .saturating_add(1),
                 self.limits.max_system_faces,
             )?;
-            self.stats.system_cmap_bytes =
-                self.stats.system_cmap_bytes.saturating_add(face.cmap.len());
-            check_limit(
-                ResourceKind::SystemCmapBytes,
+            self.stats.system_cmap_bytes = checked_cmap_bytes(
+                &face.cmap,
+                self.control,
+                Stage::Discovery,
                 self.stats.system_cmap_bytes,
-                self.limits.max_system_cmap_bytes,
+                self.limits,
             )?;
             self.stats.metadata_bytes = self
                 .stats
@@ -953,9 +954,11 @@ impl Scan<'_> {
         let mut total_read = 0usize;
         loop {
             self.control.check(Stage::Discovery)?;
-            let read = file
-                .read(&mut chunk)
-                .map_err(|error| io_error(path, error))?;
+            let read = match file.read(&mut chunk) {
+                Ok(read) => read,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(io_error(path, error)),
+            };
             if read == 0 {
                 break;
             }
@@ -1114,21 +1117,120 @@ impl Scan<'_> {
             });
         };
 
+        enum ProbedEagerCmap {
+            Absent,
+            Loaded {
+                offset: u64,
+                bytes: Arc<[u8]>,
+            },
+            Oversized {
+                len: usize,
+                resource: ResourceKind,
+                limit: usize,
+            },
+        }
+
+        #[derive(Clone, Copy)]
+        struct EagerCmapLimitExceeded {
+            resource: ResourceKind,
+            table_len: usize,
+            limit: usize,
+        }
+
         struct PendingEagerFace {
             index: u32,
             metadata: FaceMetadata,
             extra_post_script_names: Arc<[String]>,
             cmap: Arc<[u8]>,
+            cmap_exceeded: Option<EagerCmapLimitExceeded>,
             glyph_count: u16,
             #[cfg(feature = "cluster-fallback")]
             os2: Option<[u8; 78]>,
         }
 
+        enum CachedProbedTable {
+            Absent,
+            Present(Arc<[u8]>),
+            TooLarge,
+        }
+
+        struct ProbedTableCache {
+            entries: HashMap<(u64, usize), Arc<[u8]>>,
+            cached_bytes: usize,
+            max_cache_bytes: usize,
+        }
+
+        impl ProbedTableCache {
+            fn read_range(
+                &mut self,
+                reader: &mut LazyFileReader<'_>,
+                offset: u64,
+                len: usize,
+            ) -> Result<Arc<[u8]>, Error> {
+                let key = (offset, len);
+                if let Some(cached) = self.entries.get(&key) {
+                    return Ok(Arc::clone(cached));
+                }
+                let bytes: Arc<[u8]> = Arc::from(reader.read_vec(offset, len)?);
+                if self.cached_bytes.saturating_add(len) <= self.max_cache_bytes {
+                    self.cached_bytes = self.cached_bytes.saturating_add(len);
+                    self.entries.insert(key, Arc::clone(&bytes));
+                }
+                Ok(bytes)
+            }
+
+            fn read_table_prefix(
+                &mut self,
+                reader: &mut LazyFileReader<'_>,
+                dir: &[u8],
+                tag: &[u8; 4],
+                max_len: usize,
+            ) -> Result<Option<Arc<[u8]>>, Error> {
+                let Some((offset, table_len)) = find_table(dir, tag) else {
+                    return Ok(None);
+                };
+                let to_read = table_len.min(max_len);
+                if to_read == 0 || offset.saturating_add(to_read as u64) > reader.len {
+                    return Ok(None);
+                }
+                self.read_range(reader, offset, to_read).map(Some)
+            }
+
+            fn read_table_bounded(
+                &mut self,
+                reader: &mut LazyFileReader<'_>,
+                dir: &[u8],
+                tag: &[u8; 4],
+                max_len: usize,
+            ) -> Result<CachedProbedTable, Error> {
+                let Some((offset, table_len)) = find_table(dir, tag) else {
+                    return Ok(CachedProbedTable::Absent);
+                };
+                if table_len > max_len {
+                    return Ok(CachedProbedTable::TooLarge);
+                }
+                if table_len == 0 || offset.saturating_add(table_len as u64) > reader.len {
+                    return Ok(CachedProbedTable::Absent);
+                }
+                self.read_range(reader, offset, table_len)
+                    .map(CachedProbedTable::Present)
+            }
+        }
+
         let primary_names = self.primary_names;
+        let base_cmap_bytes = self.stats.system_cmap_bytes;
         let mut pending = Vec::new();
+        let mut pending_descriptors: HashSet<DescriptorDigest> = HashSet::new();
+        let mut shadowed_descriptors: Vec<DescriptorDigest> = Vec::new();
+        let mut pending_cmap_bytes = 0usize;
         let mut pending_metadata_bytes = 0usize;
         let mut fallback_to_full_buffer = false;
         let mut shared_cmaps: HashMap<(u64, usize), Arc<[u8]>> = HashMap::new();
+        let mut table_cache = ProbedTableCache {
+            entries: HashMap::new(),
+            cached_bytes: 0,
+            max_cache_bytes: limits.max_single_source_bytes.min(16 * 1024 * 1024),
+        };
 
         for (idx, face_offset) in face_offsets.into_iter().enumerate() {
             self.control.check(Stage::Discovery)?;
@@ -1150,8 +1252,10 @@ impl Scan<'_> {
             {
                 continue;
             }
-            let dir = reader.read_vec(face_offset + 12, dir_len)?;
-            let cmap_loaded: Option<Arc<[u8]>> = match find_table(&dir, b"cmap") {
+            let dir = table_cache.read_range(&mut reader, face_offset + 12, dir_len)?;
+            // Avoid eagerly allocating a Vec for cmap tables exceeding either the single-table
+            // or cumulative cmap budgets (mirroring `file_lazy`).
+            let probed_cmap = match find_table(&dir, b"cmap") {
                 Some((_, table_len)) if table_len > MAX_PROBED_CMAP_BYTES => {
                     fallback_to_full_buffer = true;
                     break;
@@ -1159,58 +1263,93 @@ impl Scan<'_> {
                 Some((offset, table_len))
                     if table_len > 0 && offset.saturating_add(table_len as u64) <= actual_len =>
                 {
-                    if let Some(cached) = shared_cmaps.get(&(offset, table_len)) {
-                        Some(Arc::clone(cached))
+                    let projected = base_cmap_bytes
+                        .saturating_add(pending_cmap_bytes)
+                        .saturating_add(table_len);
+                    let exceeded = if table_len > limits.max_system_cmap_table_bytes {
+                        Some((
+                            ResourceKind::SystemCmapTableBytes,
+                            limits.max_system_cmap_table_bytes,
+                        ))
+                    } else if projected > limits.max_system_cmap_bytes {
+                        Some((ResourceKind::SystemCmapBytes, limits.max_system_cmap_bytes))
                     } else {
-                        let bytes: Arc<[u8]> = Arc::from(reader.read_vec(offset, table_len)?);
-                        shared_cmaps.insert((offset, table_len), Arc::clone(&bytes));
-                        Some(bytes)
+                        None
+                    };
+                    if let Some((resource, limit)) = exceeded {
+                        ProbedEagerCmap::Oversized {
+                            len: table_len,
+                            resource,
+                            limit,
+                        }
+                    } else {
+                        let bytes = if let Some(cached) = shared_cmaps.get(&(offset, table_len)) {
+                            Arc::clone(cached)
+                        } else {
+                            table_cache.read_range(&mut reader, offset, table_len)?
+                        };
+                        ProbedEagerCmap::Loaded { offset, bytes }
                     }
                 }
-                _ => None,
+                _ => ProbedEagerCmap::Absent,
             };
-            let head = reader.read_table_prefix(&dir, b"head", 54)?;
-            let hhea = reader.read_table_prefix(&dir, b"hhea", 36)?;
-            let maxp = reader.read_table_prefix(&dir, b"maxp", 32)?;
-            let hmtx = match reader.read_table_bounded(&dir, b"hmtx", MAX_PROBED_HMTX_BYTES)? {
-                ProbedTable::Absent => None,
-                ProbedTable::Present(t) => Some(t),
-                ProbedTable::TooLarge => {
+            let head = table_cache.read_table_prefix(&mut reader, &dir, b"head", 54)?;
+            let hhea = table_cache.read_table_prefix(&mut reader, &dir, b"hhea", 36)?;
+            let maxp = table_cache.read_table_prefix(&mut reader, &dir, b"maxp", 32)?;
+            let hmtx = match table_cache.read_table_bounded(
+                &mut reader,
+                &dir,
+                b"hmtx",
+                MAX_PROBED_HMTX_BYTES,
+            )? {
+                CachedProbedTable::Absent => None,
+                CachedProbedTable::Present(t) => Some(t),
+                CachedProbedTable::TooLarge => {
                     fallback_to_full_buffer = true;
                     break;
                 }
             };
-            let name = match reader.read_table_bounded(&dir, b"name", MAX_PROBED_NAME_BYTES)? {
-                ProbedTable::Absent => None,
-                ProbedTable::Present(t) => Some(t),
-                ProbedTable::TooLarge => {
+            let name = match table_cache.read_table_bounded(
+                &mut reader,
+                &dir,
+                b"name",
+                MAX_PROBED_NAME_BYTES,
+            )? {
+                CachedProbedTable::Absent => None,
+                CachedProbedTable::Present(t) => Some(t),
+                CachedProbedTable::TooLarge => {
                     fallback_to_full_buffer = true;
                     break;
                 }
             };
-            let os2 = reader.read_table_prefix(&dir, b"OS/2", 100)?;
-            let post = reader.read_table_prefix(&dir, b"post", 32)?;
-            let fvar = match reader.read_table_bounded(&dir, b"fvar", MAX_PROBED_FVAR_BYTES)? {
-                ProbedTable::Absent => None,
-                ProbedTable::Present(t) => Some(t),
-                ProbedTable::TooLarge => {
+            let os2 = table_cache.read_table_prefix(&mut reader, &dir, b"OS/2", 100)?;
+            let post = table_cache.read_table_prefix(&mut reader, &dir, b"post", 32)?;
+            let fvar = match table_cache.read_table_bounded(
+                &mut reader,
+                &dir,
+                b"fvar",
+                MAX_PROBED_FVAR_BYTES,
+            )? {
+                CachedProbedTable::Absent => None,
+                CachedProbedTable::Present(t) => Some(t),
+                CachedProbedTable::TooLarge => {
                     fallback_to_full_buffer = true;
                     break;
                 }
             };
-            let parsed = match (
-                head.as_ref().map(|(_, b)| b.as_slice()),
-                hhea.as_ref().map(|(_, b)| b.as_slice()),
-                maxp.as_ref().map(|(_, b)| b.as_slice()),
-            ) {
+            let cmap_loaded = match &probed_cmap {
+                ProbedEagerCmap::Loaded { bytes, .. } => Some(bytes.as_ref()),
+                ProbedEagerCmap::Absent | ProbedEagerCmap::Oversized { .. } => None,
+            };
+            let parsed = match (head.as_deref(), hhea.as_deref(), maxp.as_deref()) {
                 (Some(head), Some(hhea), Some(maxp)) => crate::sfnt::ParsedFace::from_raw_tables(
                     head,
                     hhea,
                     maxp,
-                    hmtx.as_ref().map(|(_, b)| b.as_slice()),
-                    cmap_loaded.as_deref(),
-                    os2.as_ref().map(|(_, b)| b.as_slice()),
-                    post.as_ref().map(|(_, b)| b.as_slice()),
+                    hmtx.as_deref(),
+                    cmap_loaded,
+                    os2.as_deref(),
+                    post.as_deref(),
                 )
                 .ok(),
                 _ => None,
@@ -1218,11 +1357,11 @@ impl Scan<'_> {
             let Some(metadata) = FaceMetadata::parse_probed(
                 primary_names,
                 parsed.as_ref(),
-                head.as_ref().map(|(_, b)| b.as_slice()),
-                name.as_ref().map(|(_, b)| b.as_slice()),
-                os2.as_ref().map(|(_, b)| b.as_slice()),
-                post.as_ref().map(|(_, b)| b.as_slice()),
-                fvar.as_ref().map(|(_, b)| b.as_slice()),
+                head.as_deref(),
+                name.as_deref(),
+                os2.as_deref(),
+                post.as_deref(),
+                fvar.as_deref(),
                 crate::face::ColorTableFlags::from_raw_directory(&dir),
                 self.stats
                     .metadata_bytes
@@ -1234,6 +1373,28 @@ impl Scan<'_> {
             else {
                 continue;
             };
+            let desc = Descriptor::of(&metadata).digest();
+            if pending_descriptors.contains(&desc) {
+                continue;
+            }
+            if self.descriptors.contains(&desc) {
+                if !shadowed_descriptors.contains(&desc) {
+                    let next_meta = self
+                        .stats
+                        .metadata_bytes
+                        .saturating_add(pending_metadata_bytes)
+                        .saturating_add(size_of::<DescriptorDigest>());
+                    check_limit(
+                        ResourceKind::MetadataBytes,
+                        next_meta,
+                        limits.max_metadata_bytes,
+                    )?;
+                    pending_metadata_bytes = next_meta.saturating_sub(self.stats.metadata_bytes);
+                    shadowed_descriptors.push(desc);
+                }
+                continue;
+            }
+            pending_descriptors.insert(desc);
             let mut meta_used = self
                 .stats
                 .metadata_bytes
@@ -1246,8 +1407,8 @@ impl Scan<'_> {
                 limits.max_metadata_bytes,
             )?;
             let extra_post_script_names = name
-                .as_ref()
-                .and_then(|(_, bytes)| crate::names::Records::parse(bytes))
+                .as_deref()
+                .and_then(crate::names::Records::parse)
                 .map(|records| {
                     records.extra_post_script_names(
                         metadata.post_script_name.as_deref(),
@@ -1263,26 +1424,52 @@ impl Scan<'_> {
             let glyph_count = parsed
                 .as_ref()
                 .map_or(0, crate::sfnt::ParsedFace::number_of_glyphs);
-            let cmap = if parsed.is_some() {
-                cmap_loaded.unwrap_or_else(|| Arc::from(&[][..]))
+            let has_parsed = parsed.is_some();
+            let (cmap, cmap_exceeded) = if has_parsed {
+                match probed_cmap {
+                    ProbedEagerCmap::Loaded { offset, bytes } => {
+                        shared_cmaps
+                            .entry((offset, bytes.len()))
+                            .or_insert_with(|| Arc::clone(&bytes));
+                        (bytes, None)
+                    }
+                    ProbedEagerCmap::Oversized {
+                        len,
+                        resource,
+                        limit,
+                    } => (
+                        Arc::from(&[][..]),
+                        Some(EagerCmapLimitExceeded {
+                            resource,
+                            table_len: len,
+                            limit,
+                        }),
+                    ),
+                    ProbedEagerCmap::Absent => (Arc::from(&[][..]), None),
+                }
             } else {
-                Arc::from(&[][..])
+                (Arc::from(&[][..]), None)
             };
+            if cmap_exceeded.is_none() {
+                pending_cmap_bytes = pending_cmap_bytes.saturating_add(cmap.len());
+            }
             #[cfg(feature = "cluster-fallback")]
             let os2_prefix = os2
-                .as_ref()
-                .and_then(|(_, table)| table.first_chunk::<78>())
+                .as_deref()
+                .and_then(|table| table.first_chunk::<78>())
                 .copied();
             pending.push(PendingEagerFace {
                 index,
                 metadata,
                 extra_post_script_names: Arc::from(extra_post_script_names),
                 cmap,
+                cmap_exceeded,
                 glyph_count,
                 #[cfg(feature = "cluster-fallback")]
                 os2: os2_prefix,
             });
         }
+        drop(table_cache);
 
         if fallback_to_full_buffer {
             drop(pending);
@@ -1320,8 +1507,19 @@ impl Scan<'_> {
             ));
         }
 
-        let mut published_faces = Vec::new();
-        let mut shadowed_descriptors = Vec::new();
+        if !shadowed_descriptors.is_empty() {
+            self.stats.metadata_bytes = self.stats.metadata_bytes.saturating_add(
+                shadowed_descriptors
+                    .len()
+                    .saturating_mul(size_of::<DescriptorDigest>()),
+            );
+            check_limit(
+                ResourceKind::MetadataBytes,
+                self.stats.metadata_bytes,
+                limits.max_metadata_bytes,
+            )?;
+        }
+        let mut published_faces = Vec::with_capacity(pending.len());
         let mut local_published: HashSet<DescriptorDigest> = HashSet::new();
         for member in pending {
             self.control.check(Stage::Discovery)?;
@@ -1351,6 +1549,16 @@ impl Scan<'_> {
                     .saturating_add(1),
                 limits.max_system_faces,
             )?;
+            if let Some(exceeded) = member.cmap_exceeded {
+                let actual = match exceeded.resource {
+                    ResourceKind::SystemCmapBytes => self
+                        .stats
+                        .system_cmap_bytes
+                        .saturating_add(exceeded.table_len),
+                    _ => exceeded.table_len,
+                };
+                check_limit(exceeded.resource, actual, exceeded.limit)?;
+            }
             self.stats.system_cmap_bytes = checked_cmap_bytes(
                 &member.cmap,
                 self.control,
@@ -2665,4 +2873,189 @@ fn harmonyos_scans_the_system_font_directories() {
             PathBuf::from("/vendor/fonts"),
         ]
     );
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod v051_tests {
+    use super::*;
+    use crate::{
+        Catalog, FontLimits, NoopCheckpoint, ResourceKind,
+        test_font::{TempDir, font, names, put_u16, put_u32, tables},
+    };
+
+    /// Builds a valid TrueType collection (`ttcf`) whose `face_count` members each have a
+    /// distinct `name` table while sharing a single large `hmtx` and padded `glyf` table so
+    /// the collection exceeds the 2 MiB eager streaming threshold while staying below
+    /// `max_single_source_bytes`.
+    fn build_shared_table_ttc(face_count: usize, num_glyphs: u16, glyf_pad: usize) -> Vec<u8> {
+        let mut base = tables("SharedBase", 400, &[('A', 1)]);
+        base.retain(|(tag, _)| tag != b"name");
+        for (tag, data) in &mut base {
+            if tag == b"hhea" {
+                put_u16(data, 34, num_glyphs);
+            } else if tag == b"maxp" {
+                put_u16(data, 4, num_glyphs);
+            } else if tag == b"hmtx" {
+                *data = [1, 244, 0, 0].repeat(usize::from(num_glyphs));
+            } else if tag == b"glyf" {
+                data.resize(glyf_pad, 0);
+            } else if tag == b"loca" {
+                *data = vec![0u8; (usize::from(num_glyphs) + 1) * 2];
+            }
+        }
+        let unique_names: Vec<Vec<u8>> = (0..face_count)
+            .map(|idx| {
+                let family = format!("StreamShared{idx}");
+                let ps = format!("StreamShared{idx}-400");
+                names(&[(1, &family), (6, &ps)])
+            })
+            .collect();
+
+        let num_tables = base.len() + 1;
+        let header_len = 12 + face_count * 4;
+        let dir_block_len = 12 + num_tables * 16;
+        let mut out = vec![0u8; header_len + face_count * dir_block_len];
+        out[..4].copy_from_slice(b"ttcf");
+        put_u32(&mut out, 4, 0x0001_0000);
+        put_u32(&mut out, 8, face_count as u32);
+        for idx in 0..face_count {
+            let face_off = header_len + idx * dir_block_len;
+            put_u32(&mut out, 12 + idx * 4, face_off as u32);
+        }
+
+        // Append shared tables once and record their `(offset, len)` ranges.
+        let mut shared_ranges: Vec<([u8; 4], u32, u32)> = Vec::with_capacity(base.len());
+        for (tag, data) in &base {
+            out.resize(out.len().next_multiple_of(4), 0);
+            let offset = out.len() as u32;
+            out.extend_from_slice(data);
+            shared_ranges.push((*tag, offset, data.len() as u32));
+        }
+
+        // Append each face's distinct `name` table and populate its sorted table directory.
+        for (idx, name_bytes) in unique_names.iter().enumerate() {
+            out.resize(out.len().next_multiple_of(4), 0);
+            let name_off = out.len() as u32;
+            out.extend_from_slice(name_bytes);
+
+            let mut entries = shared_ranges.clone();
+            entries.push((*b"name", name_off, name_bytes.len() as u32));
+            entries.sort_unstable_by_key(|(tag, _, _)| *tag);
+
+            let face_off = header_len + idx * dir_block_len;
+            put_u32(&mut out, face_off, 0x0001_0000);
+            put_u16(&mut out, face_off + 4, entries.len() as u16);
+            for (t_idx, (tag, offset, len)) in entries.into_iter().enumerate() {
+                let rec = face_off + 12 + t_idx * 16;
+                out[rec..rec + 4].copy_from_slice(&tag);
+                put_u32(&mut out, rec + 8, offset);
+                put_u32(&mut out, rec + 12, len);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn replay_cached_entry_enforces_cmap_subtable_limit() {
+        let dir = TempDir::new();
+        let path = dir.path().join("cached.ttf");
+        fs::write(&path, font("CachedSubtable", 400, &[('A', 1)])).unwrap();
+
+        let catalog = Catalog::builder()
+            .with_system_scanner(SystemScanner::from_roots([dir.path()]))
+            .build(&NoopCheckpoint)
+            .unwrap();
+        let cache_bytes = catalog.export_scan_cache(&NoopCheckpoint).unwrap();
+
+        // `max_system_cmap_subtables = 0` passes header/byte-length decode checks, so
+        // `replay_cached_entry` must invoke `checked_cmap_bytes` and reject it cleanly.
+        let limits = FontLimits {
+            max_system_cmap_subtables: 0,
+            ..FontLimits::default()
+        };
+        let err = Catalog::builder()
+            .with_limits(limits)
+            .with_system_scanner(
+                SystemScanner::from_roots([dir.path()]).with_index_cache(cache_bytes),
+            )
+            .build(&NoopCheckpoint)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Limit(crate::LimitExceeded {
+                    resource: ResourceKind::SystemCmapSubtables,
+                    ..
+                })
+            ),
+            "expected SystemCmapSubtables limit on cache replay, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn file_eager_streamed_deduplicates_shared_ttc_tables_and_skips_shadowed_cmap() {
+        let dir = TempDir::new();
+        // 12 faces sharing a 240 KiB `hmtx` (~2.88 MiB if re-read per face) + 1.9 MiB `glyf`
+        // => ~2.18 MiB file (triggers `file_eager_streamed` > 2 MiB threshold).
+        let ttc = build_shared_table_ttc(12, 60_000, 1_900_000);
+        assert!(ttc.len() > 2 * 1024 * 1024);
+        assert!(ttc.len() < 2_400_000);
+        let ttc_path = dir.path().join("shared.ttc");
+        fs::write(&ttc_path, &ttc).unwrap();
+
+        let limits = FontLimits {
+            max_single_source_bytes: 2_400_000,
+            ..FontLimits::default()
+        };
+        let catalog = Catalog::builder()
+            .with_limits(limits)
+            .with_system_scanner(SystemScanner::from_roots([dir.path()]))
+            .build(&NoopCheckpoint)
+            .expect("deduplicated TTC probing must not trip SystemScanBytes");
+        assert_eq!(catalog.stats().scanned_faces, 12);
+
+        // If an explicit source already shadows every face in a >2 MiB streamed file whose
+        // `cmap` exceeds `max_system_cmap_table_bytes`, `file_eager_streamed` must drop the
+        // shadowed descriptor before charging cmap/metadata limits.
+        let dir2 = TempDir::new();
+        let big_mappings: Vec<(char, u16)> = (0u32..500)
+            .map(|idx| (char::from_u32(0x0041 + idx).unwrap(), 1))
+            .collect();
+        let mut big_tables = tables("ShadowedBig", 400, &big_mappings);
+        for (tag, data) in &mut big_tables {
+            if tag == b"glyf" {
+                data.resize(2_200_000, 0);
+            }
+        }
+        let big_font = crate::test_font::sfnt(&big_tables);
+        assert!(big_font.len() > 2 * 1024 * 1024);
+        fs::write(dir2.path().join("shadowed.ttf"), &big_font).unwrap();
+
+        let tight = FontLimits {
+            max_system_cmap_table_bytes: 128,
+            ..FontLimits::default()
+        };
+        let shadowed_catalog = Catalog::builder()
+            .with_limits(tight.clone())
+            .with_source(font("ShadowedBig", 400, &[('A', 1)]))
+            .with_system_scanner(SystemScanner::from_roots([dir2.path()]))
+            .build(&NoopCheckpoint)
+            .expect("shadowed streamed face must drop before charging oversized cmap");
+        assert_eq!(shadowed_catalog.stats().scanned_faces, 0);
+
+        // Without the explicit shadowing source, the same >2 MiB file must trip
+        // `SystemCmapTableBytes` cleanly without allocating the oversized cmap.
+        let err = Catalog::builder()
+            .with_limits(tight)
+            .with_system_scanner(SystemScanner::from_roots([dir2.path()]))
+            .build(&NoopCheckpoint)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Limit(crate::LimitExceeded {
+                resource: ResourceKind::SystemCmapTableBytes,
+                ..
+            })
+        ));
+    }
 }

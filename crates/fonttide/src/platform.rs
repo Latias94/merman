@@ -1071,7 +1071,12 @@ impl PlatformCatalog {
                 #[cfg(windows)]
                 let mut removed_cmap_bytes = 0usize;
                 cache.entries.retain(|query, entry| {
-                    if unicase::eq(query.name.as_str(), family) {
+                    #[cfg(target_os = "android")]
+                    let matches = unicase::eq(query.name.as_str(), family)
+                        || family_names_match_normalized(query.name.as_str(), family);
+                    #[cfg(not(target_os = "android"))]
+                    let matches = unicase::eq(query.name.as_str(), family);
+                    if matches {
                         removed_any = true;
                         removed_bytes = removed_bytes.saturating_add(entry.bytes);
                         #[cfg(windows)]
@@ -1101,33 +1106,28 @@ impl PlatformCatalog {
         }
         #[cfg(windows)]
         self.dwrite.refresh_family(family, control)?;
+        #[cfg(target_os = "android")]
+        self.android.refresh_family();
         #[cfg(target_vendor = "apple")]
         {
             self.localized_aliases.remove_missing_family(family);
-            let live = coretext::SharedCollection::open();
-            if coretext::family_is_present(
-                family,
-                Some(&live),
-                Some(&self.localized_aliases),
-                control,
-            )? {
-                let (fresh_collection, stamp) = coretext::open_snapshot(control)?;
-                let changed = {
+            let (fresh_collection, stamp) = coretext::open_snapshot(control)?;
+            let prev_stamp = recover_inventory_stamp(&self.inventory_stamp);
+            let stamp_changed = prev_stamp != Some(stamp);
+            let generation_changed = self
+                .localized_aliases
+                .reconcile_refresh(Arc::clone(&fresh_collection), stamp);
+            if stamp_changed || generation_changed {
+                {
                     let mut guard = self
                         .inventory_stamp
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if *guard != Some(stamp) {
-                        *guard = Some(stamp);
-                        true
-                    } else {
-                        false
-                    }
-                };
-                if changed {
-                    self.localized_aliases
-                        .install_fresh_snapshot(fresh_collection, stamp);
+                    *guard = Some(stamp);
                 }
+                self.localized_aliases
+                    .install_fresh_snapshot(fresh_collection, stamp);
+                let _ = self.clear_empty_candidate_caches();
             }
         }
         #[cfg(any(
@@ -2559,6 +2559,54 @@ fn candidate_metadata_bytes(candidate: &FontCandidate) -> usize {
     }
 }
 
+#[cfg(any(
+    target_os = "android",
+    all(target_os = "linux", target_env = "ohos"),
+    test
+))]
+pub(crate) fn normalize_family_lookup_key(name: &str) -> Option<unicase::UniCase<String>> {
+    let normalized: String = name
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace() && !matches!(ch, '-' | '_'))
+        .collect();
+    (!normalized.is_empty()).then(|| unicase::UniCase::new(normalized))
+}
+
+#[cfg(any(
+    target_os = "android",
+    all(target_os = "linux", target_env = "ohos"),
+    test
+))]
+pub(crate) fn family_names_match_normalized(left: &str, right: &str) -> bool {
+    let mut a = left
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace() && !matches!(ch, '-' | '_'));
+    let mut b = right
+        .chars()
+        .filter(|ch| !ch.is_ascii_whitespace() && !matches!(ch, '-' | '_'));
+    let mut matched_any = false;
+    loop {
+        match (a.next(), b.next()) {
+            (Some(ca), Some(cb)) => {
+                matched_any = true;
+                if ca.is_ascii() && cb.is_ascii() {
+                    if !ca.eq_ignore_ascii_case(&cb) {
+                        return false;
+                    }
+                } else {
+                    let mut buf_a = [0u8; 4];
+                    let mut buf_b = [0u8; 4];
+                    if !unicase::eq(ca.encode_utf8(&mut buf_a), cb.encode_utf8(&mut buf_b)) {
+                        return false;
+                    }
+                }
+            }
+            (None, None) => return matched_any,
+            _ => return false,
+        }
+    }
+}
+
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn locale_match_rank(
     requested: Option<&str>,
@@ -2568,6 +2616,30 @@ pub(crate) fn locale_match_rank(
     let (Some(wanted), Some(candidate)) = (requested, candidate) else {
         return 7;
     };
+    let mut best = 7u8;
+    for wanted_tag in wanted
+        .split(|ch: char| ch == ',' || ch.is_ascii_whitespace())
+        .filter(|part| !part.is_empty())
+    {
+        for candidate_tag in candidate
+            .split(|ch: char| ch == ',' || ch.is_ascii_whitespace())
+            .filter(|part| !part.is_empty())
+        {
+            best = best.min(locale_match_rank_single(
+                wanted_tag,
+                candidate_tag,
+                hant_region,
+            ));
+            if best == 0 {
+                return 0;
+            }
+        }
+    }
+    best
+}
+
+#[cfg(any(target_os = "android", test))]
+fn locale_match_rank_single(wanted: &str, candidate: &str, hant_region: Option<&str>) -> u8 {
     // Normalize BCP 47 / POSIX locale tags (separators `-` / `_`, `.encoding`, `@modifier`, and
     // likely Chinese scripts) before comparing so equivalent tags like `zh-Hant` and `zh_Hant`
     // always produce identical regional rankings.
@@ -2670,11 +2742,17 @@ pub(crate) fn family_names<'a>(
         #[cfg(target_os = "android")]
         {
             match generic {
-                SystemUi | SansSerif => &["Roboto", "Roboto Flex", "Noto Sans", "Droid Sans"],
-                Serif => &["Noto Serif", "Droid Serif", "Roboto"],
-                Monospace => &["Droid Sans Mono", "Roboto Mono", "Cutive Mono"],
-                Cursive => &["Dancing Script", "Roboto"],
-                Fantasy => &["Roboto", "Noto Sans"],
+                SystemUi | SansSerif => &[
+                    "sans-serif",
+                    "Roboto",
+                    "Roboto Flex",
+                    "Noto Sans",
+                    "Droid Sans",
+                ],
+                Serif => &["serif", "Noto Serif", "Droid Serif", "Roboto"],
+                Monospace => &["monospace", "Droid Sans Mono", "Roboto Mono", "Cutive Mono"],
+                Cursive => &["cursive", "Dancing Script", "Roboto"],
+                Fantasy => &["fantasy", "Roboto", "Noto Sans"],
             }
         }
     };
@@ -2714,6 +2792,25 @@ pub(crate) fn family_names<'a>(
 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
 fn css_width(stretch: Stretch) -> f32 {
     stretch.percentage()
+}
+
+#[cfg(any(windows, target_os = "android"))]
+pub(crate) fn stretch_from_percentage(width: f32) -> Stretch {
+    const TABLE: [(f32, Stretch); 9] = [
+        (50.0, Stretch::UltraCondensed),
+        (62.5, Stretch::ExtraCondensed),
+        (75.0, Stretch::Condensed),
+        (87.5, Stretch::SemiCondensed),
+        (100.0, Stretch::Normal),
+        (112.5, Stretch::SemiExpanded),
+        (125.0, Stretch::Expanded),
+        (150.0, Stretch::ExtraExpanded),
+        (200.0, Stretch::UltraExpanded),
+    ];
+    TABLE
+        .into_iter()
+        .min_by(|(a, _), (b, _)| (a - width).abs().total_cmp(&(b - width).abs()))
+        .map_or(Stretch::Normal, |(_, stretch)| stretch)
 }
 
 #[cfg(target_vendor = "apple")]
@@ -2915,6 +3012,26 @@ fn language_aware_generic_families_respect_script_region_and_underscore_separato
         assert_eq!(cn_sans[0], "Microsoft YaHei");
         assert_eq!(cn_sans_high[0], "Noto Sans CJK SC");
         assert!(cn_sans_high.contains(&"Microsoft YaHei"));
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        for (generic, expected_first) in [
+            (GenericFamily::SystemUi, "sans-serif"),
+            (GenericFamily::SansSerif, "sans-serif"),
+            (GenericFamily::Serif, "serif"),
+            (GenericFamily::Monospace, "monospace"),
+            (GenericFamily::Cursive, "cursive"),
+            (GenericFamily::Fantasy, "fantasy"),
+        ] {
+            let names = family_names(
+                &FamilyName::Generic(generic),
+                None,
+                None,
+                DisplayDensity::Standard,
+            );
+            assert_eq!(names[0], expected_first, "{generic:?}");
+        }
     }
 }
 
@@ -3239,6 +3356,62 @@ fn macos_shared_collection_and_alias_index_survive_for_operation_and_refresh() {
     assert!(!pinned.refresh(&NoopCheckpoint).unwrap());
 }
 
+#[cfg(all(test, target_vendor = "apple"))]
+#[test]
+fn macos_refresh_family_recovers_from_active_generation_drift_and_missing_members() {
+    use crate::NoopCheckpoint;
+
+    // 1. Active generation stamp drift even while `inventory_stamp` already equals live stamp:
+    //    `refresh_family` must reconcile the active generation so a subsequent `refresh()` sees
+    //    no remaining drift.
+    let mut drifted = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    drifted
+        .localized_aliases
+        .replace_generation_stamp_for_test(0);
+    drifted
+        .refresh_family("Helvetica", &NoopCheckpoint)
+        .unwrap();
+    assert!(
+        !drifted.refresh(&NoopCheckpoint).unwrap(),
+        "refresh_family must reconcile active generation drift against live Core Text"
+    );
+
+    // 2. Member removed from active generation while `inventory_stamp` matches live stamp:
+    //    `refresh_family` must install a fresh snapshot and clear empty candidate caches so the
+    //    member resolves again immediately.
+    let preflight = Cell::new(0);
+    let pre_download = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    pre_download
+        .localized_aliases
+        .remove_member_for_test("Helvetica");
+    assert!(
+        pre_download
+            .post_script_candidates(
+                "Helvetica",
+                &FontLimits::default(),
+                &preflight,
+                &NoopCheckpoint,
+            )
+            .unwrap()
+            .is_empty()
+    );
+    pre_download
+        .refresh_family("Helvetica", &NoopCheckpoint)
+        .unwrap();
+    assert!(
+        !pre_download
+            .post_script_candidates(
+                "Helvetica",
+                &FontLimits::default(),
+                &preflight,
+                &NoopCheckpoint,
+            )
+            .unwrap()
+            .is_empty(),
+        "refresh_family must install fresh snapshot when active collection members differ"
+    );
+}
+
 #[cfg(test)]
 #[test]
 fn locale_match_rank_prefers_traditional_chinese_regions() {
@@ -3302,6 +3475,26 @@ fn locale_match_rank_prefers_traditional_chinese_regions() {
         locale_match_rank(Some("sr-Latn-RS"), Some("sr-RS"), None)
             < locale_match_rank(Some("sr-Latn-RS"), Some("sr-Cyrl-RS"), None)
     );
+    // Multi-value Android `lang="zh-Hant,zh-Bopo"` / `"und-Jpan,ja"` lists must be split on
+    // commas/whitespace so zh-TW picks Traditional Chinese over zh-Hans.
+    assert!(
+        locale_match_rank(Some("zh-TW"), Some("zh-Hant,zh-Bopo"), None)
+            < locale_match_rank(Some("zh-TW"), Some("zh-Hans"), None)
+    );
+    assert!(
+        locale_match_rank(Some("zh-Hant-TW"), Some("zh-Hant, zh-Bopo"), Some("TW"))
+            < locale_match_rank(Some("zh-Hant-TW"), Some("zh-Hans"), Some("TW"))
+    );
+    assert_eq!(locale_match_rank(Some("ja"), Some("und-Jpan,ja"), None), 0);
+    assert!(
+        locale_match_rank(Some("zh-HK"), Some("zh-Hans zh-Hant"), None)
+            < locale_match_rank(Some("zh-HK"), Some("zh-Hans"), None)
+    );
+    assert!(family_names_match_normalized("XiaomiSans", "Xiaomi Sans"));
+    assert!(family_names_match_normalized("Xiaomi-Sans", "Xiaomi Sans"));
+    assert!(family_names_match_normalized("xiaomi_sans", "Xiaomi Sans"));
+    assert!(!family_names_match_normalized("---", "   "));
+    assert!(normalize_family_lookup_key("---").is_none());
 }
 
 #[cfg(all(test, any(windows, target_os = "android")))]

@@ -203,7 +203,7 @@ impl NamedMissCache {
             if key
                 .families
                 .iter()
-                .any(|item| unicase::eq(item.as_ref(), family))
+                .any(|item| eq_family(item.as_ref(), family))
             {
                 self.bytes = self.bytes.saturating_sub(*entry_bytes);
                 removed_any = true;
@@ -216,7 +216,7 @@ impl NamedMissCache {
             self.order.retain(|key| {
                 !key.families
                     .iter()
-                    .any(|item| unicase::eq(item.as_ref(), family))
+                    .any(|item| eq_family(item.as_ref(), family))
             });
         }
     }
@@ -2860,4 +2860,56 @@ fn source_disappeared(path: &Path) -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod named_miss_cache_tests {
+    use super::*;
+
+    fn miss_key(families: &[&str]) -> NamedMissKey {
+        NamedMissKey {
+            families: families.iter().map(|&f| Box::<str>::from(f)).collect(),
+            lang_tags: Box::new([]),
+            default_locale: None,
+            weight: Weight::NORMAL,
+            stretch: Stretch::Normal,
+            style: Style::Normal,
+        }
+    }
+
+    #[test]
+    fn remove_family_matches_fontconfig_space_insensitive_and_case_folded_names() {
+        let mut cache = NamedMissCache::default();
+        let no_space = miss_key(&["NotoSans"]);
+        let with_unicode = miss_key(&["über  schrift"]);
+        let unrelated = miss_key(&["Liberation Serif"]);
+        let preferred: PreferredFamilies = Arc::from([]);
+
+        cache.insert(no_space.clone(), Arc::clone(&preferred));
+        cache.insert(with_unicode.clone(), Arc::clone(&preferred));
+        cache.insert(unrelated.clone(), Arc::clone(&preferred));
+        assert_eq!(cache.entries.len(), 3);
+        assert_eq!(cache.order.len(), 3);
+
+        // Removing `"Noto Sans"` must evict `"NotoSans"` via `eq_family`.
+        cache.remove_family("Noto Sans");
+        assert!(cache.get(&no_space).is_none());
+        assert!(cache.get(&with_unicode).is_some());
+        assert!(cache.get(&unrelated).is_some());
+        assert_eq!(cache.entries.len(), 2);
+        assert_eq!(cache.order.len(), 2);
+
+        // Removing `"ÜBER SCHRIFT"` must evict `"über  schrift"` via `eq_family`.
+        cache.remove_family("ÜBER SCHRIFT");
+        assert!(cache.get(&with_unicode).is_none());
+        assert!(cache.get(&unrelated).is_some());
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.order.len(), 1);
+
+        // Removing `"LiberationSerif"` leaves the cache empty with zero tracked bytes.
+        cache.remove_family("LiberationSerif");
+        assert!(cache.entries.is_empty());
+        assert!(cache.order.is_empty());
+        assert_eq!(cache.bytes, 0);
+    }
 }
