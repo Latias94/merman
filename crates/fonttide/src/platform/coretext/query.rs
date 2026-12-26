@@ -321,6 +321,9 @@ impl LocalizedAliasIndex {
                 if active.stamp != fresh_stamp {
                     return true;
                 }
+                if active.collection.members != fresh_collection.members {
+                    return true;
+                }
                 if let Some(built) = active.aliases.get()
                     && built.built_stamp != fresh_stamp
                 {
@@ -826,6 +829,33 @@ fn inventory_stamp_and_members(
     Ok((hash, members))
 }
 
+fn collect_availability_query_families(
+    requested: &str,
+    local_infos: &[PlatformFaceInfo],
+    alias_canonicals: Option<&[String]>,
+) -> Vec<String> {
+    let mut queries = Vec::new();
+    let mut push_unique = |name: &str| {
+        if !name.is_empty()
+            && !queries
+                .iter()
+                .any(|existing: &String| unicase::eq(existing.as_str(), name))
+        {
+            queries.push(name.to_owned());
+        }
+    };
+    push_unique(requested);
+    for info in local_infos {
+        push_unique(&info.family);
+    }
+    if let Some(canonicals) = alias_canonicals {
+        for canonical in canonicals {
+            push_unique(canonical);
+        }
+    }
+    queries
+}
+
 /// Enumerates lightweight metadata for local and downloadable faces in `family` without
 /// auto-activating or downloading non-local assets.
 pub(super) fn family_faces_with_availability(
@@ -838,8 +868,14 @@ pub(super) fn family_faces_with_availability(
     let stage = Stage::Query;
     control.check(stage)?;
     let local_infos = family_face_infos(family, aliases, limits, preflight_bytes, control)?;
+    let alias_canonicals = aliases
+        .and_then(LocalizedAliasIndex::ready_aliases)
+        .and_then(|built| built.aliases.get(&UniCase::new(family.to_owned())).cloned());
+    let descriptor_queries =
+        collect_availability_query_families(family, &local_infos, alias_canonicals.as_deref());
     let mut metadata_used = 0usize;
     let mut seen_ps: HashSet<String> = HashSet::new();
+    let mut seen_nameless: HashSet<(UniCase<String>, Weight, Stretch, Style)> = HashSet::new();
     let mut faces = Vec::with_capacity(local_infos.len());
     for info in local_infos {
         metadata_used = metadata_used.saturating_add(info.owned_metadata_bytes());
@@ -852,62 +888,77 @@ pub(super) fn family_faces_with_availability(
         });
     }
     // Inspect non-local descriptors via descriptor attributes ONLY — never instantiate CTFont
-    // so zero auto-activation or on-demand download can occur.
-    let Some(descriptors) = family_descriptors(family) else {
-        return Ok(faces);
-    };
-    for descriptor in descriptors.iter() {
+    // so zero auto-activation or on-demand download can occur. Query both `family` and any
+    // canonical families discovered via `LocalizedAliasIndex` / `local_infos` so localized
+    // alias queries also surface downloadable weights.
+    for query_family in &descriptor_queries {
         control.check(stage)?;
-        if descriptor_is_available(&descriptor) {
+        let Some(descriptors) = family_descriptors(query_family) else {
             continue;
-        }
-        // SAFETY: The descriptor and Core Text attribute keys are live immutable CF objects.
-        let desc_family = unsafe { descriptor.attribute(kCTFontFamilyNameAttribute) }
-            .and_then(|value| value.downcast::<CFString>().ok())
-            .map(|value| value.to_string())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| family.to_owned());
-        if desc_family.is_empty() || is_last_resort(&desc_family) {
-            continue;
-        }
-        // SAFETY: The descriptor and attribute key are live immutable CF objects.
-        let post_script_name = unsafe { descriptor.attribute(kCTFontNameAttribute) }
-            .and_then(|value| value.downcast::<CFString>().ok())
-            .map(|value| value.to_string())
-            .filter(|name| !name.is_empty() && !is_last_resort(name));
-        if let Some(ps) = &post_script_name
-            && !seen_ps.insert(ps.clone())
-        {
-            continue;
-        }
-        let (weight, stretch, style) = descriptor_attributes(&descriptor)
-            .map(|(w, s, st)| (w.unwrap_or(Weight::NORMAL), s, st))
-            .unwrap_or((Weight::NORMAL, Stretch::Normal, Style::Normal));
-        let info = PlatformFaceInfo {
-            family: desc_family.clone(),
-            families: vec![LocalizedFamilyName {
-                name: desc_family,
-                language: None,
-                kind: FamilyNameKind::Legacy,
-            }],
-            post_script_name,
-            path: None,
-            face_index: None,
-            weight,
-            stretch,
-            style,
-            variation_axes: Vec::new(),
         };
-        metadata_used = metadata_used.saturating_add(info.owned_metadata_bytes());
-        check_limit(
-            ResourceKind::MetadataBytes,
-            metadata_used,
-            limits.max_metadata_bytes,
-        )?;
-        faces.push(AvailablePlatformFace {
-            info,
-            availability: FaceAvailability::Downloadable,
-        });
+        for descriptor in descriptors.iter() {
+            control.check(stage)?;
+            if descriptor_is_available(&descriptor) {
+                continue;
+            }
+            // SAFETY: The descriptor and Core Text attribute keys are live immutable CF objects.
+            let desc_family = unsafe { descriptor.attribute(kCTFontFamilyNameAttribute) }
+                .and_then(|value| value.downcast::<CFString>().ok())
+                .map(|value| value.to_string())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| query_family.clone());
+            if desc_family.is_empty() || is_last_resort(&desc_family) {
+                continue;
+            }
+            // SAFETY: The descriptor and attribute key are live immutable CF objects.
+            let post_script_name = unsafe { descriptor.attribute(kCTFontNameAttribute) }
+                .and_then(|value| value.downcast::<CFString>().ok())
+                .map(|value| value.to_string())
+                .filter(|name| !name.is_empty() && !is_last_resort(name));
+            if let Some(ps) = &post_script_name
+                && !seen_ps.insert(ps.clone())
+            {
+                continue;
+            }
+            let (weight, stretch, style) = descriptor_attributes(&descriptor)
+                .map(|(w, s, st)| (w.unwrap_or(Weight::NORMAL), s, st))
+                .unwrap_or((Weight::NORMAL, Stretch::Normal, Style::Normal));
+            if post_script_name.is_none()
+                && !seen_nameless.insert((
+                    UniCase::new(desc_family.clone()),
+                    weight,
+                    stretch,
+                    style,
+                ))
+            {
+                continue;
+            }
+            let info = PlatformFaceInfo {
+                family: desc_family.clone(),
+                families: vec![LocalizedFamilyName {
+                    name: desc_family,
+                    language: None,
+                    kind: FamilyNameKind::Legacy,
+                }],
+                post_script_name,
+                path: None,
+                face_index: None,
+                weight,
+                stretch,
+                style,
+                variation_axes: Vec::new(),
+            };
+            metadata_used = metadata_used.saturating_add(info.owned_metadata_bytes());
+            check_limit(
+                ResourceKind::MetadataBytes,
+                metadata_used,
+                limits.max_metadata_bytes,
+            )?;
+            faces.push(AvailablePlatformFace {
+                info,
+                availability: FaceAvailability::Downloadable,
+            });
+        }
     }
     Ok(faces)
 }
@@ -2449,6 +2500,27 @@ mod tests {
             select(&width_table, None, regular, semi_condensed, condensed),
             "static"
         );
+    }
+
+    #[test]
+    fn availability_queries_include_canonical_families_from_local_infos_and_aliases() {
+        use super::collect_availability_query_families;
+        use crate::platform::PlatformFaceInfo;
+
+        let local = vec![PlatformFaceInfo {
+            family: "Songti SC".to_owned(),
+            families: Vec::new(),
+            post_script_name: Some("STSongti-SC-Regular".to_owned()),
+            path: None,
+            face_index: None,
+            weight: Weight::NORMAL,
+            stretch: Stretch::Normal,
+            style: Style::Normal,
+            variation_axes: Vec::new(),
+        }];
+        let alias_targets = vec!["songti sc".to_owned(), "STSong".to_owned()];
+        let queries = collect_availability_query_families("宋体-简", &local, Some(&alias_targets));
+        assert_eq!(queries, vec!["宋体-简", "Songti SC", "STSong"]);
     }
 
     #[test]

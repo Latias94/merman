@@ -37,6 +37,10 @@ impl PooledFile {
         self.size
     }
 
+    pub(crate) fn stamp(&self) -> FileStamp {
+        self.stamp
+    }
+
     pub(crate) fn verify_open_stamp(&self) -> bool {
         #[cfg(any(unix, windows))]
         {
@@ -170,22 +174,33 @@ impl PoolState {
         count
     }
 
-    fn evict_one_idle(&mut self, retired: &mut Vec<Arc<PooledFile>>) -> bool {
-        // Prefer evicting an idle handle not currently borrowed by an active reader so an OS
-        // file descriptor is actually freed on drop outside the lock.
-        let unborrowed = self
+    fn evict_one_unborrowed_idle(&mut self) -> Option<Arc<PooledFile>> {
+        let victim_key = self
             .idle
             .iter()
             .filter(|(_, entry)| Arc::strong_count(&entry.file) == 1)
             .min_by_key(|(_, entry)| entry.last_used)
-            .map(|(key, _)| key.clone());
-        let victim = unborrowed.or_else(|| {
-            self.idle
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(key, _)| key.clone())
-        });
-        let Some(victim_key) = victim else {
+            .map(|(key, _)| key.clone())?;
+        let entry = self.idle.remove(&victim_key)?;
+        if Arc::strong_count(&entry.file) == 1 {
+            self.live.remove(&victim_key);
+        }
+        Some(entry.file)
+    }
+
+    fn evict_one_idle(&mut self, retired: &mut Vec<Arc<PooledFile>>) -> bool {
+        // Prefer evicting an idle handle not currently borrowed by an active reader so an OS
+        // file descriptor is actually freed on drop outside the lock.
+        if let Some(file) = self.evict_one_unborrowed_idle() {
+            retired.push(file);
+            return true;
+        }
+        let Some(victim_key) = self
+            .idle
+            .iter()
+            .min_by_key(|(_, entry)| entry.last_used)
+            .map(|(key, _)| key.clone())
+        else {
             return false;
         };
         if let Some(entry) = self.idle.remove(&victim_key) {
@@ -301,13 +316,19 @@ impl OpenFilePool {
                 retired.push(candidate);
                 existing
             } else {
-                while (guard.distinct_open_count() >= max_open_files
-                    || guard.idle.len() >= max_open_files)
-                    && guard.evict_one_idle(&mut retired)
-                {}
-                if guard.distinct_open_count() < max_open_files {
+                while guard.distinct_open_count() >= max_open_files
+                    || guard.idle.len() >= max_open_files
+                {
+                    let Some(file) = guard.evict_one_unborrowed_idle() else {
+                        break;
+                    };
+                    retired.push(file);
+                }
+                guard.live.insert(key.clone(), Arc::downgrade(&candidate));
+                if guard.distinct_open_count() <= max_open_files
+                    && guard.idle.len() < max_open_files
+                {
                     let tick = guard.next_tick();
-                    guard.live.insert(key.clone(), Arc::downgrade(&candidate));
                     guard.idle.insert(
                         key,
                         IdleEntry {
@@ -371,33 +392,80 @@ impl OpenFilePool {
         drop(retired);
     }
 
-    /// Evicts all pooled FDs referencing `path` (or its canonicalized target), dropping handles
-    /// strictly outside the mutex.
+    /// Evicts all pooled FDs referencing `path` (or its canonicalized/normalized target),
+    /// dropping handles and performing any filesystem canonicalization strictly outside the mutex.
     pub(crate) fn invalidate_path(&self, path: &Path) {
         let canonical = crate::catalog::canonicalize_or_parent(path);
-        let mut match_paths: HashSet<&Path> = HashSet::new();
-        match_paths.insert(path);
-        if let Some(canon) = canonical.as_deref() {
-            match_paths.insert(canon);
-        }
+        let matches_lexically = |entry_path: &Path| -> bool {
+            crate::materialize::same_font_path(entry_path, path)
+                || canonical
+                    .as_deref()
+                    .is_some_and(|canon| crate::materialize::same_font_path(entry_path, canon))
+        };
         let mut retired = Vec::new();
+        let mut candidate_paths = HashSet::new();
         {
             let mut guard = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.live.retain(|(entry_path, _), weak| {
-                weak.strong_count() > 0 && !match_paths.contains(entry_path.as_path())
+                if weak.strong_count() == 0 || matches_lexically(entry_path) {
+                    return false;
+                }
+                if canonical.is_some() {
+                    candidate_paths.insert(entry_path.clone());
+                }
+                true
             });
             let remove_keys: Vec<PoolKey> = guard
                 .idle
                 .keys()
-                .filter(|(entry_path, _)| match_paths.contains(entry_path.as_path()))
+                .filter(|(entry_path, _)| matches_lexically(entry_path))
                 .cloned()
                 .collect();
             for key in remove_keys {
                 if let Some(entry) = guard.idle.remove(&key) {
                     retired.push(entry.file);
+                }
+            }
+            if canonical.is_some() {
+                for (entry_path, _) in guard.idle.keys() {
+                    candidate_paths.insert(entry_path.clone());
+                }
+            }
+        }
+        if let Some(target_canon) = canonical.as_deref()
+            && !candidate_paths.is_empty()
+        {
+            let matched_paths: HashSet<PathBuf> = candidate_paths
+                .into_iter()
+                .filter(|entry_path| {
+                    crate::catalog::canonicalize_or_parent(entry_path)
+                        .as_deref()
+                        .is_some_and(|entry_canon| {
+                            crate::materialize::same_font_path(entry_canon, target_canon)
+                        })
+                })
+                .collect();
+            if !matched_paths.is_empty() {
+                let mut guard = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                guard.live.retain(|(entry_path, _), weak| {
+                    weak.strong_count() > 0 && !matched_paths.contains(entry_path)
+                });
+                let remove_keys: Vec<PoolKey> = guard
+                    .idle
+                    .keys()
+                    .filter(|(entry_path, _)| matched_paths.contains(entry_path))
+                    .cloned()
+                    .collect();
+                for key in remove_keys {
+                    if let Some(entry) = guard.idle.remove(&key) {
+                        retired.push(entry.file);
+                    }
                 }
             }
         }
@@ -540,5 +608,88 @@ mod tests {
         assert_eq!(pool.open_count(), 1);
         pool.trim(true);
         assert_eq!(pool.open_count(), 0);
+    }
+
+    #[test]
+    fn pool_preserves_borrowed_idle_fds_on_overflow_and_deduplicates_overflow_readers() {
+        let dir = TempDir::new();
+        let mut files = Vec::new();
+        for idx in 0..3u8 {
+            let path = dir.path().join(format!("overflow_{idx}.ttf"));
+            fs::write(&path, vec![idx; 256]).unwrap();
+            let stamp = FileStamp::of(&path).unwrap();
+            files.push((path, stamp));
+        }
+
+        let pool = OpenFilePool::new();
+        // Borrow all `max_open_files = 2` FDs concurrently so both sit warm in `idle`.
+        let h0 = pool
+            .acquire(&files[0].0, files[0].1, 2, &NoopCheckpoint, Stage::Load)
+            .unwrap();
+        let h1 = pool
+            .acquire(&files[1].0, files[1].1, 2, &NoopCheckpoint, Stage::Load)
+            .unwrap();
+        assert_eq!(pool.open_calls(), 2);
+        assert_eq!(pool.open_count(), 2);
+
+        // Acquiring a 3rd (overflow) file while h0 and h1 are borrowed must NOT strip h0/h1
+        // out of `idle`, and must register the overflow handle in `live` so concurrent readers
+        // of the 3rd file still share one FD.
+        let h2a = pool
+            .acquire(&files[2].0, files[2].1, 2, &NoopCheckpoint, Stage::Load)
+            .unwrap();
+        let h2b = pool
+            .acquire(&files[2].0, files[2].1, 2, &NoopCheckpoint, Stage::Load)
+            .unwrap();
+        assert_eq!(pool.open_calls(), 3);
+        assert!(Arc::ptr_eq(&h2a, &h2b));
+        assert_eq!(pool.open_count(), 3);
+
+        // Once the overflow readers finish, the overflow FD closes and BOTH warm idle FDs
+        // remain cached for reuse with zero re-opens.
+        drop(h2a);
+        drop(h2b);
+        drop(h0);
+        drop(h1);
+        assert_eq!(pool.open_count(), 2);
+
+        let _re0 = pool
+            .acquire(&files[0].0, files[0].1, 2, &NoopCheckpoint, Stage::Load)
+            .unwrap();
+        let _re1 = pool
+            .acquire(&files[1].0, files[1].1, 2, &NoopCheckpoint, Stage::Load)
+            .unwrap();
+        assert_eq!(pool.open_calls(), 3);
+    }
+
+    #[test]
+    fn invalidate_path_matches_canonical_and_normalized_path_variants() {
+        let dir = TempDir::new();
+        let path = dir.path().join("MixedCase.ttf");
+        fs::write(&path, [1u8; 64]).unwrap();
+        let stamp = FileStamp::of(&path).unwrap();
+
+        let pool = OpenFilePool::new();
+        let h = pool
+            .acquire(&path, stamp, 4, &NoopCheckpoint, Stage::Load)
+            .unwrap();
+        drop(h);
+        assert_eq!(pool.open_count(), 1);
+
+        let canonical = fs::canonicalize(&path).unwrap();
+        pool.invalidate_path(&canonical);
+        assert_eq!(pool.open_count(), 0);
+
+        #[cfg(windows)]
+        {
+            let h = pool
+                .acquire(&canonical, stamp, 4, &NoopCheckpoint, Stage::Load)
+                .unwrap();
+            drop(h);
+            assert_eq!(pool.open_count(), 1);
+            let upper = PathBuf::from(path.to_string_lossy().to_uppercase());
+            pool.invalidate_path(&upper);
+            assert_eq!(pool.open_count(), 0);
+        }
     }
 }

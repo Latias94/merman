@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use unicase::UniCase;
 
@@ -213,25 +213,55 @@ impl HarmonyFontConfig {
         dirs
     }
 
-    /// Resolves an alias chain with a strict hop cap (`MAX_OHOS_ALIAS_DEPTH`) to prevent cycles.
+    /// Resolves an alias chain with a strict hop cap (`MAX_OHOS_ALIAS_DEPTH`), breaking
+    /// immediately on cycles.
     ///
     /// Returns `(canonical_family, optional_weight_override)`.
     pub(crate) fn resolve_alias<'a>(&'a self, name: &'a str) -> (&'a str, Option<FontWeight>) {
+        let same_name = |a: &str, b: &str| {
+            unicase::eq(a, b) || crate::platform::family_names_match_normalized(a, b)
+        };
         let mut current = name;
         let mut weight_override = None;
-        for _ in 0..MAX_OHOS_ALIAS_DEPTH {
-            let Some(alias) = self.aliases.get(&UniCase::new(current.to_owned())) else {
+        let mut visited: [&str; MAX_OHOS_ALIAS_DEPTH] = [""; MAX_OHOS_ALIAS_DEPTH];
+        let mut hops = 0usize;
+        while hops < MAX_OHOS_ALIAS_DEPTH {
+            let alias = self
+                .aliases
+                .get(&UniCase::new(current.to_owned()))
+                .or_else(|| {
+                    self.aliases.values().find(|entry| {
+                        crate::platform::family_names_match_normalized(&entry.name, current)
+                    })
+                });
+            let Some(alias) = alias else {
                 break;
             };
             if weight_override.is_none() {
                 weight_override = alias.weight;
             }
-            if unicase::eq(alias.to.as_str(), current) {
+            if visited[..hops]
+                .iter()
+                .any(|seen| same_name(seen, alias.to.as_str()))
+                || same_name(alias.to.as_str(), current)
+            {
                 break;
             }
+            visited[hops] = current;
             current = alias.to.as_str();
+            hops += 1;
         }
         (current, weight_override)
+    }
+
+    fn lookup_generic_faces(&self, name: &str) -> Option<&[OhosGenericFace]> {
+        if let Some(faces) = self.generic.get(&UniCase::new(name.to_owned())) {
+            return Some(faces.as_slice());
+        }
+        self.generic
+            .iter()
+            .find(|(key, _)| crate::platform::family_names_match_normalized(key.as_ref(), name))
+            .map(|(_, faces)| faces.as_slice())
     }
 
     /// Resolves a CSS generic family (`sans-serif`, `serif`, `monospace`, `system-ui`, etc.)
@@ -251,7 +281,7 @@ impl HarmonyFontConfig {
         };
         for &name in lookup_names {
             let (resolved, _) = self.resolve_alias(name);
-            if let Some(faces) = self.generic.get(&UniCase::new(resolved.to_owned()))
+            if let Some(faces) = self.lookup_generic_faces(resolved)
                 && !faces.is_empty()
             {
                 return rank_generic_faces(faces, language);
@@ -267,7 +297,7 @@ impl HarmonyFontConfig {
         language: Option<&str>,
     ) -> (Vec<&OhosGenericFace>, Option<FontWeight>) {
         let (canonical, weight_override) = self.resolve_alias(family);
-        if let Some(faces) = self.generic.get(&UniCase::new(canonical.to_owned())) {
+        if let Some(faces) = self.lookup_generic_faces(canonical) {
             return (rank_generic_faces(faces, language), weight_override);
         }
         (Vec::new(), weight_override)
@@ -293,13 +323,23 @@ impl HarmonyFontConfig {
         ranked.into_iter().map(|(_, _, entry)| entry).collect()
     }
 
-    /// Resolves a relative filename declared in `fontconfig.json` against `font_dirs`
-    /// (trying existing paths first, falling back to the first declared directory).
+    /// Resolves a filename declared in `fontconfig.json` against `font_dirs` without allowing
+    /// parent-directory (`..`) traversal, returning `Some(path)` only when the file exists on disk.
     #[allow(dead_code)]
     pub(crate) fn resolve_font_path(&self, file: &str) -> Option<PathBuf> {
-        let candidate = Path::new(file);
+        let trimmed = file.trim();
+        if trimmed.is_empty() || trimmed.contains('\0') {
+            return None;
+        }
+        let candidate = Path::new(trimmed);
+        if candidate
+            .components()
+            .any(|component| matches!(component, Component::ParentDir))
+        {
+            return None;
+        }
         if candidate.is_absolute() {
-            return Some(candidate.to_path_buf());
+            return candidate.is_file().then(|| candidate.to_path_buf());
         }
         let dirs = self.effective_font_dirs();
         for dir in &dirs {
@@ -308,7 +348,7 @@ impl HarmonyFontConfig {
                 return Some(joined);
             }
         }
-        dirs.first().map(|dir| dir.join(candidate))
+        None
     }
 }
 
@@ -361,7 +401,7 @@ fn fallback_match_rank(
     if family_matches {
         lang_rank
     } else {
-        lang_rank.saturating_add(4)
+        lang_rank.saturating_add(5)
     }
 }
 
@@ -370,18 +410,38 @@ fn locale_matches(requested: &str, candidate: &str) -> bool {
 }
 
 /// Returns `0` for an exact/script match (e.g. `zh-Hans` vs `zh-Hans`, `zh-CN` -> `zh-Hans`,
-/// `zh-TW`/`zh-HK` -> `zh-Hant`), `1` for same primary language, `3` for non-match.
+/// `zh-TW`/`zh-HK` -> `zh-Hant`), `1` for same primary language, `4` for non-match or script
+/// conflict (strictly worse than a language-neutral fallback at rank `3`).
 fn locale_specificity_rank(requested: &str, candidate: &str) -> u8 {
+    let mut best = 4u8;
+    for req_tok in requested
+        .split(|ch: char| ch == ',' || ch.is_ascii_whitespace())
+        .filter(|part| !part.is_empty())
+    {
+        for cand_tok in candidate
+            .split(|ch: char| ch == ',' || ch.is_ascii_whitespace())
+            .filter(|part| !part.is_empty())
+        {
+            best = best.min(locale_specificity_rank_single(req_tok, cand_tok));
+            if best == 0 {
+                return 0;
+            }
+        }
+    }
+    best
+}
+
+fn locale_specificity_rank_single(requested: &str, candidate: &str) -> u8 {
     if unicase::eq(requested, candidate) {
         return 0;
     }
     let (req_lang, req_script, req_region) = parse_locale_parts(requested);
     let (cand_lang, cand_script, cand_region) = parse_locale_parts(candidate);
     let (Some(rl), Some(cl)) = (req_lang, cand_lang) else {
-        return 3;
+        return 4;
     };
     if !rl.eq_ignore_ascii_case(cl) {
-        return 3;
+        return 4;
     }
     let normalize_zh_script =
         |script: Option<&str>, region: Option<&str>| -> Option<&'static str> {
@@ -413,13 +473,13 @@ fn locale_specificity_rank(requested: &str, candidate: &str) -> u8 {
             return 0;
         }
         if rs.is_some() && cs.is_some() && rs != cs {
-            return 3;
+            return 4;
         }
     }
     if let (Some(rs), Some(cs)) = (req_script, cand_script)
         && !rs.eq_ignore_ascii_case(cs)
     {
-        return 3;
+        return 4;
     }
     1
 }
@@ -1371,5 +1431,109 @@ mod tests {
         .unwrap();
         assert!(merged.font_dirs.contains(&PathBuf::from("/oem/fonts")));
         assert_eq!(merged.resolve_alias("BrandSans").0, "HarmonyOS-Sans");
+        assert_eq!(merged.resolve_alias("Brand-Sans").0, "HarmonyOS-Sans");
+        assert_eq!(
+            merged.resolve_family("HarmonyOS Sans", Some("zh-Hans")).0[0].file,
+            "HarmonyOS_Sans_SC.ttf"
+        );
+        assert_eq!(
+            merged.resolve_family("HarmonyOSSans", Some("zh-Hans")).0[0].file,
+            "HarmonyOS_Sans_SC.ttf"
+        );
+        assert!(
+            locale_specificity_rank("zh-TW", "zh-Hant,zh-Bopo")
+                < locale_specificity_rank("zh-TW", "zh-Hans")
+        );
+    }
+
+    #[test]
+    fn resolve_font_path_rejects_traversal_invalid_and_missing_files() {
+        let dir = crate::test_font::TempDir::new();
+        let fonts_dir = dir.path().join("fonts");
+        std::fs::create_dir_all(&fonts_dir).unwrap();
+        let existing = fonts_dir.join("HarmonyOS_Sans.ttf");
+        std::fs::write(&existing, b"ttf").unwrap();
+
+        let mut cfg = HarmonyFontConfig::default();
+        cfg.font_dirs.push(fonts_dir.clone());
+
+        assert_eq!(
+            cfg.resolve_font_path("HarmonyOS_Sans.ttf"),
+            Some(existing.clone())
+        );
+        assert_eq!(
+            cfg.resolve_font_path(existing.to_str().unwrap()),
+            Some(existing)
+        );
+        assert_eq!(cfg.resolve_font_path(""), None);
+        assert_eq!(cfg.resolve_font_path("   "), None);
+        assert_eq!(cfg.resolve_font_path("bad\0name.ttf"), None);
+        assert_eq!(cfg.resolve_font_path("../HarmonyOS_Sans.ttf"), None);
+        assert_eq!(cfg.resolve_font_path("sub/../../escape.ttf"), None);
+        assert_eq!(cfg.resolve_font_path("DoesNotExist.ttf"), None);
+        assert_eq!(
+            cfg.resolve_font_path(dir.path().join("missing.ttf").to_str().unwrap()),
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_generic_normalized_cycles_and_script_conflict_fallback_ranking() {
+        let json = r#"{
+            "generic": [
+                {
+                    "alias": "HarmonyOS Sans",
+                    "family": [
+                        { "weight": 400, "file": "HarmonyOS_Sans_Space.ttf" }
+                    ]
+                }
+            ],
+            "alias": [
+                { "name": "Cyc1", "to": "Cyc2", "weight": 500 },
+                { "name": "Cyc2", "to": "Cyc3" },
+                { "name": "Cyc3", "to": "Cyc1" },
+                { "name": "Norm-A", "to": "NormB" },
+                { "name": "NormB", "to": "Norm A" }
+            ],
+            "fallback": [
+                { "lang": "zh-Hans", "file": "ConflictSC.ttf" },
+                { "file": "Neutral.ttf" },
+                { "lang": "zh-Hant", "file": "WrongFamilyTC.ttf", "fallbackFor": "serif" },
+                { "lang": "zh", "file": "GenericZh.ttf" },
+                { "lang": "zh-Hant", "file": "ExactTC.ttf" }
+            ]
+        }"#;
+        let cfg = HarmonyFontConfig::parse_bytes(json.as_bytes(), &Control).unwrap();
+
+        // `resolve_generic` matches `"HarmonyOS Sans"` via normalized lookup for `"HarmonyOS-Sans"`.
+        let sans = cfg.resolve_generic(GenericFamily::SansSerif, None);
+        assert_eq!(sans.len(), 1);
+        assert_eq!(sans[0].file, "HarmonyOS_Sans_Space.ttf");
+
+        // 3-cycle breaks immediately at Cyc3 (before revisiting Cyc1) while keeping weight.
+        let (target, weight) = cfg.resolve_alias("Cyc1");
+        assert_eq!(target, "Cyc3");
+        assert_eq!(weight, Some(FontWeight(500)));
+
+        // Normalized-name cycle breaks immediately at NormB (before revisiting Norm A == Norm-A).
+        let (norm_target, _) = cfg.resolve_alias("Norm-A");
+        assert_eq!(norm_target, "NormB");
+
+        // Script conflict (`zh-Hans` when requesting `zh-TW`) ranks strictly worse (4) than
+        // language-neutral fallback (`lang: None`, rank 3), while mismatched `fallbackFor`
+        // (`serif` for a `sans-serif` request, rank 0+5=5) ranks strictly worse than all
+        // matching-family fallbacks.
+        let ordered = cfg.fallback_entries(Some("zh-TW"), Some("sans-serif"));
+        let files: Vec<&str> = ordered.iter().map(|e| e.file.as_str()).collect();
+        assert_eq!(
+            files,
+            vec![
+                "ExactTC.ttf",
+                "GenericZh.ttf",
+                "Neutral.ttf",
+                "ConflictSC.ttf",
+                "WrongFamilyTC.ttf",
+            ]
+        );
     }
 }

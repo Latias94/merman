@@ -34,6 +34,8 @@ const MAX_EXTRA_PS_NAMES: usize = 256;
 
 const FLAG_LAZY_HASHING: u8 = 1 << 0;
 const FLAG_PRIMARY_NAMES: u8 = 1 << 1;
+const FLAG_CLUSTER_FALLBACK: u8 = 1 << 2;
+const KNOWN_FLAGS: u8 = FLAG_LAZY_HASHING | FLAG_PRIMARY_NAMES | FLAG_CLUSTER_FALLBACK;
 
 const fn current_platform_tag() -> u8 {
     if cfg!(unix) {
@@ -91,6 +93,10 @@ pub(crate) fn encode(
     }
     if primary_names {
         flags |= FLAG_PRIMARY_NAMES;
+    }
+    #[cfg(feature = "cluster-fallback")]
+    {
+        flags |= FLAG_CLUSTER_FALLBACK;
     }
     out.push(flags);
     let count = u32::try_from(unique.len()).unwrap_or(u32::MAX);
@@ -182,12 +188,19 @@ pub(crate) fn decode(
     };
     let lazy_hashing = (flags & FLAG_LAZY_HASHING) != 0;
     let primary_names = (flags & FLAG_PRIMARY_NAMES) != 0;
-    if (flags & !(FLAG_LAZY_HASHING | FLAG_PRIMARY_NAMES)) != 0
+    let has_cluster_fallback = (flags & FLAG_CLUSTER_FALLBACK) != 0;
+    if (flags & !KNOWN_FLAGS) != 0
         || lazy_hashing != expected_lazy_hashing
         || primary_names != expected_primary_names
     {
         return Ok(None);
     }
+    #[cfg(feature = "cluster-fallback")]
+    if !has_cluster_fallback {
+        return Ok(None);
+    }
+    #[cfg(not(feature = "cluster-fallback"))]
+    let _ = has_cluster_fallback;
     let Some(entry_count) = cursor.read_u32() else {
         return Ok(None);
     };
@@ -196,6 +209,12 @@ pub(crate) fn decode(
         return Ok(None);
     }
 
+    let mut budget = DecodeBudget {
+        limits,
+        total_faces: 0,
+        total_cmap_bytes: 0,
+        total_metadata_bytes: 0,
+    };
     let mut entries = HashMap::new();
     if entries.try_reserve(entry_count.min(4096)).is_err() {
         return Ok(None);
@@ -226,15 +245,19 @@ pub(crate) fn decode(
             return Ok(None);
         };
         let face_count = face_count as usize;
-        if face_count > MAX_FACES_PER_FILE || face_count > limits.max_system_faces {
+        if face_count > MAX_FACES_PER_FILE || !budget.charge_faces(face_count) {
             return Ok(None);
         }
         let mut faces = Vec::new();
         if faces.try_reserve_exact(face_count).is_err() {
             return Ok(None);
         }
+        // Share one `OnceLock<ContentDigest>` per physical file across all lazy TTC faces
+        // (matching `scan.rs`), so resolving one face immediately populates sibling members.
+        let shared_resolved: Arc<OnceLock<ContentDigest>> = Arc::new(OnceLock::new());
         for _ in 0..face_count {
-            let Some(face) = decode_face(&mut cursor, &path, stamp) else {
+            let Some(face) = decode_face(&mut cursor, &path, stamp, &shared_resolved, &mut budget)
+            else {
                 return Ok(None);
             };
             faces.push(face);
@@ -255,6 +278,51 @@ pub(crate) fn decode(
         return Ok(None);
     }
     Ok(Some(DecodedScanCache { entries }))
+}
+
+struct DecodeBudget<'a> {
+    limits: &'a FontLimits,
+    total_faces: usize,
+    total_cmap_bytes: usize,
+    total_metadata_bytes: usize,
+}
+
+impl DecodeBudget<'_> {
+    fn charge_faces(&mut self, count: usize) -> bool {
+        let Some(next) = self.total_faces.checked_add(count) else {
+            return false;
+        };
+        if next > self.limits.max_system_faces {
+            return false;
+        }
+        self.total_faces = next;
+        true
+    }
+
+    fn charge_metadata(&mut self, bytes: usize) -> bool {
+        let Some(next) = self.total_metadata_bytes.checked_add(bytes) else {
+            return false;
+        };
+        if next > self.limits.max_metadata_bytes {
+            return false;
+        }
+        self.total_metadata_bytes = next;
+        true
+    }
+
+    fn charge_cmap(&mut self, table_len: usize) -> bool {
+        if table_len > self.limits.max_system_cmap_table_bytes {
+            return false;
+        }
+        let Some(next) = self.total_cmap_bytes.checked_add(table_len) else {
+            return false;
+        };
+        if next > self.limits.max_system_cmap_bytes {
+            return false;
+        }
+        self.total_cmap_bytes = next;
+        true
+    }
 }
 
 fn encode_path(out: &mut Vec<u8>, path: &Path) {
@@ -441,8 +509,18 @@ fn encode_str(out: &mut Vec<u8>, value: &str) {
     out.extend_from_slice(bytes);
 }
 
+#[cfg(not(any(unix, windows)))]
 fn decode_str(cursor: &mut Cursor<'_>) -> Option<String> {
     let len = cursor.read_u32()? as usize;
+    let bytes = cursor.read_bytes(len)?;
+    std::str::from_utf8(bytes).ok().map(str::to_owned)
+}
+
+fn decode_str_bounded(cursor: &mut Cursor<'_>, budget: &mut DecodeBudget<'_>) -> Option<String> {
+    let len = cursor.read_u32()? as usize;
+    if !budget.charge_metadata(len) {
+        return None;
+    }
     let bytes = cursor.read_bytes(len)?;
     std::str::from_utf8(bytes).ok().map(str::to_owned)
 }
@@ -457,10 +535,13 @@ fn encode_opt_str(out: &mut Vec<u8>, value: Option<&str>) {
     }
 }
 
-fn decode_opt_str(cursor: &mut Cursor<'_>) -> Option<Option<String>> {
+fn decode_opt_str_bounded(
+    cursor: &mut Cursor<'_>,
+    budget: &mut DecodeBudget<'_>,
+) -> Option<Option<String>> {
     match cursor.read_u8()? {
         0 => Some(None),
-        1 => Some(Some(decode_str(cursor)?)),
+        1 => Some(Some(decode_str_bounded(cursor, budget)?)),
         _ => None,
     }
 }
@@ -567,21 +648,35 @@ fn encode_face(out: &mut Vec<u8>, face: &ScannedFace) {
     out.push(0);
 }
 
-fn decode_face(cursor: &mut Cursor<'_>, path: &Path, stamp: FileStamp) -> Option<ScannedFace> {
+fn decode_face(
+    cursor: &mut Cursor<'_>,
+    path: &Path,
+    stamp: FileStamp,
+    shared_resolved: &Arc<OnceLock<ContentDigest>>,
+    budget: &mut DecodeBudget<'_>,
+) -> Option<ScannedFace> {
+    if !budget.charge_metadata(size_of::<FaceMetadata>()) {
+        return None;
+    }
     let face_index = cursor.read_u32()?;
     let digest = match cursor.read_u8()? {
         0 => ScannedDigest::Full(cursor.read_array::<32>()?),
         1 => {
             let probe_digest = cursor.read_array::<32>()?;
             let resolved_opt = decode_opt_digest(cursor)?;
-            let resolved = OnceLock::new();
             if let Some(full) = resolved_opt {
-                let _ = resolved.set(full);
+                if let Some(&existing) = shared_resolved.get() {
+                    if existing != full {
+                        return None;
+                    }
+                } else {
+                    let _ = shared_resolved.set(full);
+                }
             }
             ScannedDigest::Lazy {
                 probe_digest,
                 stamp: Some(stamp),
-                resolved: Arc::new(resolved),
+                resolved: Arc::clone(shared_resolved),
             }
         }
         _ => return None,
@@ -608,14 +703,17 @@ fn decode_face(cursor: &mut Cursor<'_>, path: &Path, stamp: FileStamp) -> Option
     };
 
     let fam_count = cursor.read_u32()? as usize;
-    if fam_count == 0 || fam_count > MAX_FAMILIES_PER_FACE {
+    if fam_count == 0
+        || fam_count > MAX_FAMILIES_PER_FACE
+        || !budget.charge_metadata(fam_count.checked_mul(size_of::<LocalizedFamilyName>())?)
+    {
         return None;
     }
     let mut families = Vec::new();
     families.try_reserve_exact(fam_count).ok()?;
     for _ in 0..fam_count {
-        let name = decode_str(cursor)?;
-        let language = decode_opt_str(cursor)?;
+        let name = decode_str_bounded(cursor, budget)?;
+        let language = decode_opt_str_bounded(cursor, budget)?;
         let kind = match cursor.read_u8()? {
             0 => FamilyNameKind::Typographic,
             1 => FamilyNameKind::Legacy,
@@ -628,7 +726,7 @@ fn decode_face(cursor: &mut Cursor<'_>, path: &Path, stamp: FileStamp) -> Option
             kind,
         });
     }
-    let post_script_name = decode_opt_str(cursor)?;
+    let post_script_name = decode_opt_str_bounded(cursor, budget)?;
     let weight = FontWeight(cursor.read_u16()?);
     let stretch = match cursor.read_u8()? {
         1 => FontStretch::UltraCondensed,
@@ -662,7 +760,9 @@ fn decode_face(cursor: &mut Cursor<'_>, path: &Path, stamp: FileStamp) -> Option
     let color_tables = ColorTableFlags::from_bits_truncate(cursor.read_u8()?);
 
     let axis_count = cursor.read_u32()? as usize;
-    if axis_count > MAX_AXES_PER_FACE {
+    if axis_count > MAX_AXES_PER_FACE
+        || !budget.charge_metadata(axis_count.checked_mul(size_of::<VariationAxis>())?)
+    {
         return None;
     }
     let mut variation_axes = Vec::new();
@@ -679,16 +779,21 @@ fn decode_face(cursor: &mut Cursor<'_>, path: &Path, stamp: FileStamp) -> Option
     }
 
     let extra_ps_count = cursor.read_u32()? as usize;
-    if extra_ps_count > MAX_EXTRA_PS_NAMES {
+    if extra_ps_count > MAX_EXTRA_PS_NAMES
+        || !budget.charge_metadata(extra_ps_count.checked_mul(size_of::<String>())?)
+    {
         return None;
     }
     let mut extra_ps = Vec::new();
     extra_ps.try_reserve_exact(extra_ps_count).ok()?;
     for _ in 0..extra_ps_count {
-        extra_ps.push(decode_str(cursor)?);
+        extra_ps.push(decode_str_bounded(cursor, budget)?);
     }
 
     let cmap_len = cursor.read_u32()? as usize;
+    if !budget.charge_cmap(cmap_len) {
+        return None;
+    }
     let cmap_bytes = cursor.read_bytes(cmap_len)?;
     let cmap: Arc<[u8]> = Arc::from(cmap_bytes);
     let glyph_count = cursor.read_u16()?;
@@ -779,5 +884,267 @@ impl<'a> Cursor<'a> {
     #[cfg(unix)]
     fn read_i64(&mut self) -> Option<i64> {
         Some(i64::from_be_bytes(self.read_array::<8>()?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::NoopCheckpoint;
+
+    fn sample_stamp() -> FileStamp {
+        FileStamp {
+            len: 4096,
+            modified: None,
+            #[cfg(unix)]
+            dev: 1,
+            #[cfg(unix)]
+            ino: 2,
+            #[cfg(unix)]
+            ctime: 3,
+            #[cfg(unix)]
+            ctime_nsec: 4,
+            #[cfg(windows)]
+            creation_time: 10,
+            #[cfg(windows)]
+            last_write_time: 20,
+        }
+    }
+
+    fn sample_lazy_face(
+        path: &Path,
+        stamp: FileStamp,
+        face_index: u32,
+        family: &str,
+        cmap_len: usize,
+        resolved: Arc<OnceLock<ContentDigest>>,
+    ) -> ScannedFace {
+        ScannedFace {
+            stamp: Some(stamp),
+            probe: None,
+            provenance: FaceProvenance::SystemScan(path.to_path_buf()),
+            face_index,
+            digest: ScannedDigest::Lazy {
+                probe_digest: [9u8; 32],
+                stamp: Some(stamp),
+                resolved,
+            },
+            metadata: Arc::new(FaceMetadata {
+                families: vec![LocalizedFamilyName {
+                    name: family.to_owned(),
+                    language: Some("en-US".to_owned()),
+                    kind: FamilyNameKind::Legacy,
+                }],
+                post_script_name: Some(format!("{family}-Regular")),
+                weight: FontWeight::NORMAL,
+                stretch: FontStretch::Normal,
+                style: FontStyle::Normal,
+                monospaced: false,
+                classification: FontClassification::Sans,
+                color_tables: ColorTableFlags::NONE,
+                variation_axes: Vec::new(),
+            }),
+            extra_post_script_names: Arc::from(Vec::<String>::new()),
+            cmap: Arc::from(vec![0u8; cmap_len]),
+            glyph_count: 16,
+            #[cfg(feature = "cluster-fallback")]
+            os2: Some([1u8; 78]),
+        }
+    }
+
+    fn resign_cache(bytes: &mut [u8]) {
+        let payload_len = bytes.len() - TRAILER_LEN;
+        let digest: [u8; 32] = Sha256::digest(&bytes[..payload_len]).into();
+        bytes[payload_len..].copy_from_slice(&digest);
+    }
+
+    #[test]
+    fn decode_shares_lazy_resolved_oncelock_across_ttc_faces() {
+        let path = PathBuf::from("shared_ttc.ttc");
+        let stamp = sample_stamp();
+        let shared = Arc::new(OnceLock::new());
+        let f0 = sample_lazy_face(&path, stamp, 0, "SharedA", 32, Arc::clone(&shared));
+        let f1 = sample_lazy_face(&path, stamp, 1, "SharedB", 32, Arc::clone(&shared));
+        let mut map = BTreeMap::new();
+        map.insert(
+            (0, vec![path.as_os_str().to_os_string()]),
+            ScannedFileEntry {
+                canonical_path: path.clone(),
+                oversized: false,
+                digest: Some([9u8; 32]),
+                digest_is_full: false,
+                file_len: Some(4096),
+                stamp: Some(stamp),
+                published_faces: vec![f0, f1],
+                shadowed_descriptors: Vec::new(),
+                skipped_as_duplicate_digest: false,
+            },
+        );
+        let encoded = encode(&map, true, false, &NoopCheckpoint).unwrap();
+        let decoded = decode(
+            &encoded,
+            true,
+            false,
+            &FontLimits::default(),
+            &NoopCheckpoint,
+        )
+        .unwrap()
+        .expect("valid cache decodes");
+        let entry = decoded.entries.get(&path).expect("entry present");
+        assert_eq!(entry.faces.len(), 2);
+        let (ScannedDigest::Lazy { resolved: r0, .. }, ScannedDigest::Lazy { resolved: r1, .. }) =
+            (&entry.faces[0].digest, &entry.faces[1].digest)
+        else {
+            panic!("expected lazy digests");
+        };
+        assert!(
+            Arc::ptr_eq(r0, r1),
+            "decoded TTC faces must share one Arc<OnceLock<ContentDigest>>"
+        );
+        assert!(r0.set([42u8; 32]).is_ok());
+        assert_eq!(r1.get().copied(), Some([42u8; 32]));
+    }
+
+    #[test]
+    fn decode_enforces_cmap_face_and_metadata_budgets_before_allocating() {
+        let stamp = sample_stamp();
+        let mut map = BTreeMap::new();
+        for (idx, name) in [(0usize, "FileA.ttf"), (1usize, "FileB.ttf")] {
+            let path = PathBuf::from(name);
+            let face = sample_lazy_face(
+                &path,
+                stamp,
+                0,
+                &format!("BudgetFamily{idx}"),
+                256,
+                Arc::new(OnceLock::new()),
+            );
+            map.insert(
+                (0, vec![path.as_os_str().to_os_string()]),
+                ScannedFileEntry {
+                    canonical_path: path.clone(),
+                    oversized: false,
+                    digest: Some([idx as u8; 32]),
+                    digest_is_full: false,
+                    file_len: Some(4096),
+                    stamp: Some(stamp),
+                    published_faces: vec![face],
+                    shadowed_descriptors: Vec::new(),
+                    skipped_as_duplicate_digest: false,
+                },
+            );
+        }
+        let encoded = encode(&map, true, false, &NoopCheckpoint).unwrap();
+        assert!(
+            decode(
+                &encoded,
+                true,
+                false,
+                &FontLimits::default(),
+                &NoopCheckpoint
+            )
+            .unwrap()
+            .is_some()
+        );
+
+        let tight_faces = FontLimits {
+            max_system_faces: 1,
+            ..FontLimits::default()
+        };
+        assert!(
+            decode(&encoded, true, false, &tight_faces, &NoopCheckpoint)
+                .unwrap()
+                .is_none()
+        );
+
+        let tight_cmap_table = FontLimits {
+            max_system_cmap_table_bytes: 128,
+            ..FontLimits::default()
+        };
+        assert!(
+            decode(&encoded, true, false, &tight_cmap_table, &NoopCheckpoint)
+                .unwrap()
+                .is_none()
+        );
+
+        let tight_cmap_total = FontLimits {
+            max_system_cmap_bytes: 300,
+            ..FontLimits::default()
+        };
+        assert!(
+            decode(&encoded, true, false, &tight_cmap_total, &NoopCheckpoint)
+                .unwrap()
+                .is_none()
+        );
+
+        let tight_meta = FontLimits {
+            max_metadata_bytes: size_of::<FaceMetadata>(),
+            ..FontLimits::default()
+        };
+        assert!(
+            decode(&encoded, true, false, &tight_meta, &NoopCheckpoint)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn cluster_fallback_header_flag_enforces_os2_compatibility() {
+        let path = PathBuf::from("flag_test.ttf");
+        let stamp = sample_stamp();
+        let face = sample_lazy_face(&path, stamp, 0, "FlagFam", 16, Arc::new(OnceLock::new()));
+        let mut map = BTreeMap::new();
+        map.insert(
+            (0, vec![path.as_os_str().to_os_string()]),
+            ScannedFileEntry {
+                canonical_path: path.clone(),
+                oversized: false,
+                digest: Some([3u8; 32]),
+                digest_is_full: false,
+                file_len: Some(4096),
+                stamp: Some(stamp),
+                published_faces: vec![face],
+                shadowed_descriptors: Vec::new(),
+                skipped_as_duplicate_digest: false,
+            },
+        );
+        let mut encoded = encode(&map, true, false, &NoopCheckpoint).unwrap();
+        // Byte 9 is the flags byte (4 magic + 4 version + 1 platform_tag).
+        #[cfg(feature = "cluster-fallback")]
+        {
+            assert_ne!(encoded[9] & FLAG_CLUSTER_FALLBACK, 0);
+            encoded[9] &= !FLAG_CLUSTER_FALLBACK;
+            resign_cache(&mut encoded);
+            assert!(
+                decode(
+                    &encoded,
+                    true,
+                    false,
+                    &FontLimits::default(),
+                    &NoopCheckpoint
+                )
+                .unwrap()
+                .is_none(),
+                "cluster-fallback reader must reject caches built without FLAG_CLUSTER_FALLBACK"
+            );
+        }
+        #[cfg(not(feature = "cluster-fallback"))]
+        {
+            assert_eq!(encoded[9] & FLAG_CLUSTER_FALLBACK, 0);
+            encoded[9] |= FLAG_CLUSTER_FALLBACK;
+            resign_cache(&mut encoded);
+            assert!(
+                decode(
+                    &encoded,
+                    true,
+                    false,
+                    &FontLimits::default(),
+                    &NoopCheckpoint
+                )
+                .unwrap()
+                .is_some(),
+                "non-cluster-fallback reader accepts caches carrying FLAG_CLUSTER_FALLBACK"
+            );
+        }
     }
 }

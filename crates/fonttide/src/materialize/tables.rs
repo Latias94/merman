@@ -200,19 +200,20 @@ pub(crate) fn try_coretext_disk_directory(
     if expected_head.len() < 12 {
         return Ok(None);
     }
-    let Ok(file) = pool.acquire(path, stamp, max_open_files, control, Stage::Load) else {
-        return Ok(None);
+    let file = match pool.acquire(path, stamp, max_open_files, control, Stage::Load) {
+        Ok(file) => file,
+        Err(err @ Error::Aborted(_)) => return Err(err),
+        Err(_) => return Ok(None),
     };
     let size = file.size();
     if size < 12 {
         return Ok(None);
     }
     let mut header = [0u8; 12];
-    if file
-        .read_exact_at(0, &mut header, control, Stage::Load)
-        .is_err()
-    {
-        return Ok(None);
+    match file.read_exact_at(0, &mut header, control, Stage::Load) {
+        Ok(()) => {}
+        Err(err @ Error::Aborted(_)) => return Err(err),
+        Err(_) => return Ok(None),
     }
     let face_count: u32 = if &header[..4] == b"ttcf" {
         match crate::sfnt::read_ttc_directory_header(&header, size, |pos| {
@@ -221,6 +222,7 @@ pub(crate) fn try_coretext_disk_directory(
                 .map(|()| u32::from_be_bytes(word))
         }) {
             Ok(info) => info.count.min(512),
+            Err(crate::sfnt::TtcError::Reader(err @ Error::Aborted(_))) => return Err(err),
             Err(_) => return Ok(None),
         }
     } else if crate::sfnt::is_sfnt_version(&header[..4]) {
@@ -232,15 +234,17 @@ pub(crate) fn try_coretext_disk_directory(
     let mut head_buf = alloc_zeroed(expected_head.len())?;
     for idx in 0..face_count {
         control.check(Stage::Load)?;
-        let Ok(raw_dir) = file_directory(
+        let raw_dir = match file_directory(
             |offset, dest| file.read_exact_at(offset, dest, control, Stage::Load),
             path,
             size,
             idx,
             #[cfg(feature = "system-scan")]
             None,
-        ) else {
-            continue;
+        ) {
+            Ok(raw_dir) => raw_dir,
+            Err(err @ Error::Aborted(_)) => return Err(err),
+            Err(_) => continue,
         };
         let Some(&(head_off, head_len)) = raw_dir.get(b"head") else {
             continue;
@@ -248,11 +252,10 @@ pub(crate) fn try_coretext_disk_directory(
         if head_len != expected_head.len() {
             continue;
         }
-        if file
-            .read_exact_at(u64::from(head_off), &mut head_buf, control, Stage::Load)
-            .is_err()
-        {
-            continue;
+        match file.read_exact_at(u64::from(head_off), &mut head_buf, control, Stage::Load) {
+            Ok(()) => {}
+            Err(err @ Error::Aborted(_)) => return Err(err),
+            Err(_) => continue,
         }
         if head_buf[..8] != expected_head[..8] || head_buf[12..] != expected_head[12..] {
             continue;
@@ -262,12 +265,14 @@ pub(crate) fn try_coretext_disk_directory(
             && name_len <= 1024 * 1024
         {
             let mut name_buf = alloc_zeroed(name_len)?;
-            if file
-                .read_exact_at(u64::from(name_off), &mut name_buf, control, Stage::Load)
-                .is_ok()
-                && !crate::names::has_post_script_name(&name_buf, &face.post_script_name)
-            {
-                continue;
+            match file.read_exact_at(u64::from(name_off), &mut name_buf, control, Stage::Load) {
+                Ok(()) => {
+                    if !crate::names::has_post_script_name(&name_buf, &face.post_script_name) {
+                        continue;
+                    }
+                }
+                Err(err @ Error::Aborted(_)) => return Err(err),
+                Err(_) => continue,
             }
         }
         if matched.replace(raw_dir).is_some() {
@@ -523,21 +528,32 @@ impl LocatedFace {
         };
         let result = run(&mut tables);
         #[cfg(all(feature = "fs", not(target_family = "wasm")))]
-        if let (Input::File(file), LocatedSource::Disk { stamp, pool, .. }) =
-            (&tables.input, self.backing.as_ref())
-        {
-            if let Err(err) = self.verify(control) {
-                if let Some(&expected_stamp) = stamp.get() {
-                    pool.evict_entry(path, expected_stamp);
+        match (&tables.input, self.backing.as_ref()) {
+            (Input::File(file), LocatedSource::Disk { pool, .. }) => {
+                let opened_stamp = file.stamp();
+                if let Err(err) = self.verify(control) {
+                    pool.evict_entry(path, opened_stamp);
+                    return Err(err);
                 }
-                return Err(err);
-            }
-            if !file.verify_open_stamp() {
-                if let Some(&expected_stamp) = stamp.get() {
-                    pool.evict_entry(path, expected_stamp);
+                if !file.verify_open_stamp() {
+                    pool.evict_entry(path, opened_stamp);
+                    return Err(source_changed(path, "font changed while reading"));
                 }
-                return Err(source_changed(path, "font changed while reading"));
             }
+            #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+            (Input::File(file), LocatedSource::CoreText(face, pool)) => {
+                let disk_path = face.path.as_deref().unwrap_or(path);
+                let opened_stamp = file.stamp();
+                if let Err(err) = self.verify(control) {
+                    pool.evict_entry(disk_path, opened_stamp);
+                    return Err(err);
+                }
+                if !file.verify_open_stamp() {
+                    pool.evict_entry(disk_path, opened_stamp);
+                    return Err(source_changed(disk_path, "font changed while reading"));
+                }
+            }
+            _ => {}
         }
         result
     }
@@ -826,7 +842,7 @@ impl Tables<'_> {
                     && filter.retains(data_tag)
                     && let Some(&(loc_off, loc_len)) = directory.get(loc_tag)
                     && let Some(&(data_off, data_len)) = directory.get(data_tag)
-                    && (8..=8 * 1024 * 1024).contains(&loc_len)
+                    && (8..=super::bitmap::MAX_CBLC_TABLE_BYTES).contains(&loc_len)
                     && data_len >= 4
                     && let Ok(data_len_u32) = u32::try_from(data_len)
                 {
@@ -842,6 +858,7 @@ impl Tables<'_> {
                         data_hdr,
                         data_len_u32,
                         bitmap_strikes,
+                        budget,
                         self.control,
                     )? {
                         overrides.insert(*loc_tag, TableSource::Inline(pruned_loc));

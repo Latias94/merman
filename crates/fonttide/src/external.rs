@@ -32,6 +32,7 @@ use crate::sfnt::RawFace;
 use crate::source::FileStamp;
 
 const MAX_BITMAP_STRIKES: usize = 256;
+const MAX_CBLC_INDEX_SUBTABLES: usize = 65_536;
 const MAX_SBIX_DUPE_HOPS: usize = 8;
 const MAX_CFF_FD_COUNT: usize = 256;
 
@@ -1588,32 +1589,57 @@ fn open_backing(located: &LocatedFace, control: &dyn Checkpoint) -> Result<Reade
             // disk reads so 183 MiB `Apple Color Emoji.ttc` / 22 MiB CJK TTCs never copy full
             // tables via Core Text. Fall back cleanly to CoreText table access in sandboxed
             // iOS App Extensions (`PermissionDenied`) or pathless faces.
-            if let Some(path) = face.path.as_deref()
-                && let crate::source::FileStampProbe::Present(stamp) =
-                    crate::source::FileStamp::probe(path)
-                && let Ok(Some((_file, raw_dir))) = crate::materialize::try_coretext_disk_directory(
-                    face,
-                    path,
-                    stamp,
-                    pool,
-                    located.limits.max_open_files,
-                    control,
-                )
-            {
-                let mut directory = BTreeMap::new();
-                for (tag, (off, len)) in raw_dir {
-                    if let Ok(len_u32) = u32::try_from(len) {
-                        directory.insert(tag, (off, len_u32));
+            if let Some(path) = face.path.as_deref() {
+                let probe = crate::source::FileStamp::probe(path);
+                let disk_stamp = match (located.native_stamp, probe) {
+                    (Some(expected), crate::source::FileStampProbe::Present(actual)) => {
+                        if actual != expected {
+                            return Err(source_changed(path, "font file changed"));
+                        }
+                        Some(expected)
+                    }
+                    (Some(_), crate::source::FileStampProbe::PermissionDenied) => None,
+                    (Some(_), _) => return Err(source_changed(path, "font file changed")),
+                    (None, crate::source::FileStampProbe::Present(actual)) => Some(actual),
+                    (None, _) => None,
+                };
+                if let Some(stamp) = disk_stamp {
+                    match crate::materialize::try_coretext_disk_directory(
+                        face,
+                        path,
+                        stamp,
+                        pool,
+                        located.limits.max_open_files,
+                        control,
+                    ) {
+                        Ok(Some((file, raw_dir))) => {
+                            if !file.verify_open_stamp() {
+                                pool.evict_entry(path, stamp);
+                                return Err(source_changed(
+                                    path,
+                                    "font file changed while opening reader",
+                                ));
+                            }
+                            let mut directory = BTreeMap::new();
+                            for (tag, (off, len)) in raw_dir {
+                                if let Ok(len_u32) = u32::try_from(len) {
+                                    directory.insert(tag, (off, len_u32));
+                                }
+                            }
+                            return Ok(ReaderBacking::Disk {
+                                path: path.to_path_buf(),
+                                stamp,
+                                strict_symlinks: false,
+                                pool: Arc::clone(pool),
+                                max_open_files: located.limits.max_open_files,
+                                directory,
+                            });
+                        }
+                        Ok(None) => {}
+                        Err(err @ Error::Aborted(_)) => return Err(err),
+                        Err(_) => {}
                     }
                 }
-                return Ok(ReaderBacking::Disk {
-                    path: path.to_path_buf(),
-                    stamp,
-                    strict_symlinks: false,
-                    pool: Arc::clone(pool),
-                    max_open_files: located.limits.max_open_files,
-                    directory,
-                });
             }
             Ok(ReaderBacking::CoreText {
                 face: Arc::clone(face),
@@ -1635,8 +1661,8 @@ fn resolve_table_len(
     {
         // Only reached on sandboxed/pathless CoreText handles where disk directory is unavailable.
         return Ok(face
-            .read_table_bounded(tag, 256 * 1024 * 1024, control)?
-            .and_then(|bytes| u32::try_from(bytes.len()).ok())
+            .table_len(tag, control)?
+            .and_then(|len| u32::try_from(len).ok())
             .unwrap_or(0));
     }
     let _ = (backing, tag, control);
@@ -2090,14 +2116,20 @@ fn read_fd_select(
         0 => {
             let count = num_glyphs as usize;
             charge_index_budget(index_budget_used, count, limits)?;
+            let data_offset = offset
+                .checked_add(1)
+                .ok_or_else(|| invalid("CFF FDSelect format 0 offset overflow"))?;
             let bytes = backing
-                .read_table_exact(tag, offset + 1, count, control)?
+                .read_table_exact(tag, data_offset, count, control)?
                 .ok_or_else(|| invalid("truncated CFF FDSelect format 0"))?;
             Ok(FdSelect::Format0(bytes))
         }
         3 => {
+            let count_offset = offset
+                .checked_add(1)
+                .ok_or_else(|| invalid("CFF FDSelect format 3 offset overflow"))?;
             let n_bytes = backing
-                .read_table_exact(tag, offset + 1, 2, control)?
+                .read_table_exact(tag, count_offset, 2, control)?
                 .ok_or_else(|| invalid("truncated CFF FDSelect format 3"))?;
             let n_ranges = u16::from_be_bytes([n_bytes[0], n_bytes[1]]) as usize;
             let raw_len = n_ranges
@@ -2109,8 +2141,11 @@ fn read_fd_select(
                 n_ranges.saturating_mul(size_of::<(u32, u16)>()),
                 limits,
             )?;
+            let ranges_offset = offset
+                .checked_add(3)
+                .ok_or_else(|| invalid("CFF FDSelect format 3 ranges offset overflow"))?;
             let raw = backing
-                .read_table_exact(tag, offset + 3, raw_len, control)?
+                .read_table_exact(tag, ranges_offset, raw_len, control)?
                 .ok_or_else(|| invalid("truncated CFF FDSelect format 3 ranges"))?;
             let mut ranges = Vec::new();
             ranges
@@ -2128,8 +2163,11 @@ fn read_fd_select(
             Ok(FdSelect::Ranges { ranges, sentinel })
         }
         4 => {
+            let count_offset = offset
+                .checked_add(1)
+                .ok_or_else(|| invalid("CFF2 FDSelect format 4 offset overflow"))?;
             let n_bytes = backing
-                .read_table_exact(tag, offset + 1, 4, control)?
+                .read_table_exact(tag, count_offset, 4, control)?
                 .ok_or_else(|| invalid("truncated CFF2 FDSelect format 4"))?;
             let n_ranges =
                 u32::from_be_bytes([n_bytes[0], n_bytes[1], n_bytes[2], n_bytes[3]]) as usize;
@@ -2142,8 +2180,11 @@ fn read_fd_select(
                 n_ranges.saturating_mul(size_of::<(u32, u16)>()),
                 limits,
             )?;
+            let ranges_offset = offset
+                .checked_add(5)
+                .ok_or_else(|| invalid("CFF2 FDSelect format 4 ranges offset overflow"))?;
             let raw = backing
-                .read_table_exact(tag, offset + 5, raw_len, control)?
+                .read_table_exact(tag, ranges_offset, raw_len, control)?
                 .ok_or_else(|| invalid("truncated CFF2 FDSelect format 4 ranges"))?;
             let mut ranges = Vec::new();
             ranges
@@ -2232,6 +2273,14 @@ fn parse_cff_dict(bytes: &[u8]) -> CffDictFields {
                     }
                 }
                 ints.clear();
+            }
+            22 | 24 | 25 => {
+                // CFF2 operators: vsindex (22), vstore (24), maxstack (25).
+                ints.clear();
+            }
+            23 => {
+                // CFF2 blend is non-terminating; the following DICT operator consumes the
+                // blended operands and clears `ints`.
             }
             28 => {
                 let Some(slice) = bytes.get(i..i + 2) else {
@@ -2372,6 +2421,7 @@ fn parse_bitmap_metadata(
                 if table_needed <= cblc.len() {
                     *index_budget_used = index_budget_used.saturating_add(cblc.len());
                     cbdt_len = resolve_table_len(backing, b"CBDT", raw_cbdt_len, control)?;
+                    let mut added_cbdt = false;
                     for idx in 0..num_sizes {
                         control.check(Stage::Load)?;
                         let rec = &cblc[8 + idx * 48..8 + (idx + 1) * 48];
@@ -2379,6 +2429,21 @@ fn parse_bitmap_metadata(
                             u32::from_be_bytes([rec[0], rec[1], rec[2], rec[3]]);
                         let num_index_subtables =
                             u32::from_be_bytes([rec[8], rec[9], rec[10], rec[11]]);
+                        let Ok(subtable_count) = usize::try_from(num_index_subtables) else {
+                            continue;
+                        };
+                        if subtable_count > MAX_CBLC_INDEX_SUBTABLES {
+                            continue;
+                        }
+                        let Some(array_end) = usize::try_from(index_subtable_array_offset)
+                            .ok()
+                            .and_then(|off| off.checked_add(subtable_count.checked_mul(8)?))
+                        else {
+                            continue;
+                        };
+                        if array_end > cblc.len() {
+                            continue;
+                        }
                         let start_glyph = u16::from_be_bytes([rec[40], rec[41]]);
                         let end_glyph = u16::from_be_bytes([rec[42], rec[43]]);
                         let ppem_x = rec[44];
@@ -2397,8 +2462,11 @@ fn parse_bitmap_metadata(
                             start_glyph,
                             end_glyph,
                         });
+                        added_cbdt = true;
                     }
-                    cblc_data = Some(cblc);
+                    if added_cbdt {
+                        cblc_data = Some(cblc);
+                    }
                 }
             }
         }
@@ -2531,14 +2599,12 @@ fn charge_index_budget(
 }
 
 fn checked_range_end(offset: u32, len: usize, table_len: u32) -> Result<u32, Error> {
-    let len_u32 = u32::try_from(len).map_err(|_| Error::InvalidQuery("table range overflow"))?;
+    let len_u32 = u32::try_from(len).map_err(|_| invalid("table range overflow"))?;
     let end = offset
         .checked_add(len_u32)
-        .ok_or_else(|| Error::InvalidQuery("table range overflow"))?;
+        .ok_or_else(|| invalid("table range overflow"))?;
     if end > table_len {
-        return Err(Error::InvalidQuery(
-            "requested table range exceeds table length",
-        ));
+        return Err(invalid("table range exceeds table length"));
     }
     Ok(end)
 }
@@ -3392,5 +3458,93 @@ mod tests {
             assert_eq!(doc4.data, gzip_svg);
             assert!(doc4.is_gzip_compressed());
         }
+    }
+
+    #[test]
+    fn parse_cff_dict_handles_cff2_variable_operators_22_through_25() {
+        // CFF2 Top DICT with `maxstack` (25) and `vstore` (24) BEFORE CharStrings (17),
+        // FDArray (12 36), and FDSelect (12 37).
+        let mut top = Vec::new();
+        push_cff_int(&mut top, 513);
+        top.push(25); // maxstack
+        push_cff_int(&mut top, 1024);
+        top.push(24); // vstore
+        push_cff_int(&mut top, 2048);
+        top.push(17); // CharStrings
+        push_cff_int(&mut top, 4096);
+        top.extend_from_slice(&[12, 36]); // FDArray
+        push_cff_int(&mut top, 8192);
+        top.extend_from_slice(&[12, 37]); // FDSelect
+
+        let top_fields = parse_cff_dict(&top);
+        assert_eq!(top_fields.charstrings, Some(2048));
+        assert_eq!(top_fields.fd_array, Some(4096));
+        assert_eq!(top_fields.fd_select, Some(8192));
+
+        // CFF2 Private DICT with `vsindex` (22) and a blended `StdHW` (`... 23 10`) BEFORE
+        // `Subrs` (19).
+        let mut priv_dict = Vec::new();
+        push_cff_int(&mut priv_dict, 1);
+        priv_dict.push(22); // vsindex
+        push_cff_int(&mut priv_dict, 80); // base StdHW
+        push_cff_int(&mut priv_dict, -12); // delta 0
+        push_cff_int(&mut priv_dict, 18); // delta 1
+        push_cff_int(&mut priv_dict, 1); // N = 1 blended operand
+        priv_dict.push(23); // blend (non-terminating)
+        priv_dict.push(10); // StdHW (consumes blended operand)
+        push_cff_int(&mut priv_dict, 64);
+        priv_dict.push(19); // Subrs
+
+        let priv_fields = parse_cff_dict(&priv_dict);
+        assert_eq!(priv_fields.subrs, Some(64));
+    }
+
+    #[test]
+    fn external_reader_hardening_bounds_errors_and_cblc_validation() {
+        assert_eq!(
+            checked_range_end(u32::MAX, 4, u32::MAX).unwrap_err().kind(),
+            crate::ErrorKind::InvalidFont
+        );
+        assert_eq!(
+            checked_range_end(10, 10, 16).unwrap_err().kind(),
+            crate::ErrorKind::InvalidFont
+        );
+
+        // Corrupt CBLC strike with out-of-bounds array or > 65_536 index subtables is skipped.
+        let mut cblc = Vec::new();
+        cblc.extend_from_slice(&3u16.to_be_bytes());
+        cblc.extend_from_slice(&0u16.to_be_bytes());
+        cblc.extend_from_slice(&2u32.to_be_bytes());
+        // Strike 0: numIndexSubTables = 70_000 (> 65_536 cap).
+        let mut rec0 = [0u8; 48];
+        rec0[0..4].copy_from_slice(&104u32.to_be_bytes());
+        rec0[8..12].copy_from_slice(&70_000u32.to_be_bytes());
+        rec0[44] = 32;
+        rec0[45] = 32;
+        cblc.extend_from_slice(&rec0);
+        // Strike 1: array_offset + num_subtables * 8 exceeds cblc.len().
+        let mut rec1 = [0u8; 48];
+        rec1[0..4].copy_from_slice(&104u32.to_be_bytes());
+        rec1[8..12].copy_from_slice(&4u32.to_be_bytes());
+        rec1[44] = 64;
+        rec1[45] = 64;
+        cblc.extend_from_slice(&rec1);
+        cblc.extend_from_slice(&[0u8; 8]); // only 1 entry, not 4
+
+        let mut src = tables("BadCblc", 400, &[('A', 1)]);
+        src.push((*b"CBLC", cblc));
+        src.push((*b"CBDT", vec![0, 3, 0, 0]));
+        let registry = FontRegistry::new(
+            Catalog::builder()
+                .with_source(FontSource::Bytes(sfnt(&src)))
+                .build(&Control)
+                .unwrap(),
+        );
+        let located = registry
+            .locate(&FontQuery::new(["BadCblc"]), &Control)
+            .unwrap()
+            .unwrap();
+        let reader = registry.open_glyph_reader(&located, &Control).unwrap();
+        assert!(reader.bitmap_strikes().is_empty());
     }
 }

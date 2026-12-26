@@ -2427,146 +2427,131 @@ impl State {
         let mut plan = EvictionPlan::default();
         let floor = catalog.stats().initial_resident_bytes;
         let auto_evict = self.resident_eviction == ResidentEvictionPolicy::EvictLru;
-        if !auto_evict {
-            self.check_file_limit(!self.sources.files.contains_key(path))?;
-        }
-        let (bytes, stamp_for_file) =
-            if let Some(known_data) = self.sources.known_data(catalog, path) {
-                let bytes = match crate::materialize::assemble_from_bytes(
-                    known_data.as_bytes(),
-                    record.face_index,
-                    path,
-                    &opts.filter,
-                    opts.bitmap_strikes,
-                    self.resident_budget_with_plan(&plan),
-                    control,
-                ) {
-                    Ok(bytes) => bytes,
-                    Err(Error::Limit(limit))
-                        if auto_evict
-                            && limit.resource == ResourceKind::ResidentBytes
-                            && self.stats.resident_font_bytes > floor =>
-                    {
-                        let max_dynamic_budget = FontByteBudget::new(
-                            ResourceKind::ResidentBytes,
-                            floor,
-                            self.limits.max_bytes,
-                        );
-                        let bytes = crate::materialize::assemble_from_bytes(
-                            known_data.as_bytes(),
-                            record.face_index,
-                            path,
-                            &opts.filter,
-                            opts.bitmap_strikes,
-                            max_dynamic_budget,
-                            control,
-                        )?;
-                        plan = self.plan_resident_eviction(catalog, bytes.len() as u64)?;
-                        bytes
-                    }
-                    Err(error) => return Err(error),
-                };
-                (bytes, None)
-            } else {
-                verify_font_file(path, control, Stage::Load).map_err(|error| match error {
-                    Error::Source { .. } => {
-                        source_changed(path, "indexed font or an ancestor is not a regular source")
-                    }
-                    other => other,
-                })?;
-                let stamp_before = match FileStamp::probe(path) {
-                    FileStampProbe::Present(stamp) => stamp,
-                    _ => {
-                        return Err(source_changed(
-                            path,
-                            "font file vanished or became unreadable after metadata discovery",
-                        ));
-                    }
-                };
-                if record
-                    .stamp
-                    .is_some_and(|expected| expected != stamp_before)
+        let assembly_budget = if auto_evict {
+            FontByteBudget::new(ResourceKind::ResidentBytes, floor, self.limits.max_bytes)
+        } else {
+            self.resident_budget_with_plan(&plan)
+        };
+        let (bytes, stamp_for_file) = if let Some(known_data) =
+            self.sources.known_data(catalog, path)
+        {
+            let bytes = crate::materialize::assemble_from_bytes(
+                known_data.as_bytes(),
+                record.face_index,
+                path,
+                &opts.filter,
+                opts.bitmap_strikes,
+                assembly_budget,
+                control,
+            )?;
+            if auto_evict {
+                let remaining = self
+                    .limits
+                    .max_bytes
+                    .saturating_sub(self.stats.resident_font_bytes);
+                if self.stats.resident_font_bytes > self.limits.max_bytes || bytes.len() > remaining
                 {
+                    plan = self.plan_resident_eviction(catalog, bytes.len() as u64)?;
+                }
+            }
+            (bytes, None)
+        } else {
+            if !auto_evict {
+                self.check_file_limit(!explicit && !self.sources.files.contains_key(path))?;
+            }
+            verify_font_file(path, control, Stage::Load).map_err(|error| match error {
+                Error::Source { .. } => {
+                    source_changed(path, "indexed font or an ancestor is not a regular source")
+                }
+                other => other,
+            })?;
+            let stamp_before = match FileStamp::probe(path) {
+                FileStampProbe::Present(stamp) => stamp,
+                _ => {
                     return Err(source_changed(
                         path,
-                        "font bytes changed after metadata discovery",
+                        "font file vanished or became unreadable after metadata discovery",
                     ));
                 }
-                if let ScannedDigest::Lazy {
-                    stamp: Some(expected_stamp),
-                    resolved,
-                    ..
-                } = &record.digest
-                    && resolved.get().is_none()
-                    && stamp_before != *expected_stamp
-                {
-                    return Err(source_changed(
-                        path,
-                        "font bytes changed after metadata discovery",
-                    ));
-                }
-                let pool = catalog.open_files();
-                let file = pool.acquire(
-                    path,
-                    stamp_before,
-                    self.limits.max_open_files,
-                    control,
-                    Stage::Load,
-                )?;
-                let directory = crate::materialize::file_directory(
-                    |offset, dest| file.read_exact_at(offset, dest, control, Stage::Load),
-                    path,
-                    file.size(),
-                    record.face_index,
-                    record.probe.as_deref(),
-                )?;
-                let bytes = match crate::materialize::assemble_from_pooled_file(
-                    Arc::clone(&file),
-                    directory.clone(),
-                    path,
-                    &opts.filter,
-                    opts.bitmap_strikes,
-                    self.resident_budget_with_plan(&plan),
-                    control,
-                    record.probe.as_deref(),
-                ) {
-                    Ok(bytes) => bytes,
-                    Err(Error::Limit(limit))
-                        if auto_evict
-                            && limit.resource == ResourceKind::ResidentBytes
-                            && self.stats.resident_font_bytes > floor =>
-                    {
-                        let max_dynamic_budget = FontByteBudget::new(
-                            ResourceKind::ResidentBytes,
-                            floor,
-                            self.limits.max_bytes,
-                        );
-                        let bytes = crate::materialize::assemble_from_pooled_file(
-                            Arc::clone(&file),
-                            directory,
-                            path,
-                            &opts.filter,
-                            opts.bitmap_strikes,
-                            max_dynamic_budget,
-                            control,
-                            record.probe.as_deref(),
-                        )?;
-                        plan = self.plan_resident_eviction(catalog, bytes.len() as u64)?;
-                        bytes
-                    }
-                    Err(error) => return Err(error),
-                };
-                if !file.verify_open_stamp() || FileStamp::of(path) != Some(stamp_before) {
-                    pool.evict_entry(path, stamp_before);
-                    return Err(source_changed(
-                        path,
-                        "font bytes changed during pruned snapshot acquisition",
-                    ));
-                }
-                (bytes, Some(stamp_before))
             };
+            if let Some(existing_stamp) = self.sources.files.get(path).and_then(FileSnapshot::stamp)
+                && existing_stamp != stamp_before
+            {
+                return Err(source_changed(
+                    path,
+                    "font file changed between collection face admissions",
+                ));
+            }
+            if record
+                .stamp
+                .is_some_and(|expected| expected != stamp_before)
+            {
+                return Err(source_changed(
+                    path,
+                    "font bytes changed after metadata discovery",
+                ));
+            }
+            if let ScannedDigest::Lazy {
+                stamp: Some(expected_stamp),
+                resolved,
+                ..
+            } = &record.digest
+                && resolved.get().is_none()
+                && stamp_before != *expected_stamp
+            {
+                return Err(source_changed(
+                    path,
+                    "font bytes changed after metadata discovery",
+                ));
+            }
+            let pool = catalog.open_files();
+            let file = pool.acquire(
+                path,
+                stamp_before,
+                self.limits.max_open_files,
+                control,
+                Stage::Load,
+            )?;
+            let directory = crate::materialize::file_directory(
+                |offset, dest| file.read_exact_at(offset, dest, control, Stage::Load),
+                path,
+                file.size(),
+                record.face_index,
+                record.probe.as_deref(),
+            )?;
+            let bytes = crate::materialize::assemble_from_pooled_file(
+                Arc::clone(&file),
+                directory,
+                path,
+                &opts.filter,
+                opts.bitmap_strikes,
+                assembly_budget,
+                control,
+                record.probe.as_deref(),
+            )?;
+            if auto_evict {
+                let remaining = self
+                    .limits
+                    .max_bytes
+                    .saturating_sub(self.stats.resident_font_bytes);
+                if self.stats.resident_font_bytes > self.limits.max_bytes || bytes.len() > remaining
+                {
+                    plan = self.plan_resident_eviction(catalog, bytes.len() as u64)?;
+                }
+            }
+            if !file.verify_open_stamp() || FileStamp::of(path) != Some(stamp_before) {
+                pool.evict_entry(path, stamp_before);
+                return Err(source_changed(
+                    path,
+                    "font bytes changed during pruned snapshot acquisition",
+                ));
+            }
+            (bytes, Some(stamp_before))
+        };
         crate::materialize::validate_output(&bytes).map_err(|error| source_changed(path, error))?;
-        let new_file = !self.sources.files.contains_key(path) || plan.evicted_paths.contains(path);
+        let new_file = stamp_for_file.is_some()
+            && !explicit
+            && (!self.sources.files.contains_key(path) || plan.evicted_paths.contains(path));
         if auto_evict {
             self.check_file_limit_with_plan(new_file, &plan)?;
         }
@@ -2986,17 +2971,60 @@ impl State {
             if expected.post_script_alias_filter
                 && let Some(ps_name) = expected.post_script_name.as_deref()
             {
-                let has_ps = crate::sfnt::RawFace::parse(known.data.as_bytes(), known.index)
-                    .ok()
-                    .and_then(|raw| raw.table(b"name"))
-                    .is_some_and(|table| crate::names::has_post_script_name(table, ps_name));
+                let has_ps = if let Some(table) =
+                    crate::sfnt::RawFace::parse(known.data.as_bytes(), known.index)
+                        .ok()
+                        .and_then(|raw| raw.table(b"name"))
+                {
+                    crate::names::has_post_script_name(table, ps_name)
+                } else if !opts.filter.retains(b"name") {
+                    known.metadata.post_script_name.as_deref() == Some(ps_name)
+                } else {
+                    false
+                };
                 if !has_ps {
                     return Ok(None);
                 }
             }
             let parsed = crate::sfnt::ParsedFace::parse(known.data.as_bytes(), known.index)
                 .map_err(|error| source_changed(path, error))?;
-            let axes = file_axes(expected, &parsed, path, control)?;
+            let known_unpruned = self.sources.known_data(catalog, &key);
+            let axes = if opts.filter.retains(b"fvar") || !expected.has_variations() {
+                file_axes(expected, &parsed, path, control)?
+            } else if let Some(unpruned_data) = known_unpruned.as_ref() {
+                let unpruned_parsed =
+                    crate::sfnt::ParsedFace::parse(unpruned_data.as_bytes(), index)
+                        .map_err(|error| source_changed(path, error))?;
+                file_axes(expected, &unpruned_parsed, path, control)?
+            } else if let Some(stamp) = self.sources.files.get(&key).and_then(FileSnapshot::stamp)
+                && let Ok(file) = catalog.open_files().acquire(
+                    &key,
+                    stamp,
+                    self.limits.max_open_files,
+                    control,
+                    Stage::Load,
+                )
+                && let Ok(dir) = crate::materialize::file_directory(
+                    |offset, dest| file.read_exact_at(offset, dest, control, Stage::Load),
+                    path,
+                    file.size(),
+                    index,
+                    #[cfg(feature = "system-scan")]
+                    None,
+                )
+            {
+                let fvar = read_disk_table(
+                    &file,
+                    &dir,
+                    b"fvar",
+                    crate::platform::MAX_FVAR_TABLE_BYTES,
+                    false,
+                    control,
+                )?;
+                platform_file::axes(expected, fvar.as_deref(), path, control)?
+            } else {
+                expected.variations.clone()
+            };
             #[cfg(windows)]
             if let Some(identity) = expected.dwrite_identity
                 && opts.filter.retains(b"hmtx")
@@ -3012,12 +3040,91 @@ impl State {
                 all(target_os = "linux", not(target_env = "ohos")),
                 target_os = "freebsd"
             ))]
-            if !platform_file::matches_fontconfig_coverage(expected, &parsed, request) {
-                return Ok(None);
+            {
+                let fc_ok = if opts.filter.retains(b"OS/2")
+                    || expected.allowed_symbol_pages.is_none()
+                {
+                    platform_file::matches_fontconfig_coverage(expected, &parsed, request)
+                } else if let Some(unpruned_data) = known_unpruned.as_ref() {
+                    let unpruned_parsed =
+                        crate::sfnt::ParsedFace::parse(unpruned_data.as_bytes(), index)
+                            .map_err(|error| source_changed(path, error))?;
+                    platform_file::matches_fontconfig_coverage(expected, &unpruned_parsed, request)
+                } else if let Some(stamp) =
+                    self.sources.files.get(&key).and_then(FileSnapshot::stamp)
+                    && let Ok(file) = catalog.open_files().acquire(
+                        &key,
+                        stamp,
+                        self.limits.max_open_files,
+                        control,
+                        Stage::Load,
+                    )
+                    && let Ok(dir) = crate::materialize::file_directory(
+                        |offset, dest| file.read_exact_at(offset, dest, control, Stage::Load),
+                        path,
+                        file.size(),
+                        index,
+                        #[cfg(feature = "system-scan")]
+                        None,
+                    )
+                {
+                    let os2 = read_disk_table(&file, &dir, b"OS/2", 100, true, control)?;
+                    let mut tables: Vec<([u8; 4], &[u8])> = Vec::with_capacity(5);
+                    for tag in [b"head", b"hhea", b"maxp", b"cmap"] {
+                        if let Some(slice) = parsed.table(tag) {
+                            tables.push((*tag, slice));
+                        }
+                    }
+                    if let Some(os2) = os2.as_deref() {
+                        tables.push((*b"OS/2", os2));
+                    }
+                    let tmp = assemble_temp_sfnt(&tables, 0, path, control)?;
+                    let tmp_parsed = crate::sfnt::ParsedFace::parse(&tmp, 0)
+                        .map_err(|error| source_changed(path, error))?;
+                    platform_file::matches_fontconfig_coverage(expected, &tmp_parsed, request)
+                } else {
+                    true
+                };
+                if !fc_ok {
+                    return Ok(None);
+                }
             }
             let face = known.resolve(provenance);
-            expected.validate(&face, path)?;
-            if !request.supports_parsed(&face.metadata().classification, || Some(parsed.clone())) {
+            if known.index == index && opts.filter.retains(b"name") {
+                expected.validate(&face, path)?;
+            } else {
+                validate_pruned_platform_face(
+                    expected,
+                    index,
+                    &face,
+                    &parsed,
+                    known_unpruned.as_ref(),
+                    None,
+                    path,
+                    control,
+                )?;
+            }
+            let supported = if filter_retains_shaping(&opts.filter) {
+                request.supports_parsed(&face.metadata().classification, || Some(parsed.clone()))
+            } else if let Some(unpruned_data) = known_unpruned.as_ref() {
+                let unpruned_parsed =
+                    crate::sfnt::ParsedFace::parse(unpruned_data.as_bytes(), index)
+                        .map_err(|error| source_changed(path, error))?;
+                request.supports_parsed(&face.metadata().classification, || Some(unpruned_parsed))
+            } else {
+                (!request.implicit || face.metadata().classification.allows_implicit_text())
+                    && request.fallback.is_none_or(|fallback| {
+                        crate::coverage::cluster::cmap_may_cover_with_os2(
+                            parsed.table(b"cmap").unwrap_or_default(),
+                            parsed.table(b"OS/2"),
+                            parsed.number_of_glyphs(),
+                            fallback.text,
+                            fallback.rtl,
+                            fallback.require_exact_variation,
+                        )
+                    })
+            };
+            if !supported {
                 return Ok(None);
             }
             let face = face
@@ -3032,182 +3139,291 @@ impl State {
             return Ok(Some(pending));
         }
 
+        enum PrunedSourceInfo {
+            Known {
+                metadata: Arc<FaceMetadata>,
+                axes: Vec<Variation>,
+            },
+            Disk {
+                stamp: FileStamp,
+                color_tables: crate::face::ColorTableFlags,
+                pre_name: Option<Vec<u8>>,
+                pre_os2: Option<Vec<u8>>,
+                pre_post: Option<Vec<u8>>,
+                pre_fvar: Option<Vec<u8>>,
+            },
+        }
+
         let mut admission = Admission::default();
         let mut plan = EvictionPlan::default();
         let mut preflight = None;
         let floor = catalog.stats().initial_resident_bytes;
         let auto_evict = self.resident_eviction == ResidentEvictionPolicy::EvictLru;
+        let assembly_budget = if auto_evict {
+            FontByteBudget::new(ResourceKind::ResidentBytes, floor, self.limits.max_bytes)
+        } else {
+            self.resident_budget_with_plan(&plan)
+        };
 
-        let (bytes, stamp_for_file) =
-            if let Some(known_data) = self.sources.known_data(catalog, &key) {
+        let (bytes, source_info) = if let Some(known_data) = self.sources.known_data(catalog, &key)
+        {
+            #[cfg(any(
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd",
+                target_os = "android"
+            ))]
+            if let Some(expected_stamp) = expected.expected_file_stamp {
+                let retained_stamp = self.sources.known_stamp(catalog, &key);
+                if retained_stamp != Some(expected_stamp) {
+                    return Err(source_changed(
+                        path,
+                        "font file changed after platform discovery",
+                    ));
+                }
+            }
+            #[cfg(any(
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd"
+            ))]
+            if expected.post_script_alias_filter
+                && let Some(ps_name) = expected.post_script_name.as_deref()
+            {
+                let has_ps = crate::sfnt::RawFace::parse(known_data.as_bytes(), index)
+                    .ok()
+                    .and_then(|raw| raw.table(b"name"))
+                    .is_some_and(|table| crate::names::has_post_script_name(table, ps_name));
+                if !has_ps {
+                    return Ok(None);
+                }
+            }
+            let unpruned_parsed = crate::sfnt::ParsedFace::parse(known_data.as_bytes(), index)
+                .map_err(|error| source_changed(path, error))?;
+            let axes = file_axes(expected, &unpruned_parsed, path, control)?;
+            #[cfg(windows)]
+            if let Some(identity) = expected.dwrite_identity {
+                let raw = unpruned_parsed
+                    .raw_face()
+                    .ok_or_else(|| source_changed(path, "selected face has no table directory"))?;
+                platform_file::validate_dwrite_metrics(identity, raw, path)?;
+            }
+            #[cfg(any(
+                all(target_os = "linux", not(target_env = "ohos")),
+                target_os = "freebsd"
+            ))]
+            if !platform_file::matches_fontconfig_coverage(expected, &unpruned_parsed, request) {
+                return Ok(None);
+            }
+            let original_face_key = FaceKey {
+                content_digest: known_data.content_digest(),
+                face_index: index,
+            };
+            if let Some(explicit_face) = initial_face(catalog, &key, original_face_key).cloned() {
+                expected.validate(&explicit_face, path)?;
+                if !request.supports_parsed(&explicit_face.metadata().classification, || {
+                    Some(unpruned_parsed.clone())
+                }) {
+                    return Ok(None);
+                }
+                let pruned = super::maybe_prune_explicit(self, &explicit_face, opts, control)?;
+                let face = pruned
+                    .with_instance(&axes, expected.fallback_scale)
+                    .map_err(|error| source_changed(path, error))?;
+                let Some(mut pending) =
+                    Pending::matched(face, MatchSource::Explicit, family_fallback_used)
+                        .eligible(request)
+                else {
+                    return Ok(None);
+                };
+                pending.record.used_platform_ranking = true;
+                if path != key {
+                    pending.admission = Some(Admission {
+                        alias: Some((path.to_owned(), key)),
+                        ..Admission::default()
+                    });
+                }
+                return Ok(Some(pending));
+            }
+            let bytes = crate::materialize::assemble_from_bytes(
+                known_data.as_bytes(),
+                index,
+                path,
+                &opts.filter,
+                opts.bitmap_strikes,
+                assembly_budget,
+                control,
+            )?;
+            if auto_evict {
+                let remaining = self
+                    .limits
+                    .max_bytes
+                    .saturating_sub(self.stats.resident_font_bytes);
+                if self.stats.resident_font_bytes > self.limits.max_bytes || bytes.len() > remaining
+                {
+                    plan = self.plan_resident_eviction(catalog, bytes.len() as u64)?;
+                }
+            }
+            let metadata =
+                self.read_metadata_with_plan(catalog, path, &unpruned_parsed, &plan, control)?;
+            let unpruned_face = ResolvedFace::new(
+                known_data.clone(),
+                index,
+                Arc::clone(&metadata),
+                provenance.clone(),
+            );
+            expected.validate(&unpruned_face, path)?;
+            if !request.supports_parsed(&metadata.classification, || Some(unpruned_parsed)) {
+                return Ok(None);
+            }
+            (bytes, PrunedSourceInfo::Known { metadata, axes })
+        } else {
+            let mut opened = OpenPlatformFont::new(&key, control)?;
+            let stamp_before = FileStamp::of_file(&opened.file).ok_or_else(|| {
+                source_changed(path, "font file metadata unavailable during platform load")
+            })?;
+            if let Some(existing_stamp) = self.sources.files.get(&key).and_then(FileSnapshot::stamp)
+                && existing_stamp != stamp_before
+            {
+                return Err(source_changed(
+                    path,
+                    "font file changed between collection face admissions",
+                ));
+            }
+            let Some(axes) = opened.probe(
+                expected,
+                index,
+                request,
+                &self.limits,
+                &mut self.stats.preflight_bytes,
+            )?
+            else {
                 #[cfg(any(
                     all(target_os = "linux", not(target_env = "ohos")),
                     target_os = "freebsd",
                     target_os = "android"
                 ))]
-                if let Some(expected_stamp) = expected.expected_file_stamp {
-                    let retained_stamp = self.sources.known_stamp(catalog, &key);
-                    if retained_stamp != Some(expected_stamp) {
-                        return Err(source_changed(
-                            path,
-                            "font file changed after platform discovery",
-                        ));
-                    }
-                }
-                #[cfg(any(
-                    all(target_os = "linux", not(target_env = "ohos")),
-                    target_os = "freebsd"
-                ))]
-                if expected.post_script_alias_filter
-                    && let Some(ps_name) = expected.post_script_name.as_deref()
+                if let Some(expected_stamp) = expected.expected_file_stamp
+                    && (FileStamp::of_file(&opened.file) != Some(expected_stamp)
+                        || FileStamp::of(&key) != Some(expected_stamp))
                 {
-                    let has_ps = crate::sfnt::RawFace::parse(known_data.as_bytes(), index)
-                        .ok()
-                        .and_then(|raw| raw.table(b"name"))
-                        .is_some_and(|table| crate::names::has_post_script_name(table, ps_name));
-                    if !has_ps {
-                        return Ok(None);
-                    }
-                }
-                let bytes = match crate::materialize::assemble_from_bytes(
-                    known_data.as_bytes(),
-                    index,
-                    path,
-                    &opts.filter,
-                    opts.bitmap_strikes,
-                    self.resident_budget_with_plan(&plan),
-                    control,
-                ) {
-                    Ok(bytes) => bytes,
-                    Err(Error::Limit(limit))
-                        if auto_evict
-                            && limit.resource == ResourceKind::ResidentBytes
-                            && self.stats.resident_font_bytes > floor =>
-                    {
-                        let max_dynamic_budget = FontByteBudget::new(
-                            ResourceKind::ResidentBytes,
-                            floor,
-                            self.limits.max_bytes,
-                        );
-                        let bytes = crate::materialize::assemble_from_bytes(
-                            known_data.as_bytes(),
-                            index,
-                            path,
-                            &opts.filter,
-                            opts.bitmap_strikes,
-                            max_dynamic_budget,
-                            control,
-                        )?;
-                        plan = self.plan_resident_eviction(catalog, bytes.len() as u64)?;
-                        bytes
-                    }
-                    Err(error) => return Err(error),
-                };
-                (bytes, None)
-            } else {
-                let mut opened = OpenPlatformFont::new(&key, control)?;
-                let stamp_before = FileStamp::of_file(&opened.file).ok_or_else(|| {
-                    source_changed(path, "font file metadata unavailable during platform load")
-                })?;
-                let Some(axes) = opened.probe(
-                    expected,
-                    index,
-                    request,
-                    &self.limits,
-                    &mut self.stats.preflight_bytes,
-                )?
-                else {
-                    #[cfg(any(
-                        all(target_os = "linux", not(target_env = "ohos")),
-                        target_os = "freebsd",
-                        target_os = "android"
-                    ))]
-                    if let Some(expected_stamp) = expected.expected_file_stamp
-                        && (FileStamp::of_file(&opened.file) != Some(expected_stamp)
-                            || FileStamp::of(&key) != Some(expected_stamp))
-                    {
-                        return Err(source_changed(
-                            path,
-                            "font file changed during platform probe",
-                        ));
-                    }
-                    return Ok(None);
-                };
-                preflight = Some(axes);
-                if !auto_evict {
-                    self.check_file_limit_with_plan(!self.sources.files.contains_key(&key), &plan)?;
-                }
-                let pool = catalog.open_files();
-                let file = pool.acquire(
-                    &key,
-                    stamp_before,
-                    self.limits.max_open_files,
-                    control,
-                    Stage::Load,
-                )?;
-                let directory = crate::materialize::file_directory(
-                    |offset, dest| file.read_exact_at(offset, dest, control, Stage::Load),
-                    path,
-                    file.size(),
-                    index,
-                    #[cfg(feature = "system-scan")]
-                    None,
-                )?;
-                let bytes = match crate::materialize::assemble_from_pooled_file(
-                    Arc::clone(&file),
-                    directory.clone(),
-                    path,
-                    &opts.filter,
-                    opts.bitmap_strikes,
-                    self.resident_budget_with_plan(&plan),
-                    control,
-                    #[cfg(feature = "system-scan")]
-                    None,
-                ) {
-                    Ok(bytes) => bytes,
-                    Err(Error::Limit(limit))
-                        if auto_evict
-                            && limit.resource == ResourceKind::ResidentBytes
-                            && self.stats.resident_font_bytes > floor =>
-                    {
-                        let max_dynamic_budget = FontByteBudget::new(
-                            ResourceKind::ResidentBytes,
-                            floor,
-                            self.limits.max_bytes,
-                        );
-                        let bytes = crate::materialize::assemble_from_pooled_file(
-                            Arc::clone(&file),
-                            directory,
-                            path,
-                            &opts.filter,
-                            opts.bitmap_strikes,
-                            max_dynamic_budget,
-                            control,
-                            #[cfg(feature = "system-scan")]
-                            None,
-                        )?;
-                        plan = self.plan_resident_eviction(catalog, bytes.len() as u64)?;
-                        bytes
-                    }
-                    Err(error) => return Err(error),
-                };
-                if !file.verify_open_stamp()
-                    || FileStamp::of_file(&opened.file) != Some(stamp_before)
-                    || FileStamp::of(&key) != Some(stamp_before)
-                {
-                    pool.evict_entry(&key, stamp_before);
                     return Err(source_changed(
                         path,
-                        "font bytes changed during pruned snapshot acquisition",
+                        "font file changed during platform probe",
                     ));
                 }
-                #[cfg(windows)]
-                opened.validate_dwrite_file_identity(expected)?;
-                (bytes, Some(stamp_before))
+                return Ok(None);
             };
+            preflight = Some(axes);
+            if !auto_evict {
+                self.check_file_limit_with_plan(
+                    !explicit && !self.sources.files.contains_key(&key),
+                    &plan,
+                )?;
+            }
+            let pool = catalog.open_files();
+            let file = pool.acquire(
+                &key,
+                stamp_before,
+                self.limits.max_open_files,
+                control,
+                Stage::Load,
+            )?;
+            let directory = crate::materialize::file_directory(
+                |offset, dest| file.read_exact_at(offset, dest, control, Stage::Load),
+                path,
+                file.size(),
+                index,
+                #[cfg(feature = "system-scan")]
+                None,
+            )?;
+            let color_tables =
+                crate::face::ColorTableFlags::from_table_tags(directory.keys().copied());
+            let (pre_name, pre_os2, pre_post, pre_fvar) = if filter_retains_metadata(&opts.filter) {
+                (None, None, None, None)
+            } else {
+                let name_limit = self.limits.max_metadata_bytes.max(2 * 1024 * 1024);
+                let pre_name = if opts.filter.retains(b"name") {
+                    None
+                } else {
+                    read_disk_table(&file, &directory, b"name", name_limit, false, control)?
+                };
+                let pre_os2 = if opts.filter.retains(b"OS/2") {
+                    None
+                } else {
+                    read_disk_table(&file, &directory, b"OS/2", 100, true, control)?
+                };
+                let pre_post = if opts.filter.retains(b"post") {
+                    None
+                } else {
+                    read_disk_table(&file, &directory, b"post", 32, true, control)?
+                };
+                let pre_fvar = if opts.filter.retains(b"fvar") {
+                    None
+                } else {
+                    read_disk_table(
+                        &file,
+                        &directory,
+                        b"fvar",
+                        crate::platform::MAX_FVAR_TABLE_BYTES,
+                        false,
+                        control,
+                    )?
+                };
+                (pre_name, pre_os2, pre_post, pre_fvar)
+            };
+            let bytes = crate::materialize::assemble_from_pooled_file(
+                Arc::clone(&file),
+                directory,
+                path,
+                &opts.filter,
+                opts.bitmap_strikes,
+                assembly_budget,
+                control,
+                #[cfg(feature = "system-scan")]
+                None,
+            )?;
+            if auto_evict {
+                let remaining = self
+                    .limits
+                    .max_bytes
+                    .saturating_sub(self.stats.resident_font_bytes);
+                if self.stats.resident_font_bytes > self.limits.max_bytes || bytes.len() > remaining
+                {
+                    plan = self.plan_resident_eviction(catalog, bytes.len() as u64)?;
+                }
+            }
+            if !file.verify_open_stamp()
+                || FileStamp::of_file(&opened.file) != Some(stamp_before)
+                || FileStamp::of(&key) != Some(stamp_before)
+            {
+                pool.evict_entry(&key, stamp_before);
+                return Err(source_changed(
+                    path,
+                    "font bytes changed during pruned snapshot acquisition",
+                ));
+            }
+            #[cfg(windows)]
+            opened.validate_dwrite_file_identity(expected)?;
+            (
+                bytes,
+                PrunedSourceInfo::Disk {
+                    stamp: stamp_before,
+                    color_tables,
+                    pre_name,
+                    pre_os2,
+                    pre_post,
+                    pre_fvar,
+                },
+            )
+        };
 
         crate::materialize::validate_output(&bytes).map_err(|error| source_changed(path, error))?;
-        let new_file = !self.sources.files.contains_key(&key) || plan.evicted_paths.contains(&key);
+        let stamp_for_file = match &source_info {
+            PrunedSourceInfo::Disk { stamp, .. } => Some(*stamp),
+            PrunedSourceInfo::Known { .. } => None,
+        };
+        let new_file = stamp_for_file.is_some()
+            && !explicit
+            && (!self.sources.files.contains_key(&key) || plan.evicted_paths.contains(&key));
         if auto_evict {
             self.check_file_limit_with_plan(new_file, &plan)?;
         }
@@ -3226,44 +3442,142 @@ impl State {
 
         let parsed = crate::sfnt::ParsedFace::parse(data.as_bytes(), 0)
             .map_err(|error| source_changed(path, error))?;
-        let axes = file_axes(expected, &parsed, path, control)?;
-        if preflight.is_some_and(|preflight| preflight != axes) {
-            return Err(source_changed(
-                path,
-                "font instance changed during pruned snapshot acquisition",
-            ));
-        }
-        #[cfg(windows)]
-        if let Some(identity) = expected.dwrite_identity
-            && opts.filter.retains(b"hmtx")
-            && opts.filter.retains(b"HVAR")
-            && opts.filter.retains(b"avar")
-        {
-            let raw = parsed
-                .raw_face()
-                .ok_or_else(|| source_changed(path, "selected face has no table directory"))?;
-            platform_file::validate_dwrite_metrics(identity, raw, path)?;
-        }
-        #[cfg(any(
-            all(target_os = "linux", not(target_env = "ohos")),
-            target_os = "freebsd"
-        ))]
-        if !platform_file::matches_fontconfig_coverage(expected, &parsed, request) {
-            return Ok(None);
-        }
-        let physical = PhysicalFace {
-            data: data.clone(),
-            index: 0,
-            metadata: self.read_metadata_with_plan(catalog, path, &parsed, &plan, control)?,
-            cmap_bytes: 0,
-            owned_charged_bytes: charged,
-            last_used: 0,
+        let (physical, face, axes) = match source_info {
+            PrunedSourceInfo::Known { metadata, axes } => {
+                let physical = PhysicalFace {
+                    data: data.clone(),
+                    index: 0,
+                    metadata,
+                    cmap_bytes: 0,
+                    owned_charged_bytes: charged,
+                    last_used: 0,
+                };
+                let face = physical.resolve(provenance);
+                (physical, face, axes)
+            }
+            PrunedSourceInfo::Disk {
+                color_tables,
+                pre_name,
+                pre_os2,
+                pre_post,
+                pre_fvar,
+                ..
+            } => {
+                let axes = if opts.filter.retains(b"fvar") {
+                    file_axes(expected, &parsed, path, control)?
+                } else {
+                    platform_file::axes(expected, pre_fvar.as_deref(), path, control)?
+                };
+                if preflight.is_some_and(|preflight| preflight != axes) {
+                    return Err(source_changed(
+                        path,
+                        "font instance changed during pruned snapshot acquisition",
+                    ));
+                }
+                #[cfg(windows)]
+                if let Some(identity) = expected.dwrite_identity
+                    && opts.filter.retains(b"hmtx")
+                    && opts.filter.retains(b"HVAR")
+                    && opts.filter.retains(b"avar")
+                {
+                    let raw = parsed.raw_face().ok_or_else(|| {
+                        source_changed(path, "selected face has no table directory")
+                    })?;
+                    platform_file::validate_dwrite_metrics(identity, raw, path)?;
+                }
+                #[cfg(any(
+                    all(target_os = "linux", not(target_env = "ohos")),
+                    target_os = "freebsd"
+                ))]
+                if opts.filter.retains(b"OS/2")
+                    && !platform_file::matches_fontconfig_coverage(expected, &parsed, request)
+                {
+                    return Ok(None);
+                }
+                let mut metadata = if filter_retains_metadata(&opts.filter) {
+                    self.read_metadata_with_plan(catalog, path, &parsed, &plan, control)?
+                } else {
+                    let mut meta_tables: Vec<([u8; 4], &[u8])> = Vec::with_capacity(9);
+                    for tag in [b"head", b"hhea", b"maxp", b"hmtx", b"cmap"] {
+                        if let Some(slice) = parsed.table(tag) {
+                            meta_tables.push((*tag, slice));
+                        }
+                    }
+                    if let Some(slice) = parsed.table(b"name").or(pre_name.as_deref()) {
+                        meta_tables.push((*b"name", slice));
+                    }
+                    if let Some(slice) = parsed.table(b"OS/2").or(pre_os2.as_deref()) {
+                        meta_tables.push((*b"OS/2", slice));
+                    }
+                    if let Some(slice) = parsed.table(b"post").or(pre_post.as_deref()) {
+                        meta_tables.push((*b"post", slice));
+                    }
+                    if let Some(slice) = parsed.table(b"fvar").or(pre_fvar.as_deref()) {
+                        meta_tables.push((*b"fvar", slice));
+                    }
+                    let meta_sfnt = assemble_temp_sfnt(&meta_tables, 0, path, control)?;
+                    let meta_parsed = crate::sfnt::ParsedFace::parse(&meta_sfnt, 0)
+                        .map_err(|error| source_changed(path, error))?;
+                    match self.read_metadata_with_plan(catalog, path, &meta_parsed, &plan, control)
+                    {
+                        Ok(meta) => meta,
+                        Err(error) => {
+                            if matches!(error, Error::SourceChanged { .. })
+                                && let Some(loc) = expected.location_metadata.as_ref()
+                            {
+                                let meta_used = self
+                                    .stats
+                                    .snapshot_metadata_bytes
+                                    .saturating_sub(plan.freed_metadata_bytes)
+                                    .saturating_add(size_of::<FaceMetadata>())
+                                    .saturating_add(loc.heap_bytes());
+                                check_limit(
+                                    ResourceKind::MetadataBytes,
+                                    meta_used,
+                                    self.limits.max_metadata_bytes,
+                                )?;
+                                Arc::clone(loc)
+                            } else {
+                                return Err(error);
+                            }
+                        }
+                    }
+                };
+                if !color_tables.is_empty() {
+                    Arc::make_mut(&mut metadata).color_tables |= color_tables;
+                }
+                let physical = PhysicalFace {
+                    data: data.clone(),
+                    index: 0,
+                    metadata,
+                    cmap_bytes: 0,
+                    owned_charged_bytes: charged,
+                    last_used: 0,
+                };
+                let face = physical.resolve(provenance);
+                if index == 0 && opts.filter.retains(b"name") {
+                    expected.validate(&face, path)?;
+                } else {
+                    validate_pruned_platform_face(
+                        expected,
+                        index,
+                        &face,
+                        &parsed,
+                        None,
+                        pre_name.as_deref(),
+                        path,
+                        control,
+                    )?;
+                }
+                if filter_retains_shaping(&opts.filter)
+                    && !request
+                        .supports_parsed(&face.metadata().classification, || Some(parsed.clone()))
+                {
+                    return Ok(None);
+                }
+                (physical, face, axes)
+            }
         };
-        let face = physical.resolve(provenance);
-        expected.validate(&face, path)?;
-        if !request.supports_parsed(&face.metadata().classification, || Some(parsed.clone())) {
-            return Ok(None);
-        }
         let face = face
             .with_instance(&axes, expected.fallback_scale)
             .map_err(|error| source_changed(path, error))?;
@@ -3322,7 +3636,12 @@ impl State {
         };
         let path = candidate.diagnostic_path();
         if let Some(entry) = self.sources.native_faces.get(&cache_key) {
-            return Ok(if request.supports(&entry.face) {
+            let supported = if filter_retains_shaping(&opts.filter) {
+                request.supports(&entry.face)
+            } else {
+                candidate.check_eligibility(request.fallback, request.implicit, control)?
+            };
+            return Ok(if supported {
                 matched(&entry.face)?.eligible(request)
             } else {
                 None
@@ -3336,6 +3655,9 @@ impl State {
         let mut plan = EvictionPlan::default();
         let mut physical = None;
         let mut cached = None;
+        let mut pre_metadata: Option<Arc<FaceMetadata>> = None;
+        let mut pre_validated = false;
+        let mut unpruned_color_tables = crate::face::ColorTableFlags::NONE;
         for ((source, origin), entry) in &self.sources.native_faces {
             control.check(Stage::Load)?;
             if source == key && origin.post_script_name == candidate.post_script_name {
@@ -3379,42 +3701,99 @@ impl State {
                 if opts.is_default_full() {
                     (data, index, true)
                 } else {
+                    if let Some(explicit_key) = key.as_ref() {
+                        let original_face_key = FaceKey {
+                            content_digest: data.content_digest(),
+                            face_index: index,
+                        };
+                        if let Some(explicit_face) =
+                            initial_face(catalog, explicit_key, original_face_key).cloned()
+                        {
+                            candidate.validate(&explicit_face)?;
+                            if !request.supports(&explicit_face) {
+                                return Ok(None);
+                            }
+                            let pruned =
+                                super::maybe_prune_explicit(self, &explicit_face, opts, control)?;
+                            let Some(mut pending) = matched(&pruned)?.eligible(request) else {
+                                return Ok(None);
+                            };
+                            if let Some((alias, canonical)) = candidate
+                                .path
+                                .as_ref()
+                                .zip(key.as_ref())
+                                .filter(|(alias, canonical)| alias != canonical)
+                            {
+                                admission.alias = Some((alias.clone(), canonical.clone()));
+                                pending.admission = Some(admission);
+                            }
+                            return Ok(Some(pending));
+                        }
+                    }
+                    let unpruned_parsed = crate::sfnt::ParsedFace::parse(data.as_bytes(), index)
+                        .map_err(|error| source_changed(path, error))?;
                     let floor = catalog.stats().initial_resident_bytes;
                     let auto_evict = self.resident_eviction == ResidentEvictionPolicy::EvictLru;
-                    let bytes = match crate::materialize::assemble_from_bytes(
+                    let assembly_budget = if auto_evict {
+                        FontByteBudget::new(
+                            ResourceKind::ResidentBytes,
+                            floor,
+                            self.limits.max_bytes,
+                        )
+                    } else {
+                        self.resident_budget()
+                    };
+                    let bytes = crate::materialize::assemble_from_bytes(
                         data.as_bytes(),
                         index,
                         path,
                         &opts.filter,
                         opts.bitmap_strikes,
-                        self.resident_budget(),
+                        assembly_budget,
                         control,
-                    ) {
-                        Ok(bytes) => bytes,
-                        Err(Error::Limit(limit))
-                            if auto_evict
-                                && limit.resource == ResourceKind::ResidentBytes
-                                && self.stats.resident_font_bytes > floor =>
+                    )?;
+                    if auto_evict {
+                        let remaining = self
+                            .limits
+                            .max_bytes
+                            .saturating_sub(self.stats.resident_font_bytes);
+                        if self.stats.resident_font_bytes > self.limits.max_bytes
+                            || bytes.len() > remaining
                         {
-                            let max_dynamic_budget = FontByteBudget::new(
-                                ResourceKind::ResidentBytes,
-                                floor,
-                                self.limits.max_bytes,
-                            );
-                            let bytes = crate::materialize::assemble_from_bytes(
-                                data.as_bytes(),
-                                index,
-                                path,
-                                &opts.filter,
-                                opts.bitmap_strikes,
-                                max_dynamic_budget,
-                                control,
-                            )?;
                             plan = self.plan_resident_eviction(catalog, bytes.len() as u64)?;
-                            bytes
                         }
-                        Err(error) => return Err(error),
+                    }
+                    let unpruned_metadata = self.read_metadata_with_plan(
+                        catalog,
+                        path,
+                        &unpruned_parsed,
+                        &plan,
+                        control,
+                    )?;
+                    let unpruned_provenance = match key
+                        .as_ref()
+                        .filter(|key| catalog.0.files.contains_key(*key))
+                    {
+                        Some(explicit) => FaceProvenance::File(explicit.clone()),
+                        None => FaceProvenance::Platform {
+                            service: "Core Text",
+                            path: key.clone(),
+                        },
                     };
+                    let unpruned_face = ResolvedFace::new(
+                        data.clone(),
+                        index,
+                        Arc::clone(&unpruned_metadata),
+                        unpruned_provenance,
+                    );
+                    candidate.validate(&unpruned_face)?;
+                    if !request.supports_parsed(&unpruned_metadata.classification, || {
+                        Some(unpruned_parsed)
+                    }) {
+                        return Ok(None);
+                    }
+                    pre_metadata = Some(unpruned_metadata);
+                    pre_validated = true;
                     let hash = digest(&bytes, control, Stage::Repackage)?;
                     admission.charged_bytes = bytes.len();
                     let (pruned_data, blob) = self.sources.intern(catalog, bytes, hash);
@@ -3471,36 +3850,59 @@ impl State {
                     None => {
                         let pool = catalog.open_files();
                         let disk_pool = Some((pool.as_ref(), self.limits.max_open_files, None));
-                        let bytes = match candidate.snapshot_with_options(
+                        let assembly_budget = if auto_evict {
+                            FontByteBudget::new(
+                                ResourceKind::ResidentBytes,
+                                floor,
+                                self.limits.max_bytes,
+                            )
+                        } else {
+                            self.resident_budget()
+                        };
+                        let bytes = candidate.snapshot_with_options(
                             &opts.filter,
                             opts.bitmap_strikes,
                             disk_pool,
-                            self.resident_budget(),
+                            assembly_budget,
                             control,
-                        ) {
-                            Ok(bytes) => bytes,
-                            Err(Error::Limit(limit))
-                                if auto_evict
-                                    && limit.resource == ResourceKind::ResidentBytes
-                                    && self.stats.resident_font_bytes > floor =>
+                        )?;
+                        if auto_evict {
+                            let remaining = self
+                                .limits
+                                .max_bytes
+                                .saturating_sub(self.stats.resident_font_bytes);
+                            if self.stats.resident_font_bytes > self.limits.max_bytes
+                                || bytes.len() > remaining
                             {
-                                let max_dynamic_budget = FontByteBudget::new(
-                                    ResourceKind::ResidentBytes,
-                                    floor,
-                                    self.limits.max_bytes,
-                                );
-                                let bytes = candidate.snapshot_with_options(
-                                    &opts.filter,
-                                    opts.bitmap_strikes,
-                                    disk_pool,
-                                    max_dynamic_budget,
-                                    control,
-                                )?;
                                 plan = self.plan_resident_eviction(catalog, bytes.len() as u64)?;
-                                bytes
                             }
-                            Err(error) => return Err(error),
-                        };
+                        }
+                        if !opts.is_default_full() {
+                            if filter_retains_metadata(&opts.filter) {
+                                unpruned_color_tables =
+                                    crate::face::ColorTableFlags::from_table_tags(
+                                        candidate
+                                            .table_directory(control)?
+                                            .into_iter()
+                                            .map(|entry| entry.tag),
+                                    );
+                            } else {
+                                let loc_meta =
+                                    Arc::new(candidate.location_metadata(&limits, control)?);
+                                let meta_used = self
+                                    .stats
+                                    .snapshot_metadata_bytes
+                                    .saturating_sub(plan.freed_metadata_bytes)
+                                    .saturating_add(size_of::<FaceMetadata>())
+                                    .saturating_add(loc_meta.heap_bytes());
+                                check_limit(
+                                    ResourceKind::MetadataBytes,
+                                    meta_used,
+                                    limits.max_metadata_bytes,
+                                )?;
+                                pre_metadata = Some(loc_meta);
+                            }
+                        }
                         (bytes, 0, None)
                     }
                 };
@@ -3559,8 +3961,14 @@ impl State {
                 } else {
                     let parsed = crate::sfnt::ParsedFace::parse(data.as_bytes(), index)
                         .map_err(|error| source_changed(path, error))?;
-                    let metadata =
-                        self.read_metadata_with_plan(catalog, path, &parsed, &plan, control)?;
+                    let mut metadata = if let Some(meta) = pre_metadata {
+                        meta
+                    } else {
+                        self.read_metadata_with_plan(catalog, path, &parsed, &plan, control)?
+                    };
+                    if !unpruned_color_tables.is_empty() {
+                        Arc::make_mut(&mut metadata).color_tables |= unpruned_color_tables;
+                    }
                     let new = PhysicalFace {
                         data,
                         index,
@@ -3576,9 +3984,36 @@ impl State {
                 }
             }
         };
-        candidate.validate(&face)?;
-        if !request.supports(&face) {
-            return Ok(None);
+        if !pre_validated {
+            if opts.filter.retains(b"name") {
+                candidate.validate(&face)?;
+            } else {
+                let parsed = face
+                    .parser_face()
+                    .ok_or_else(|| source_changed(path, "selected face is missing in snapshot"))?;
+                let name_bytes =
+                    candidate.table_prefix(b"name", limits.max_metadata_bytes, control)?;
+                let mut val_tables: Vec<([u8; 4], &[u8])> = Vec::with_capacity(4);
+                for tag in [b"head", b"hhea", b"maxp"] {
+                    if let Some(slice) = parsed.table(tag) {
+                        val_tables.push((*tag, slice));
+                    }
+                }
+                if !name_bytes.is_empty() {
+                    val_tables.push((*b"name", &name_bytes));
+                }
+                let val_sfnt = assemble_temp_sfnt(&val_tables, 0, path, control)?;
+                let val_face = ResolvedFace::new(
+                    FontData::new(val_sfnt, [0u8; 32]),
+                    0,
+                    Arc::new(face.metadata().clone()),
+                    face.provenance().clone(),
+                );
+                candidate.validate(&val_face)?;
+            }
+            if filter_retains_shaping(&opts.filter) && !request.supports(&face) {
+                return Ok(None);
+            }
         }
         let Some(mut pending) = matched(&face)?.eligible(request) else {
             return Ok(None);
@@ -3671,6 +4106,260 @@ fn initial_face<'a>(catalog: &'a Catalog, path: &Path, key: FaceKey) -> Option<&
         .initial_faces()
         .iter()
         .find(|face| face.face_key() == key)
+}
+
+#[cfg(all(
+    feature = "platform-query",
+    not(target_family = "wasm"),
+    any(
+        windows,
+        target_vendor = "apple",
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd",
+        target_os = "android"
+    )
+))]
+fn filter_retains_metadata(filter: &crate::TableSnapshotFilter) -> bool {
+    filter.retains(b"name")
+        && filter.retains(b"OS/2")
+        && filter.retains(b"post")
+        && filter.retains(b"fvar")
+}
+
+#[cfg(all(
+    feature = "platform-query",
+    not(target_family = "wasm"),
+    any(
+        windows,
+        target_vendor = "apple",
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd",
+        target_os = "android"
+    )
+))]
+fn filter_retains_shaping(filter: &crate::TableSnapshotFilter) -> bool {
+    filter.retains(b"OS/2")
+        && crate::coverage::cluster::SHAPING_TABLES
+            .iter()
+            .all(|tag| filter.retains(tag))
+}
+
+#[cfg(all(
+    feature = "platform-query",
+    not(target_family = "wasm"),
+    any(
+        windows,
+        target_vendor = "apple",
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd",
+        target_os = "android"
+    )
+))]
+fn assemble_temp_sfnt(
+    tables: &[([u8; 4], &[u8])],
+    index: u32,
+    path: &Path,
+    control: &dyn Checkpoint,
+) -> Result<Vec<u8>, Error> {
+    let budget = FontByteBudget::new(ResourceKind::ResidentBytes, 0, usize::MAX);
+    let sfnt = crate::sfnt::from_ranges(
+        tables
+            .iter()
+            .map(|(tag, slice)| (u32::from_be_bytes(*tag), slice.len(), *slice)),
+        budget,
+        control,
+        path,
+        |slice, start, dest| {
+            dest.copy_from_slice(&slice[start..start + dest.len()]);
+            Ok(())
+        },
+    )?;
+    if index == 0 {
+        return Ok(sfnt);
+    }
+    let count = index
+        .checked_add(1)
+        .filter(|&count| count <= 65_536)
+        .ok_or_else(|| source_changed(path, "collection index exceeds validation wrapper bound"))?;
+    let header_len = 12usize
+        .checked_add((count as usize).saturating_mul(4))
+        .ok_or_else(|| source_changed(path, "collection header overflow"))?;
+    let sfnt_start = u32::try_from(header_len)
+        .map_err(|_| source_changed(path, "collection header exceeds u32"))?;
+    let total = header_len
+        .checked_add(sfnt.len())
+        .ok_or_else(|| source_changed(path, "collection wrapper size overflow"))?;
+    let mut ttc = Vec::new();
+    ttc.try_reserve_exact(total)
+        .map_err(|_| source_changed(path, "failed to allocate validation collection wrapper"))?;
+    ttc.extend_from_slice(b"ttcf");
+    ttc.extend_from_slice(&0x0001_0000_u32.to_be_bytes());
+    ttc.extend_from_slice(&count.to_be_bytes());
+    for _ in 0..count {
+        ttc.extend_from_slice(&sfnt_start.to_be_bytes());
+    }
+    ttc.extend_from_slice(&sfnt);
+    let num_tables = usize::from(u16::from_be_bytes([sfnt[4], sfnt[5]]));
+    for table_idx in 0..num_tables {
+        let field = header_len + 20 + table_idx * 16;
+        let orig = u32::from_be_bytes(ttc[field..field + 4].try_into().unwrap());
+        let shifted = orig
+            .checked_add(sfnt_start)
+            .ok_or_else(|| source_changed(path, "validation wrapper offset overflow"))?;
+        ttc[field..field + 4].copy_from_slice(&shifted.to_be_bytes());
+    }
+    Ok(ttc)
+}
+
+#[cfg(all(
+    feature = "platform-query",
+    not(target_family = "wasm"),
+    any(
+        windows,
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd",
+        target_os = "android"
+    )
+))]
+fn read_disk_table(
+    file: &crate::io_pool::PooledFile,
+    directory: &std::collections::BTreeMap<[u8; 4], (u32, usize)>,
+    tag: &[u8; 4],
+    max_len: usize,
+    prefix_only: bool,
+    control: &dyn Checkpoint,
+) -> Result<Option<Vec<u8>>, Error> {
+    let Some(&(offset, len)) = directory.get(tag) else {
+        return Ok(None);
+    };
+    let to_read = if prefix_only {
+        len.min(max_len)
+    } else {
+        check_limit(ResourceKind::SystemTableBytes, len, max_len)?;
+        len
+    };
+    if to_read == 0 {
+        return Ok(None);
+    }
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(to_read)
+        .map_err(|_| crate::error::source_error(Path::new("font"), "table allocation failed"))?;
+    buf.resize(to_read, 0);
+    file.read_exact_at(u64::from(offset), &mut buf, control, Stage::Load)?;
+    Ok(Some(buf))
+}
+
+#[cfg(all(
+    feature = "platform-query",
+    not(target_family = "wasm"),
+    any(
+        windows,
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd",
+        target_os = "android"
+    )
+))]
+fn encode_minimal_name_table(metadata: &FaceMetadata) -> Vec<u8> {
+    use crate::face::FamilyNameKind;
+    use crate::sfnt::name_id;
+
+    let mut records: Vec<(u16, &str)> = Vec::new();
+    for fam in &metadata.families {
+        let id = match fam.kind {
+            FamilyNameKind::Typographic => name_id::TYPOGRAPHIC_FAMILY,
+            FamilyNameKind::Legacy => name_id::FAMILY,
+            FamilyNameKind::WeightStretchStyle => name_id::WWS_FAMILY,
+        };
+        records.push((id, fam.name.as_str()));
+    }
+    if let Some(ps) = metadata.post_script_name.as_deref() {
+        records.push((name_id::POST_SCRIPT_NAME, ps));
+    }
+    records.sort_unstable_by_key(|&(id, _)| id);
+
+    let mut encoded_records: Vec<(u16, Vec<u8>)> = Vec::with_capacity(records.len());
+    let mut total_strings = 0usize;
+    for (id, text) in records {
+        let utf16: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        if utf16.len() > usize::from(u16::MAX)
+            || total_strings.saturating_add(utf16.len()) > usize::from(u16::MAX)
+            || encoded_records.len() >= usize::from(u16::MAX)
+        {
+            continue;
+        }
+        total_strings += utf16.len();
+        encoded_records.push((id, utf16));
+    }
+    let header_len = 6 + encoded_records.len() * 12;
+    let mut out = vec![0u8; header_len];
+    out[2..4].copy_from_slice(&(encoded_records.len() as u16).to_be_bytes());
+    out[4..6].copy_from_slice(&(header_len as u16).to_be_bytes());
+    for (idx, (id, utf16)) in encoded_records.into_iter().enumerate() {
+        let rec = 6 + idx * 12;
+        let str_off = (out.len() - header_len) as u16;
+        out[rec..rec + 2].copy_from_slice(&3u16.to_be_bytes());
+        out[rec + 2..rec + 4].copy_from_slice(&1u16.to_be_bytes());
+        out[rec + 4..rec + 6].copy_from_slice(&0x0409u16.to_be_bytes());
+        out[rec + 6..rec + 8].copy_from_slice(&id.to_be_bytes());
+        out[rec + 8..rec + 10].copy_from_slice(&(utf16.len() as u16).to_be_bytes());
+        out[rec + 10..rec + 12].copy_from_slice(&str_off.to_be_bytes());
+        out.extend_from_slice(&utf16);
+    }
+    out
+}
+
+#[cfg(all(
+    feature = "platform-query",
+    not(target_family = "wasm"),
+    any(
+        windows,
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd",
+        target_os = "android"
+    )
+))]
+#[allow(clippy::too_many_arguments)]
+fn validate_pruned_platform_face(
+    expected: &PlatformFace,
+    index: u32,
+    face: &ResolvedFace,
+    parsed: &crate::sfnt::ParsedFace<'_>,
+    known_unpruned: Option<&FontData>,
+    pre_name: Option<&[u8]>,
+    path: &Path,
+    control: &dyn Checkpoint,
+) -> Result<(), Error> {
+    if let Some(unpruned) = known_unpruned {
+        let unpruned_face = ResolvedFace::new(
+            unpruned.clone(),
+            index,
+            Arc::new(face.metadata().clone()),
+            face.provenance().clone(),
+        );
+        return expected.validate(&unpruned_face, path);
+    }
+    let synth_name;
+    let name_slice = if let Some(table) = parsed.table(b"name").or(pre_name) {
+        table
+    } else {
+        synth_name = encode_minimal_name_table(face.metadata());
+        &synth_name
+    };
+    let mut val_tables: Vec<([u8; 4], &[u8])> = Vec::with_capacity(4);
+    for tag in [b"head", b"hhea", b"maxp"] {
+        if let Some(slice) = parsed.table(tag) {
+            val_tables.push((*tag, slice));
+        }
+    }
+    val_tables.push((*b"name", name_slice));
+    let val_bytes = assemble_temp_sfnt(&val_tables, index, path, control)?;
+    let val_face = ResolvedFace::new(
+        FontData::new(val_bytes, [0u8; 32]),
+        index,
+        Arc::new(face.metadata().clone()),
+        face.provenance().clone(),
+    );
+    expected.validate(&val_face, path)
 }
 
 #[cfg(all(
@@ -4095,6 +4784,269 @@ mod tests {
             assert_eq!(sources.snapshot_charged_bytes, 0);
             assert_eq!(stats.resident_font_bytes, 0);
             assert_eq!(stats.unique_resident_font_bytes, 0);
+        }
+    }
+}
+
+#[cfg(all(test, feature = "system-scan", not(target_family = "wasm")))]
+mod v051_scanned_tests {
+    use super::*;
+    use crate::{
+        ColorTableFlags, FontLimits, FontQuery, FontRegistry, FontSource, MaterializeOptions,
+        NoopCheckpoint, SystemScanner,
+        test_font::{TempDir, font, sfnt, tables},
+    };
+
+    fn color_font(family: &str, glyph_char: char, pad: usize) -> Vec<u8> {
+        let mut raw = tables(family, 400, &[(glyph_char, 1)]);
+        raw.push((*b"sbix", vec![0u8; pad]));
+        sfnt(&raw)
+    }
+
+    #[test]
+    fn prepare_scanned_pruned_evict_lru_preserves_color_tables_and_explicit_file_limit() {
+        let dir = TempDir::new();
+        let bytes_a = color_font("PrunedColorA", 'A', 16_384);
+        let bytes_b = color_font("PrunedColorB", 'B', 16_384);
+        std::fs::write(dir.path().join("a.ttf"), &bytes_a).unwrap();
+        std::fs::write(dir.path().join("b.ttf"), &bytes_b).unwrap();
+
+        // Measure one pruned snapshot so `max_bytes` fits 1 pruned face (forcing LRU eviction on
+        // the second face) while remaining far below the unpruned ~17 KiB font size.
+        let sample_pruned = crate::materialize::assemble_from_bytes(
+            &bytes_a,
+            0,
+            Path::new("a.ttf"),
+            &crate::TableSnapshotFilter::ExternalOutlines,
+            crate::BitmapStrikeFilter::All,
+            FontByteBudget::new(ResourceKind::ResidentBytes, 0, usize::MAX),
+            &NoopCheckpoint,
+        )
+        .unwrap();
+        assert!(sample_pruned.len() < 4096);
+
+        let limits = FontLimits {
+            max_bytes: sample_pruned.len() + 256,
+            ..FontLimits::default()
+        };
+        let catalog = Catalog::builder()
+            .with_limits(limits)
+            .with_system_scanner(SystemScanner::from_roots([dir.path()]))
+            .build(&NoopCheckpoint)
+            .unwrap();
+        let registry = FontRegistry::new(catalog)
+            .with_default_materialize_options(MaterializeOptions::external_outlines_cached())
+            .with_resident_eviction_policy(ResidentEvictionPolicy::EvictLru);
+
+        let first = registry
+            .resolve(&FontQuery::new(["PrunedColorA"]), &NoopCheckpoint)
+            .unwrap()
+            .expect("first pruned color face resolves");
+        assert!(
+            first
+                .face
+                .metadata()
+                .color_tables
+                .contains(ColorTableFlags::SBIX)
+        );
+        assert!(
+            crate::sfnt::RawFace::parse(first.face.bytes(), 0)
+                .unwrap()
+                .table(b"sbix")
+                .is_none()
+        );
+
+        let second = registry
+            .resolve(&FontQuery::new(["PrunedColorB"]), &NoopCheckpoint)
+            .unwrap()
+            .expect("second pruned color face evicts first in a single pass");
+        assert!(
+            second
+                .face
+                .metadata()
+                .color_tables
+                .contains(ColorTableFlags::SBIX)
+        );
+        assert!(registry.resident_font_bytes() <= sample_pruned.len() + 256);
+
+        // Explicit catalog file already accounted in `input_files == max_files`: admitting a
+        // scanned face backed by `known_data` from that explicit file must NOT trip
+        // `ResourceKind::SystemSnapshotFiles`.
+        let dir_explicit = TempDir::new();
+        let explicit_path = dir_explicit.path().join("explicit.ttf");
+        std::fs::write(&explicit_path, font("ExplicitOne", 400, &[('X', 1)])).unwrap();
+        let tight_files = FontLimits {
+            max_files: 1,
+            ..FontLimits::default()
+        };
+        let explicit_catalog = Catalog::builder()
+            .with_limits(tight_files.clone())
+            .with_source(FontSource::File(explicit_path.clone()))
+            .with_system_scanner(crate::SystemScanner::from_roots(
+                std::iter::empty::<PathBuf>(),
+            ))
+            .build(&NoopCheckpoint)
+            .unwrap();
+        assert_eq!(explicit_catalog.stats().input_files, 1);
+        let canon = explicit_catalog
+            .0
+            .files
+            .keys()
+            .next()
+            .expect("explicit file registered")
+            .clone();
+        let initial = &explicit_catalog.initial_faces()[0];
+        let scanned_record = ScannedFace {
+            stamp: None,
+            probe: None,
+            provenance: FaceProvenance::SystemScan(canon.clone()),
+            face_index: 0,
+            digest: ScannedDigest::Full(initial.content_digest()),
+            metadata: Arc::new(initial.metadata().clone()),
+            extra_post_script_names: Arc::from(Vec::<String>::new()),
+            cmap: Arc::from(
+                initial
+                    .parser_face()
+                    .and_then(|f| f.table(b"cmap"))
+                    .unwrap_or_default(),
+            ),
+            glyph_count: initial
+                .parser_face()
+                .map_or(0, |parsed| parsed.number_of_glyphs()),
+            #[cfg(feature = "cluster-fallback")]
+            os2: None,
+        };
+        for policy in [
+            ResidentEvictionPolicy::Reject,
+            ResidentEvictionPolicy::EvictLru,
+        ] {
+            let mut state = State {
+                limits: tight_files.clone(),
+                resident_eviction: policy,
+                stats: RegistryStats {
+                    input_files: explicit_catalog.stats().input_files,
+                    input_bytes: explicit_catalog.stats().input_bytes,
+                    admitted_faces: explicit_catalog.stats().initial_faces,
+                    resident_font_bytes: explicit_catalog.stats().initial_resident_bytes,
+                    unique_resident_font_bytes: explicit_catalog.stats().initial_resident_bytes,
+                    ..RegistryStats::default()
+                },
+                ..State::default()
+            };
+            let prepared = state
+                .prepare_scanned_pruned(
+                    &explicit_catalog,
+                    &scanned_record,
+                    &CandidateRequest::new(None, false),
+                    false,
+                    &MaterializeOptions::external_outlines_cached(),
+                    &NoopCheckpoint,
+                )
+                .expect("explicit known_data must not falsely trip SystemSnapshotFiles")
+                .expect("candidate prepared");
+            assert!(
+                prepared
+                    .admission
+                    .as_ref()
+                    .and_then(|a| a.new_file.as_ref())
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "platform-query",
+    not(target_family = "wasm"),
+    any(
+        windows,
+        all(target_os = "linux", not(target_env = "ohos")),
+        target_os = "freebsd",
+        target_os = "android"
+    )
+))]
+mod v051_platform_tests {
+    use super::*;
+    use crate::{
+        ColorTableFlags, FamilyNameKind, FontClassification, FontStretch, FontStyle, FontWeight,
+        LocalizedFamilyName, NoopCheckpoint, TableSnapshotFilter, test_font::font,
+    };
+
+    #[test]
+    fn pruned_validation_helpers_round_trip_ttc_and_custom_filters() {
+        assert!(filter_retains_metadata(&TableSnapshotFilter::All));
+        assert!(filter_retains_metadata(
+            &TableSnapshotFilter::ExternalOutlines
+        ));
+        assert!(filter_retains_metadata(&TableSnapshotFilter::SkipOutlines));
+        assert!(filter_retains_metadata(
+            &TableSnapshotFilter::MetricsAndShaping
+        ));
+        assert!(filter_retains_shaping(
+            &TableSnapshotFilter::ExternalOutlines
+        ));
+
+        let minimal_custom = TableSnapshotFilter::Custom {
+            include: Some(Vec::new()),
+            exclude: Vec::new(),
+        };
+        assert!(!filter_retains_metadata(&minimal_custom));
+        assert!(!filter_retains_shaping(&minimal_custom));
+
+        let no_fvar = TableSnapshotFilter::Custom {
+            include: None,
+            exclude: vec![*b"fvar"],
+        };
+        assert!(!filter_retains_metadata(&no_fvar));
+        assert!(filter_retains_shaping(&no_fvar));
+
+        let sample = font("CustomHelperFam", 400, &[('A', 1)]);
+        let parsed = crate::sfnt::ParsedFace::parse(&sample, 0).unwrap();
+        let meta = FaceMetadata {
+            families: vec![LocalizedFamilyName {
+                name: "CustomHelperFam".to_owned(),
+                language: Some("en-US".to_owned()),
+                kind: FamilyNameKind::Typographic,
+            }],
+            post_script_name: Some("CustomHelperFam-Regular".to_owned()),
+            weight: FontWeight::NORMAL,
+            stretch: FontStretch::Normal,
+            style: FontStyle::Normal,
+            monospaced: false,
+            classification: FontClassification::Sans,
+            color_tables: ColorTableFlags::SBIX,
+            variation_axes: Vec::new(),
+        };
+        let synth_name = encode_minimal_name_table(&meta);
+        assert!(crate::names::has_family_name(
+            &synth_name,
+            "CustomHelperFam"
+        ));
+        assert!(crate::names::has_post_script_name(
+            &synth_name,
+            "CustomHelperFam-Regular"
+        ));
+
+        let tables = [
+            (*b"head", parsed.table(b"head").unwrap()),
+            (*b"hhea", parsed.table(b"hhea").unwrap()),
+            (*b"maxp", parsed.table(b"maxp").unwrap()),
+            (*b"name", synth_name.as_slice()),
+        ];
+        for index in [0u32, 2u32] {
+            let wrapped =
+                assemble_temp_sfnt(&tables, index, Path::new("synthetic.ttc"), &NoopCheckpoint)
+                    .unwrap();
+            let raw = crate::sfnt::RawFace::parse(&wrapped, index).unwrap();
+            let name_tbl = raw.table(b"name").expect("name table preserved");
+            assert!(crate::names::has_family_name(name_tbl, "CustomHelperFam"));
+            assert!(crate::names::has_post_script_name(
+                name_tbl,
+                "CustomHelperFam-Regular"
+            ));
+            let reparsed = crate::sfnt::ParsedFace::parse(&wrapped, index).unwrap();
+            assert!(reparsed.table(b"name").is_some());
         }
     }
 }

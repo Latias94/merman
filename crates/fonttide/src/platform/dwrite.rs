@@ -13,15 +13,15 @@ use crate::platform::{
     AcceptFallback, AvailablePlatformFace, DwriteFileIdentity, FaceAvailability, FamilyFace,
     FamilyQuery, MAX_FVAR_TABLE_BYTES, PlatformFace, PlatformFaceInfo,
     cache::{CanonicalPathCache, NegativeFamilyCache, SingleFlightCache, ascii_or_exact_key},
-    css_width, family_names, ranked_axis_faces, requested_generic,
+    css_width, family_names, ranked_axis_faces, requested_generic, stretch_from_percentage,
 };
 use crate::preset::DisplayDensity;
 use crate::query::{FamilyName, GlyphFallback, missing_preferred_axes, style_rank};
 use crate::sfnt::{self, FvarTable, name_id};
 use sha2::{Digest, Sha256};
 #[cfg(test)]
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     collections::{HashMap, HashSet},
     ffi::{OsString, c_void},
@@ -253,11 +253,16 @@ pub(super) struct Catalog {
     factory: Option<IDWriteFactory>,
     shared: Arc<Mutex<Option<Arc<CollectionSnapshot>>>>,
     baseline_snapshot: OnceLock<Arc<CollectionSnapshot>>,
-    pinned_snapshot: OnceLock<Arc<CollectionSnapshot>>,
-    /// Shared flag set by `reset_for_invalidation()` so the first subsequent operation (even when
-    /// derived via `for_operation()`) calls `GetSystemFontCollection(..., true)` once before
-    /// returning to the non-rescanning fast path.
-    pending_update_check: Arc<AtomicBool>,
+    /// Present (`Some`) on `for_operation()` children so a single operation stays pinned to one
+    /// immutable `CollectionSnapshot` for its entire lifetime. Root `Catalog` handles leave this
+    /// `None` so they observe `update_requested` and updated `shared` snapshots in O(1) without
+    /// extra COM calls when no update check is pending.
+    pinned_snapshot: Option<OnceLock<Arc<CollectionSnapshot>>>,
+    /// Monotonic update-check epochs bumped by `reset_for_invalidation()` and `refresh_family()`
+    /// so the next snapshot acquisition calls `GetSystemFontCollection(..., true)` before
+    /// returning to the zero-COM-call O(1) fast path.
+    update_requested: Arc<AtomicU64>,
+    update_completed: Arc<AtomicU64>,
     #[cfg(test)]
     alias_builds: Arc<AtomicUsize>,
 }
@@ -297,9 +302,10 @@ impl Catalog {
         Ok(Self {
             factory: Some(factory),
             shared: Arc::new(Mutex::new(Some(Arc::clone(&snapshot)))),
-            baseline_snapshot: OnceLock::from(Arc::clone(&snapshot)),
-            pinned_snapshot: OnceLock::from(snapshot),
-            pending_update_check: Arc::new(AtomicBool::new(false)),
+            baseline_snapshot: OnceLock::from(snapshot),
+            pinned_snapshot: None,
+            update_requested: Arc::new(AtomicU64::new(0)),
+            update_completed: Arc::new(AtomicU64::new(0)),
             #[cfg(test)]
             alias_builds: Arc::new(AtomicUsize::new(0)),
         })
@@ -317,32 +323,27 @@ impl Catalog {
         Self {
             factory,
             shared: Arc::new(Mutex::new(Some(Arc::clone(&snapshot)))),
-            baseline_snapshot: OnceLock::from(Arc::clone(&snapshot)),
-            pinned_snapshot: OnceLock::from(snapshot),
-            pending_update_check: Arc::new(AtomicBool::new(false)),
+            baseline_snapshot: OnceLock::from(snapshot),
+            pinned_snapshot: None,
+            update_requested: Arc::new(AtomicU64::new(0)),
+            update_completed: Arc::new(AtomicU64::new(0)),
             alias_builds: Arc::new(AtomicUsize::new(0)),
         }
     }
 
     /// Starts an independent operation that reuses the shared `CollectionSnapshot` (including its
-    /// `IDWriteFontSet`, negative family misses, and canonical path cache) without triggering a
-    /// synchronous Font Cache Service rescan unless an explicit invalidation requested one.
+    /// `IDWriteFontSet`, negative family misses, and canonical path cache) and pins it for the
+    /// duration of this operation without triggering a synchronous Font Cache Service rescan
+    /// unless an explicit invalidation or `refresh_family` requested one.
     pub(super) fn for_operation(&self) -> Self {
-        let baseline = self
-            .pinned_snapshot
-            .get()
-            .or_else(|| self.baseline_snapshot.get())
-            .cloned();
+        let baseline = self.current_baseline();
         Self {
             factory: self.factory.clone(),
             shared: Arc::clone(&self.shared),
             baseline_snapshot: baseline.map(OnceLock::from).unwrap_or_default(),
-            pinned_snapshot: if self.factory.is_some() {
-                OnceLock::new()
-            } else {
-                self.pinned_snapshot.clone()
-            },
-            pending_update_check: Arc::clone(&self.pending_update_check),
+            pinned_snapshot: Some(OnceLock::new()),
+            update_requested: Arc::clone(&self.update_requested),
+            update_completed: Arc::clone(&self.update_completed),
             #[cfg(test)]
             alias_builds: Arc::clone(&self.alias_builds),
         }
@@ -366,16 +367,13 @@ impl Catalog {
             .as_ref()
             .map(|snap| OnceLock::from(Arc::clone(snap)))
             .unwrap_or_default();
-        let pinned_snapshot = match (self.pinned_snapshot.get(), &fresh_snap) {
-            (Some(_), Some(snap)) => OnceLock::from(Arc::clone(snap)),
-            _ => OnceLock::new(),
-        };
         Self {
             factory: self.factory.clone(),
             shared: Arc::new(Mutex::new(fresh_snap)),
             baseline_snapshot,
-            pinned_snapshot,
-            pending_update_check: Arc::new(AtomicBool::new(false)),
+            pinned_snapshot: None,
+            update_requested: Arc::new(AtomicU64::new(0)),
+            update_completed: Arc::new(AtomicU64::new(0)),
             #[cfg(test)]
             alias_builds: Arc::new(AtomicUsize::new(0)),
         }
@@ -404,20 +402,13 @@ impl Catalog {
             .as_ref()
             .map(|snap| OnceLock::from(Arc::clone(snap)))
             .unwrap_or_default();
-        let pinned_snapshot = if self.factory.is_some() {
-            OnceLock::new()
-        } else {
-            fresh_snap
-                .as_ref()
-                .map(|snap| OnceLock::from(Arc::clone(snap)))
-                .unwrap_or_default()
-        };
         Self {
             factory: self.factory.clone(),
             shared: Arc::new(Mutex::new(fresh_snap)),
             baseline_snapshot,
-            pinned_snapshot,
-            pending_update_check: Arc::new(AtomicBool::new(self.factory.is_some())),
+            pinned_snapshot: None,
+            update_requested: Arc::new(AtomicU64::new(u64::from(self.factory.is_some()))),
+            update_completed: Arc::new(AtomicU64::new(0)),
             #[cfg(test)]
             alias_builds: Arc::new(AtomicUsize::new(0)),
         }
@@ -425,7 +416,8 @@ impl Catalog {
 
     fn current_baseline(&self) -> Option<Arc<CollectionSnapshot>> {
         self.pinned_snapshot
-            .get()
+            .as_ref()
+            .and_then(OnceLock::get)
             .or_else(|| self.baseline_snapshot.get())
             .cloned()
             .or_else(|| {
@@ -444,7 +436,10 @@ impl Catalog {
             .clone();
         let mut seen = Vec::with_capacity(3);
         for snap in [
-            self.pinned_snapshot.get().cloned(),
+            self.pinned_snapshot
+                .as_ref()
+                .and_then(OnceLock::get)
+                .cloned(),
             self.baseline_snapshot.get().cloned(),
             shared,
         ]
@@ -472,7 +467,10 @@ impl Catalog {
             .clone();
         let mut seen = Vec::with_capacity(3);
         for snap in [
-            self.pinned_snapshot.get().cloned(),
+            self.pinned_snapshot
+                .as_ref()
+                .and_then(OnceLock::get)
+                .cloned(),
             self.baseline_snapshot.get().cloned(),
             shared,
         ]
@@ -486,8 +484,7 @@ impl Catalog {
             }
         }
         if self.factory.is_some() {
-            self.pending_update_check
-                .store(true, std::sync::atomic::Ordering::Release);
+            self.update_requested.fetch_add(1, Ordering::Release);
         }
         Ok(())
     }
@@ -497,6 +494,7 @@ impl Catalog {
         let Some(factory) = &self.factory else {
             return Ok((self.without_localized_aliases(), false));
         };
+        let requested_before = self.update_requested.load(Ordering::Acquire);
         let fresh_collection = system_collection(factory, true)?;
         control.check(Stage::Admission)?;
         // Note: `IDWriteFactory2::GetSystemFontFallback()` returns a distinct COM wrapper on
@@ -515,13 +513,29 @@ impl Catalog {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let chosen = shared.get_or_insert_with(|| Arc::clone(&baseline)).clone();
                 let _ = self.baseline_snapshot.set(Arc::clone(&chosen));
-                let _ = self.pinned_snapshot.set(chosen);
+                if let Some(pinned) = &self.pinned_snapshot {
+                    let _ = pinned.set(chosen);
+                }
                 false
             }
         };
         if !changed {
-            self.pending_update_check.store(false, Ordering::Release);
-            return Ok((self.for_operation(), false));
+            self.update_completed
+                .fetch_max(requested_before, Ordering::Release);
+            let baseline = self.current_baseline();
+            return Ok((
+                Self {
+                    factory: self.factory.clone(),
+                    shared: Arc::clone(&self.shared),
+                    baseline_snapshot: baseline.map(OnceLock::from).unwrap_or_default(),
+                    pinned_snapshot: None,
+                    update_requested: Arc::clone(&self.update_requested),
+                    update_completed: Arc::clone(&self.update_completed),
+                    #[cfg(test)]
+                    alias_builds: Arc::clone(&self.alias_builds),
+                },
+                false,
+            ));
         }
         control.check(Stage::Admission)?;
         let fresh_fallback = system_fallback(factory)?;
@@ -534,9 +548,10 @@ impl Catalog {
             Self {
                 factory: Some(factory.clone()),
                 shared: Arc::new(Mutex::new(Some(Arc::clone(&next_snapshot)))),
-                baseline_snapshot: OnceLock::from(Arc::clone(&next_snapshot)),
-                pinned_snapshot: OnceLock::from(next_snapshot),
-                pending_update_check: Arc::new(AtomicBool::new(false)),
+                baseline_snapshot: OnceLock::from(next_snapshot),
+                pinned_snapshot: None,
+                update_requested: Arc::new(AtomicU64::new(0)),
+                update_completed: Arc::new(AtomicU64::new(0)),
                 #[cfg(test)]
                 alias_builds: Arc::new(AtomicUsize::new(0)),
             },
@@ -544,13 +559,31 @@ impl Catalog {
         ))
     }
 
-    fn snapshot(&self) -> Result<&Arc<CollectionSnapshot>, FontError> {
-        if let Some(snapshot) = self.pinned_snapshot.get() {
-            return Ok(snapshot);
+    fn snapshot(&self) -> Result<Arc<CollectionSnapshot>, FontError> {
+        if let Some(pinned) = &self.pinned_snapshot
+            && let Some(snapshot) = pinned.get()
+        {
+            return Ok(Arc::clone(snapshot));
         }
-        // Pin a successful collection lookup and allow a failed lookup to be retried.
+        let requested = self.update_requested.load(Ordering::Acquire);
+        let completed = self.update_completed.load(Ordering::Acquire);
+        let check_updates = requested > completed;
+        if !check_updates {
+            let existing = self
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            if let Some(existing) = existing {
+                let _ = self.baseline_snapshot.set(Arc::clone(&existing));
+                if let Some(pinned) = &self.pinned_snapshot {
+                    return Ok(Arc::clone(pinned.get_or_init(|| existing)));
+                }
+                return Ok(existing);
+            }
+        }
+        // Refresh the shared collection when an update check is pending or no snapshot exists yet.
         let factory = self.factory.as_ref().ok_or_else(no_collection)?;
-        let check_updates = self.pending_update_check.load(Ordering::Acquire);
         let collection = system_collection(factory, check_updates)?;
         let chosen = loop {
             let existing = self
@@ -589,14 +622,14 @@ impl Catalog {
             }
         };
         if check_updates {
-            self.pending_update_check.store(false, Ordering::Release);
+            self.update_completed
+                .fetch_max(requested, Ordering::Release);
         }
         let _ = self.baseline_snapshot.set(Arc::clone(&chosen));
-        Ok(self.pinned_snapshot.get_or_init(|| chosen))
-    }
-
-    fn collection(&self) -> Result<&IDWriteFontCollection, FontError> {
-        Ok(&self.snapshot()?.collection)
+        if let Some(pinned) = &self.pinned_snapshot {
+            return Ok(Arc::clone(pinned.get_or_init(|| chosen)));
+        }
+        Ok(chosen)
     }
 
     fn localized_family_indices(
@@ -671,7 +704,7 @@ impl Catalog {
 
     #[cfg(test)]
     fn has_pending_update_check(&self) -> bool {
-        self.pending_update_check.load(Ordering::SeqCst)
+        self.update_requested.load(Ordering::SeqCst) > self.update_completed.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
@@ -682,7 +715,10 @@ impl Catalog {
     #[cfg(test)]
     fn set_font_set_disabled(&self, disabled: bool) {
         for snap in [
-            self.pinned_snapshot.get().cloned(),
+            self.pinned_snapshot
+                .as_ref()
+                .and_then(OnceLock::get)
+                .cloned(),
             self.baseline_snapshot.get().cloned(),
             self.shared
                 .lock()
@@ -706,7 +742,10 @@ impl Catalog {
     #[cfg(test)]
     fn disable_modern_fallback(&mut self) {
         for snap in [
-            self.pinned_snapshot.get().cloned(),
+            self.pinned_snapshot
+                .as_ref()
+                .and_then(OnceLock::get)
+                .cloned(),
             self.baseline_snapshot.get().cloned(),
             self.shared
                 .lock()
@@ -766,6 +805,7 @@ impl Catalog {
             None,
             limits.max_metadata_bytes,
             true,
+            false,
             lazy,
             control,
             |native, path, face| {
@@ -910,10 +950,11 @@ impl Catalog {
             None,
             limits.max_metadata_bytes,
             true,
+            true,
             false,
             control,
             |native, path, face| {
-                if seen.insert((path.clone(), face.index)) {
+                if seen.insert((path.clone(), face.index, variation_key(&face.variations))) {
                     let (weight, width, style) = rendered_style(native, &face.variations);
                     let mut families = match FontTable::read(native, b"name").and_then(|table| {
                         Records::parse(table.bytes()).map(|records| {
@@ -1125,6 +1166,7 @@ impl Catalog {
         request: Option<GlyphFallback<'_>>,
         max_metadata_bytes: usize,
         allow_localized_aliases: bool,
+        enumerate_all: bool,
         lazy: bool,
         control: &dyn Checkpoint,
         mut visit: impl FnMut(&IDWriteFontFace, PathBuf, PlatformFace) -> Result<Option<T>, FontError>,
@@ -1190,7 +1232,7 @@ impl Catalog {
                 }
                 let lookup_key = UniCase::new(name.to_owned());
                 let (indices, alias_bytes, from_font_set) = self.localized_family_indices(
-                    snapshot,
+                    &snapshot,
                     &name_utf16,
                     &lookup_key,
                     max_metadata_bytes,
@@ -1242,13 +1284,17 @@ impl Catalog {
                 let family = collection
                     .GetFontFamily(index)
                     .map_err(|error| failed("opening a font family", error))?;
-                let modern = match family.cast::<IDWriteFontFamily2>() {
-                    Ok(family) => match family.GetMatchingFonts(&style.axes()) {
-                        Ok(list) => Some(list),
-                        Err(error) if optional_api_unavailable(&error) => None,
-                        Err(error) => return Err(failed("matching family axes", error)),
-                    },
-                    Err(_) => None,
+                let modern = if enumerate_all {
+                    None
+                } else {
+                    match family.cast::<IDWriteFontFamily2>() {
+                        Ok(family) => match family.GetMatchingFonts(&style.axes()) {
+                            Ok(list) => Some(list),
+                            Err(error) if optional_api_unavailable(&error) => None,
+                            Err(error) => return Err(failed("matching family axes", error)),
+                        },
+                        Err(_) => None,
+                    }
                 };
                 if let Some(list) = modern {
                     // Keep the precise instances and use their native order to break CSS ties.
@@ -1274,6 +1320,35 @@ impl Catalog {
                             };
                         if let Some(face) =
                             candidate_result(face, "opening a matched font instance")?
+                        {
+                            add_checked(face)?;
+                        }
+                    }
+                } else if enumerate_all && let Ok(family1) = family.cast::<IDWriteFontFamily1>() {
+                    // Enumerate every named instance in the family (e.g. all 15 Bahnschrift
+                    // variable instances) instead of collapsing to one style-matched instance.
+                    for index in 0..family.GetFontCount() {
+                        control.check(stage)?;
+                        if family1.GetFontLocality(index) != DWRITE_LOCALITY_LOCAL {
+                            continue;
+                        }
+                        let Some(reference) = candidate_result(
+                            family1.GetFontFaceReference(index),
+                            "reading a family font reference",
+                        )?
+                        else {
+                            continue;
+                        };
+                        let face =
+                            if let Ok(reference) = reference.cast::<IDWriteFontFaceReference1>() {
+                                reference.CreateFontFace().map(MatchedFace::AxisMatched)
+                            } else {
+                                reference
+                                    .CreateFontFace()
+                                    .map(|face| MatchedFace::Classic(face.into()))
+                            };
+                        if let Some(face) =
+                            candidate_result(face, "opening a family font instance")?
                         {
                             add_checked(face)?;
                         }
@@ -1382,9 +1457,10 @@ impl Catalog {
             rtl: request.rtl,
         }
         .into();
+        let snapshot = self.snapshot()?;
         let inferred_family = if base.and_then(FaceMetadata::family).is_none() {
             requested_generic(request.font).and_then(|generic| {
-                let collection = self.collection().ok()?;
+                let collection = &snapshot.collection;
                 family_names(
                     &FamilyName::Generic(generic),
                     request.language,
@@ -1425,16 +1501,24 @@ impl Catalog {
             stretch,
             style,
         };
-        let snapshot = self.snapshot()?;
         let emoji = emoji_presentation(request.text);
         let mut seen = HashSet::new();
         let mut prepare = |native_face: &IDWriteFontFace, path: PathBuf, face: PlatformFace| {
             let emoji_family = face.family.to_ascii_lowercase().contains("emoji");
-            let stamp = face.dwrite_identity.map(|id| id.last_write_time);
-            let key = snapshot.canonical_path(&path, stamp);
+            let stamp = face
+                .dwrite_identity
+                .map(|id| id.last_write_time)
+                .or_else(|| face.location_identity.as_ref().map(|id| id.last_write_time));
+            let pathless_ptr = face.pathless.as_ref().map(|f| f.as_raw() as usize);
+            let key = if pathless_ptr.is_some() || path.as_os_str().is_empty() {
+                PathBuf::new()
+            } else {
+                snapshot.canonical_path(&path, stamp)
+            };
             control.check(Stage::Fallback)?;
             if !seen.insert((
                 key,
+                pathless_ptr,
                 face.index,
                 variation_key(&face.variations),
                 face.fallback_scale.to_bits(),
@@ -1519,6 +1603,7 @@ impl Catalog {
                 &[],
                 Some(request),
                 FontLimits::default().max_metadata_bytes,
+                false,
                 false,
                 lazy,
                 control,
@@ -2081,24 +2166,6 @@ fn fvar_axis_tags(face: &IDWriteFontFace) -> Vec<crate::face::VariationAxis> {
         return Vec::new();
     };
     crate::face::parse_fvar_table_axes(parsed)
-}
-
-fn stretch_from_percentage(width: f32) -> Stretch {
-    const TABLE: [(f32, Stretch); 9] = [
-        (50.0, Stretch::UltraCondensed),
-        (62.5, Stretch::ExtraCondensed),
-        (75.0, Stretch::Condensed),
-        (87.5, Stretch::SemiCondensed),
-        (100.0, Stretch::Normal),
-        (112.5, Stretch::SemiExpanded),
-        (125.0, Stretch::Expanded),
-        (150.0, Stretch::ExtraExpanded),
-        (200.0, Stretch::UltraExpanded),
-    ];
-    TABLE
-        .into_iter()
-        .min_by(|(a, _), (b, _)| (a - width).abs().total_cmp(&(b - width).abs()))
-        .map_or(Stretch::Normal, |(_, stretch)| stretch)
 }
 
 fn dwrite_stretch_to_css(stretch: DWRITE_FONT_STRETCH) -> Stretch {
@@ -3020,3 +3087,162 @@ fn report_text(run: &[u16], text: *mut *mut u16, len: *mut u32) -> WinResult<()>
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod v051_tests {
+    use super::*;
+    use crate::control::NoopCheckpoint;
+    use crate::query::FontQuery;
+    use crate::test_font::{TempDir, font};
+    use windows::Win32::Graphics::DirectWrite::{
+        DWRITE_FACTORY_TYPE_ISOLATED, DWRITE_FONT_FAMILY_MODEL_WEIGHT_STRETCH_STYLE,
+        DWRITE_UNICODE_RANGE, IDWriteFactory5,
+    };
+    use windows_core::HSTRING;
+
+    #[test]
+    fn root_catalog_refresh_family_executes_pending_update_check_while_ops_stay_pinned() {
+        let root = Catalog::new().unwrap();
+        let limits = FontLimits::default();
+        let req = FontQuery::default();
+        let missing = "FonttideRootRefreshFamilyMissing-051";
+
+        // Warm negative cache on root catalog, and pin a concurrent operation snapshot.
+        let pinned_op = root.for_operation();
+        let op_snap_before = pinned_op.snapshot().unwrap();
+        assert!(
+            root.family_candidates(
+                &FamilyQuery::new(missing, &req, None),
+                &limits,
+                &NoopCheckpoint,
+                &mut 0,
+            )
+            .unwrap()
+            .0
+            .is_empty()
+        );
+        assert!(!root.has_pending_update_check());
+
+        // `refresh_family` on root must schedule an update check that a direct root query honors
+        // and clears (no longer bypassed by an eagerly populated `pinned_snapshot`).
+        root.refresh_family(missing, &NoopCheckpoint).unwrap();
+        assert!(root.has_pending_update_check());
+
+        // An already-pinned `for_operation()` child must stay on its stable snapshot without
+        // clearing the root's pending update check.
+        assert!(Arc::ptr_eq(&pinned_op.snapshot().unwrap(), &op_snap_before));
+        assert!(root.has_pending_update_check());
+
+        // A direct query on root executes the update check and clears it back to O(1) fast path.
+        assert!(
+            root.family_face_infos(missing, &limits, &NoopCheckpoint)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!root.has_pending_update_check());
+    }
+
+    #[test]
+    fn lazy_fallback_uses_location_identity_timestamp_for_canonical_path_cache() {
+        // SAFETY: Isolated DirectWrite factory returns an owned interface.
+        let Ok(factory) =
+            (unsafe { DWriteCreateFactory::<IDWriteFactory5>(DWRITE_FACTORY_TYPE_ISOLATED) })
+        else {
+            return;
+        };
+        let temp = TempDir::new();
+        let path = temp.path().join("lazy-stamp.ttf");
+        let family = "Fonttide Lazy Stamp";
+        std::fs::write(&path, font(family, 400, &[('A', 1)])).unwrap();
+        // SAFETY: Isolated DirectWrite factory and live COM handles stay scoped to this test.
+        let catalog = unsafe {
+            let builder = factory.CreateFontSetBuilder().unwrap();
+            let wide_path = HSTRING::from(path.as_path());
+            let file = factory.CreateFontFileReference(&wide_path, None).unwrap();
+            builder.AddFontFile(&file).unwrap();
+            let set = builder.CreateFontSet().unwrap();
+            let collection: IDWriteFontCollection =
+                if let Ok(f6) = factory.cast::<IDWriteFactory6>() {
+                    f6.CreateFontCollectionFromFontSet(
+                        &set,
+                        DWRITE_FONT_FAMILY_MODEL_WEIGHT_STRETCH_STYLE,
+                    )
+                    .unwrap()
+                    .into()
+                } else {
+                    factory
+                        .CreateFontCollectionFromFontSet(&set)
+                        .unwrap()
+                        .into()
+                };
+            let fb_builder = factory.CreateFontFallbackBuilder().unwrap();
+            let range = DWRITE_UNICODE_RANGE {
+                first: u32::from('A'),
+                last: u32::from('A'),
+            };
+            let fam_h = HSTRING::from(family);
+            fb_builder
+                .AddMapping(&[range], &[fam_h.as_ptr()], &collection, None, None, 1.0)
+                .unwrap();
+            Catalog::from_interfaces(None, collection, fb_builder.CreateFontFallback().unwrap())
+        };
+
+        let mut seen_lazy = 0usize;
+        catalog
+            .fallback_with_mode(
+                true,
+                "A".into(),
+                None,
+                None,
+                DisplayDensity::Standard,
+                &NoopCheckpoint,
+                &mut |candidate| {
+                    if let crate::platform::FontCandidate::File { expected, .. } = candidate {
+                        assert!(expected.dwrite_identity.is_none());
+                        assert!(expected.location_identity.is_some());
+                    }
+                    seen_lazy += 1;
+                    Ok(None::<()>)
+                },
+            )
+            .unwrap();
+        assert_eq!(seen_lazy, 1);
+
+        let mut seen_eager = 0usize;
+        catalog
+            .fallback_with_mode(
+                false,
+                "A".into(),
+                None,
+                None,
+                DisplayDensity::Standard,
+                &NoopCheckpoint,
+                &mut |_| {
+                    seen_eager += 1;
+                    Ok(None::<()>)
+                },
+            )
+            .unwrap();
+        assert_eq!(seen_eager, 1);
+        assert_eq!(
+            catalog.canonicalize_call_count(),
+            1,
+            "lazy and eager fallback must share the same last_write_time canonical path cache key"
+        );
+    }
+
+    #[test]
+    fn family_face_infos_preserves_multi_instance_variable_faces_when_bahnschrift_installed() {
+        let catalog = Catalog::new().unwrap();
+        let infos = catalog
+            .family_face_infos("Bahnschrift", &FontLimits::default(), &NoopCheckpoint)
+            .unwrap();
+        if infos.is_empty() {
+            return;
+        }
+        assert!(
+            infos.len() > 1,
+            "multi-instance variable family Bahnschrift must not collapse into 1 face"
+        );
+    }
+}

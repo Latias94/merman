@@ -191,10 +191,15 @@ fn evaluate_located_fallback(
     if query.excludes_located(&located) {
         return Ok(None);
     }
-    let Some(variation_match) =
-        located.supports_located_fallback(query, implicit, require_exact_variation, control)?
-    else {
-        return Ok(None);
+    let variation_match = match located.supports_located_fallback(
+        query,
+        implicit,
+        require_exact_variation,
+        control,
+    ) {
+        Ok(Some(variation_match)) => variation_match,
+        Ok(None) | Err(Error::InvalidFont { .. }) => return Ok(None),
+        Err(error) => return Err(error),
     };
     located.variation_match = variation_match;
     Ok(Some(located))
@@ -1049,5 +1054,67 @@ impl FontRegistry {
             }
             located.open_glyph_reader(limits, control)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        ColorTableFlags, FaceMetadata, FaceProvenance, FamilyNameKind, FontClassification,
+        FontData, FontLimits, FontStretch, FontStyle, FontWeight, LocalizedFamilyName,
+        NoopCheckpoint,
+        materialize::{FaceInfo, LocatedSource},
+        test_font::{sfnt, tables},
+    };
+
+    #[test]
+    fn evaluate_located_fallback_skips_invalid_font_coverage_error() {
+        // Build a synthetic SFNT missing its `maxp` table so `load_coverage` returns
+        // `Err(Error::InvalidFont { .. })`, matching corrupt or bitmap-only system fonts.
+        let mut raw_tables = tables("BrokenFallback", 400, &[('A', 1)]);
+        raw_tables.retain(|(tag, _)| tag != b"maxp");
+        let broken_bytes = sfnt(&raw_tables);
+        let data = FontData::new(broken_bytes, [7u8; 32]);
+        let metadata = Arc::new(FaceMetadata {
+            families: vec![LocalizedFamilyName {
+                name: "BrokenFallback".to_owned(),
+                language: Some("en-US".to_owned()),
+                kind: FamilyNameKind::Legacy,
+            }],
+            post_script_name: Some("BrokenFallback-400".to_owned()),
+            weight: FontWeight::NORMAL,
+            stretch: FontStretch::Normal,
+            style: FontStyle::Normal,
+            monospaced: false,
+            classification: FontClassification::Sans,
+            color_tables: ColorTableFlags::NONE,
+            variation_axes: Vec::new(),
+        });
+        let info = FaceInfo {
+            metadata,
+            provenance: FaceProvenance::Memory,
+            variations: Vec::new(),
+            scale: 1.0,
+        };
+        let located = LocatedFace::new(
+            info,
+            0,
+            None,
+            MatchSource::Explicit,
+            LocatedSource::Memory(data),
+            Arc::new(()),
+            Arc::new(FontLimits::default()),
+        );
+        let query = LocatedClusterQuery::new("A");
+        assert!(matches!(
+            located.supports_located_fallback(&query, true, false, &NoopCheckpoint),
+            Err(Error::InvalidFont { .. })
+        ));
+        assert!(
+            evaluate_located_fallback(located, &query, true, false, &NoopCheckpoint)
+                .expect("invalid candidate must be skipped rather than aborting locate_fallback")
+                .is_none()
+        );
     }
 }

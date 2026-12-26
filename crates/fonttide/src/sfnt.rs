@@ -164,6 +164,34 @@ pub(crate) fn read_ttc_face_offset<E>(
     Ok(face_offset)
 }
 
+/// Estimates the minimum TrueType `glyf` table byte length from compact `head`, `maxp`, and
+/// `loca` tables without touching or copying the `glyf` payload itself.
+///
+/// Returns `Some(last_offset)` when `head.indexToLocFormat`, `maxp.numGlyphs`, and `loca` are
+/// structurally valid, or `None` conservatively if any table is missing or truncated.
+#[cfg(any(test, all(feature = "platform-query", target_vendor = "apple")))]
+pub(crate) fn estimate_glyf_min_bytes(head: &[u8], maxp: &[u8], loca: &[u8]) -> Option<usize> {
+    if head.len() < 52 || maxp.len() < 6 {
+        return None;
+    }
+    let index_to_loc_format = i16::from_be_bytes([head[50], head[51]]);
+    let num_glyphs = usize::from(u16::from_be_bytes([maxp[4], maxp[5]]));
+    match index_to_loc_format {
+        0 => {
+            let last_pos = num_glyphs.checked_mul(2)?;
+            let slice = loca.get(last_pos..last_pos.checked_add(2)?)?;
+            let units = usize::from(u16::from_be_bytes([slice[0], slice[1]]));
+            units.checked_mul(2)
+        }
+        1 => {
+            let last_pos = num_glyphs.checked_mul(4)?;
+            let slice = loca.get(last_pos..last_pos.checked_add(4)?)?;
+            usize::try_from(u32::from_be_bytes([slice[0], slice[1], slice[2], slice[3]])).ok()
+        }
+        _ => None,
+    }
+}
+
 /// Computes the minimum projected standalone SFNT byte length for a disk SFNT/TTC face matching
 /// `expected_head` (ignoring `head.checkSumAdjustment` bytes `8..12`) and retaining `retained_tags`.
 ///
@@ -570,7 +598,7 @@ fn map_cmap_format2(data: &[u8], codepoint: u32) -> Option<u16> {
         return None;
     }
 
-    let sub_header_index = if code_point < 0xff {
+    let sub_header_index = if code_point <= 0xff {
         0
     } else {
         let key_off = SUB_HEADER_KEYS_OFFSET + high_byte * 2;
@@ -959,31 +987,42 @@ mod tests {
         fmt0.extend(0u16.to_be_bytes());
         fmt0.extend([0u8; 256]);
 
-        // Format 2 mapping single-byte 'B' (0x42) -> glyph 1 and two-byte 0x4E2D ('中') -> glyph 2
+        // Format 2 mapping single-byte 'B' (0x42) -> glyph 1, 'ÿ' (0xFF) -> glyph 3,
+        // and two-byte 0x4E2D ('中') -> glyph 2. Set keys[0] = 8 so a broken `< 0xff` check
+        // for U+00FF would wrongly jump into SubHeader 1 instead of SubHeader 0.
         let mut fmt2 = Vec::new();
         fmt2.extend(2u16.to_be_bytes()); // format
         let len_pos = fmt2.len();
         fmt2.extend(0u16.to_be_bytes()); // length placeholder
         fmt2.extend(0u16.to_be_bytes()); // language
         let mut keys = [0u16; 256];
+        keys[0] = 8; // must be bypassed for single-byte code points 0x00..=0xFF
         keys[0x4E] = 8; // subheader index 1 -> 1 * 8
         for k in keys {
             fmt2.extend(k.to_be_bytes());
         }
-        // SubHeader 0 (at offset 518): first_code = 0x42 ('B'), entry_count = 1, id_delta = 0, id_range_offset = 10
-        // Glyph array starts at offset 518 + 16 = 534; idRangeOffset field of SH0 is at 524 -> 534 - 524 = 10
+        let sh0_entries: u16 = 0x00FF - 0x0042 + 1;
+        // SubHeader 0 (at offset 518): first_code = 0x42 ('B'), covers through 0xFF ('ÿ'),
+        // id_delta = 0, id_range_offset = 10 (glyph array starts at 534; field is at 524).
         fmt2.extend(0x0042u16.to_be_bytes());
-        fmt2.extend(1u16.to_be_bytes());
+        fmt2.extend(sh0_entries.to_be_bytes());
         fmt2.extend(0i16.to_be_bytes());
         fmt2.extend(10u16.to_be_bytes());
-        // SubHeader 1 (at offset 526): first_code = 0x2D, entry_count = 1, id_delta = 1, id_range_offset = 4
-        // Glyph entry 1 is at 536; idRangeOffset field of SH1 is at 532 -> 536 - 532 = 4
+        // SubHeader 1 (at offset 526): first_code = 0x2D, entry_count = 1, id_delta = 1.
+        // Glyph entry for SH1 sits after SH0's entries at 534 + sh0_entries * 2; field is at 532.
+        let sh1_range_off = 2u16 + sh0_entries * 2;
         fmt2.extend(0x002Du16.to_be_bytes());
         fmt2.extend(1u16.to_be_bytes());
         fmt2.extend(1i16.to_be_bytes());
-        fmt2.extend(4u16.to_be_bytes());
-        // glyphIdArray: [1 (for 'B'), 1 (for '中', + delta 1 = 2)]
-        fmt2.extend(1u16.to_be_bytes());
+        fmt2.extend(sh1_range_off.to_be_bytes());
+        // glyphIdArray for SH0: index 0 ('B') -> 1, last index ('ÿ') -> 3, others -> 0.
+        let mut sh0_glyphs = vec![0u16; usize::from(sh0_entries)];
+        sh0_glyphs[0] = 1;
+        sh0_glyphs[usize::from(sh0_entries - 1)] = 3;
+        for gid in sh0_glyphs {
+            fmt2.extend(gid.to_be_bytes());
+        }
+        // glyphIdArray for SH1: 1 (for '中', + delta 1 = 2)
         fmt2.extend(1u16.to_be_bytes());
         let total_len = fmt2.len() as u16;
         fmt2[len_pos..len_pos + 2].copy_from_slice(&total_len.to_be_bytes());
@@ -992,6 +1031,7 @@ mod tests {
         let parsed_cmap = super::parse_cmap(&combined_cmap).unwrap();
         assert!(cmap_covers_character(&parsed_cmap, 4, 'A'));
         assert!(cmap_covers_character(&parsed_cmap, 4, 'B'));
+        assert!(cmap_covers_character(&parsed_cmap, 4, 'ÿ'));
         assert!(cmap_covers_character(&parsed_cmap, 4, '中'));
         assert!(!cmap_covers_character(&parsed_cmap, 4, 'Z'));
 
@@ -1007,7 +1047,43 @@ mod tests {
         let face = ParsedFace::parse(&font, 0).unwrap();
         assert_eq!(face.glyph_index('A'), Some(1));
         assert_eq!(face.glyph_index('B'), Some(1));
+        assert_eq!(face.glyph_index('ÿ'), Some(3));
         assert_eq!(face.glyph_index('中'), Some(2));
         assert_eq!(face.glyph_index('Z'), None);
+    }
+
+    #[test]
+    fn estimate_glyf_min_bytes_handles_short_and_long_loca_formats() {
+        let mut head = vec![0u8; 54];
+        let mut maxp = vec![0u8; 6];
+        maxp[4..6].copy_from_slice(&3u16.to_be_bytes());
+
+        // Short format (indexToLocFormat = 0): offsets are stored divided by 2.
+        head[50..52].copy_from_slice(&0i16.to_be_bytes());
+        let short_loca: Vec<u8> = [0u16, 12, 40, 128]
+            .into_iter()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        assert_eq!(
+            super::estimate_glyf_min_bytes(&head, &maxp, &short_loca),
+            Some(256)
+        );
+
+        // Long format (indexToLocFormat = 1): 32-bit byte offsets (e.g. 48 MiB CJK glyf).
+        head[50..52].copy_from_slice(&1i16.to_be_bytes());
+        let long_loca: Vec<u8> = [0u32, 64, 1024, 48 * 1024 * 1024]
+            .into_iter()
+            .flat_map(u32::to_be_bytes)
+            .collect();
+        assert_eq!(
+            super::estimate_glyf_min_bytes(&head, &maxp, &long_loca),
+            Some(48 * 1024 * 1024)
+        );
+
+        // Truncated loca returns None conservatively.
+        assert_eq!(
+            super::estimate_glyf_min_bytes(&head, &maxp, &long_loca[..12]),
+            None
+        );
     }
 }
