@@ -392,6 +392,14 @@ fn class_draw_list_preserves_class_navigation_metadata() {
 
 #[cfg(feature = "diagram-state")]
 #[test]
+fn state_keeps_comparison_signs_in_labels() {
+    let body = "stateDiagram-v2\nWaiting --> Failed : attempts > 3\n";
+    let draw = render_scene(&source(BACKENDS[0], "classic", body), "state", compact());
+    assert!(has_text(&draw, "attempts > 3"));
+}
+
+#[cfg(feature = "diagram-state")]
+#[test]
 fn state_owns_composite_note_pseudostate_and_loop_paint() {
     let body = r#"stateDiagram-v2
 state Fork <<fork>>

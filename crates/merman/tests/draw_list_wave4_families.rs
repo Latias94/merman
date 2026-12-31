@@ -176,6 +176,18 @@ api:R --> L:db
     assert_family_compact_contract(source, hand_drawn, "architecture", &["API", "DB"]);
 }
 
+#[cfg(all(feature = "diagram-architecture", feature = "layout-shoal"))]
+#[test]
+fn architecture_draw_list_accepts_groups() {
+    let renderer = Renderer::new();
+    for source in [
+        "architecture-beta\ngroup cloud(cloud)[Cloud]\nservice api(server)[API] in cloud\nservice db(database)[DB] in cloud\napi:R --> L:db\n",
+        "architecture-beta\ngroup cloud(cloud)[Cloud]\ngroup data(database)[Data] in cloud\nservice api(server)[API] in cloud\nservice db(database)[DB] in data\napi:R --> L:db\n",
+    ] {
+        assert_draw_list_roundtrip(&renderer, source, "architecture", &["Cloud", "API", "DB"]);
+    }
+}
+
 #[cfg(all(
     feature = "diagram-requirement",
     any(

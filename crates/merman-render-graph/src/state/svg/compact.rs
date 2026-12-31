@@ -907,7 +907,8 @@ impl Label<'_> {
 
 pub(super) fn admit_text(text: &str) -> Result<()> {
     let text = merman_render_core::text::line_break::mermaid_html_breaks_to_newlines(text);
-    if text.contains(['<', '>']) || text.contains("$$") {
+    // As in block diagrams: `a > b` is no markup.
+    if text.contains('<') && text.contains('>') || text.contains("$$") {
         return Err(unsupported("state-label-markup-or-math"));
     }
     Ok(())

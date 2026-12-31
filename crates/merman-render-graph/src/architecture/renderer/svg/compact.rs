@@ -219,7 +219,8 @@ pub fn with_native_compact_scene<T>(
     {
         return Err(unsupported("architecture-material"));
     }
-    if model.nodes.len() != layout.nodes.len()
+    // The layout lists the groups too, after the services and junctions.
+    if model.nodes.len() != layout.nodes.iter().filter(|node| !node.is_cluster).count()
         || model.groups.len() != geometry.group_count()
         || model.edges.len() != layout.edges.len()
     {
@@ -481,6 +482,7 @@ pub fn with_native_compact_scene<T>(
             paint_rows(
                 &mut group,
                 caption,
+                SceneTextAnchor::Middle,
                 text_style,
                 &[],
                 context,
@@ -562,6 +564,7 @@ pub fn with_native_compact_scene<T>(
                 paint_rows(
                     &mut group,
                     title,
+                    SceneTextAnchor::Middle,
                     text_style,
                     &[],
                     context,
@@ -601,6 +604,7 @@ pub fn with_native_compact_scene<T>(
             paint_rows(
                 &mut group,
                 title,
+                SceneTextAnchor::Start,
                 text_style,
                 geometry.group_title_row_widths(index),
                 context,
@@ -698,9 +702,11 @@ fn rows(
     }))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_rows<'a>(
     group: &mut PositionedGroup<'a>,
     caption: &'a Caption,
+    anchor: SceneTextAnchor,
     style: LabelStyle<'a>,
     widths: &[f64],
     context: &ArchitectureSvgContext<'_>,
@@ -716,7 +722,7 @@ fn paint_rows<'a>(
         if let Some(mut label) = label(
             text,
             at,
-            SceneTextAnchor::Middle,
+            anchor,
             LabelBaseline::Middle,
             style,
             context.text_measurer,
