@@ -896,7 +896,11 @@ impl Label<'_> {
             }
             return Ok(());
         }
-        let lines = crate::state::label::state_svg_plain_lines(self.text);
+        let lines = if ctx.html_labels {
+            crate::state::label::state_html_plain_lines(self.text)
+        } else {
+            crate::state::label::state_svg_plain_lines(self.text)
+        };
         for (index, text) in lines.into_iter().enumerate() {
             let dy = (1.1 + index as f64 * 1.1) * self.style.font_size;
             append_text(items, text, [x, y + dy], anchor, self.style, self.ink)?;
@@ -907,7 +911,8 @@ impl Label<'_> {
 
 pub(super) fn admit_text(text: &str) -> Result<()> {
     let text = merman_render_core::text::line_break::mermaid_html_breaks_to_newlines(text);
-    if text.contains(['<', '>']) || text.contains("$$") {
+    // As in block diagrams: `a > b` is no markup.
+    if text.contains('<') && text.contains('>') || text.contains("$$") {
         return Err(unsupported("state-label-markup-or-math"));
     }
     Ok(())
