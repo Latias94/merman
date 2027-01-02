@@ -674,13 +674,17 @@ fn rows(
         return Ok(None);
     };
     let mut rows = Vec::new();
+    let mut has_lt = false;
+    let mut has_gt = false;
     for line in text.lines {
         meter.charge_emit_work(1 + line.len())?;
         let mut row = String::new();
         for word in line {
             meter.charge_emit_work(1 + word.content.len())?;
+            has_lt |= word.content.contains('<');
+            has_gt |= word.content.contains('>');
             if word.word_type != SvgWordType::Normal
-                || word.content.contains('<')
+                || (has_lt && has_gt)
                 || word.content.contains("$$")
             {
                 return Err(unsupported("architecture-rich-label"));

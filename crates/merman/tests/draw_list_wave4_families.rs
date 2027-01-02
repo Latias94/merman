@@ -457,3 +457,74 @@ json
 ";
     assert_family_compact_contract(source, hand_drawn, "json", &["service", "merman"]);
 }
+
+#[test]
+fn wave4_compact_families_keep_comparison_signs_in_labels() {
+    let renderer = Renderer::new();
+    let cases: &[(&str, &str, &[&str], f64)] = &[
+        #[cfg(feature = "diagram-mindmap")]
+        (
+            "mindmap",
+            "---\nconfig:\n  theme: default\n  look: classic\n  htmlLabels: false\n---\nmindmap\n  root((SLO))\n    Latency < 50ms\n    Uptime > 99%\n",
+            &["Latency < 50ms", "Uptime > 99%"],
+            0.07,
+        ),
+        #[cfg(all(feature = "diagram-architecture", feature = "layout-shoal"))]
+        (
+            "architecture",
+            "architecture-beta\ngroup edge(cloud)[Latency < 50ms]\nservice api(server)[QPS > 1k] in edge\nservice db(database)[DB] in edge\napi:R --> L:db\n",
+            &["Latency < 50ms", "QPS > 1k"],
+            0.05,
+        ),
+        #[cfg(all(
+            feature = "diagram-requirement",
+            any(
+                feature = "layout-shoal",
+                feature = "layout-dagre",
+                feature = "layout-elk"
+            )
+        ))]
+        (
+            "requirement",
+            "---\nconfig:\n  theme: default\n  look: classic\n  htmlLabels: false\n---\nrequirementDiagram\n  requirement Latency {\n    id: 1\n    text: \"P99 < 50ms\"\n    risk: low\n  }\n",
+            &["P99 < 50ms"],
+            0.05,
+        ),
+        #[cfg(all(
+            feature = "diagram-usecase",
+            any(
+                feature = "layout-shoal",
+                feature = "layout-dagre",
+                feature = "layout-elk"
+            )
+        ))]
+        (
+            "usecase",
+            "---\nconfig:\n  theme: default\n  look: classic\n  htmlLabels: false\n---\nusecase-beta\nactor User\nU1[Latency < 50ms]\nU2[Retries > 3]\nUser --> U1\nUser --> U2\n",
+            &["Latency < 50ms", "Retries > 3"],
+            0.05,
+        ),
+    ];
+    for &(family, source, labels, png_budget) in cases {
+        contracts::assert_standalone_compact_and_auto_supported(
+            &renderer,
+            source,
+            deterministic_request(),
+        );
+        assert_draw_list_roundtrip(&renderer, source, family, labels);
+        #[cfg(all(feature = "parity-svg", feature = "png", feature = "bundled-fonts"))]
+        {
+            let req = contracts::deterministic_bundled_svg_request();
+            contracts::png_checks::assert_independent_parity_png_match(
+                &renderer, source, req, png_budget,
+            );
+        }
+    }
+    #[cfg(feature = "diagram-mindmap")]
+    assert_draw_list_roundtrip(
+        &renderer,
+        "mindmap\n  root((SLO))\n    Latency < 50ms\n    Uptime > 99%\n",
+        "mindmap",
+        &["Latency < 50ms", "Uptime > 99%"],
+    );
+}

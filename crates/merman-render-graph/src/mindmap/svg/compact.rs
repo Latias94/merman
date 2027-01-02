@@ -148,7 +148,10 @@ pub fn with_native_compact_scene<T>(
             return Err(unsupported("mindmap-node-decoration"));
         }
         admit_look(&node.look, config, binding)?;
-        if node.label.contains(['<', '\0']) || math::contains_delimited_math(&node.label) {
+        if node.label.contains('\0')
+            || (node.label.contains('<') && node.label.contains('>'))
+            || math::contains_delimited_math(&node.label)
+        {
             return Err(unsupported("mindmap-rich-label"));
         }
         let source = super::super::mindmap_svg_label_source(&node.label);

@@ -66,6 +66,46 @@ fn loop_margins_nest_on_freer_side_then_spill_and_components_follow_earliest_dec
 }
 
 #[test]
+fn tall_self_loop_label_adds_no_empty_band_on_opposite_side() {
+    let base = || {
+        let mut g = graph(2);
+        g.direction = Direction::Right;
+        g.edges = vec![edge(0, 1)];
+        g
+    };
+    let mut with_loop = base();
+    let mut loop_edge = edge(0, 0);
+    loop_edge.label = Some(Size {
+        width: 80.0,
+        height: 160.0,
+    });
+    with_loop.edges.push(loop_edge);
+
+    let baseline = crate::layout(&base(), &Options::default()).unwrap();
+    let solved = crate::layout(&with_loop, &Options::default()).unwrap();
+    let top_margin = solved.nodes[0].y;
+    let baseline_top_margin = baseline.nodes[0].y;
+
+    assert!(
+        (top_margin - baseline_top_margin).abs() <= 1.0,
+        "tall self-loop label must not add empty band above row: top_margin={top_margin}, baseline={baseline_top_margin}"
+    );
+    assert!(
+        (solved.nodes[0].y - solved.nodes[1].y).abs() <= 1.0,
+        "loop node must stay vertically aligned with its neighbor: {:?} vs {:?}",
+        solved.nodes[0],
+        solved.nodes[1]
+    );
+    assert!(
+        solved.bounds.height > baseline.bounds.height + 100.0
+            && solved.bounds.height < baseline.bounds.height + 260.0,
+        "height should grow only on the loop side, not symmetrically on both sides: solved={} vs baseline={}",
+        solved.bounds.height,
+        baseline.bounds.height
+    );
+}
+
+#[test]
 fn named_self_loop_banks_reserve_distinct_contacts_on_short_faces() {
     use crate::MarkerMetrics;
 
