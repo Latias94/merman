@@ -636,7 +636,10 @@ fn plain_rows(
     width: f64,
     meter: &OperationWorkMeter,
 ) -> Result<Vec<String>> {
-    if source.contains('<') || source.contains(char::from(96)) || source.contains("$$") {
+    if (source.contains('<') && source.contains('>'))
+        || source.contains(char::from(96))
+        || source.contains("$$")
+    {
         return Err(unsupported("requirement-rich-label"));
     }
     let lines = mermaid_markdown_to_wrapped_word_lines(

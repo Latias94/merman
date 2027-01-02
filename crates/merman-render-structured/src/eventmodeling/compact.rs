@@ -488,7 +488,7 @@ fn check_authored_text(raw: &str, work_meter: &OperationWorkMeter) -> Result<()>
     work_meter.charge_emit_work(1 + raw.len().div_ceil(32))?;
     if split_mermaid_common_br_lines(raw)
         .into_iter()
-        .any(|segment| segment.contains('<'))
+        .any(|segment| segment.contains('<') && segment.contains('>'))
     {
         return Err(unsupported("eventmodeling rich html markup"));
     }

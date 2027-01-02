@@ -949,14 +949,14 @@ fn plain_rows(
     meter: &OperationWorkMeter,
 ) -> Result<Vec<String>> {
     meter.charge_emit_work(1 + plan.text.len())?;
+    let text = super::super::normalize_plain_label_line_breaks(&plan.text);
     if plan.label_type != UsecaseLabelType::Text
-        || plan.text.contains('<')
-        || plan.text.contains("$$")
+        || (text.contains('<') && text.contains('>'))
+        || text.contains("$$")
         || !plan.styles.is_empty()
     {
         return Err(unsupported("usecase-rich-label"));
     }
-    let text = super::super::normalize_plain_label_line_breaks(&plan.text);
     let lines = mermaid_markdown_to_wrapped_word_lines(
         measurer,
         &text,

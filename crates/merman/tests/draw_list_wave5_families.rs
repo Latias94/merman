@@ -156,6 +156,30 @@ tf 01 ui CartScreen
     );
 }
 
+#[cfg(feature = "diagram-event-modeling")]
+#[test]
+fn eventmodeling_keeps_comparison_signs_in_labels() {
+    let renderer = Renderer::new();
+    let source = "\
+eventmodeling
+tf 01 ui CartScreen
+  { total < 100 }
+tf 02 cmd ApplyDiscount
+  { retries > 0 }
+";
+    contracts::assert_standalone_compact_and_auto_supported(
+        &renderer,
+        source,
+        deterministic_request(),
+    );
+    assert_draw_list_roundtrip(
+        &renderer,
+        source,
+        "eventmodeling",
+        &["total\u{a0}<\u{a0}100", "retries\u{a0}>\u{a0}0"],
+    );
+}
+
 #[cfg(feature = "diagram-ishikawa")]
 #[test]
 #[cfg(feature = "parity-svg")]
