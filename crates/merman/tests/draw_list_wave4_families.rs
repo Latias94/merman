@@ -180,11 +180,33 @@ api:R --> L:db
 #[test]
 fn architecture_draw_list_accepts_groups() {
     let renderer = Renderer::new();
-    for source in [
-        "architecture-beta\ngroup cloud(cloud)[Cloud]\nservice api(server)[API] in cloud\nservice db(database)[DB] in cloud\napi:R --> L:db\n",
-        "architecture-beta\ngroup cloud(cloud)[Cloud]\ngroup data(database)[Data] in cloud\nservice api(server)[API] in cloud\nservice db(database)[DB] in data\napi:R --> L:db\n",
+    for (source, labels) in [
+        (
+            "architecture-beta\ngroup cloud(cloud)[Cloud]\nservice api(server)[API] in cloud\nservice db(database)[DB] in cloud\napi:R --> L:db\n",
+            &["Cloud", "API", "DB"][..],
+        ),
+        (
+            "architecture-beta\ngroup cloud(cloud)[Cloud]\ngroup data(database)[Data] in cloud\nservice api(server)[API] in cloud\nservice db(database)[DB] in data\napi:R --> L:db\n",
+            &["Cloud", "Data", "API", "DB"][..],
+        ),
+        (
+            "architecture-beta\ngroup cloud(cloud)[Very Long Cloud Architecture Group Title]\nservice api(server)[API] in cloud\nservice db(database)[DB] in cloud\napi:R --> L:db\n",
+            &["Very Long Cloud", "API", "DB"][..],
+        ),
     ] {
-        assert_draw_list_roundtrip(&renderer, source, "architecture", &["Cloud", "API", "DB"]);
+        contracts::assert_standalone_compact_and_auto_supported(
+            &renderer,
+            source,
+            deterministic_request(),
+        );
+        assert_draw_list_roundtrip(&renderer, source, "architecture", labels);
+        #[cfg(all(feature = "parity-svg", feature = "png", feature = "bundled-fonts"))]
+        {
+            let req = contracts::deterministic_bundled_svg_request();
+            contracts::png_checks::assert_independent_parity_png_match(
+                &renderer, source, req, 0.05,
+            );
+        }
     }
 }
 

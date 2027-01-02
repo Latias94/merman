@@ -896,7 +896,11 @@ impl Label<'_> {
             }
             return Ok(());
         }
-        let lines = crate::state::label::state_svg_plain_lines(self.text);
+        let lines = if ctx.html_labels {
+            crate::state::label::state_html_plain_lines(self.text)
+        } else {
+            crate::state::label::state_svg_plain_lines(self.text)
+        };
         for (index, text) in lines.into_iter().enumerate() {
             let dy = (1.1 + index as f64 * 1.1) * self.style.font_size;
             append_text(items, text, [x, y + dy], anchor, self.style, self.ink)?;

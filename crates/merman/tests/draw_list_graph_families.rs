@@ -393,9 +393,16 @@ fn class_draw_list_preserves_class_navigation_metadata() {
 #[cfg(feature = "diagram-state")]
 #[test]
 fn state_keeps_comparison_signs_in_labels() {
-    let body = "stateDiagram-v2\nWaiting --> Failed : attempts > 3\n";
-    let draw = render_scene(&source(BACKENDS[0], "classic", body), "state", compact());
-    assert!(has_text(&draw, "attempts > 3"));
+    let body = "stateDiagram-v2\nstate \"x < 10\" as Waiting\nWaiting --> Failed : attempts > 3\nnote right of Waiting : retries > 0\n";
+    for diagram in [body.to_owned(), source(BACKENDS[0], "classic", body)] {
+        let draw = render_scene(&diagram, "state", compact());
+        for expected in ["x < 10", "attempts > 3", "retries > 0"] {
+            assert!(
+                has_text(&draw, expected),
+                "missing {expected:?} in draw list for:\n{diagram}"
+            );
+        }
+    }
 }
 
 #[cfg(feature = "diagram-state")]

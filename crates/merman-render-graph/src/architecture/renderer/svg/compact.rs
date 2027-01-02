@@ -238,7 +238,7 @@ pub fn with_native_compact_scene<T>(
         let size = model
             .nodes
             .iter()
-            .zip(&layout.nodes)
+            .zip(layout.nodes.iter().filter(|node| !node.is_cluster))
             .find(|(node, _)| node.node_type == ArchitectureNodeKind::Service)
             .map(|(_, node)| node.width);
         settings.with_native_shoal_layout(css, size)
@@ -334,11 +334,9 @@ pub fn with_native_compact_scene<T>(
                     stroke: Some(group_stroke),
                 },
             }));
-            include(&mut bounds, frame);
-            include(
-                &mut painted_ink,
-                frame.inflate(settings.group_stroke_outset, settings.group_stroke_outset),
-            );
+            let stroked = frame.inflate(settings.group_stroke_outset, settings.group_stroke_outset);
+            include(&mut bounds, stroked);
+            include(&mut painted_ink, stroked);
             groups.push(group);
         }
     }
@@ -388,11 +386,9 @@ pub fn with_native_compact_scene<T>(
                 },
             );
             let path_box = path.bounding_box();
-            include(&mut bounds, path_box);
-            include(
-                &mut painted_ink,
-                path_box.inflate(stroke.width / 2.0, stroke.width / 2.0),
-            );
+            let stroked = path_box.inflate(stroke.width / 2.0, stroke.width / 2.0);
+            include(&mut bounds, stroked);
+            include(&mut painted_ink, stroked);
         }
         for (width, tip, lead, reference) in [
             (
@@ -454,12 +450,10 @@ pub fn with_native_compact_scene<T>(
                         stroke: None,
                     },
                 );
-                let arrow_box = Rect::from_points((tip.x, tip.y), (base[0], base[1]));
+                let arrow_box = Rect::from_points((tip.x, tip.y), (base[0], base[1]))
+                    .inflate(dy.abs() * width / 2.0, dx.abs() * width / 2.0);
                 include(&mut bounds, arrow_box);
-                include(
-                    &mut painted_ink,
-                    arrow_box.inflate(width / 2.0, width / 2.0),
-                );
+                include(&mut painted_ink, arrow_box);
             }
         }
         groups.push(group);
@@ -482,7 +476,7 @@ pub fn with_native_compact_scene<T>(
             paint_rows(
                 &mut group,
                 caption,
-                SceneTextAnchor::Middle,
+                (SceneTextAnchor::Middle, LabelBaseline::Middle),
                 text_style,
                 &[],
                 context,
@@ -494,7 +488,12 @@ pub fn with_native_compact_scene<T>(
     }
     groups.extend(edge_labels);
     let mut service_index = 0;
-    for (index, (source, node)) in model.nodes.iter().zip(&layout.nodes).enumerate() {
+    for (index, (source, node)) in model
+        .nodes
+        .iter()
+        .zip(layout.nodes.iter().filter(|node| !node.is_cluster))
+        .enumerate()
+    {
         meter.charge_emit_work(1 + node.id.len())?;
         if node.id != source.id {
             return Err(unsupported("architecture-node-geometry"));
@@ -543,11 +542,9 @@ pub fn with_native_compact_scene<T>(
                         theme.stroke_width,
                     )?,
                 }));
-                include(&mut bounds, frame);
-                include(
-                    &mut painted_ink,
-                    frame.inflate(theme.stroke_width / 2.0, theme.stroke_width / 2.0),
-                );
+                let stroked = frame.inflate(theme.stroke_width / 2.0, theme.stroke_width / 2.0);
+                include(&mut bounds, stroked);
+                include(&mut painted_ink, stroked);
             }
             if native.is_none() || source.icon.is_some() {
                 builtin_icon(
@@ -564,7 +561,7 @@ pub fn with_native_compact_scene<T>(
                 paint_rows(
                     &mut group,
                     title,
-                    SceneTextAnchor::Middle,
+                    (SceneTextAnchor::Middle, LabelBaseline::Middle),
                     text_style,
                     &[],
                     context,
@@ -604,7 +601,7 @@ pub fn with_native_compact_scene<T>(
             paint_rows(
                 &mut group,
                 title,
-                SceneTextAnchor::Start,
+                (SceneTextAnchor::Start, LabelBaseline::Alphabetic),
                 text_style,
                 geometry.group_title_row_widths(index),
                 context,
@@ -706,7 +703,7 @@ fn rows(
 fn paint_rows<'a>(
     group: &mut PositionedGroup<'a>,
     caption: &'a Caption,
-    anchor: SceneTextAnchor,
+    (anchor, baseline): (SceneTextAnchor, LabelBaseline),
     style: LabelStyle<'a>,
     widths: &[f64],
     context: &ArchitectureSvgContext<'_>,
@@ -719,14 +716,7 @@ fn paint_rows<'a>(
             caption.anchor.x,
             caption.anchor.y + (1.0 + row as f64 * 1.1) * style.size,
         );
-        if let Some(mut label) = label(
-            text,
-            at,
-            anchor,
-            LabelBaseline::Middle,
-            style,
-            context.text_measurer,
-        )? {
+        if let Some(mut label) = label(text, at, anchor, baseline, style, context.text_measurer)? {
             if let Some(&width) = widths.get(row).filter(|width| **width > 0.0) {
                 label = label.with_exact_width(width)?;
             }

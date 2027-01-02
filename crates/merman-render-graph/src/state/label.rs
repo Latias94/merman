@@ -292,6 +292,25 @@ pub(super) fn state_svg_plain_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Split plain HTML-label lines without running `non_markdown_svg_words`, which drops unmatched
+/// angle brackets such as `attempts > 3` to match Mermaid's non-Markdown SVG tokenizer.
+pub(super) fn state_html_plain_lines(text: &str) -> Vec<String> {
+    let decoded = decode_mermaid_entities_for_render_text(text);
+    let source = decoded.replace("\\n", "\n");
+    source
+        .split('\n')
+        .flat_map(text::split_html_br_lines)
+        .map(|line| {
+            let decoded = merman_model::text::decode_html_entities_to_unicode(line);
+            decoded
+                .split(text::is_ecmascript_whitespace)
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect()
+}
+
 /// Measure retained SVG words with literal tspan operations, never a label-source API.
 pub(super) fn measure_state_svg_word_lines(
     lines: &[Vec<(String, MermaidMarkdownWordType)>],
