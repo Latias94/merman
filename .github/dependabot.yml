@@ -12,6 +12,11 @@ updates:
       tree-sitter-npm:
         patterns:
           - "*"
+    ignore:
+      # Lockstep-pinned with Cargo.toml (`tree-sitter = "=0.27.2"`), package.json `allowScripts`,
+      # and metadata/provenance.json; bump together during grammar toolchain releases.
+      - dependency-name: tree-sitter-cli
+      - dependency-name: web-tree-sitter
     labels:
       - dependencies
       - grammar
